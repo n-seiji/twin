@@ -5,7 +5,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
 import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
-import type { ReviewOutput, StageOutput } from '../src/core/prompts';
+import {
+  stageComment,
+  stageSchema,
+  type ReviewOutput,
+  type StageOutput,
+} from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import { fakeGitHub } from './helpers';
 import type { Workspaces } from '../src/core/workspace';
@@ -79,6 +84,7 @@ const decision = {
   rationale: 'シンプル',
   alternatives: [{ option: '案 A', why_not: '手間' }],
   confidence: 'high' as const,
+  reversible: true,
 };
 
 describe('runTicket', () => {
@@ -289,7 +295,9 @@ describe('runTicket', () => {
     const g = fakeGitHub();
     g.issue.labels = [{ name: 'twin' }, { name: 'twin:selection' }];
     const { agent } = scriptedAgent([
-      advance('迷う', { decision: { ...decision, confidence: 'low' } }),
+      advance('迷う', {
+        decision: { ...decision, confidence: 'low', reversible: false },
+      }),
     ]);
     expect(await run(g.gh, agent)).toBe('escalated');
     const body = g.comments.at(-1)!.body;
@@ -337,5 +345,203 @@ describe('runTicket', () => {
     home.saveConfig({ ...home.loadConfig(), repos: [] });
     const { agent } = scriptedAgent([]);
     expect(await run(g.gh, agent)).toBe('failed');
+  });
+
+  describe('ゴールと最小の変更', () => {
+    const scope = {
+      goal: 'README の 1 行を直す',
+      smallest_change: 'README の誤字だけ。整形や他のドキュメントはやらない',
+    };
+
+    it('① の出力に必須で、Issue に残し、以降のステージとレビュアーのプロンプトの先頭に入れる', async () => {
+      const g = fakeGitHub();
+      const { agent, calls } = scriptedAgent([
+        advance('課題', scope),
+        advance('案'),
+        advance('選ぶ', { decision }),
+        approve,
+      ]);
+      expect(await run(g.gh, agent)).toBe('failed');
+      const schema = (s: unknown) => (s as { required: string[] }).required;
+      expect(schema(stageSchema('problem'))).toEqual(
+        expect.arrayContaining(['goal', 'smallest_change']),
+      );
+      expect(schema(stageSchema('solutions'))).not.toContain('goal');
+      const body = g.comments[0]?.body ?? '';
+      expect(body).toContain('#### ゴール');
+      expect(body).toContain(scope.goal);
+      expect(body).toContain(scope.smallest_change);
+      expect(calls[0]?.prompt).not.toContain(scope.goal);
+      for (const i of [1, 2, 3]) {
+        const prompt = calls[i]?.prompt ?? '';
+        // 先頭の節で渡す（経緯のコメント欄に出るだけではない）
+        expect(prompt.slice(0, prompt.indexOf('## Issue の本文'))).toContain(
+          scope.smallest_change,
+        );
+      }
+    });
+
+    it('⑤ のレビュアーは、最小の変更を超えた差分を理由なしに通さない', async () => {
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:review' }];
+      g.reply(stageComment('problem', advance('課題', scope), 'r1'));
+      const { agent, calls } = scriptedAgent([advance('確認した'), approve]);
+      await run(g.gh, agent);
+      const reviewerPrompt = calls[1]?.prompt ?? '';
+      expect(reviewerPrompt).toContain('最小の変更');
+      expect(reviewerPrompt).toMatch(/超え.*revise/s);
+    });
+  });
+
+  describe('聞かない・書かない', () => {
+    it('確信度 low でも、元に戻せる判断は聞かずに進める', async () => {
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:selection' }];
+      const { agent, calls } = scriptedAgent([
+        advance('迷う', {
+          decision: { ...decision, confidence: 'low', reversible: true },
+        }),
+        approve,
+      ]);
+      await run(g.gh, agent);
+      expect(g.issue.labels.map((l) => l.name)).not.toContain(
+        'twin:needs-human',
+      );
+      expect(calls[1]?.guard.readOnly).toBe(true);
+    });
+
+    it('判断コメントは ③ で選択肢があるときと、notable のときだけ書く', async () => {
+      const g = fakeGitHub();
+      const { agent } = scriptedAgent([
+        advance('課題', { decision }), // ① 選択肢はあるが ③ ではない
+        advance('案', { decision: { ...decision, notable: true } }), // ② notable
+        advance('選ぶ', { decision: { ...decision, alternatives: [] } }), // ③ 選択肢なし
+        approve,
+        advance('実装', { decision }), // ④ 選択肢はあるが ③ ではない
+      ]);
+      await run(g.gh, agent);
+      const kinds = g.comments.map((c) => /twin:(\w+)/.exec(c.body)?.[1]);
+      expect(kinds.filter((k) => k === 'decision')).toHaveLength(1);
+      expect(
+        g.comments.find((c) => c.body.includes('twin:decision'))?.body,
+      ).toContain('stage=solutions');
+    });
+  });
+
+  describe('再実行で、済んだステージをやり直さない', () => {
+    const stageC = (stage: 'solutions' | 'selection', outcome = 'advance') =>
+      stageComment(
+        stage,
+        advance('済んだ', { outcome } as Partial<StageOutput>),
+        'r1',
+      );
+    const reviewC = (verdict: string) =>
+      `<!-- twin:review gate=selection verdict=${verdict} round=1 -->\n### AI レビュー\n指摘`;
+    const first = (calls: AgentRunOptions[]) => calls[0]?.prompt ?? '';
+
+    it('ステージのコメントの後・ラベルを動かす前に落ちたら、リードを動かさず次へ進む', async () => {
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:solutions' }];
+      g.reply(stageC('solutions'));
+      const { agent, calls } = scriptedAgent([
+        advance('選ぶ', { decision }),
+        { verdict: 'escalate', findings_markdown: '止める' },
+      ]);
+      await run(g.gh, agent);
+      expect(first(calls)).toContain('今のステージ: ③ 選択');
+      expect(g.labelHistory[0]).toContain('twin:selection');
+    });
+
+    it('ゲートのレビューコメントの前に落ちたら、リードを動かさずレビュアーから始める', async () => {
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:selection' }];
+      g.reply(stageC('selection'));
+      const { agent, calls } = scriptedAgent([approve]);
+      await run(g.gh, agent);
+      expect(calls[0]?.guard.readOnly).toBe(true);
+      expect(g.comments.at(-1)?.body).toContain('twin:review');
+      expect(g.labelHistory[0]).toContain('twin:implementation');
+    });
+
+    it('承認のレビューコメントまで済んでいたら、レビュアーも動かさずラベルを進める', async () => {
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:selection' }];
+      g.reply(stageC('selection'));
+      g.reply(reviewC('approve'));
+      const { agent, calls } = scriptedAgent([advance('実装')]);
+      await run(g.gh, agent);
+      expect(first(calls)).toContain('今のステージ: ④ 実装');
+      expect(
+        g.comments.filter((c) => c.body.includes('twin:review')),
+      ).toHaveLength(1);
+    });
+
+    it('本人の返信がステージのコメントより後にあれば、リードをやり直す', async () => {
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:solutions' }];
+      g.reply(stageC('solutions'));
+      g.reply('案 C も見て');
+      const { agent, calls } = scriptedAgent([advance('案 C も')]);
+      await run(g.gh, agent);
+      expect(first(calls)).toContain('今のステージ: ② 解決策の検討');
+    });
+
+    it('別のステージのコメントが後にあれば（レビューで戻された後など）、リードをやり直す', async () => {
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:solutions' }];
+      g.reply(stageC('solutions'));
+      g.reply(stageC('selection'));
+      g.reply(reviewC('revise'));
+      const { agent, calls } = scriptedAgent([advance('直した')]);
+      await run(g.gh, agent);
+      expect(first(calls)).toContain('今のステージ: ② 解決策の検討');
+    });
+
+    it('outcome が advance でないステージのコメントでは進めない', async () => {
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:solutions' }];
+      g.reply(stageC('solutions', 'back'));
+      const { agent, calls } = scriptedAgent([advance('やり直し')]);
+      await run(g.gh, agent);
+      expect(first(calls)).toContain('今のステージ: ② 解決策の検討');
+    });
+  });
+
+  it('レビューの不一致で確認した後は、本人の返信より後のレビュー指摘だけを数える', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }, { name: 'twin:selection' }];
+    const revise: ReviewOutput = {
+      verdict: 'revise',
+      findings_markdown: '違う',
+    };
+    const first = scriptedAgent([
+      advance('1', { decision }),
+      revise,
+      advance('案 1'),
+      advance('2', { decision }),
+      revise,
+      advance('案 2'),
+      advance('3', { decision }),
+      revise,
+      advance('案 3'),
+      advance('4', { decision }),
+    ]);
+    expect(await run(g.gh, first.agent)).toBe('escalated');
+    expect(
+      g.comments.filter((c) => c.body.includes('reason=disagreement')),
+    ).toHaveLength(1);
+
+    g.reply('実装役の案で進めて');
+    const second = scriptedAgent([
+      advance('5', { decision }),
+      approve,
+      advance('実装'),
+    ]);
+    await run(g.gh, second.agent);
+    expect(
+      g.comments.filter((c) => c.body.includes('reason=disagreement')),
+    ).toHaveLength(1);
+    expect(second.calls[1]?.guard.readOnly).toBe(true);
+    expect(g.labelHistory.flat()).toContain('twin:implementation');
   });
 });

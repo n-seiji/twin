@@ -193,3 +193,47 @@ describe('Tracker.listPullRequests', () => {
     expect(r.errors[0]).toContain('404');
   });
 });
+
+describe('Tracker.listTickets', () => {
+  const issue = (n: number, state: string, labels: string[], at: string) => ({
+    number: n,
+    title: `t${n}`,
+    body: '',
+    html_url: `https://github.com/me/app/issues/${n}`,
+    state,
+    updated_at: at,
+    labels: labels.map((name) => ({ name })),
+  });
+
+  it('open の Issue に加えて、直近 14 日に更新された closed の Issue を done として返す', async () => {
+    const paths: string[] = [];
+    const gh: GhApi = async (_m, path) => {
+      paths.push(path);
+      if (path.includes('state=open'))
+        return [
+          issue(1, 'open', ['twin', 'twin:review'], '2026-12-02T00:00:00Z'),
+        ];
+      if (path.includes('state=closed'))
+        return [
+          // PR の "Closes #N" で閉じた Issue。ラベルは途中のまま残っている
+          issue(2, 'closed', ['twin', 'twin:report'], '2026-12-05T00:00:00Z'),
+          {
+            ...issue(3, 'closed', ['twin'], '2026-12-04T00:00:00Z'),
+            pull_request: {},
+          },
+        ];
+      throw new Error(`unexpected ${path}`);
+    };
+    const tickets = await new Tracker(gh).listTickets(
+      ['me/app'],
+      new Date('2026-12-07T00:00:00Z'),
+    );
+    expect(paths.find((p) => p.includes('state=closed'))).toContain(
+      'since=2026-11-23T00:00:00.000Z',
+    );
+    expect(tickets.map((t) => [t.number, t.state, t.stage])).toEqual([
+      [2, 'closed', 'done'],
+      [1, 'open', 'review'],
+    ]);
+  });
+});

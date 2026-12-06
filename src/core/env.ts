@@ -36,6 +36,9 @@ const AUTH_ENV_KEYS = [
 /** 本物のエージェントを動かすテスト（test/live）の起動条件。分身に渡すと、分身が走らせたテストから分身が入れ子で動く */
 const LIVE_TEST_ENV_KEYS = ['TWIN_E2E', 'TWIN_LIVE'];
 
+/** twin 自身のユーザーデータとデバッグポート。twin のリポジトリで「動くことを確かめて」と頼まれたエージェントが開発用アプリを起動しても、本物のデータとポートには触れさせない */
+const TWIN_APP_ENV_KEYS = ['TWIN_HOME', 'TWIN_CDP_PORT'];
+
 /**
  * Agent SDK（が起動する Claude Code）に渡す環境変数を作る。
  *
@@ -52,7 +55,8 @@ export function buildAgentEnv(
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...base };
   for (const key of AUTH_ENV_KEYS) delete env[key];
-  for (const key of LIVE_TEST_ENV_KEYS) delete env[key];
+  for (const key of [...LIVE_TEST_ENV_KEYS, ...TWIN_APP_ENV_KEYS])
+    delete env[key];
   env.PATH = augmentedPath(base.PATH);
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'twin/0.0.1';
   if (auth.mode === 'apiKey' && auth.apiKey)

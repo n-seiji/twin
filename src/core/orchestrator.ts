@@ -22,18 +22,20 @@ import {
 import type { TwinHome } from './home';
 import {
   REVIEW_SCHEMA,
-  STAGE_SCHEMA,
   decisionComment,
   escalationComment,
   isEscalation,
   isReviewOutput,
   isStageOutput,
+  parseScope,
   reviewComment,
   reviewerPrompt,
   stageComment,
   stagePrompt,
+  stageSchema,
   systemAppend,
   type Escalation,
+  type Scope,
   type StageOutput,
 } from './prompts';
 import type { Tracker } from './tracker';
@@ -116,6 +118,68 @@ export function humanRepliesAfterEscalation(
   };
 }
 
+/** 返答でも分身のコメントでもない、本人が書いたコメント（返信）か */
+const isOwnerReply = (c: TicketComment, owner: string) =>
+  !c.byTwin && c.author === owner;
+
+/**
+ * 前回の実行が、ステージのコメントを書いたあとで落ちたか。落ちていれば、リードをやり直さず続きから進める。
+ * 次のすべてを満たすとき、そのステージのコメントを返す:
+ * - 本人（owner）が書いた分身のコメントのうち、最後のステージの印が、今のステージのもので outcome=advance
+ * - それより後に、本人の返信、エスカレーション、このゲートの承認でないレビューのコメントが無い
+ * 別のステージの印が後にあれば、最後のステージの印が今のステージでなくなるので、戻された後は当てはまらない。
+ * approved: 承認のレビューまで済んでいる（ゲートのレビュアーも動かさない）
+ */
+export function resumableStage(
+  comments: TicketComment[],
+  stage: Stage,
+  owner: string,
+): { approved: boolean } | undefined {
+  const at = comments.findLastIndex(
+    (c) => c.author === owner && c.marker?.kind === 'stage',
+  );
+  const last = comments[at];
+  if (
+    !last ||
+    last.marker?.attrs.stage !== stage ||
+    last.marker.attrs.outcome !== 'advance'
+  )
+    return undefined;
+  const after = comments.slice(at + 1);
+  const gateReviews = after.filter(
+    (c) =>
+      c.author === owner &&
+      c.marker?.kind === 'review' &&
+      c.marker.attrs.gate === stage,
+  );
+  if (
+    after.some(
+      (c) => isOwnerReply(c, owner) || c.marker?.kind === 'escalation',
+    ) ||
+    gateReviews.some((c) => c.marker?.attrs.verdict !== 'approve')
+  )
+    return undefined;
+  return { approved: gateReviews.length > 0 };
+}
+
+/** ① のコメントから、ゴールと最小の変更を読み戻す（最新のもの） */
+function scopeFrom(
+  comments: TicketComment[],
+  owner: string,
+): Scope | undefined {
+  for (const c of [...comments].reverse()) {
+    if (
+      c.author === owner &&
+      c.marker?.kind === 'stage' &&
+      c.marker.attrs.stage === 'problem'
+    ) {
+      const scope = parseScope(c.body);
+      if (scope) return scope;
+    }
+  }
+  return undefined;
+}
+
 export async function runTicket(
   ref: TicketRef,
   deps: OrchestratorDeps,
@@ -174,12 +238,13 @@ export async function runTicket(
 
   let comments = await tracker.getComments(ref);
   let notes: string[] = [];
+  const owner = await tracker.viewer();
 
   // エスカレーション中なら、本人の返答を待つ（11.2）
   if (ticket.needsHuman) {
     const { escalation, replies } = humanRepliesAfterEscalation(
       comments,
-      await tracker.viewer(),
+      owner,
     );
     if (!replies.length) {
       log(
@@ -275,6 +340,7 @@ export async function runTicket(
       return 'canceled';
     }
     const stage = ticket.stage;
+    const scope = scopeFrom(comments, owner);
     if (stage === 'done') {
       log('done', '完了しました（マージは本人が行います）');
       return 'done';
@@ -317,98 +383,117 @@ export async function runTicket(
       profile: home.profile(),
     });
 
-    log('stage', `${stage} を進めます`);
-    const lead = await agent({
-      prompt: stagePrompt({
-        ticket,
-        stage,
-        comments,
-        workspace,
-        branch,
-        baseBranch: config.defaults.base_branch,
-        autonomy: config.autonomy,
-        repoInstructions,
-        notes,
-      }),
-      systemAppend: systemAppend(home.profile()),
-      cwd: workspace,
-      auth: deps.auth,
-      guard: guardBase,
-      schema: STAGE_SCHEMA as unknown as Record<string, unknown>,
-      maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
-      model: config.claude.model,
-      maxBudgetUsd: allowance,
-      signal,
-      onEvent: onAgentEvent,
-    });
-    record(stage, 'lead', lead);
-    if (!lead.ok || !isStageOutput(lead.output)) {
-      if (signal.aborted) return 'canceled';
-      if (lead.error === 'error_max_turns') {
-        return escalate('max_turns', maxTurnsEscalation(stage, lead.turns));
-      }
+    // 前回、ステージのコメントを書いたあとで落ちていたら、リードはやり直さない（7.5）
+    const resumed = resumableStage(comments, stage, owner);
+    if (resumed)
       log(
-        'error',
-        `エージェントが失敗しました: ${lead.error ?? '出力の形が違います'}`,
+        'info',
+        `${stage} は成果のコメントが済んでいるので、続きから進めます`,
       );
-      return 'failed';
-    }
-    const out: StageOutput = lead.output;
-    notes = [];
-
-    await tracker.comment(ref, stageComment(stage, out, `r${step + 1}`));
-    if (out.decision) {
-      const n =
-        comments.filter((c) => c.marker?.kind === 'decision').length + 1;
-      await tracker.comment(
-        ref,
-        decisionComment(
-          `d-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
+    if (!resumed) {
+      log('stage', `${stage} を進めます`);
+      const lead = await agent({
+        prompt: stagePrompt({
+          ticket,
           stage,
-          out.decision,
-        ),
-      );
-    }
+          comments,
+          workspace,
+          branch,
+          baseBranch: config.defaults.base_branch,
+          autonomy: config.autonomy,
+          repoInstructions,
+          notes,
+          scope,
+        }),
+        systemAppend: systemAppend(home.profile()),
+        cwd: workspace,
+        auth: deps.auth,
+        guard: guardBase,
+        schema: stageSchema(stage) as unknown as Record<string, unknown>,
+        maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
+        model: config.claude.model,
+        maxBudgetUsd: allowance,
+        signal,
+        onEvent: onAgentEvent,
+      });
+      record(stage, 'lead', lead);
+      if (!lead.ok || !isStageOutput(lead.output)) {
+        if (signal.aborted) return 'canceled';
+        if (lead.error === 'error_max_turns') {
+          return escalate('max_turns', maxTurnsEscalation(stage, lead.turns));
+        }
+        log(
+          'error',
+          `エージェントが失敗しました: ${lead.error ?? '出力の形が違います'}`,
+        );
+        return 'failed';
+      }
+      const out: StageOutput = lead.output;
+      notes = [];
 
-    // 止めた操作があれば本人に回す（9.3）。AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
-    const blocked = lead.blocked[0];
-    const written = isEscalation(out.escalation) ? out.escalation : undefined;
-    if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo'))
-      return escalate(
-        blocked?.kind ?? (out.outcome === 'wontdo' ? 'wontdo' : 'agent'),
-        written,
-      );
-    if (blocked)
-      return escalate(
-        blocked.kind,
-        blockedEscalation(stage, blocked, out),
-        blockedDetails(blocked),
-      );
-    if (
-      out.outcome === 'escalate' ||
-      (out.decision?.confidence === 'low' && out.outcome === 'advance')
-    ) {
-      return escalate(
-        out.outcome === 'escalate' ? 'agent' : 'low_confidence',
-        uncertainEscalation(stage, out),
-      );
-    }
-    if (out.outcome === 'wontdo')
-      return escalate('wontdo', wontdoEscalation(stage, out));
-    if (out.outcome === 'back') {
-      const to: Stage =
-        out.back_to ?? (stage === 'review' ? 'implementation' : 'solutions');
-      log('stage', `${to} に戻ります`);
-      ticket = await tracker.setStage(ticket, to);
-      comments = await tracker.getComments(ref);
-      continue;
+      await tracker.comment(ref, stageComment(stage, out, `r${step + 1}`));
+      if (
+        out.decision &&
+        out.decision.alternatives.length > 0 &&
+        (stage === 'selection' || out.decision.notable === true)
+      ) {
+        const n =
+          comments.filter((c) => c.marker?.kind === 'decision').length + 1;
+        await tracker.comment(
+          ref,
+          decisionComment(
+            `d-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
+            stage,
+            out.decision,
+          ),
+        );
+      }
+
+      // 止めた操作があれば本人に回す（9.3）。AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
+      const blocked = lead.blocked[0];
+      const written = isEscalation(out.escalation) ? out.escalation : undefined;
+      if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo'))
+        return escalate(
+          blocked?.kind ?? (out.outcome === 'wontdo' ? 'wontdo' : 'agent'),
+          written,
+        );
+      if (blocked)
+        return escalate(
+          blocked.kind,
+          blockedEscalation(stage, blocked, out),
+          blockedDetails(blocked),
+        );
+      if (
+        out.outcome === 'escalate' ||
+        (out.decision?.confidence === 'low' &&
+          out.decision.reversible !== true &&
+          out.outcome === 'advance')
+      ) {
+        return escalate(
+          out.outcome === 'escalate' ? 'agent' : 'low_confidence',
+          uncertainEscalation(stage, out),
+        );
+      }
+      if (out.outcome === 'wontdo')
+        return escalate('wontdo', wontdoEscalation(stage, out));
+      if (out.outcome === 'back') {
+        const to: Stage =
+          out.back_to ?? (stage === 'review' ? 'implementation' : 'solutions');
+        log('stage', `${to} に戻ります`);
+        ticket = await tracker.setStage(ticket, to);
+        comments = await tracker.getComments(ref);
+        continue;
+      }
     }
 
     // AI レビュー（10 章）
-    if (stage === 'selection' || stage === 'review') {
+    if ((stage === 'selection' || stage === 'review') && !resumed?.approved) {
       comments = await tracker.getComments(ref);
+      // 本人の返信のあとの指摘だけを数える。返信のたびに上限をやり直さないと、返信で再開しても同じ確認がすぐ出る
+      const lastReply = comments.findLastIndex((c) => isOwnerReply(c, owner));
       const pastRounds = comments.filter(
-        (c) =>
+        (c, idx) =>
+          idx > lastReply &&
           c.marker?.kind === 'review' &&
           c.marker.attrs.gate === stage &&
           c.marker.attrs.verdict !== 'approve',
@@ -434,6 +519,7 @@ export async function runTicket(
           comments,
           workspace,
           baseBranch: config.defaults.base_branch,
+          scope,
         }),
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
