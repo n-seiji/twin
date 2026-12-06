@@ -129,6 +129,14 @@ describe('runTicket', () => {
     expect(g.comments.at(-1)?.body).toContain('reason=low_confidence');
   });
 
+  it('1 回の実行の予算に達したら止める', async () => {
+    const g = fakeGitHub();
+    home.saveConfig({ ...home.loadConfig(), claude: { ...home.loadConfig().claude, run_budget_usd: 0.02 } });
+    const { agent, calls } = scriptedAgent([advance('a'), advance('b'), advance('c')]);
+    expect(await run(g.gh, agent)).toBe('budget');
+    expect(calls).toHaveLength(2);
+  });
+
   it('予算を超えていたら動かさない', async () => {
     const g = fakeGitHub();
     home.appendJsonl('runs.jsonl', { ticket: 'x', stage: 'problem', role: 'lead', ok: true, costUsd: 1000, turns: 1, at: new Date().toISOString() });

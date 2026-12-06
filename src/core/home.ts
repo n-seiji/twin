@@ -17,8 +17,9 @@ import type { TwinConfig } from '../shared/types';
 
 export const DEFAULT_CONFIG: TwinConfig = {
   repos: [],
+  autonomy: 'supervised',
   defaults: { base_branch: 'main', branch_prefix: 'twin/' },
-  claude: { model: undefined, monthly_budget_usd: 100, max_turns: 60 },
+  claude: { model: undefined, monthly_budget_usd: 100, run_budget_usd: 10, max_turns: 60 },
   preview: { port_range: [4900, 4999] },
 };
 
@@ -107,6 +108,7 @@ export function normalizeConfig(raw: unknown): TwinConfig {
   const portRange = Array.isArray(r.preview?.port_range) && r.preview.port_range.length === 2 ? r.preview.port_range.map(Number) : DEFAULT_CONFIG.preview.port_range;
   return {
     repos: [...new Set<string>(repos)],
+    autonomy: ['assist', 'supervised', 'dark'].includes(r.autonomy) ? r.autonomy : DEFAULT_CONFIG.autonomy,
     defaults: {
       base_branch: typeof r.defaults?.base_branch === 'string' ? r.defaults.base_branch : DEFAULT_CONFIG.defaults.base_branch,
       branch_prefix: typeof r.defaults?.branch_prefix === 'string' ? r.defaults.branch_prefix : DEFAULT_CONFIG.defaults.branch_prefix,
@@ -114,6 +116,7 @@ export function normalizeConfig(raw: unknown): TwinConfig {
     claude: {
       model: typeof r.claude?.model === 'string' && r.claude.model ? r.claude.model : undefined,
       monthly_budget_usd: num(r.claude?.monthly_budget_usd, DEFAULT_CONFIG.claude.monthly_budget_usd),
+      run_budget_usd: num(r.claude?.run_budget_usd, DEFAULT_CONFIG.claude.run_budget_usd),
       max_turns: num(r.claude?.max_turns, DEFAULT_CONFIG.claude.max_turns),
     },
     preview: { port_range: [portRange[0], portRange[1]] as [number, number] },

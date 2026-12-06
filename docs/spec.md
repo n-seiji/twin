@@ -1,7 +1,7 @@
 # twin（分身）仕様書
 
 > ステータス: ドラフト v0.1
-> 要件: [requirements.md](requirements.md)　技術選定: [tech-selection.md](tech-selection.md)（Electron の Mac アプリとして作ることに決定。本書の 3、14、15、19 章は今後これに合わせて更新する）　判断基準の初期値: profile（本人のローカルの TWIN_HOME に置く。コードのリポジトリには入れない）
+> 要件: [requirements.md](requirements.md)　技術選定: [tech-selection.md](tech-selection.md)（Electron の Mac アプリとして作ることに決定。14 章のローカル API は、MVP では Electron の IPC で代える）　判断基準の初期値: profile（本人のローカルの TWIN_HOME に置く。コードのリポジトリには入れない）
 > 土台: [Symphony Service Specification](https://github.com/openai/symphony/blob/main/SPEC.md)（Apache-2.0）。本書は Symphony の構成と用語を引き継ぎ、分身向けの差分と拡張を定める。本書に書いていない実行基盤の細部（リトライの計算、照合の手順など）は Symphony SPEC に従う。
 
 ## 0. 規範語と用語
@@ -145,7 +145,7 @@
 | フィールド | 説明 |
 |---|---|
 | `id` / `ticket` / `decision?` | |
-| `reason` | 7.4 の条件のどれに当たったか |
+| `reason` | 11.1 の条件のどれに当たったか |
 | `question` | 本人への問い。選択肢を付けるべき（SHOULD） |
 | `status` | `open` / `answered` |
 | `answer` | 本人の返答 |
@@ -190,16 +190,18 @@ $TWIN_HOME/
 ### 5.2 config.yaml
 
 ```yaml
-repos:                       # 扱ってよいリポジトリ（R-25）。書き換えは本人が AI に頼む
+repos:                       # 扱ってよいリポジトリ（R-25）。アプリの「設定」から書き換えられる
   - n-seiji/team
   - n-seiji/hop
+autonomy: supervised         # 任せ方（7.4）: assist / supervised / dark
 defaults:
   base_branch: main
   branch_prefix: twin/
 claude:
   model: claude-opus-5-5
   effort: high
-  monthly_budget_usd: 100    # 超えそうなら止めてエスカレーション
+  monthly_budget_usd: 100    # 超えそうなら止める
+  run_budget_usd: 10         # 1 回の実行の上限
 api:
   port: 4810                 # ローカル API（127.0.0.1 のみ）
 preview:
@@ -325,7 +327,19 @@ problem ← （どのステージからでも）本人が「課題がずれて�
 - リトライと照合は Symphony SPEC 8.4、8.5 に従う
 - エスカレーション中のチケットは、本人の返答があるまで実行対象から外す。他のチケットは進めてよい（R-15）
 
-### 7.4 再起動と復元
+### 7.4 任せ方（autonomy）
+
+どこまで本人を待たずに進めるかを `config.yaml` の `autonomy` で決める（[last-blackhole/factory](https://github.com/last-blackhole/factory) の ADR 0033 を参考にした）。
+
+| 任せ方 | 本人を待たずにやること | 本人に聞くこと |
+|---|---|---|
+| `assist` | ブランチの中の作業 | PR を出す、マージ |
+| `supervised`（既定） | draft の PR を出すまで | マージ |
+| `dark` | マージまで（⑤ の AI レビューで承認されたもの） | — |
+
+- どの任せ方でも、ベースブランチへの直接の push、デプロイ、課金、データの削除、外部への送信は止めてエスカレーションしなければならない（MUST）
+
+### 7.5 再起動と復元
 
 Symphony と同じく、専用のデータベースを持たない。状態は GitHub Issue（ステージ、判断、エスカレーション）、ワークスペース（hop）、TWIN_HOME から復元する。`state/` は消えてもよい。
 
@@ -378,7 +392,7 @@ Claude Agent SDK のサブエージェントとして定義する。
 ### 9.4 予算
 
 - 実行ごとのトークン数と費用を記録する
-- `monthly_budget_usd` を超えそうになったら、実行を止めてエスカレーションしなければならない（MUST）
+- `monthly_budget_usd` に達したら、実行を止めなければならない（MUST）。1 回の実行は `run_budget_usd` までにする
 
 ## 10. AI レビュー
 
@@ -389,7 +403,13 @@ Claude Agent SDK のサブエージェントとして定義する。
 | ③ 選択 | 本当の課題、解決策の候補と比較、推奨する解、profile | `approve` / `revise`（② に戻す）/ `escalate` |
 | ⑤ レビュー | 差分、テスト結果、動作確認の結果、③ の判断 | `approve` / `revise`（④ に戻す）/ `reselect`（② に戻す）/ `escalate` |
 
-### 10.2 手順
+### 10.2 検証の証拠
+
+- ⑤ の成果には、実行したテストのコマンドと結果（証拠）を書かなければならない（MUST）
+- reviewer は自分でもテストを実行する。証拠が無く確かめられなければ「未検証」と明記する
+- テストや確認の基準を、通すために変えてはならない（MUST NOT）。変えていれば reviewer は `revise` にする
+
+### 10.3 手順
 
 1. reviewer が判定と指摘を返す（構造化出力）
 2. `revise` なら lead が対応し、再び reviewer に回す
@@ -465,6 +485,8 @@ Issue に次の形式のコメントを書き、`twin:needs-human` を付ける�
 - `preview` の設定が無いリポジトリは、プレビューを出さない
 
 ## 14. ローカル API
+
+> MVP（Electron）では、HTTP の代わりに main プロセス経由の IPC で同じ操作を提供する（`src/core/service.ts` の `CoreRpc`）。CLI を作るときに、同じ操作を HTTP か CLI のコマンドとして出す。
 
 コアは `127.0.0.1:<api.port>` で次の API を提供する。CLI、Web 画面、Mac アプリはすべてこれを使う。
 

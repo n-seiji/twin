@@ -7,7 +7,7 @@ GitHub Issue を受け取り、課題の深掘り → 解決策の比較 → 実
 - 仕様: [docs/spec.md](docs/spec.md)（[Symphony SPEC](https://github.com/openai/symphony/blob/main/SPEC.md) に準拠して拡張）
 - 技術選定: [docs/tech-selection.md](docs/tech-selection.md)
 
-> 現在は**試作**の段階。技術選定で決めた構成（Electron ＋ Claude Agent SDK ＋ Playwright）が動くかを確かめている。
+> 現在は **MVP を作っている**段階。チケット（Issue）を ① から完了まで進める本体はできた。フィードバックの回収、プレビュー、MCP の画面からの追加はこれから。
 
 ## 必要なもの
 
@@ -23,7 +23,27 @@ pnpm install
 pnpm dev              # アプリを開発モードで起動（mise run dev でも同じ）
 ```
 
-起動したら、左の「Claude の認証」でサブスクリプションか API キーを選び、「確認を実行」を押す。
+起動したら次の順に設定する。
+
+1. 「設定」タブ: 扱うリポジトリ（`owner/repo`）、任せ方、予算を保存する。Claude の認証（サブスクリプションでログインするか API キー）を選ぶ
+2. 「確認」タブ: 「確認を実行」で、gh・ghq・hop と Agent SDK が使えるかを見る
+3. 「チケット」タブ: 新しい課題を書いて Issue を作るか、既存の Issue を任せる。チケットを開いて「▶ 始める」
+
+分身は Issue に経緯（各ステージの成果、判断、AI レビュー、本人への質問）を書きながら進め、次のどれかで止まる。
+
+- 完了（`twin:done`）。マージは本人（任せ方が Dark なら分身）
+- 本人の判断が要る（`twin:needs-human`）。Issue に返信してから、もう一度「▶ 続きを進める」
+- 予算の上限、失敗、中止
+
+### 任せ方
+
+| 任せ方 | 本人を待たずにやること | 本人に聞くこと |
+|---|---|---|
+| Assist | ブランチの中の作業 | PR を出す、マージ |
+| Supervised（既定） | draft の PR を出すまで | マージ |
+| Dark | マージまで | — |
+
+どの任せ方でも、ベースブランチへの直接の push、デプロイ、課金、データの削除、外部への送信は止めて本人に聞く（`src/core/guard.ts`）。
 
 | 認証 | 動き |
 |---|---|
@@ -57,6 +77,7 @@ mise run spike        # = pnpm spike。結果は標準出力と userData の spi
 
 ```sh
 mise run check        # 型チェックとテスト
+TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で ① を 1 回動かす（費用がかかる）
 ```
 
 ### 依存パッケージの安全
@@ -77,7 +98,17 @@ src/
   preload.ts          renderer に公開する API
   renderer/           画面（左: 設定と確認結果）
   core/               分身の本体（utility プロセス）。Electron に依存させない
-    entry.ts          utility プロセスの入口
+    entry.ts          utility プロセスの入口（main とのメッセージ）
+    service.ts        画面から呼ぶ操作（チケット一覧、作成、実行、設定）
+    orchestrator.ts   1 つのチケットを止まるところまで進める（仕様書 7、10、11 章）
+    prompts.ts        各ステージの進め方、出力の形、Issue に書くコメント
+    agent.ts          Agent SDK で 1 回分のエージェントを動かす
+    guard.ts          道具の使い方の制限（書き込みはワークスペースだけ、危ない操作は本人へ）
+    tracker.ts        GitHub Issue の読み書き（gh api）
+    workspace.ts      ghq の clone と hop の worktree
+    workflow.ts       リポジトリごとの WORKFLOW.md
+    home.ts           TWIN_HOME（config.yaml、profile.md、記録）
+    domain.ts         ステージ、ラベル、ID、コメントの印
     env.ts            Agent SDK に渡す環境変数（認証、PATH）
     claude-auth.ts    サブスクリプションのログイン（同梱の `claude auth login / status / logout` を呼ぶ）
     checks/           試作の確認 4 点

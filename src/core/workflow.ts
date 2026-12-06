@@ -23,7 +23,7 @@ export interface Workflow {
   source: string;
 }
 
-const ESCALATIONS: EscalationKind[] = ['merge_to_base', 'deploy', 'payment', 'data_deletion', 'external_send'];
+const ESCALATIONS: EscalationKind[] = ['open_pr', 'merge_to_base', 'deploy', 'payment', 'data_deletion', 'external_send'];
 
 export const DEFAULT_WORKFLOW: Workflow = {
   hooks: {},

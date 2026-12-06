@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { Autonomy } from '../shared/types';
 
 /**
  * 分身の道具の使い方を決める（仕様書 8.2、9.3、18 章）。
@@ -11,7 +12,7 @@ import path from 'node:path';
  * 完璧な防御ではない（シェルは何でもできる）。よくある経路を止め、迷ったら止める側に倒す。
  */
 
-export type EscalationKind = 'merge_to_base' | 'deploy' | 'payment' | 'data_deletion' | 'external_send';
+export type EscalationKind = 'open_pr' | 'merge_to_base' | 'deploy' | 'payment' | 'data_deletion' | 'external_send';
 
 export type GuardDecision =
   | { behavior: 'allow' }
@@ -24,12 +25,14 @@ export interface GuardContext {
   readOnly?: boolean;
   /** escalation.always。WORKFLOW.md で絞れる */
   escalateOn?: EscalationKind[];
+  /** 任せ方。assist なら PR を出す前に、supervised（既定）ならマージの前に止める */
+  autonomy?: Autonomy;
 }
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebSearch', 'WebFetch', 'TodoWrite', 'ToolSearch', 'NotebookRead']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
-const ALL_ESCALATIONS: EscalationKind[] = ['merge_to_base', 'deploy', 'payment', 'data_deletion', 'external_send'];
+const ALL_ESCALATIONS: EscalationKind[] = ['open_pr', 'merge_to_base', 'deploy', 'payment', 'data_deletion', 'external_send'];
 
 interface Rule {
   kind: EscalationKind | 'issue_write';
@@ -41,13 +44,19 @@ const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const RULES: Rule[] = [
   {
+    kind: 'open_pr',
+    reason: 'PR を出す前に本人の確認が必要です（任せ方: assist）',
+    test: (cmd, ctx) => ctx.autonomy === 'assist' && (/\bgh\s+pr\s+create\b/.test(cmd) || /\bgh\s+api\b[^;&|]*\/pulls\b[^;&|]*-X\s*POST/i.test(cmd)),
+  },
+  {
     kind: 'merge_to_base',
     reason: 'ベースブランチへのマージ・push は本人の確認が必要です',
     test: (cmd, ctx) => {
       const base = esc(ctx.baseBranch);
+      // dark ならマージ（gh pr merge）は任せる。直接の push と force push は止める
+      const merge = ctx.autonomy !== 'dark' && (/\bgh\s+pr\s+merge\b/.test(cmd) || /\bgh\s+api\b.*\/merge\b/.test(cmd));
       return (
-        /\bgh\s+pr\s+merge\b/.test(cmd) ||
-        /\bgh\s+api\b.*\/merge\b/.test(cmd) ||
+        merge ||
         new RegExp(`\\bgit\\s+push\\b[^;&|]*(?:\\s|:)(?:refs/heads/)?(?:${base}|main|master)(?:\\s|$|;|&|\\|)`).test(cmd) ||
         /\bgit\s+push\b[^;&|]*\s(?:--force\b|-f\b|--mirror\b|--delete\b)/.test(cmd)
       );
@@ -124,7 +133,7 @@ export function decide(toolName: string, input: Record<string, unknown>, ctx: Gu
   if (toolName === 'Bash') {
     const cmd = String(input.command ?? '');
     for (const rule of RULES) {
-      if (rule.kind !== 'issue_write' && !escalateOn.has(rule.kind)) continue;
+      if (rule.kind !== 'issue_write' && rule.kind !== 'open_pr' && !escalateOn.has(rule.kind)) continue;
       if (rule.test(cmd, ctx)) {
         return rule.kind === 'issue_write'
           ? { behavior: 'deny', reason: rule.reason }

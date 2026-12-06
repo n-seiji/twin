@@ -67,3 +67,16 @@ describe('レビュアー（読み取り専用）', () => {
     expect(bash('pnpm test', ro).behavior).toBe('allow');
   });
 });
+
+describe('任せ方（autonomy）', () => {
+  it('assist では PR を出す前に止める', () => {
+    expect(bash('gh pr create --draft --fill', { ...ctx, autonomy: 'assist' })).toMatchObject({ behavior: 'deny', escalation: 'open_pr' });
+    expect(bash('gh pr create --draft --fill', { ...ctx, autonomy: 'supervised' }).behavior).toBe('allow');
+  });
+  it('dark ではマージを任せるが、main への直接の push とデプロイは止める', () => {
+    const dark = { ...ctx, autonomy: 'dark' as const };
+    expect(bash('gh pr merge 3 --squash', dark).behavior).toBe('allow');
+    expect(bash('git push origin main', dark).behavior).toBe('deny');
+    expect(bash('vercel --prod', dark).behavior).toBe('deny');
+  });
+});

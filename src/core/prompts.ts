@@ -1,4 +1,4 @@
-import type { Stage, Ticket, TicketComment } from '../shared/types';
+import type { Autonomy, Stage, Ticket, TicketComment } from '../shared/types';
 import { marker } from './domain';
 
 /**
@@ -20,11 +20,13 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
   problem: `表面の要望から「本当の課題」を見つける。
 - まず「ほんとにいまやる？」を考える。やらない・後回しが最善なら outcome を "wontdo" にする（本人に確認する）
 - 誰がどんな場面で使うのかを想定し、どこで困っているのかを考える
+- 解けたら「誰のどんな行動がどう変わるか」と、それをどう確かめるか（測り方）を書く。書けないなら作らない方向で考える
 - 課題の仮説を最低 2 つ立てる。コードや資料、Web、MCP など使えるものはすべて使って調べ、実際に触って確かめる
 - 仮説ごとに「強まった / 弱まった / 捨てた」と根拠を書く。納得できるまで調査と検証を繰り返してよい
 - 成果: 調べたこと、想定した使う人と場面、仮説と検証結果、特定した本当の課題`,
   solutions: `本当の課題に対する解決策を考える。
 - 候補を最低 2 つ出す（「何もしない」「既存の仕組みで済ませる」も候補にしてよい）
+- 同じ効き目なら小さい介入を優先する（既存を広げる → 置き換える → 新しく足す）。頼まれていない機能をついでに足さない
 - 候補ごとに調べ、必要なら小さく試作して触ってみる（試作はワークスペースの中で。コミットはしない）
 - 成果: 候補、それぞれの調査・試作の結果、比較（効き目、本人の手間、シンプルさ、試しやすさ）`,
   selection: `② の候補から 1 つ選ぶ。
@@ -34,15 +36,22 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
   implementation: `③ で選んだ解を実装する。
 - 作業はワークスペース（このディレクトリ）の中だけで行う。ブランチは既に切ってある
 - テストを書いて通す。動くものは実際に動かして確かめる
-- 意味のある単位でコミットし、このブランチを origin に push する。PR が無ければ draft の PR を作る（gh pr create --draft）。ベースブランチへのマージや push はしない
+- 意味のある単位でコミットし、このブランチを origin に push する。{{PR}}ベースブランチへの push はしない
+- テストや確認の基準を、通すために変えない
 - 前提が崩れたら outcome を "back"（back_to: "solutions"）にする
 - 成果: 作業ブランチ、PR、主な変更、試作との差分、詰まった点`,
   review: `実装を確かめる。
 - テストを実行し、実際に動かして（Web なら Playwright などで触って）動作を確かめる
-- 直すべき点があれば直してコミット・push してよい
-- 成果: テスト結果、動作確認の結果、気になった点。このあと独立した AI レビュアーが判定する`,
+- 直すべき点があれば直してコミット・push してよい。テストや確認の基準を、通すために変えない
+- 成果: 実行したコマンドとその結果（証拠）、動作確認の結果、気になった点。このあと独立した AI レビュアーが判定する`,
   report: `結果を本人に共有する。
 - 何をしたか、課題がどう解けたか、動作の見方（ブランチ、PR、起動方法）、残った課題を、短く分かりやすく書く`,
+};
+
+const PR_RULE: Record<Autonomy, string> = {
+  assist: 'PR はまだ出さない（任せ方が assist なので、PR は本人が確認してから）。',
+  supervised: 'PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。',
+  dark: 'PR が無ければ PR を作る（gh pr create）。マージは ⑤ のレビューで承認されてから。',
 };
 
 export function systemAppend(profile: string): string {
@@ -73,6 +82,7 @@ export interface StagePromptInput {
   workspace: string;
   branch: string;
   baseBranch: string;
+  autonomy: Autonomy;
   repoInstructions: string;
   /** レビュアーの指摘や本人の返答など、今回特に踏まえること */
   notes: string[];
@@ -89,7 +99,7 @@ ${i.ticket.body.trim() || '（本文なし）'}
 ${formatComments(i.comments) || '（まだない）'}
 
 ## 今のステージ: ${STAGE_TITLE[i.stage]}
-${STAGE_GUIDE[i.stage]}
+${STAGE_GUIDE[i.stage].replace('{{PR}}', PR_RULE[i.autonomy])}
 
 ## 作業場所
 - ワークスペース: ${i.workspace}
@@ -180,7 +190,9 @@ export function reviewerPrompt(i: {
 - approve: この解で実装に進んでよい
 - revise: 候補の検討が足りない・選び方がおかしい（② に戻す）
 - escalate: AI では決められない（本人に聞く）`
-      : `⑤ レビューの判定。差分（git diff origin/${i.baseBranch}...HEAD）、テスト、動作確認の結果を見る。テストは自分でも実行してよい。
+      : `⑤ レビューの判定。差分（git diff origin/${i.baseBranch}...HEAD）、テスト、動作確認の結果を見る。
+- テストは自分でも実行して確かめる。実行した証拠（コマンドと結果）が Issue に無く、自分でも確かめられなければ「未検証」と明記する
+- テストや確認の基準を、通すために変えていないかを見る（変えていれば revise）
 - approve: 結果共有に進んでよい
 - revise: 実装を直す必要がある（④ に戻す）
 - reselect: そもそも選んだ解が違う（② に戻す）

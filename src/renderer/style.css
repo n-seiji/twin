@@ -440,3 +440,8 @@ button.danger {
 .login .row {
   flex-wrap: wrap;
 }
+
+.row > .field {
+  flex: 1;
+  min-width: 0;
+}

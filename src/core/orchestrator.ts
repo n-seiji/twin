@@ -152,7 +152,8 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
   if (workflow.hooks.before_run) await runHook(workflow.hooks.before_run, workspace).catch((e) => log('error', `before_run: ${String(e)}`));
   log('info', `ワークスペース: ${workspace}（WORKFLOW: ${workflow.source}）`);
 
-  const guardBase = { workspace, baseBranch: config.defaults.base_branch, escalateOn: workflow.escalation.always };
+  const guardBase = { workspace, baseBranch: config.defaults.base_branch, escalateOn: workflow.escalation.always, autonomy: config.autonomy };
+  const runStartSpend = monthSpend(home);
   const onAgentEvent = (e: AgentEvent) => emit(e.kind === 'denied' ? 'denied' : e.kind === 'tool' ? 'tool' : 'agent', e.text);
 
   const escalate = async (reason: string, e: { question: string; options: string[]; recommended?: number }, summary?: string) => {
@@ -181,6 +182,12 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
       log('error', `今月の予算（$${budget}）に達しました（使用 $${spent.toFixed(2)}）。設定で上限を変えるまで止めます`);
       return 'budget';
     }
+    const runSpent = spent - runStartSpend;
+    if (runSpent >= config.claude.run_budget_usd) {
+      log('error', `1 回の実行の予算（$${config.claude.run_budget_usd}）に達しました。もう一度実行すると続きから進めます`);
+      return 'budget';
+    }
+    const allowance = Math.max(0.5, Math.min(budget - spent, config.claude.run_budget_usd - runSpent));
 
     const repoInstructions = await renderTemplate(workflow.template, {
       ticket: { id, repo: ref.repo, number: ref.number, title: ticket.title, body: ticket.body, url: ticket.url },
@@ -191,7 +198,7 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
 
     log('stage', `${stage} を進めます`);
     const lead = await agent({
-      prompt: stagePrompt({ ticket, stage, comments, workspace, branch, baseBranch: config.defaults.base_branch, repoInstructions, notes }),
+      prompt: stagePrompt({ ticket, stage, comments, workspace, branch, baseBranch: config.defaults.base_branch, autonomy: config.autonomy, repoInstructions, notes }),
       systemAppend: systemAppend(home.profile()),
       cwd: workspace,
       auth: deps.auth,
@@ -199,7 +206,7 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
       schema: STAGE_SCHEMA as unknown as Record<string, unknown>,
       maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
       model: config.claude.model,
-      maxBudgetUsd: Math.max(0.5, budget - spent),
+      maxBudgetUsd: allowance,
       signal,
       onEvent: onAgentEvent,
     });
@@ -274,7 +281,7 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
         schema: REVIEW_SCHEMA as unknown as Record<string, unknown>,
         maxTurns: 30,
         model: config.claude.model,
-        maxBudgetUsd: Math.max(0.5, budget - monthSpend(home)),
+        maxBudgetUsd: allowance,
         signal,
         onEvent: onAgentEvent,
       });
