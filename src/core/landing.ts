@@ -776,7 +776,7 @@ export async function landPullRequest(
         ? {
             recommended: 1,
             recommended_reason:
-              'AI レビュアーが人の確認は不要と判断し、変更の大きさと触れたパスも基準内で、GitHub のチェックも通っているためです。',
+              'AI レビュアーが人の確認は不要と判断し、変更の大きさと触れたパスも基準内だからです。',
           }
         : {
             recommended_reason:

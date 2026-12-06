@@ -299,7 +299,7 @@ const READ_ONLY_WRITES =
   /^(?:git\s+(?:log|show|diff)\b.*\s(?:--output\b|--ext-diff\b)|git\s+fetch\b.*\s--recurse-submodules\b|find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|sort\b.*\s(?:-o\b|--output\b)|awk\b|git\s+fetch\b.*(?::|--upload-pack|--exec\b|--update-head-ok|\s-u\b)|git\s+branch\b.*\s(?:-[dDmMcCf]\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--edit-description\b))/;
 
 const READ_ONLY_COMMANDS =
-  /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame|fetch)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|pnpm\s+exec\s+(?:oxlint|tsc|vitest|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
+  /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame|fetch)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|(?:pnpm|npx)\s+vitest\b|pnpm\s+exec\s+(?:oxlint|tsc|vitest|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
 
 const MCP_READ_WORDS = new Set([
   'get',

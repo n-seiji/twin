@@ -147,6 +147,7 @@ describe('レビュアーが実際に使った読み取りの git', () => {
     'git fetch -q origin 2>&1 | tail -2; git log --oneline origin/main..HEAD; git diff origin/main...HEAD',
     'git -C /w/app diff origin/main...HEAD',
     'git fetch origin main',
+    'pnpm vitest run test/board.test.ts 2>&1 | tail -6',
   ])('通す: %s', (command) => {
     expect(decide('Bash', { command }, ro).behavior).toBe('allow');
   });

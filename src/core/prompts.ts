@@ -687,6 +687,12 @@ export function parseScope(body: string): Scope | undefined {
   return goal && smallest ? { goal, smallest_change: smallest } : undefined;
 }
 
+/** AI が成果の文に署名まで書くことがある。署名は本体が 1 回だけ付ける */
+const withoutSignature = (text: string): string =>
+  text
+    .replace(/\s*<sub>[^<]*分身（twin）が書きました[^<]*<\/sub>\s*/g, '\n')
+    .trim();
+
 export function stageComment(
   stage: Stage,
   out: StageOutput,
@@ -699,7 +705,7 @@ export function stageComment(
   return `${marker('stage', { stage, run, outcome: out.outcome })}
 ### ${STAGE_LABEL[stage]}
 
-${scope}${out.summary_markdown.trim()}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
+${scope}${withoutSignature(out.summary_markdown)}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
 }
 
 /**
@@ -867,5 +873,5 @@ ${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason
 #### 見てほしいもの
 ${links}
 ${details ? detailsBlock(details) : ''}
-返信で番号か方針を書いてください。返信したら、分身をもう一度実行すると続きから進めます。${FOOTER}`;
+アプリで答えると、続きから進みます。${FOOTER}`;
 }

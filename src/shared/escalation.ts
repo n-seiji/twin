@@ -59,7 +59,11 @@ export function parseEscalation(body: string): Escalation {
   const lines = stripped
     .replace(/<details>[\s\S]*?<\/details>/g, '')
     .split('\n')
-    .filter((l) => !l.startsWith('返信で番号か方針を'));
+    .filter(
+      (l) =>
+        !l.startsWith('返信で番号か方針を') &&
+        !l.startsWith('アプリで答えると、続きから進みます'),
+    );
 
   const sections: Record<string, string[]> = {};
   const preamble: string[] = [];

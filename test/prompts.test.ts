@@ -333,3 +333,29 @@ describe('Issue に書く見出しは、画面と同じステージの呼び名'
     for (const t of [stage, route]) expect(t).not.toMatch(/[①-⑥]/);
   });
 });
+
+describe('Issue に書く文の細部', () => {
+  it('相談の最後は、アプリで答える案内にする', () => {
+    const body = escalationComment('e-1', 'agent', {
+      headline: '進め方',
+      background: '背景。',
+      question: 'どうしますか？',
+      options: [{ label: 'A', consequence: 'a' }],
+      look_at: [],
+    });
+    expect(body).toContain('アプリで答えると、続きから進みます。');
+    expect(body).not.toContain('もう一度実行すると');
+  });
+  it('成果の文に署名が入っていても、署名は 1 回だけ', () => {
+    const body = stageComment(
+      'report',
+      {
+        summary_markdown:
+          'まとめ\n\n<sub>🤖 このコメントは分身（twin）が書きました</sub>',
+        outcome: 'advance',
+      },
+      'r1',
+    );
+    expect(body.match(/このコメントは分身/g)).toHaveLength(1);
+  });
+});
