@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { escalationComment, type Escalation } from '../src/core/prompts';
-import { parseEscalation } from '../src/renderer/escalation-view';
+import {
+  currentEscalation,
+  isOpenableUrl,
+  parseEscalation,
+  sendFailure,
+} from '../src/renderer/escalation-view';
+import type { TicketComment } from '../src/shared/types';
 
 const full: Escalation = {
   background:
@@ -79,6 +85,84 @@ describe('parseEscalation', () => {
     );
     expect(r.question).toBe('どちらで進めますか？');
     expect(r.options).toEqual([]);
+  });
+});
+
+describe('parseEscalation の古い形式', () => {
+  const old = [
+    '<!-- twin:escalation -->',
+    '### 判断をお願いします',
+    '',
+    'どちらで進めますか？',
+    '',
+    '1. A 案',
+    '2. B 案（推奨）',
+    '',
+    '返信で番号か方針を書いてください。',
+  ].join('\n');
+
+  it('見出しが無くても、質問と末尾の番号付きの行を読む', () => {
+    const r = parseEscalation(old);
+    expect(r.question).toBe('どちらで進めますか？');
+    expect(r.options).toEqual([
+      { number: 1, text: 'A 案', consequence: '', recommended: false },
+      { number: 2, text: 'B 案', consequence: '', recommended: true },
+    ]);
+  });
+
+  it('番号付きの行が無い手書きの文章は、質問を空にして本文の表示に任せる', () => {
+    expect(
+      parseEscalation('これをどうしますか。急ぎではありません。').question,
+    ).toBe('');
+  });
+});
+
+describe('isOpenableUrl', () => {
+  it('https://github.com だけ開ける', () => {
+    expect(isOpenableUrl('https://github.com/me/app/pull/2')).toBe(true);
+    expect(isOpenableUrl('http://github.com/x')).toBe(false);
+    expect(isOpenableUrl('https://github.com.evil.example/x')).toBe(false);
+    expect(isOpenableUrl('https://example.com/x')).toBe(false);
+    expect(isOpenableUrl('javascript:alert(1)')).toBe(false);
+  });
+});
+
+describe('currentEscalation', () => {
+  const c = (id: number, kind?: string): TicketComment =>
+    ({
+      id,
+      body: String(id),
+      marker: kind ? { kind } : undefined,
+    }) as unknown as TicketComment;
+
+  it('最後の escalation の目印が付いたコメントを返す', () => {
+    expect(
+      currentEscalation([
+        c(1, 'escalation'),
+        c(2, 'decision'),
+        c(3, 'escalation'),
+        c(4),
+      ])?.body,
+    ).toBe('3');
+  });
+
+  it('無ければ undefined', () => {
+    expect(currentEscalation([c(1), c(2, 'decision')])).toBeUndefined();
+    expect(currentEscalation([])).toBeUndefined();
+  });
+});
+
+describe('sendFailure', () => {
+  it('返答は書けたが実行を始められなかったときは、再送を許さない', () => {
+    const r = sendFailure('返答は書きました。実行を始められませんでした');
+    expect(r.canRetry).toBe(false);
+    expect(r.message).toContain('返答は書きました');
+  });
+
+  it('それ以外の失敗は、送れなかったと伝えて再送できる', () => {
+    const r = sendFailure('network down');
+    expect(r.canRetry).toBe(true);
+    expect(r.message).toBe('送れませんでした: network down');
   });
 });
 

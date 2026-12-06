@@ -65,7 +65,7 @@ export interface CommentBlock {
 }
 
 const ITEM = /^(?:(-)|(\d+\.))\s+(.*)$/;
-const HEADING = /^#{2,3}\s+/;
+const HEADING = /^#{1,4}\s+/;
 // コードを先に取るので、`**x**` のようにコードの中の ** は太字にならない
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
 
@@ -88,7 +88,7 @@ function parseInline(text: string): Span[] {
 }
 
 /**
- * Issue のコメントや PR の説明を、読みやすい最小限の形に分ける。空行で段落、`## ` と `### ` は見出し、`- ` と `1. ` は箇条書き、行の中は `コード` と **太字** だけ。
+ * Issue のコメントや PR の説明を、読みやすい最小限の形に分ける。空行で段落、`#` から `####` は見出し、`- ` と `1. ` は箇条書き、行の中は `コード` と **太字** だけ。
  * Markdown としては解釈しない（出力は呼び出し側が textContent で入れる）
  */
 export function parseCommentBody(text: string): CommentBlock[][] {
@@ -126,3 +126,22 @@ export function parseCommentBody(text: string): CommentBlock[][] {
     })
     .filter((blocks) => blocks.length > 0);
 }
+
+/** 分身が付けた目印（HTML コメントと <sub>）を除いて、人が読む本文だけにする */
+export function stripMarkers(text: string): string {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<sub>[\s\S]*?<\/sub>/g, '')
+    .trim();
+}
+
+/** まだ実行の記録が無いときの案内。ボタンの名前は、押すと何が起きるかと一緒に出す */
+export function emptyLogText(started: boolean): string {
+  return started
+    ? '実行中の記録はまだありません。「続きを進める」を押すと、分身が Issue のコメントを読み直して、止まったところから進めます。'
+    : 'まだ実行していません。「始める」を押すと、分身が Issue を読んで本当の課題を掘り下げ、結果を Issue のコメントに書きます。判断が必要なときだけ、あなたに聞きます。';
+}
+
+/** まだコメントが無いときの案内 */
+export const EMPTY_COMMENTS_TEXT =
+  '分身が書いたコメントと、あなたの返答がここに並びます。「始める」を押すと、最初のコメントが付きます。';

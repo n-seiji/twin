@@ -1,6 +1,9 @@
 import type { Overview } from '../shared/types';
 import { clear, el, errorText } from './dom';
 
+const usd = (n: number): string =>
+  `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 /** 設定（config.yaml）: 扱うリポジトリ、予算、モデル */
 export function mountConfig(
   section: HTMLElement,
@@ -43,7 +46,7 @@ export function mountConfig(
     home.textContent = `データの置き場所: ${o.home}`;
     overviewText.textContent = [
       o.viewer ? `@${o.viewer}` : 'gh 未ログイン',
-      `今月 $${o.spentThisMonthUsd.toFixed(2)} / $${o.config.claude.monthly_budget_usd}`,
+      `今月 ${usd(o.spentThisMonthUsd)} / ${usd(o.config.claude.monthly_budget_usd)}`,
     ].join(' ・ ');
   };
 

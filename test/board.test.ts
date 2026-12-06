@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   agoLabel,
   boardColumns,
+  localizeStages,
   repoHue,
   repoName,
 } from '../src/renderer/board';
@@ -83,5 +84,23 @@ describe('repo の表示', () => {
   });
   it('見出しは owner を除いた名前', () => {
     expect(repoName('me/app')).toBe('app');
+  });
+});
+
+describe('localizeStages', () => {
+  it('実行の記録の英語のステージ名を、画面の言い方にする', () => {
+    expect(localizeStages('problem を進めます')).toBe('課題 を進めます');
+    expect(localizeStages('implementation に進みました')).toBe(
+      '実装 に進みました',
+    );
+    expect(localizeStages('レビューの指摘を受けて solutions に戻ります')).toBe(
+      'レビューの指摘を受けて 解決策 に戻ります',
+    );
+  });
+
+  it('別の単語の一部は変えない', () => {
+    expect(localizeStages('reviewer が problems を読む')).toBe(
+      'reviewer が problems を読む',
+    );
   });
 });
