@@ -6,22 +6,14 @@ import type {
   TicketComment,
   TicketDetail,
 } from '../shared/types';
+import { boardView, repoSquare } from './board-view';
+import { commentBody, pullRequestSection } from './body-view';
+import { STAGES, repoName, stageLabel } from './board';
 import { clear, el, errorText } from './dom';
 import { parseEscalation } from './escalation-view';
-import { describeAction, parseCommentBody, summarizeRun } from './run-view';
+import { describeAction, summarizeRun } from './run-view';
 
 /** チケット一覧と詳細（仕様書 15 章）。データは GitHub Issue からだけ得る */
-
-const STAGES: { id: Stage; label: string }[] = [
-  { id: 'problem', label: '課題' },
-  { id: 'solutions', label: '解決策' },
-  { id: 'selection', label: '選択' },
-  { id: 'implementation', label: '実装' },
-  { id: 'review', label: 'レビュー' },
-  { id: 'report', label: '共有' },
-  { id: 'done', label: '完了' },
-];
-const stageLabel = (s: Stage) => STAGES.find((x) => x.id === s)?.label ?? s;
 
 const STATUS_TEXT: Record<string, string> = {
   done: '完了しました',
@@ -155,62 +147,58 @@ export function mountTickets(
     }
   };
 
-  /** 「あなたの番」（本人の判断待ち。実行中は除く）、「進行中」、「完了」の順 */
-  const groupOf = (t: Ticket) =>
-    t.stage === 'done'
-      ? 'done'
-      : t.needsHuman && runState.running !== t.id
-        ? 'yours'
-        : 'active';
-  const GROUPS = [
-    { id: 'yours', label: 'あなたの番' },
-    { id: 'active', label: '進行中' },
-    { id: 'done', label: '完了' },
-  ];
+  const glyph = (t: Ticket) =>
+    runState.running === t.id
+      ? el('i', { class: 'live-dot' })
+      : el(
+          'span',
+          { class: 'glyph' },
+          t.needsHuman ? '?' : t.stage === 'done' ? '✓' : '○',
+        );
 
-  const ticketItem = (t: Ticket) =>
+  const ticketLine = (t: Ticket) =>
     el(
       'li',
       {
-        class: `ticket${t.id === selected ? ' selected' : ''}`,
+        class: `ticket${t.id === selected ? ' selected' : ''}${t.needsHuman && runState.running !== t.id ? ' waiting' : ''}`,
+        title: `${t.repo}#${t.number} ${t.title}`,
         onclick: () => show(t.id),
       },
-      el('div', { class: 'ticket-name' }, t.title),
-      el(
-        'div',
-        { class: 'ticket-meta' },
-        el('span', {}, `${t.repo}#${t.number}`),
-        el('span', {}, stageLabel(t.stage)),
-        runState.running === t.id
-          ? el(
-              'span',
-              { class: 'live' },
-              el('i', { class: 'live-dot' }),
-              '実行中',
-            )
-          : null,
-      ),
+      glyph(t),
+      el('span', { class: 'ticket-name' }, t.title),
     );
 
+  // repo ごとにまとめる。順番は一覧（更新が新しい順）に最初に出た順
   const drawList = () => {
+    const repos = [...new Set(tickets.map((t) => t.repo))];
     clear(
       groupsBox,
-      ...GROUPS.map((g) => {
-        const items = tickets.filter((t) => groupOf(t) === g.id);
-        if (!items.length) return null;
+      ...repos.map((repo) => {
+        const items = tickets.filter((t) => t.repo === repo);
+        const waiting = items.filter(
+          (t) => t.needsHuman && runState.running !== t.id,
+        ).length;
+        const running = items.filter((t) => runState.running === t.id).length;
         return el(
           'section',
-          { class: `group group-${g.id}` },
+          { class: 'group' },
           el(
             'h3',
-            {},
-            g.label,
-            el('span', { class: 'count' }, String(items.length)),
+            { title: repo },
+            repoSquare(repo),
+            el('span', { class: 'repo-name' }, repoName(repo)),
+            waiting
+              ? el('span', { class: 'count hot' }, `判断待ち ${waiting}`)
+              : null,
+            running
+              ? el('span', { class: 'count' }, `実行中 ${running}`)
+              : null,
           ),
-          el('ul', { class: 'tickets' }, ...items.map(ticketItem)),
+          el('ul', { class: 'tickets' }, ...items.map(ticketLine)),
         );
       }),
     );
+    if (!selected) renderBoard();
   };
 
   clear(
@@ -336,27 +324,17 @@ export function mountTickets(
     if (atBottom) logList.scrollTop = logList.scrollHeight;
   };
 
-  const renderEmpty = () => {
+  const renderBoard = () => {
     renderedId = undefined;
-    clear(
-      detailRoot,
-      el(
-        'div',
-        { class: 'empty' },
-        el('p', { class: 'empty-title' }, '課題を選んでください'),
-        el(
-          'p',
-          { class: 'muted' },
-          '左の一覧から選ぶと、ここに進み具合と記録が出ます。新しい課題は「新しい課題を渡す」から追加できます',
-        ),
-      ),
-    );
+    detailRoot.classList.add('board-mode');
+    clear(detailRoot, boardView(tickets, runState.running, events, show));
   };
 
   const renderDetail = async () => {
     const id = selected;
-    if (!id) return renderEmpty();
+    if (!id) return renderBoard();
     const seq = ++detailSeq;
+    detailRoot.classList.remove('board-mode');
     // 同じチケットの描き直しでは、読み込み中の表示に差し替えない（画面が一瞬空になる）
     if (renderedId !== id)
       clear(detailRoot, el('p', { class: 'muted' }, '読み込み中…'));
@@ -425,6 +403,11 @@ export function mountTickets(
       el(
         'header',
         { class: 'detail-head' },
+        el(
+          'button',
+          { type: 'button', class: 'link', onclick: () => show() },
+          '← ボードへ',
+        ),
         el('h2', { class: 'ticket-title' }, t.title),
         el(
           'p',
@@ -456,28 +439,31 @@ export function mountTickets(
                 },
                 '中止',
               )
-            : el(
-                'button',
-                {
-                  type: 'button',
-                  class: answering ? 'secondary' : '',
-                  disabled: busy || t.stage === 'done' || t.state === 'closed',
-                  onclick: () => {
-                    events.set(id, []);
-                    void window.twin.runTicket(id).catch((e: unknown) =>
-                      addEvent({
-                        ticket: id,
-                        kind: 'error',
-                        text: errorText(e),
-                        at: new Date().toISOString(),
-                      }),
-                    );
+            : t.stage === 'done' || t.state === 'closed'
+              ? null
+              : el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: answering ? 'secondary' : '',
+                    disabled: busy,
+                    onclick: () => {
+                      events.set(id, []);
+                      void window.twin.runTicket(id).catch((e: unknown) =>
+                        addEvent({
+                          ticket: id,
+                          kind: 'error',
+                          text: errorText(e),
+                          at: new Date().toISOString(),
+                        }),
+                      );
+                    },
                   },
-                },
-                t.stage === 'problem' && !detail.comments.some((c) => c.byTwin)
-                  ? '始める'
-                  : '続きを進める',
-              ),
+                  t.stage === 'problem' &&
+                    !detail.comments.some((c) => c.byTwin)
+                    ? '始める'
+                    : '続きを進める',
+                ),
           el(
             'span',
             { class: 'muted' },
@@ -489,6 +475,7 @@ export function mountTickets(
           ),
         ),
       ),
+      pullRequestSection(detail.pullRequests, detail.pullRequestErrors),
       answering ? answerPanel(t, detail.comments) : null,
       nowBox,
       el('div', { class: 'tabs', role: 'tablist' }, ...tabs),
@@ -507,6 +494,7 @@ export function mountTickets(
     list.push(e);
     events.set(e.ticket, list.slice(-500));
     if (selected === e.ticket) renderLog(e.ticket);
+    else if (!selected && runState.running === e.ticket) renderBoard();
     // ステージが変わったら Issue を読み直す
     if (
       selected === e.ticket &&
@@ -529,7 +517,7 @@ export function mountTickets(
     runState = s;
     drawList();
   });
-  renderEmpty();
+  renderBoard();
   void renderList();
 }
 
@@ -543,31 +531,6 @@ function stageBar(current: Stage): HTMLElement {
         'li',
         { class: i < index ? 'past' : i === index ? 'current' : '' },
         s.label,
-      ),
-    ),
-  );
-}
-
-function commentBody(text: string): HTMLElement {
-  return el(
-    'div',
-    { class: 'body' },
-    ...parseCommentBody(text).map((blocks) =>
-      el(
-        'div',
-        { class: 'para' },
-        ...blocks.map((b) =>
-          b.kind === 'heading'
-            ? el('div', { class: 'c-heading' }, b.text)
-            : b.kind === 'item'
-              ? el(
-                  'div',
-                  { class: 'c-item' },
-                  el('span', { class: 'c-marker' }, b.marker ?? '•'),
-                  el('span', {}, b.text),
-                )
-              : el('p', {}, b.text),
-        ),
       ),
     ),
   );

@@ -1,0 +1,74 @@
+import type { Stage, Ticket } from '../shared/types';
+
+// ボード（ホーム画面）の列分けと、表示用の小さな純粋関数。
+
+export const STAGES: { id: Stage; label: string }[] = [
+  { id: 'problem', label: '課題' },
+  { id: 'solutions', label: '解決策' },
+  { id: 'selection', label: '選択' },
+  { id: 'implementation', label: '実装' },
+  { id: 'review', label: 'レビュー' },
+  { id: 'report', label: '共有' },
+  { id: 'done', label: '完了' },
+];
+export const stageLabel = (s: Stage): string =>
+  STAGES.find((x) => x.id === s)?.label ?? s;
+
+export type ColumnId =
+  | 'yours'
+  | 'thinking'
+  | 'implementing'
+  | 'reviewing'
+  | 'done';
+
+export interface BoardColumn {
+  id: ColumnId;
+  title: string;
+  tickets: Ticket[];
+}
+
+const COLUMNS: { id: ColumnId; title: string; stages: Stage[] }[] = [
+  { id: 'yours', title: 'あなたの番', stages: [] },
+  {
+    id: 'thinking',
+    title: '検討中',
+    stages: ['problem', 'solutions', 'selection'],
+  },
+  { id: 'implementing', title: '実装中', stages: ['implementation'] },
+  { id: 'reviewing', title: 'レビュー・共有', stages: ['review', 'report'] },
+  { id: 'done', title: '完了', stages: ['done'] },
+];
+
+/** 判断待ち（実行中のものは、ラベルが残っていても除く）を先頭の列に、残りはステージで分ける */
+export function boardColumns(
+  tickets: Ticket[],
+  runningId: string | undefined,
+): BoardColumn[] {
+  const waiting = (t: Ticket) => t.needsHuman && t.id !== runningId;
+  return COLUMNS.map((c) => ({
+    id: c.id,
+    title: c.title,
+    tickets: tickets.filter((t) =>
+      c.id === 'yours' ? waiting(t) : !waiting(t) && c.stages.includes(t.stage),
+    ),
+  }));
+}
+
+/** 「12 分前」のような言い方。時計のずれで未来になっても「たった今」 */
+export function agoLabel(iso: string, now: number = Date.now()): string {
+  const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (!(minutes >= 1)) return 'たった今';
+  if (minutes < 60) return `${minutes} 分前`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)} 時間前`;
+  return `${Math.floor(minutes / (60 * 24))} 日前`;
+}
+
+/** repo 名から決まる色相（0〜359）。同じ repo はいつも同じ色になる */
+export function repoHue(repo: string): number {
+  let h = 0;
+  for (const c of repo) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h % 360;
+}
+
+/** owner を除いた repo の名前 */
+export const repoName = (repo: string): string => repo.split('/')[1] ?? repo;

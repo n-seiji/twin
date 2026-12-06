@@ -52,17 +52,43 @@ export function describeAction(toolText: string): string {
   }
 }
 
+export interface Span {
+  kind: 'plain' | 'bold' | 'code';
+  text: string;
+}
+
 export interface CommentBlock {
   kind: 'heading' | 'item' | 'text';
   /** item の先頭の印（"•" か "1."） */
   marker?: string;
-  text: string;
+  spans: Span[];
 }
 
 const ITEM = /^(?:(-)|(\d+\.))\s+(.*)$/;
+const HEADING = /^#{2,3}\s+/;
+// コードを先に取るので、`**x**` のようにコードの中の ** は太字にならない
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
+
+/** 行の中の `コード` と **太字** を分ける。閉じていない印はそのまま文字として残す */
+function parseInline(text: string): Span[] {
+  const spans: Span[] = [];
+  let from = 0;
+  for (const m of text.matchAll(INLINE)) {
+    if (m.index > from)
+      spans.push({ kind: 'plain', text: text.slice(from, m.index) });
+    spans.push(
+      m[1] !== undefined
+        ? { kind: 'code', text: m[1] }
+        : { kind: 'bold', text: m[2] as string },
+    );
+    from = m.index + m[0].length;
+  }
+  if (from < text.length) spans.push({ kind: 'plain', text: text.slice(from) });
+  return spans;
+}
 
 /**
- * Issue のコメントを、読みやすい最小限の形に分ける。空行で段落、`### ` は見出し、`- ` と `1. ` は箇条書き。
+ * Issue のコメントや PR の説明を、読みやすい最小限の形に分ける。空行で段落、`## ` と `### ` は見出し、`- ` と `1. ` は箇条書き、行の中は `コード` と **太字** だけ。
  * Markdown としては解釈しない（出力は呼び出し側が textContent で入れる）
  */
 export function parseCommentBody(text: string): CommentBlock[][] {
@@ -71,27 +97,31 @@ export function parseCommentBody(text: string): CommentBlock[][] {
     .split(/\n[ \t]*\n/)
     .map((paragraph) => {
       const blocks: CommentBlock[] = [];
+      let prose: string[] = [];
+      const flush = () => {
+        if (prose.length)
+          blocks.push({ kind: 'text', spans: parseInline(prose.join('\n')) });
+        prose = [];
+      };
       for (const line of paragraph.split('\n')) {
         if (!line.trim()) continue;
         const item = ITEM.exec(line.trim());
-        if (line.startsWith('### '))
-          blocks.push({ kind: 'heading', text: line.slice(4).trim() });
-        else if (item)
+        if (HEADING.test(line)) {
+          flush();
+          blocks.push({
+            kind: 'heading',
+            spans: parseInline(line.replace(HEADING, '').trim()),
+          });
+        } else if (item) {
+          flush();
           blocks.push({
             kind: 'item',
             marker: item[1] ? '•' : item[2],
-            text: item[3]!,
+            spans: parseInline(item[3]!),
           });
-        else {
-          const last = blocks.at(-1);
-          if (last?.kind === 'text')
-            blocks[blocks.length - 1] = {
-              kind: 'text',
-              text: `${last.text}\n${line}`,
-            };
-          else blocks.push({ kind: 'text', text: line });
-        }
+        } else prose.push(line);
       }
+      flush();
       return blocks;
     })
     .filter((blocks) => blocks.length > 0);

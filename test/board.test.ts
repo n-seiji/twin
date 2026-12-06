@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import {
+  agoLabel,
+  boardColumns,
+  repoHue,
+  repoName,
+} from '../src/renderer/board';
+import type { Stage, Ticket } from '../src/shared/types';
+
+const t = (n: number, stage: Stage, over: Partial<Ticket> = {}): Ticket => ({
+  id: `me/app#${n}`,
+  repo: 'me/app',
+  number: n,
+  title: `t${n}`,
+  body: '',
+  url: '',
+  state: 'open',
+  labels: [],
+  stage,
+  needsHuman: false,
+  updatedAt: '2026-12-01T00:00:00Z',
+  ...over,
+});
+
+const ids = (c: { tickets: Ticket[] }) => c.tickets.map((x) => x.number);
+
+describe('boardColumns', () => {
+  it('ステージと判断待ちで 5 列に分ける', () => {
+    const cols = boardColumns(
+      [
+        t(1, 'problem'),
+        t(2, 'solutions'),
+        t(3, 'selection'),
+        t(4, 'implementation'),
+        t(5, 'review'),
+        t(6, 'report'),
+        t(7, 'done'),
+        t(8, 'selection', { needsHuman: true }),
+      ],
+      undefined,
+    );
+    expect(cols.map((c) => c.id)).toEqual([
+      'yours',
+      'thinking',
+      'implementing',
+      'reviewing',
+      'done',
+    ]);
+    expect(cols.map(ids)).toEqual([[8], [1, 2, 3], [4], [5, 6], [7]]);
+  });
+
+  it('実行中のチケットは、判断待ちのラベルが残っていても「あなたの番」に入れない', () => {
+    const cols = boardColumns(
+      [t(1, 'implementation', { needsHuman: true })],
+      'me/app#1',
+    );
+    expect(cols.map(ids)).toEqual([[], [], [1], [], []]);
+  });
+});
+
+describe('agoLabel', () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const ago = (ms: number) => agoLabel(new Date(now - ms).toISOString(), now);
+  it('分・時間・日で言う', () => {
+    expect(ago(20_000)).toBe('たった今');
+    expect(ago(12 * 60_000)).toBe('12 分前');
+    expect(ago(3 * 3_600_000)).toBe('3 時間前');
+    expect(ago(2 * 86_400_000)).toBe('2 日前');
+  });
+  it('未来の時刻（時計のずれ）は「たった今」', () => {
+    expect(agoLabel(new Date(now + 60_000).toISOString(), now)).toBe(
+      'たった今',
+    );
+  });
+});
+
+describe('repo の表示', () => {
+  it('色は repo 名から決まり、0〜359 の色相になる', () => {
+    expect(repoHue('me/app')).toBe(repoHue('me/app'));
+    expect(repoHue('me/app')).not.toBe(repoHue('me/api'));
+    expect(repoHue('me/app')).toBeGreaterThanOrEqual(0);
+    expect(repoHue('me/app')).toBeLessThan(360);
+  });
+  it('見出しは owner を除いた名前', () => {
+    expect(repoName('me/app')).toBe('app');
+  });
+});

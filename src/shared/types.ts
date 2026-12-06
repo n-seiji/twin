@@ -133,9 +133,27 @@ export interface TicketComment {
   thumbsDown: number;
 }
 
+export interface PullRequest {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  state: 'draft' | 'open' | 'merged' | 'closed';
+  body: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  checks: 'passing' | 'failing' | 'pending' | 'none';
+  updatedAt: string;
+}
+
 export interface TicketDetail {
   ticket: Ticket;
   comments: TicketComment[];
+  /** 作業ブランチ（branchName）を head にした PR。repo をまたいで集める */
+  pullRequests: PullRequest[];
+  /** PR を読めなかった repo のエラー。他の repo の PR は返す */
+  pullRequestErrors: string[];
 }
 
 /** config.yaml（仕様書 5.2） */

@@ -107,27 +107,59 @@ describe('describeAction', () => {
 });
 
 describe('parseCommentBody', () => {
+  const plain = (text: string) => [{ kind: 'plain', text }];
+
   it('空行で段落に分ける', () => {
     expect(parseCommentBody('一つ目\n続き\n\n二つ目')).toEqual([
-      [{ kind: 'text', text: '一つ目\n続き' }],
-      [{ kind: 'text', text: '二つ目' }],
+      [{ kind: 'text', spans: plain('一つ目\n続き') }],
+      [{ kind: 'text', spans: plain('二つ目') }],
     ]);
   });
 
-  it('### は見出し、- と N. は箇条書きの行にする', () => {
-    expect(parseCommentBody('### 要約\n- a\n2. b\n本文')).toEqual([
+  it('## と ### は見出し、- と N. は箇条書きの行にする', () => {
+    expect(parseCommentBody('## 概要\n### 要約\n- a\n2. b\n本文')).toEqual([
       [
-        { kind: 'heading', text: '要約' },
-        { kind: 'item', marker: '•', text: 'a' },
-        { kind: 'item', marker: '2.', text: 'b' },
-        { kind: 'text', text: '本文' },
+        { kind: 'heading', spans: plain('概要') },
+        { kind: 'heading', spans: plain('要約') },
+        { kind: 'item', marker: '•', spans: plain('a') },
+        { kind: 'item', marker: '2.', spans: plain('b') },
+        { kind: 'text', spans: plain('本文') },
       ],
     ]);
   });
 
-  it('HTML も Markdown もそのまま文字として残す', () => {
-    expect(parseCommentBody('<b>x</b> **y**')).toEqual([
-      [{ kind: 'text', text: '<b>x</b> **y**' }],
+  it('**太字** と `コード` を分け、印は外す', () => {
+    expect(parseCommentBody('a **b** c `d` e')).toEqual([
+      [
+        {
+          kind: 'text',
+          spans: [
+            { kind: 'plain', text: 'a ' },
+            { kind: 'bold', text: 'b' },
+            { kind: 'plain', text: ' c ' },
+            { kind: 'code', text: 'd' },
+            { kind: 'plain', text: ' e' },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  it('閉じていない印はそのまま文字として残す', () => {
+    expect(parseCommentBody('**a `b')).toEqual([
+      [{ kind: 'text', spans: plain('**a `b') }],
+    ]);
+  });
+
+  it('コードの中の ** は太字にしない', () => {
+    expect(parseCommentBody('`**x**`')).toEqual([
+      [{ kind: 'text', spans: [{ kind: 'code', text: '**x**' }] }],
+    ]);
+  });
+
+  it('HTML はそのまま文字として残す', () => {
+    expect(parseCommentBody('<b>x</b>')).toEqual([
+      [{ kind: 'text', spans: plain('<b>x</b>') }],
     ]);
   });
 

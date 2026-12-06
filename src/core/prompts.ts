@@ -52,8 +52,8 @@ const PR_RULE: Record<Autonomy, string> = {
   assist:
     'PR はまだ出さない（任せ方が assist なので、PR は本人が確認してから）。',
   supervised:
-    'PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。',
-  dark: 'PR が無ければ PR を作る（gh pr create）。マージは ⑤ のレビューで承認されてから。',
+    'PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。PR の本文に {{CLOSES}} を書く。',
+  dark: 'PR が無ければ PR を作る（gh pr create）。マージは ⑤ のレビューで承認されてから。PR の本文に {{CLOSES}} を書く。',
 };
 
 export function systemAppend(profile: string): string {
@@ -111,7 +111,12 @@ ${i.ticket.body.trim() || '（本文なし）'}
 ${formatComments(i.comments) || '（まだない）'}
 
 ## 今のステージ: ${STAGE_TITLE[i.stage]}
-${STAGE_GUIDE[i.stage].replace('{{PR}}', PR_RULE[i.autonomy])}
+${STAGE_GUIDE[i.stage]
+  .replace('{{PR}}', PR_RULE[i.autonomy])
+  .replace(
+    '{{CLOSES}}',
+    `\`Closes #${i.ticket.number}\`（この Issue と別の repo に出す PR なら \`Closes ${i.ticket.repo}#${i.ticket.number}\`）`,
+  )}
 
 ## 作業場所
 - ワークスペース: ${i.workspace}

@@ -10,7 +10,7 @@ import type {
   TicketDetail,
   TwinConfig,
 } from '../shared/types';
-import { parseTicketId } from './domain';
+import { branchName, parseTicketId } from './domain';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
@@ -65,11 +65,21 @@ export class TwinService implements CoreRpc {
 
   async getTicket(id: string): Promise<TicketDetail> {
     const ref = this.ref(id);
-    const [ticket, comments] = await Promise.all([
+    const { repos, defaults } = this.home.loadConfig();
+    const [ticket, comments, prs] = await Promise.all([
       this.tracker.getTicket(ref),
       this.tracker.getComments(ref),
+      this.tracker.listPullRequests(
+        repos,
+        branchName(ref, defaults.branch_prefix),
+      ),
     ]);
-    return { ticket, comments };
+    return {
+      ticket,
+      comments,
+      pullRequests: prs.pullRequests,
+      pullRequestErrors: prs.errors,
+    };
   }
 
   async createTicket(

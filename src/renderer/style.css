@@ -82,9 +82,22 @@ h3 {
   border-bottom: 1px solid var(--line);
 }
 
-.topbar #overview {
+.topbar .spacer {
   flex: 1;
-  min-width: 0;
+}
+
+/* ---- 下の帯: 今月の使用額など ---- */
+.statusbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 16px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+
+.statusbar #overview {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -267,40 +280,56 @@ ul {
 }
 
 .group {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 .group h3 {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 4px;
+  gap: 6px;
+  margin: 0 0 2px;
   padding: 0 8px;
   font-size: 12px;
-  color: var(--muted);
 }
 
-.group-yours h3 {
-  color: var(--text);
+.repo-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-square {
+  flex: none;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
 }
 
 .count {
+  flex: none;
   font-size: 11px;
   font-weight: 400;
   padding: 0 8px;
   border-radius: 999px;
   border: 1px solid var(--line);
   color: var(--muted);
+  white-space: nowrap;
 }
 
-.group-yours .count {
+.count.hot {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--on-accent);
 }
 
 .ticket {
-  padding: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
   border: 1px solid transparent;
   border-radius: 6px;
   cursor: pointer;
@@ -316,6 +345,102 @@ ul {
 }
 
 .ticket-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ticket.waiting .ticket-name {
+  font-weight: 600;
+}
+
+.glyph {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.ticket.waiting .glyph {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ticket .live-dot {
+  flex: none;
+  margin: 0 3px;
+}
+
+/* ---- 右: ボード（何も選んでいないとき） ---- */
+.detail.board-mode {
+  max-width: none;
+  height: 100%;
+  margin: 0;
+}
+
+.board {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  height: 100%;
+  overflow-x: auto;
+}
+
+.col {
+  flex: 1 0 200px;
+  max-width: 320px;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.col-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.col-head h3 {
+  margin: 0;
+}
+
+.col-yours .count {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.col-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.card {
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.card:hover,
+.card:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.card.waiting {
+  border-left: 3px solid var(--accent);
+}
+
+.card-title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -324,35 +449,123 @@ ul {
   line-height: 1.4;
 }
 
-.ticket-meta {
+.card-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0 8px;
-  margin-top: 2px;
+  margin-top: 4px;
   font-size: 12px;
   color: var(--muted);
 }
 
-.live {
+.repo-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.card-wait {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+.card-live {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 12px;
   color: var(--accent);
 }
 
-.live .live-dot {
-  margin-left: 0;
+.card-live .live-dot {
+  flex: none;
+  margin: 6px 0 0;
+}
+
+.card-live span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* ---- 紐づく PR ---- */
+.prs {
+  margin-bottom: 16px;
+}
+
+.pr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pr {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.pr-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pr-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+
+.pr-open {
+  color: var(--accent);
+}
+
+.pr-merged,
+.checks-passing {
+  color: var(--ok);
+}
+
+.pr-draft {
+  color: var(--muted);
+}
+
+.pr-closed,
+.checks-failing {
+  color: var(--fail);
+}
+
+.checks-pending {
+  color: var(--warn);
+}
+
+.pr-body {
+  margin-top: 4px;
+}
+
+.pr-body summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pr-body .body {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
 }
 
 /* ---- 右: 選んだチケット ---- */
-.empty {
-  padding: 80px 0;
-  text-align: center;
-}
-
-.empty-title {
-  margin: 0 0 8px;
-  font-size: 15px;
-  font-weight: 600;
-}
-
 .detail-head {
   margin-bottom: 16px;
 }
@@ -365,6 +578,11 @@ ul {
 
 .detail-head p {
   margin: 0;
+}
+
+.detail-head .link {
+  margin-bottom: 4px;
+  font-size: 12px;
 }
 
 .stagebar {

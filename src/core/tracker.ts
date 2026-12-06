@@ -1,5 +1,10 @@
 import { execFile } from 'node:child_process';
-import type { Stage, Ticket, TicketComment } from '../shared/types';
+import type {
+  PullRequest,
+  Stage,
+  Ticket,
+  TicketComment,
+} from '../shared/types';
 import {
   BASE_LABEL,
   LABEL_DEFS,
@@ -110,6 +115,36 @@ interface RawComment {
   reactions?: { '+1'?: number; '-1'?: number };
 }
 
+interface RawPull {
+  number: number;
+  title: string;
+  body: string | null;
+  html_url: string;
+  state: string;
+  draft?: boolean;
+  merged?: boolean;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  updated_at: string;
+  head: { sha: string };
+}
+
+interface RawCheckRun {
+  status: string;
+  conclusion: string | null;
+}
+
+const FAILED_CONCLUSIONS = ['failure', 'cancelled', 'timed_out'];
+
+function checksOf(runs: RawCheckRun[]): PullRequest['checks'] {
+  if (!runs.length) return 'none';
+  if (runs.some((r) => FAILED_CONCLUSIONS.includes(r.conclusion ?? '')))
+    return 'failing';
+  if (runs.some((r) => r.status !== 'completed')) return 'pending';
+  return 'passing';
+}
+
 const labelNames = (issue: RawIssue): string[] =>
   issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
 
@@ -165,6 +200,69 @@ export class Tracker {
       }),
     );
     return lists.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /**
+   * 作業ブランチを head にした PR（draft・マージ済み・クローズも含む）。
+   * 一覧の応答には additions などが無いので、1 件ずつ詳細を読む。
+   * ある repo が読めなくても（権限が無いなど）他の repo の PR は返し、エラーは errors に残す
+   */
+  async listPullRequests(
+    repos: string[],
+    branch: string,
+  ): Promise<{ pullRequests: PullRequest[]; errors: string[] }> {
+    const results = await Promise.all(
+      repos.map(async (repo) => {
+        try {
+          const owner = repo.split('/')[0];
+          const listed = (await this.gh(
+            'GET',
+            `repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=100`,
+          )) as { number: number }[];
+          const pulls = await Promise.all(
+            listed.map(async ({ number }): Promise<PullRequest> => {
+              const pr = (await this.gh(
+                'GET',
+                `repos/${repo}/pulls/${number}`,
+              )) as RawPull;
+              const { check_runs } = (await this.gh(
+                'GET',
+                `repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`,
+              )) as { check_runs: RawCheckRun[] };
+              return {
+                repo,
+                number: pr.number,
+                title: pr.title,
+                url: pr.html_url,
+                state: pr.merged
+                  ? 'merged'
+                  : pr.state === 'closed'
+                    ? 'closed'
+                    : pr.draft
+                      ? 'draft'
+                      : 'open',
+                body: pr.body ?? '',
+                additions: pr.additions,
+                deletions: pr.deletions,
+                changedFiles: pr.changed_files,
+                checks: checksOf(check_runs),
+                updatedAt: pr.updated_at,
+              };
+            }),
+          );
+          return { pulls, error: undefined };
+        } catch (error) {
+          return {
+            pulls: [] as PullRequest[],
+            error: `${repo}: ${error instanceof Error ? error.message : String(error)}`,
+          };
+        }
+      }),
+    );
+    return {
+      pullRequests: results.flatMap((r) => r.pulls),
+      errors: results.flatMap((r) => (r.error ? [r.error] : [])),
+    };
   }
 
   async getTicket(ref: TicketRef): Promise<Ticket> {

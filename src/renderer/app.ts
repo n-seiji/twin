@@ -33,7 +33,7 @@ const app = document.getElementById('app') as HTMLDivElement;
 app.innerHTML = `
   <header class="topbar">
     <h1>twin</h1>
-    <span id="overview" class="muted"></span>
+    <span class="spacer"></span>
     <button type="button" id="settingsButton" class="secondary">⚙ 設定</button>
   </header>
   <div class="layout">
@@ -100,6 +100,7 @@ app.innerHTML = `
   </div>
   </main>
   </div>
+  <footer class="statusbar"><span id="overview" class="muted"></span></footer>
 `;
 
 // ---- 設定の画面（メインの領域を差し替える） ----
