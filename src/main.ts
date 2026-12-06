@@ -119,6 +119,8 @@ async function cdpEndpoint(timeoutMs = 5000): Promise<string | undefined> {
   return undefined;
 }
 
+const PREVIEW_HIDDEN = { x: 0, y: 0, width: 0, height: 0 };
+
 async function runChecks(only?: CheckId[]): Promise<CheckResult[]> {
   await coreReady;
   const requestId = randomUUID();
@@ -130,10 +132,16 @@ async function runChecks(only?: CheckId[]): Promise<CheckResult[]> {
     cdpEndpoint: await cdpEndpoint(),
     previewTitle: PREVIEW_TITLE,
   };
-  return new Promise((resolve) => {
-    pending.set(requestId, resolve);
-    core?.postMessage(request);
-  });
+  // 大きさ 0 や窓の外では Playwright が押せない（見えない要素は操作できない）。確認の間だけ表示する
+  previewView?.setBounds({ x: 0, y: 0, width: 800, height: 600 });
+  try {
+    return await new Promise((resolve) => {
+      pending.set(requestId, resolve);
+      core?.postMessage(request);
+    });
+  } finally {
+    previewView?.setBounds(PREVIEW_HIDDEN);
+  }
 }
 
 async function rpc<M extends CoreRpcMethod>(
@@ -212,7 +220,7 @@ function createWindow(): BrowserWindow {
     },
   });
   win.contentView.addChildView(previewView);
-  previewView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  previewView.setBounds(PREVIEW_HIDDEN);
   void previewView.webContents.loadURL(PREVIEW_FIXTURE_URL);
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
