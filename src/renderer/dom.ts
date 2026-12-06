@@ -10,14 +10,17 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
     if (value === undefined || value === false) continue;
-    if (typeof value === 'function') node.addEventListener(key.replace(/^on/, '').toLowerCase(), value);
+    if (typeof value === 'function')
+      node.addEventListener(key.replace(/^on/, '').toLowerCase(), value);
     else if (key === 'class') node.className = String(value);
     else if (value === true) node.setAttribute(key, '');
     else node.setAttribute(key, value);
   }
   for (const child of children) {
     if (child === false || child === null || child === undefined) continue;
-    node.append(typeof child === 'string' ? document.createTextNode(child) : child);
+    node.append(
+      typeof child === 'string' ? document.createTextNode(child) : child,
+    );
   }
   return node;
 }
@@ -26,12 +29,17 @@ export function clear(node: Element, ...children: Child[]): void {
   node.replaceChildren();
   for (const child of children) {
     if (child === false || child === null || child === undefined) continue;
-    node.append(typeof child === 'string' ? document.createTextNode(child) : child);
+    node.append(
+      typeof child === 'string' ? document.createTextNode(child) : child,
+    );
   }
 }
 
 export function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   // IPC 越しのエラーは "Error invoking remote method 'x': Error: ..." になるので本文だけ残す
-  return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+  return message.replace(
+    /^Error invoking remote method '[^']+': (?:Error: )?/,
+    '',
+  );
 }

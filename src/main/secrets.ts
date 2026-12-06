@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
-import type { AuthCredentials, AuthMode, AuthSettingsUpdate, AuthSettingsView } from '../shared/types';
+import type {
+  AuthCredentials,
+  AuthMode,
+  AuthSettingsUpdate,
+  AuthSettingsView,
+} from '../shared/types';
 
 /**
  * 認証設定の保存。
@@ -20,7 +25,9 @@ function settingsPath(): string {
 
 function read(): StoredSettings {
   try {
-    const parsed = JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) as Partial<StoredSettings>;
+    const parsed = JSON.parse(
+      fs.readFileSync(settingsPath(), 'utf8'),
+    ) as Partial<StoredSettings>;
     return {
       mode: parsed.mode === 'apiKey' ? 'apiKey' : 'subscription',
       apiKey: parsed.apiKey,
@@ -32,20 +39,26 @@ function read(): StoredSettings {
 
 function write(settings: StoredSettings): void {
   fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
-  fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+  fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), {
+    mode: 0o600,
+  });
 }
 
 async function encrypt(value: string): Promise<string> {
   if (!(await safeStorage.isAsyncEncryptionAvailable())) {
-    throw new Error('この環境では OS の暗号化が使えないため、秘密の値を保存できません');
+    throw new Error(
+      'この環境では OS の暗号化が使えないため、秘密の値を保存できません',
+    );
   }
   return (await safeStorage.encryptStringAsync(value)).toString('base64');
 }
 
 async function decrypt(value: string | undefined): Promise<string | undefined> {
-  if (!value || !(await safeStorage.isAsyncEncryptionAvailable())) return undefined;
+  if (!value || !(await safeStorage.isAsyncEncryptionAvailable()))
+    return undefined;
   try {
-    return (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result;
+    return (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64')))
+      .result;
   } catch {
     return undefined;
   }
@@ -60,7 +73,9 @@ export async function getAuthView(): Promise<AuthSettingsView> {
   };
 }
 
-export async function updateAuth(update: AuthSettingsUpdate): Promise<AuthSettingsView> {
+export async function updateAuth(
+  update: AuthSettingsUpdate,
+): Promise<AuthSettingsView> {
   const s = read();
   if (update.mode) s.mode = update.mode;
   if (update.apiKey !== undefined) {

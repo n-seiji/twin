@@ -18,7 +18,8 @@ export async function checkEntire(): Promise<CheckResult> {
       id: 'entire',
       title: TITLE,
       status: 'skipped',
-      summary: 'Entire CLI が見つかりません（任意）。入れたら、README の手順で記録されるか確かめてください',
+      summary:
+        'Entire CLI が見つかりません（任意）。入れたら、README の手順で記録されるか確かめてください',
     };
   }
   return {

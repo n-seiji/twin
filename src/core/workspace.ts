@@ -7,16 +7,29 @@ import { augmentedPath } from './env';
  * 作業は worktree の中だけで行い、root clone では作業しない。
  */
 
-export type Exec = (cmd: string, args: string[], opts: { cwd?: string }) => Promise<string>;
+export type Exec = (
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string },
+) => Promise<string>;
 
 export const execTool: Exec = (cmd, args, opts) =>
   new Promise((resolve, reject) => {
     execFile(
       cmd,
       args,
-      { cwd: opts.cwd, env: { ...process.env, PATH: augmentedPath(process.env.PATH) }, maxBuffer: 16 * 1024 * 1024 },
+      {
+        cwd: opts.cwd,
+        env: { ...process.env, PATH: augmentedPath(process.env.PATH) },
+        maxBuffer: 16 * 1024 * 1024,
+      },
       (error, stdout, stderr) => {
-        if (error) reject(new Error(`${cmd} ${args.join(' ')}: ${(stderr || error.message).trim()}`));
+        if (error)
+          reject(
+            new Error(
+              `${cmd} ${args.join(' ')}: ${(stderr || error.message).trim()}`,
+            ),
+          );
         else resolve(stdout);
       },
     );
@@ -45,9 +58,15 @@ export class Workspaces {
    * ブランチの worktree を用意して絶対パスを返す。
    * hop は既にあればそのパスを返す。標準出力が空なら失敗とする。
    */
-  async ensure(repo: string, branch: string, baseBranch: string): Promise<string> {
+  async ensure(
+    repo: string,
+    branch: string,
+    baseBranch: string,
+  ): Promise<string> {
     const root = await this.rootClone(repo);
-    await this.exec('git', ['fetch', 'origin', baseBranch], { cwd: root }).catch(() => undefined);
+    await this.exec('git', ['fetch', 'origin', baseBranch], {
+      cwd: root,
+    }).catch(() => undefined);
     // `command hop` は hop のシェル関数（cd する）を避け、実行ファイルを直接呼ぶ。ここでは関数が無いので hop を直接呼ぶ
     const out = await this.exec('hop', [branch, '--create'], { cwd: root });
     const workspace = out

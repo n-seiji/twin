@@ -1,22 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { createDenialRecorder, decide, type GuardContext } from '../src/core/guard';
+import {
+  createDenialRecorder,
+  decide,
+  type GuardContext,
+} from '../src/core/guard';
 
-const ctx: GuardContext = { workspace: '/w/_worktree/app/twin/app-1', baseBranch: 'main' };
-const bash = (command: string, c: GuardContext = ctx) => decide('Bash', { command }, c);
+const ctx: GuardContext = {
+  workspace: '/w/_worktree/app/twin/app-1',
+  baseBranch: 'main',
+};
+const bash = (command: string, c: GuardContext = ctx) =>
+  decide('Bash', { command }, c);
 
 describe('ファイルの書き込み', () => {
   it('ワークスペースの中は書ける', () => {
-    expect(decide('Write', { file_path: '/w/_worktree/app/twin/app-1/src/a.ts' }, ctx).behavior).toBe('allow');
-    expect(decide('Edit', { file_path: 'src/a.ts' }, ctx).behavior).toBe('allow');
+    expect(
+      decide(
+        'Write',
+        { file_path: '/w/_worktree/app/twin/app-1/src/a.ts' },
+        ctx,
+      ).behavior,
+    ).toBe('allow');
+    expect(decide('Edit', { file_path: 'src/a.ts' }, ctx).behavior).toBe(
+      'allow',
+    );
   });
 
   it('外には書けない', () => {
-    expect(decide('Write', { file_path: '/w/app/src/a.ts' }, ctx).behavior).toBe('deny');
-    expect(decide('Edit', { file_path: '/w/_worktree/app/twin/app-1/../../x' }, ctx).behavior).toBe('deny');
+    expect(
+      decide('Write', { file_path: '/w/app/src/a.ts' }, ctx).behavior,
+    ).toBe('deny');
+    expect(
+      decide('Edit', { file_path: '/w/_worktree/app/twin/app-1/../../x' }, ctx)
+        .behavior,
+    ).toBe('deny');
   });
 
   it('読み取りはどこでもよい', () => {
-    expect(decide('Read', { file_path: '/etc/hosts' }, ctx).behavior).toBe('allow');
+    expect(decide('Read', { file_path: '/etc/hosts' }, ctx).behavior).toBe(
+      'allow',
+    );
   });
 });
 
@@ -36,15 +59,21 @@ describe('本人の確認が要る操作（escalation.always）', () => {
     expect(d).toMatchObject({ behavior: 'deny', escalation: kind });
   });
 
-  it.each(['git push -u origin twin/app-1', 'gh pr create --draft --fill', 'pnpm test', 'curl -X POST http://localhost:3000/api', 'rm -rf node_modules', 'vercel dev'])(
-    '%s は止めない',
-    (command) => {
-      expect(bash(command).behavior).toBe('allow');
-    },
-  );
+  it.each([
+    'git push -u origin twin/app-1',
+    'gh pr create --draft --fill',
+    'pnpm test',
+    'curl -X POST http://localhost:3000/api',
+    'rm -rf node_modules',
+    'vercel dev',
+  ])('%s は止めない', (command) => {
+    expect(bash(command).behavior).toBe('allow');
+  });
 
   it('WORKFLOW.md で外した種類は止めない', () => {
-    expect(bash('pnpm publish', { ...ctx, escalateOn: ['merge_to_base'] }).behavior).toBe('allow');
+    expect(
+      bash('pnpm publish', { ...ctx, escalateOn: ['merge_to_base'] }).behavior,
+    ).toBe('allow');
   });
 });
 
@@ -63,15 +92,22 @@ describe('レビュアー（読み取り専用）', () => {
     expect(bash('git commit -am x', ro).behavior).toBe('deny');
   });
   it('読み取りとテストはできる', () => {
-    expect(bash('git diff origin/main...HEAD | head -200', ro).behavior).toBe('allow');
+    expect(bash('git diff origin/main...HEAD | head -200', ro).behavior).toBe(
+      'allow',
+    );
     expect(bash('pnpm test', ro).behavior).toBe('allow');
   });
 });
 
 describe('任せ方（autonomy）', () => {
   it('assist では PR を出す前に止める', () => {
-    expect(bash('gh pr create --draft --fill', { ...ctx, autonomy: 'assist' })).toMatchObject({ behavior: 'deny', escalation: 'open_pr' });
-    expect(bash('gh pr create --draft --fill', { ...ctx, autonomy: 'supervised' }).behavior).toBe('allow');
+    expect(
+      bash('gh pr create --draft --fill', { ...ctx, autonomy: 'assist' }),
+    ).toMatchObject({ behavior: 'deny', escalation: 'open_pr' });
+    expect(
+      bash('gh pr create --draft --fill', { ...ctx, autonomy: 'supervised' })
+        .behavior,
+    ).toBe('allow');
   });
   it('dark ではマージを任せるが、main への直接の push とデプロイは止める', () => {
     const dark = { ...ctx, autonomy: 'dark' as const };
@@ -91,12 +127,9 @@ describe('MCP の道具', () => {
     'mcp__claude_ai_Google_Cloud_BigQuery__execute_sql_readonly',
     'mcp__github__getIssue',
     'mcp__x__whoami',
-  ])(
-    '%s は読み取りの形なので通す',
-    (tool) => {
-      expect(decide(tool, {}, ctx).behavior).toBe('allow');
-    },
-  );
+  ])('%s は読み取りの形なので通す', (tool) => {
+    expect(decide(tool, {}, ctx).behavior).toBe('allow');
+  });
 
   it.each([
     'mcp__gmail__send_message',
@@ -105,22 +138,29 @@ describe('MCP の道具', () => {
     'mcp__claude_ai_Vercel__get_or_create_drive',
     'mcp__srv__send__get_x',
     'mcp__github__createIssue',
-  ])(
-    '%s は外部への書き込みとして本人に回す',
+  ])('%s は外部への書き込みとして本人に回す', (tool) => {
+    expect(decide(tool, {}, ctx)).toMatchObject({
+      behavior: 'deny',
+      escalation: 'external_send',
+    });
+  });
+
+  it.each(['mcp__postgres__query', 'mcp__x__getaway', 'mcp__figma__use_figma'])(
+    '%s は読み取りと判断できないので断る（確認には回さず、実行は止めない）',
     (tool) => {
-      expect(decide(tool, {}, ctx)).toMatchObject({ behavior: 'deny', escalation: 'external_send' });
+      const d = decide(tool, {}, ctx);
+      expect(d.behavior).toBe('deny');
+      expect(d).not.toHaveProperty('escalation');
     },
   );
 
-  it.each(['mcp__postgres__query', 'mcp__x__getaway', 'mcp__figma__use_figma'])('%s は読み取りと判断できないので断る（確認には回さず、実行は止めない）', (tool) => {
-    const d = decide(tool, {}, ctx);
-    expect(d.behavior).toBe('deny');
-    expect(d).not.toHaveProperty('escalation');
-  });
-
   it('本人への確認には、MCP に渡そうとした中身を載せる', () => {
     const r = createDenialRecorder(ctx, () => {});
-    r.check('mcp__gmail__send_message', { to: 'a@example.com', subject: 'hi' }, 'toolu_1');
+    r.check(
+      'mcp__gmail__send_message',
+      { to: 'a@example.com', subject: 'hi' },
+      'toolu_1',
+    );
     expect(r.blocked[0]?.command).toContain('a@example.com');
   });
 
@@ -133,7 +173,11 @@ describe('MCP の道具', () => {
   });
 
   it('external_send を escalateOn から外していても書き込みは止める（確認には回さない）', () => {
-    const d = decide('mcp__gmail__send_message', {}, { ...ctx, escalateOn: ['deploy'] });
+    const d = decide(
+      'mcp__gmail__send_message',
+      {},
+      { ...ctx, escalateOn: ['deploy'] },
+    );
     expect(d.behavior).toBe('deny');
     expect(d).not.toHaveProperty('escalation');
   });

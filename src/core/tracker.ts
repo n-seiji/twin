@@ -17,21 +17,39 @@ import { augmentedPath } from './env';
  * gh は本人のアカウントでログイン済みであること。
  */
 
-export type GhApi = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown) => Promise<unknown>;
+export type GhApi = (
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+) => Promise<unknown>;
 
 /** 実際の gh を呼ぶ */
 export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
   return (method, path, body) =>
     new Promise((resolve, reject) => {
-      const args = ['api', '-X', method, path, '-H', 'Accept: application/vnd.github+json'];
+      const args = [
+        'api',
+        '-X',
+        method,
+        path,
+        '-H',
+        'Accept: application/vnd.github+json',
+      ];
       if (body !== undefined) args.push('--input', '-');
       const child = execFile(
         'gh',
         args,
-        { env: { ...env, PATH: augmentedPath(env.PATH) }, maxBuffer: 32 * 1024 * 1024 },
+        {
+          env: { ...env, PATH: augmentedPath(env.PATH) },
+          maxBuffer: 32 * 1024 * 1024,
+        },
         (error, stdout, stderr) => {
           if (error) {
-            reject(new Error(`gh api ${method} ${path}: ${(stderr || error.message).trim()}`));
+            reject(
+              new Error(
+                `gh api ${method} ${path}: ${(stderr || error.message).trim()}`,
+              ),
+            );
             return;
           }
           const text = stdout.trim();
@@ -68,7 +86,8 @@ interface RawComment {
   reactions?: { '+1'?: number; '-1'?: number };
 }
 
-const labelNames = (issue: RawIssue): string[] => issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
+const labelNames = (issue: RawIssue): string[] =>
+  issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
 
 function toTicket(repo: string, issue: RawIssue): Ticket {
   const labels = labelNames(issue);
@@ -112,21 +131,35 @@ export class Tracker {
   async listTickets(repos: string[]): Promise<Ticket[]> {
     const lists = await Promise.all(
       repos.map(async (repo) => {
-        const issues = (await this.gh('GET', `repos/${repo}/issues?labels=${BASE_LABEL}&state=open&per_page=100`)) as RawIssue[];
-        return issues.filter((i) => !i.pull_request).map((i) => toTicket(repo, i));
+        const issues = (await this.gh(
+          'GET',
+          `repos/${repo}/issues?labels=${BASE_LABEL}&state=open&per_page=100`,
+        )) as RawIssue[];
+        return issues
+          .filter((i) => !i.pull_request)
+          .map((i) => toTicket(repo, i));
       }),
     );
     return lists.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async getTicket(ref: TicketRef): Promise<Ticket> {
-    return toTicket(ref.repo, (await this.gh('GET', `repos/${ref.repo}/issues/${ref.number}`)) as RawIssue);
+    return toTicket(
+      ref.repo,
+      (await this.gh(
+        'GET',
+        `repos/${ref.repo}/issues/${ref.number}`,
+      )) as RawIssue,
+    );
   }
 
   async getComments(ref: TicketRef): Promise<TicketComment[]> {
     const all: TicketComment[] = [];
     for (let page = 1; page <= 10; page++) {
-      const batch = (await this.gh('GET', `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100&page=${page}`)) as RawComment[];
+      const batch = (await this.gh(
+        'GET',
+        `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100&page=${page}`,
+      )) as RawComment[];
       all.push(...batch.map(toComment));
       if (batch.length < 100) break;
     }
@@ -136,34 +169,61 @@ export class Tracker {
   /** 分身が使うラベルが無ければ作る（6.1） */
   async ensureLabels(repo: string): Promise<void> {
     if (this.labelsReady.has(repo)) return;
-    const existing = new Set(((await this.gh('GET', `repos/${repo}/labels?per_page=100`)) as { name: string }[]).map((l) => l.name));
+    const existing = new Set(
+      (
+        (await this.gh('GET', `repos/${repo}/labels?per_page=100`)) as {
+          name: string;
+        }[]
+      ).map((l) => l.name),
+    );
     for (const def of LABEL_DEFS) {
-      if (!existing.has(def.name)) await this.gh('POST', `repos/${repo}/labels`, def);
+      if (!existing.has(def.name))
+        await this.gh('POST', `repos/${repo}/labels`, def);
     }
     this.labelsReady.add(repo);
   }
 
-  async createTicket(repo: string, title: string, body: string): Promise<Ticket> {
+  async createTicket(
+    repo: string,
+    title: string,
+    body: string,
+  ): Promise<Ticket> {
     await this.ensureLabels(repo);
-    const issue = (await this.gh('POST', `repos/${repo}/issues`, { title, body, labels: [BASE_LABEL] })) as RawIssue;
+    const issue = (await this.gh('POST', `repos/${repo}/issues`, {
+      title,
+      body,
+      labels: [BASE_LABEL],
+    })) as RawIssue;
     return toTicket(repo, issue);
   }
 
   /** 既存の Issue を分身に任せる（`twin` ラベルを付ける） */
   async adopt(ref: TicketRef): Promise<Ticket> {
     await this.ensureLabels(ref.repo);
-    await this.gh('POST', `repos/${ref.repo}/issues/${ref.number}/labels`, { labels: [BASE_LABEL] });
+    await this.gh('POST', `repos/${ref.repo}/issues/${ref.number}/labels`, {
+      labels: [BASE_LABEL],
+    });
     return this.getTicket(ref);
   }
 
   async comment(ref: TicketRef, body: string): Promise<TicketComment> {
-    return toComment((await this.gh('POST', `repos/${ref.repo}/issues/${ref.number}/comments`, { body })) as RawComment);
+    return toComment(
+      (await this.gh(
+        'POST',
+        `repos/${ref.repo}/issues/${ref.number}/comments`,
+        { body },
+      )) as RawComment,
+    );
   }
 
   async setStage(ticket: Ticket, stage: Stage): Promise<Ticket> {
     await this.ensureLabels(ticket.repo);
     const labels = labelsForStage(ticket.labels, stage);
-    await this.gh('PUT', `repos/${ticket.repo}/issues/${ticket.number}/labels`, { labels });
+    await this.gh(
+      'PUT',
+      `repos/${ticket.repo}/issues/${ticket.number}/labels`,
+      { labels },
+    );
     return { ...ticket, labels, stage };
   }
 
@@ -172,7 +232,11 @@ export class Tracker {
     const labels = on
       ? [...new Set([...ticket.labels, NEEDS_HUMAN_LABEL])]
       : ticket.labels.filter((l) => l !== NEEDS_HUMAN_LABEL);
-    await this.gh('PUT', `repos/${ticket.repo}/issues/${ticket.number}/labels`, { labels });
+    await this.gh(
+      'PUT',
+      `repos/${ticket.repo}/issues/${ticket.number}/labels`,
+      { labels },
+    );
     return { ...ticket, labels, needsHuman: on };
   }
 

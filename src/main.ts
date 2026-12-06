@@ -1,7 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { app, BrowserWindow, ipcMain, shell, utilityProcess, WebContentsView, type UtilityProcess } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  shell,
+  utilityProcess,
+  WebContentsView,
+  type UtilityProcess,
+} from 'electron';
 import { getAuthCredentials, getAuthView, updateAuth } from './main/secrets';
 import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
 import {
@@ -24,9 +32,13 @@ const SPIKE_REPORT = process.argv.includes('--spike-report');
 // 画面内のブラウザ（プレビュー欄）に Playwright が CDP で接続できるようにする。
 // ポート 0 で空いている番号を割り当て、Chromium が書く DevToolsActivePort から読む。
 // 待ち受けは 127.0.0.1 のみ（Chromium の既定）。
-app.commandLine.appendSwitch('remote-debugging-port', process.env.TWIN_CDP_PORT ?? '0');
+app.commandLine.appendSwitch(
+  'remote-debugging-port',
+  process.env.TWIN_CDP_PORT ?? '0',
+);
 // コンテナ（root 実行）での動作確認用。普段の Mac では使わない
-if (process.env.TWIN_NO_SANDBOX === '1') app.commandLine.appendSwitch('no-sandbox');
+if (process.env.TWIN_NO_SANDBOX === '1')
+  app.commandLine.appendSwitch('no-sandbox');
 
 let mainWindow: BrowserWindow | undefined;
 let previewView: WebContentsView | undefined;
@@ -34,13 +46,19 @@ let core: UtilityProcess | undefined;
 let coreReady: Promise<void> | undefined;
 const pending = new Map<string, (results: CheckResult[]) => void>();
 const pendingStatus = new Map<string, (status: ClaudeLoginStatus) => void>();
-const pendingRpc = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+const pendingRpc = new Map<
+  string,
+  { resolve: (v: unknown) => void; reject: (e: Error) => void }
+>();
 
 function startCore(): void {
   core = utilityProcess.fork(path.join(__dirname, 'entry.cjs'), [], {
     serviceName: 'twin-core',
     stdio: 'inherit',
-    env: { ...process.env, TWIN_HOME: process.env.TWIN_HOME ?? app.getPath('userData') },
+    env: {
+      ...process.env,
+      TWIN_HOME: process.env.TWIN_HOME ?? app.getPath('userData'),
+    },
   });
   coreReady = new Promise((resolve) => {
     core?.on('message', (event: CoreEvent) => {
@@ -119,12 +137,20 @@ async function runChecks(only?: CheckId[]): Promise<CheckResult[]> {
   });
 }
 
-async function rpc<M extends CoreRpcMethod>(method: M, ...params: Parameters<CoreRpc[M]>): Promise<Awaited<ReturnType<CoreRpc[M]>>> {
+async function rpc<M extends CoreRpcMethod>(
+  method: M,
+  ...params: Parameters<CoreRpc[M]>
+): Promise<Awaited<ReturnType<CoreRpc[M]>>> {
   await coreReady;
   const requestId = randomUUID();
   const value = await new Promise<unknown>((resolve, reject) => {
     pendingRpc.set(requestId, { resolve, reject });
-    core?.postMessage({ type: 'rpc', requestId, method, params } satisfies CoreRequest);
+    core?.postMessage({
+      type: 'rpc',
+      requestId,
+      method,
+      params,
+    } satisfies CoreRequest);
   });
   return value as Awaited<ReturnType<CoreRpc[M]>>;
 }
@@ -134,7 +160,9 @@ async function sendToCore(request: CoreRequest): Promise<void> {
   core?.postMessage(request);
 }
 
-async function requestLoginStatus(type: 'loginStatus' | 'logout'): Promise<ClaudeLoginStatus> {
+async function requestLoginStatus(
+  type: 'loginStatus' | 'logout',
+): Promise<ClaudeLoginStatus> {
   await coreReady;
   const requestId = randomUUID();
   return new Promise((resolve) => {
@@ -148,10 +176,14 @@ const issuedLoginUrls = new Set<string>();
 
 /** ログインの URL として開いてよいか（renderer から任意の URL を開かせない） */
 function isLoginUrl(url: string): boolean {
-  if (issuedLoginUrls.has(url)) return url.startsWith('https://') || url.startsWith('http://localhost');
+  if (issuedLoginUrls.has(url))
+    return url.startsWith('https://') || url.startsWith('http://localhost');
   try {
     const u = new URL(url);
-    return u.protocol === 'https:' && ['claude.ai', 'claude.com', 'console.anthropic.com'].includes(u.hostname);
+    return (
+      u.protocol === 'https:' &&
+      ['claude.ai', 'claude.com', 'console.anthropic.com'].includes(u.hostname)
+    );
   } catch {
     return false;
   }
@@ -160,7 +192,12 @@ function isLoginUrl(url: string): boolean {
 function layoutPreview(): void {
   if (!mainWindow || !previewView) return;
   const [width, height] = mainWindow.getContentSize();
-  previewView.setBounds({ x: SIDEBAR_WIDTH, y: 0, width: Math.max(0, width - SIDEBAR_WIDTH), height });
+  previewView.setBounds({
+    x: SIDEBAR_WIDTH,
+    y: 0,
+    width: Math.max(0, width - SIDEBAR_WIDTH),
+    height,
+  });
 }
 
 function createWindow(): BrowserWindow {
@@ -178,7 +215,9 @@ function createWindow(): BrowserWindow {
   });
 
   // プレビュー欄。本番ではチケットごとの開発サーバーの URL を読み込む
-  previewView = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true } });
+  previewView = new WebContentsView({
+    webPreferences: { sandbox: true, contextIsolation: true },
+  });
   win.contentView.addChildView(previewView);
   void previewView.webContents.loadURL(PREVIEW_FIXTURE_URL);
   win.on('resize', layoutPreview);
@@ -186,36 +225,62 @@ function createWindow(): BrowserWindow {
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     void win.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {
-    void win.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
+    void win.loadFile(
+      path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
+    );
   }
   return win;
 }
 
 ipcMain.handle('twin:getAuthSettings', () => getAuthView());
-ipcMain.handle('twin:updateAuthSettings', (_event, update: AuthSettingsUpdate) => updateAuth(update));
+ipcMain.handle(
+  'twin:updateAuthSettings',
+  (_event, update: AuthSettingsUpdate) => updateAuth(update),
+);
 ipcMain.handle('twin:runChecks', (_event, only?: CheckId[]) => runChecks(only));
 ipcMain.handle('twin:getLoginStatus', () => requestLoginStatus('loginStatus'));
 ipcMain.handle('twin:startLogin', () => sendToCore({ type: 'loginStart' }));
-ipcMain.handle('twin:submitLoginCode', (_event, code: string) => sendToCore({ type: 'loginCode', code: String(code) }));
+ipcMain.handle('twin:submitLoginCode', (_event, code: string) =>
+  sendToCore({ type: 'loginCode', code: String(code) }),
+);
 ipcMain.handle('twin:cancelLogin', () => sendToCore({ type: 'loginCancel' }));
 ipcMain.handle('twin:logout', () => requestLoginStatus('logout'));
 ipcMain.handle('twin:overview', () => rpc('overview'));
-ipcMain.handle('twin:saveConfig', (_e, config: TwinConfig) => rpc('saveConfig', config));
+ipcMain.handle('twin:saveConfig', (_e, config: TwinConfig) =>
+  rpc('saveConfig', config),
+);
 ipcMain.handle('twin:listTickets', () => rpc('listTickets'));
-ipcMain.handle('twin:getTicket', (_e, id: string) => rpc('getTicket', String(id)));
-ipcMain.handle('twin:createTicket', (_e, repo: string, title: string, body: string) => rpc('createTicket', String(repo), String(title), String(body ?? '')));
-ipcMain.handle('twin:adoptTicket', (_e, id: string) => rpc('adoptTicket', String(id)));
+ipcMain.handle('twin:getTicket', (_e, id: string) =>
+  rpc('getTicket', String(id)),
+);
+ipcMain.handle(
+  'twin:createTicket',
+  (_e, repo: string, title: string, body: string) =>
+    rpc('createTicket', String(repo), String(title), String(body ?? '')),
+);
+ipcMain.handle('twin:adoptTicket', (_e, id: string) =>
+  rpc('adoptTicket', String(id)),
+);
 // 認証情報は main で付ける（renderer には渡さない）
-ipcMain.handle('twin:runTicket', async (_e, id: string) => rpc('runTicket', String(id), await getAuthCredentials()));
+ipcMain.handle('twin:runTicket', async (_e, id: string) =>
+  rpc('runTicket', String(id), await getAuthCredentials()),
+);
 ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));
-ipcMain.handle('twin:addMcp', (_e, request: McpAddRequest) => rpc('addMcp', request));
-ipcMain.handle('twin:removeMcp', (_e, name: string) => rpc('removeMcp', String(name)));
-ipcMain.handle('twin:loginMcp', (_e, name: string) => sendToCore({ type: 'loginStart', mcp: String(name) }));
+ipcMain.handle('twin:addMcp', (_e, request: McpAddRequest) =>
+  rpc('addMcp', request),
+);
+ipcMain.handle('twin:removeMcp', (_e, name: string) =>
+  rpc('removeMcp', String(name)),
+);
+ipcMain.handle('twin:loginMcp', (_e, name: string) =>
+  sendToCore({ type: 'loginStart', mcp: String(name) }),
+);
 ipcMain.handle('twin:openGitHub', async (_e, url: string) => {
   const u = new URL(String(url));
-  if (u.protocol !== 'https:' || u.hostname !== 'github.com') throw new Error('GitHub 以外の URL は開けません');
+  if (u.protocol !== 'https:' || u.hostname !== 'github.com')
+    throw new Error('GitHub 以外の URL は開けません');
   await shell.openExternal(u.toString());
 });
 ipcMain.handle('twin:openLoginUrl', async (_event, url: string) => {
@@ -225,22 +290,36 @@ ipcMain.handle('twin:openLoginUrl', async (_event, url: string) => {
 
 function waitForLoad(contents: Electron.WebContents): Promise<void> {
   if (!contents.isLoading()) return Promise.resolve();
-  return new Promise((resolve) => contents.once('did-finish-load', () => resolve()));
+  return new Promise((resolve) =>
+    contents.once('did-finish-load', () => resolve()),
+  );
 }
 
 /** 確認をすべて実行して結果を出力し、終了する（コンテナや CI での確認用） */
 async function spikeReport(): Promise<void> {
   if (!mainWindow || !previewView) return;
-  await Promise.all([waitForLoad(mainWindow.webContents), waitForLoad(previewView.webContents)]);
+  await Promise.all([
+    waitForLoad(mainWindow.webContents),
+    waitForLoad(previewView.webContents),
+  ]);
   const only = process.env.TWIN_SPIKE_ONLY?.split(',') as CheckId[] | undefined;
   const results = await runChecks(only);
-  fs.writeFileSync(path.join(app.getPath('userData'), 'spike-report.json'), JSON.stringify(results, null, 2));
+  fs.writeFileSync(
+    path.join(app.getPath('userData'), 'spike-report.json'),
+    JSON.stringify(results, null, 2),
+  );
   console.log(`TWIN_SPIKE_REPORT ${JSON.stringify(results)}`);
   const shot = process.env.TWIN_SPIKE_SCREENSHOT;
   if (shot) {
     await new Promise((r) => setTimeout(r, 800));
-    fs.writeFileSync(shot, (await mainWindow.webContents.capturePage()).toPNG());
-    fs.writeFileSync(shot.replace(/\.png$/, '-preview.png'), (await previewView.webContents.capturePage()).toPNG());
+    fs.writeFileSync(
+      shot,
+      (await mainWindow.webContents.capturePage()).toPNG(),
+    );
+    fs.writeFileSync(
+      shot.replace(/\.png$/, '-preview.png'),
+      (await previewView.webContents.capturePage()).toPNG(),
+    );
   }
   app.exit(results.some((r) => r.status === 'fail') ? 1 : 0);
 }

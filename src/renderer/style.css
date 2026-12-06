@@ -34,7 +34,10 @@ body {
   /* 右側は main プロセスが置くプレビュー欄。左の幅は SIDEBAR_WIDTH と合わせる */
   width: 440px;
   min-height: 100vh;
-  font: 13px/1.5 -apple-system, system-ui, sans-serif;
+  font:
+    13px/1.5 -apple-system,
+    system-ui,
+    sans-serif;
   background: var(--bg);
   color: var(--text);
   border-right: 1px solid var(--line);

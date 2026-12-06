@@ -48,7 +48,12 @@ export type LoginEvent = { target: string } & (
 
 // ---- MCP（Claude Code の設定を共有する） ----
 
-export type McpStatus = 'connected' | 'needs_auth' | 'failed' | 'pending' | 'unknown';
+export type McpStatus =
+  | 'connected'
+  | 'needs_auth'
+  | 'failed'
+  | 'pending'
+  | 'unknown';
 
 export interface McpServer {
   name: string;
@@ -73,7 +78,13 @@ export interface McpAddRequest {
 
 export type CheckId = 'agent' | 'browser' | 'tools' | 'entire';
 
-export type CheckStatus = 'pending' | 'running' | 'ok' | 'warn' | 'fail' | 'skipped';
+export type CheckStatus =
+  | 'pending'
+  | 'running'
+  | 'ok'
+  | 'warn'
+  | 'fail'
+  | 'skipped';
 
 export interface CheckResult {
   id: CheckId;
@@ -85,7 +96,14 @@ export interface CheckResult {
 
 // ---- チケット（仕様書 4 章） ----
 
-export type Stage = 'problem' | 'solutions' | 'selection' | 'implementation' | 'review' | 'report' | 'done';
+export type Stage =
+  | 'problem'
+  | 'solutions'
+  | 'selection'
+  | 'implementation'
+  | 'review'
+  | 'report'
+  | 'done';
 
 export interface Ticket {
   /** owner/repo#number */
@@ -134,17 +152,37 @@ export interface TwinConfig {
   repos: string[];
   autonomy: Autonomy;
   defaults: { base_branch: string; branch_prefix: string };
-  claude: { model?: string; monthly_budget_usd: number; run_budget_usd: number; max_turns: number };
+  claude: {
+    model?: string;
+    monthly_budget_usd: number;
+    run_budget_usd: number;
+    max_turns: number;
+  };
   preview: { port_range: [number, number] };
 }
 
-export type RunStatus = 'done' | 'escalated' | 'waiting' | 'failed' | 'budget' | 'canceled' | 'paused';
+export type RunStatus =
+  | 'done'
+  | 'escalated'
+  | 'waiting'
+  | 'failed'
+  | 'budget'
+  | 'canceled'
+  | 'paused';
 
 /** 実行の進み具合（core → main → renderer） */
 export interface RunEvent {
   ticket: string;
   stage?: Stage;
-  kind: 'info' | 'stage' | 'agent' | 'tool' | 'denied' | 'escalated' | 'error' | 'done';
+  kind:
+    | 'info'
+    | 'stage'
+    | 'agent'
+    | 'tool'
+    | 'denied'
+    | 'escalated'
+    | 'error'
+    | 'done';
   text: string;
   at: string;
 }
@@ -208,7 +246,13 @@ export type CoreEvent =
   | { type: 'checksDone'; requestId: string; results: CheckResult[] }
   | { type: 'loginStatus'; requestId: string; status: ClaudeLoginStatus }
   | { type: 'login'; event: LoginEvent }
-  | { type: 'rpcResult'; requestId: string; ok: boolean; value?: unknown; error?: string }
+  | {
+      type: 'rpcResult';
+      requestId: string;
+      ok: boolean;
+      value?: unknown;
+      error?: string;
+    }
   | { type: 'run'; event: RunEvent }
   | { type: 'runState'; state: RunState }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };

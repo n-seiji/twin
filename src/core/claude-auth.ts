@@ -15,7 +15,8 @@ import type { ClaudeLoginStatus } from '../shared/types';
 /** Agent SDK が使うのと同じ、同梱の Claude Code の実行ファイル */
 export function claudeBinaryPath(): string {
   // core は CJS にビルドされ import.meta.url が無いので、そのときは CJS の require を使う
-  const resolver = typeof require === 'function' ? require : createRequire(import.meta.url);
+  const resolver =
+    typeof require === 'function' ? require : createRequire(import.meta.url);
   const base = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
   for (const name of [base, `${base}-musl`]) {
     try {
@@ -24,7 +25,9 @@ export function claudeBinaryPath(): string {
       // 次の候補へ
     }
   }
-  throw new Error(`同梱の Claude Code が見つかりません（${process.platform}-${process.arch}）`);
+  throw new Error(
+    `同梱の Claude Code が見つかりません（${process.platform}-${process.arch}）`,
+  );
 }
 
 /** ターミナル用の装飾（色、リンク）を取り除く */
@@ -36,7 +39,9 @@ export function stripAnsi(text: string): string {
 
 /** `claude auth login` の出力から、ブラウザで開くログインの URL を取り出す */
 export function extractLoginUrl(output: string): string | undefined {
-  const match = /https:\/\/[^\s"'<>]+\/oauth\/authorize\?[^\s"'<>]+/.exec(stripAnsi(output));
+  const match = /https:\/\/[^\s"'<>]+\/oauth\/authorize\?[^\s"'<>]+/.exec(
+    stripAnsi(output),
+  );
   return match?.[0];
 }
 
@@ -44,7 +49,8 @@ export function extractLoginUrl(output: string): string | undefined {
 export function parseAuthStatus(output: string): ClaudeLoginStatus {
   try {
     const raw = JSON.parse(output) as Record<string, unknown>;
-    const str = (key: string): string | undefined => (typeof raw[key] === 'string' ? (raw[key] as string) : undefined);
+    const str = (key: string): string | undefined =>
+      typeof raw[key] === 'string' ? (raw[key] as string) : undefined;
     return {
       loggedIn: raw.loggedIn === true,
       method: str('authMethod'),
@@ -60,9 +66,18 @@ export function parseAuthStatus(output: string): ClaudeLoginStatus {
 
 type Env = Record<string, string | undefined>;
 
-export function run(args: string[], env: Env, timeoutMs = 30_000, cwd?: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+export function run(
+  args: string[],
+  env: Env,
+  timeoutMs = 30_000,
+  cwd?: string,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(claudeBinaryPath(), args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(claudeBinaryPath(), args, {
+      env,
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
@@ -86,13 +101,17 @@ export async function getLoginStatus(env: Env): Promise<ClaudeLoginStatus> {
     if (status.error && stderr.trim()) status.error = lastLine(stderr);
     return status;
   } catch (error) {
-    return { loggedIn: false, error: error instanceof Error ? error.message : String(error) };
+    return {
+      loggedIn: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
 export async function logout(env: Env): Promise<void> {
   const { code, stdout, stderr } = await run(['auth', 'logout'], env);
-  if (code !== 0) throw new Error(lastLine(stderr || stdout) || `logout exited with ${code}`);
+  if (code !== 0)
+    throw new Error(lastLine(stderr || stdout) || `logout exited with ${code}`);
 }
 
 export function lastLine(text: string): string {
@@ -118,8 +137,18 @@ export interface LoginSession {
 }
 
 /** ログインを始める。ブラウザは Claude Code が開く */
-export function startLogin(env: Env, handlers: LoginHandlers, timeoutMs = 10 * 60_000): LoginSession {
-  return startBrowserFlow(['auth', 'login', '--claudeai'], env, handlers, extractLoginUrl, timeoutMs);
+export function startLogin(
+  env: Env,
+  handlers: LoginHandlers,
+  timeoutMs = 10 * 60_000,
+): LoginSession {
+  return startBrowserFlow(
+    ['auth', 'login', '--claudeai'],
+    env,
+    handlers,
+    extractLoginUrl,
+    timeoutMs,
+  );
 }
 
 /** 出力の最初の https の URL（MCP の認可のページなど、形が決まっていないもの） */
@@ -139,11 +168,15 @@ export function startBrowserFlow(
   timeoutMs = 10 * 60_000,
   cwd?: string,
 ): LoginSession {
-  const child: ChildProcessWithoutNullStreams = spawn(claudeBinaryPath(), args, {
-    env,
-    cwd,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  const child: ChildProcessWithoutNullStreams = spawn(
+    claudeBinaryPath(),
+    args,
+    {
+      env,
+      cwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    },
+  );
   let output = '';
   let urlSent = false;
   let cancelled = false;
@@ -173,7 +206,10 @@ export function startBrowserFlow(
       clearTimeout(timer);
       if (code === 0) resolve();
       else if (cancelled) reject(new Error('ログインを中止しました'));
-      else reject(new Error(lastLine(output) || `ログインに失敗しました（${code}）`));
+      else
+        reject(
+          new Error(lastLine(output) || `ログインに失敗しました（${code}）`),
+        );
     });
   });
 
