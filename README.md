@@ -20,7 +20,7 @@ GitHub Issue を受け取り、課題の深掘り → 解決策の比較 → 実
 ```sh
 mise install          # ツールを揃える
 pnpm install
-mise run dev          # アプリを開発モードで起動（= pnpm start）
+pnpm dev              # アプリを開発モードで起動（mise run dev でも同じ）
 ```
 
 起動したら、左の「Claude の認証」でサブスクリプションか API キーを選び、「確認を実行」を押す。
