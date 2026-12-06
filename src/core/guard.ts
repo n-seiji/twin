@@ -29,7 +29,8 @@ export interface GuardContext {
   autonomy?: Autonomy;
 }
 
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebSearch', 'WebFetch', 'TodoWrite', 'ToolSearch', 'NotebookRead']);
+// StructuredOutput は最後の JSON を返すための SDK の道具。止めるとレビュアーが結果を返せない
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebSearch', 'WebFetch', 'TodoWrite', 'ToolSearch', 'NotebookRead', 'StructuredOutput']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
 const ALL_ESCALATIONS: EscalationKind[] = ['open_pr', 'merge_to_base', 'deploy', 'payment', 'data_deletion', 'external_send'];
@@ -109,7 +110,7 @@ const RULES: Rule[] = [
 
 /** 書き換えをしないコマンド（reviewer 用）。先頭のコマンドで判定する */
 const READ_ONLY_COMMANDS =
-  /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame)|ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
+  /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|pnpm\s+exec\s+(?:oxlint|tsc|vitest|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
 
 const MCP_READ_WORDS = new Set(['get', 'list', 'search', 'read', 'find', 'fetch', 'describe', 'view', 'whoami']);
 const MCP_WRITE_WORDS = new Set([
@@ -166,8 +167,11 @@ export function decide(toolName: string, input: Record<string, unknown>, ctx: Gu
       }
     }
     if (ctx.readOnly) {
-      const parts = cmd.split(/&&|\|\||;|\|/).map((p) => p.trim()).filter(Boolean);
-      if (!parts.every((p) => READ_ONLY_COMMANDS.test(p))) {
+      // 引用符の中の | や ; で区切らないよう、先に引用符の中身を落とす
+      const bare = cmd.replace(/'[^']*'|"[^"]*"/g, '""');
+      const redirects = /(?:^|[^0-9&>])>>?\s*(?!\/dev\/null\b)\S/.test(bare.replace(/[0-9]?>&[0-9]/g, '').replace(/[0-9]>>?\s*\/dev\/null/g, ''));
+      const parts = bare.split(/&&|\|\||;|\|/).map((p) => p.trim()).filter(Boolean);
+      if (redirects || !parts.every((p) => READ_ONLY_COMMANDS.test(p))) {
         return { behavior: 'deny', reason: 'レビュアーは読み取りとテストのコマンドだけ使えます' };
       }
     }

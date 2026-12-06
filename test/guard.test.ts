@@ -62,6 +62,23 @@ describe('レビュアー（読み取り専用）', () => {
     expect(decide('Edit', { file_path: 'src/a.ts' }, ro).behavior).toBe('deny');
     expect(bash('git commit -am x', ro).behavior).toBe('deny');
   });
+  it('結果を返す道具（StructuredOutput）は使える', () => {
+    expect(decide('StructuredOutput', { verdict: 'approve' }, ro).behavior).toBe('allow');
+  });
+
+  it.each([
+    `grep -n -i -E "lint|check|開発" README.md CLAUDE.md`,
+    `git status --short | head; cat mise.toml; grep -n '"lint' package.json; sed -n 75,95p README.md; ls .oxfmtrc.json; pnpm exec oxfmt --check 2>&1 | tail -3`,
+    'pnpm exec oxlint && pnpm typecheck',
+    'git diff origin/main...HEAD --stat > /dev/null',
+  ])('実際にレビュアーが使った読み取りのコマンドは通す: %s', (command) => {
+    expect(bash(command, ro).behavior).toBe('allow');
+  });
+
+  it.each([`sed -i 's/a/b/' README.md`, 'cat a > README.md', `echo "x; y" >> notes.md`, 'pnpm lint:fix', 'git stash'])('書き換えるコマンドは断る: %s', (command) => {
+    expect(bash(command, ro).behavior).toBe('deny');
+  });
+
   it('読み取りとテストはできる', () => {
     expect(bash('git diff origin/main...HEAD | head -200', ro).behavior).toBe('allow');
     expect(bash('pnpm test', ro).behavior).toBe('allow');
