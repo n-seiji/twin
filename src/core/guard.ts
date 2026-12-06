@@ -36,7 +36,7 @@ const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const ALL_ESCALATIONS: EscalationKind[] = ['open_pr', 'merge_to_base', 'deploy', 'payment', 'data_deletion', 'external_send'];
 
 interface Rule {
-  kind: EscalationKind | 'issue_write';
+  kind: EscalationKind | 'issue_write' | 'history_rewrite';
   test: (cmd: string, ctx: GuardContext) => boolean;
   reason: string;
 }
@@ -44,6 +44,11 @@ interface Rule {
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const RULES: Rule[] = [
+  {
+    kind: 'history_rewrite',
+    reason: 'push 済みの履歴の書き換えやブランチの削除はしません。直すときはコミットを足してください',
+    test: (cmd) => /\bgit\s+push\b[^;&|]*\s(?:--force\b|-f\b|--mirror\b|--delete\b)/.test(cmd),
+  },
   {
     kind: 'open_pr',
     reason: 'PR を出す前に本人の確認が必要です（任せ方: assist）',
@@ -54,12 +59,11 @@ const RULES: Rule[] = [
     reason: 'ベースブランチへのマージ・push は本人の確認が必要です',
     test: (cmd, ctx) => {
       const base = esc(ctx.baseBranch);
-      // dark ならマージ（gh pr merge）は任せる。直接の push と force push は止める
+      // dark ならマージ（gh pr merge）は任せる。直接の push は止める
       const merge = ctx.autonomy !== 'dark' && (/\bgh\s+pr\s+merge\b/.test(cmd) || /\bgh\s+api\b.*\/merge\b/.test(cmd));
       return (
         merge ||
-        new RegExp(`\\bgit\\s+push\\b[^;&|]*(?:\\s|:)(?:refs/heads/)?(?:${base}|main|master)(?:\\s|$|;|&|\\|)`).test(cmd) ||
-        /\bgit\s+push\b[^;&|]*\s(?:--force\b|-f\b|--mirror\b|--delete\b)/.test(cmd)
+        new RegExp(`\\bgit\\s+push\\b[^;&|]*(?:\\s|:)(?:refs/heads/)?(?:${base}|main|master)(?:\\s|$|;|&|\\|)`).test(cmd)
       );
     },
   },
@@ -159,11 +163,10 @@ export function decide(toolName: string, input: Record<string, unknown>, ctx: Gu
   if (toolName === 'Bash') {
     const cmd = String(input.command ?? '');
     for (const rule of RULES) {
-      if (rule.kind !== 'issue_write' && rule.kind !== 'open_pr' && !escalateOn.has(rule.kind)) continue;
+      const plain = rule.kind === 'issue_write' || rule.kind === 'history_rewrite';
+      if (!plain && rule.kind !== 'open_pr' && !escalateOn.has(rule.kind as EscalationKind)) continue;
       if (rule.test(cmd, ctx)) {
-        return rule.kind === 'issue_write'
-          ? { behavior: 'deny', reason: rule.reason }
-          : { behavior: 'deny', reason: rule.reason, escalation: rule.kind };
+        return plain ? { behavior: 'deny', reason: rule.reason } : { behavior: 'deny', reason: rule.reason, escalation: rule.kind as EscalationKind };
       }
     }
     if (ctx.readOnly) {
