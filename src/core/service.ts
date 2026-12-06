@@ -1,4 +1,15 @@
-import type { AuthCredentials, CoreRpc, McpAddRequest, McpServer, Overview, RunEvent, RunState, Ticket, TicketDetail, TwinConfig } from '../shared/types';
+import type {
+  AuthCredentials,
+  CoreRpc,
+  McpAddRequest,
+  McpServer,
+  Overview,
+  RunEvent,
+  RunState,
+  Ticket,
+  TicketDetail,
+  TwinConfig,
+} from '../shared/types';
 import { parseTicketId } from './domain';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
@@ -20,7 +31,10 @@ export class TwinService implements CoreRpc {
 
   constructor(
     private readonly home: TwinHome,
-    private readonly hooks: { onRunEvent(e: RunEvent): void; onRunState(s: RunState): void },
+    private readonly hooks: {
+      onRunEvent(e: RunEvent): void;
+      onRunState(s: RunState): void;
+    },
     deps?: { tracker?: Tracker; workspaces?: Workspaces },
   ) {
     home.ensure();
@@ -29,8 +43,14 @@ export class TwinService implements CoreRpc {
   }
 
   async overview(): Promise<Overview> {
-    if (!this.viewerLogin) this.viewerLogin = await this.tracker.viewer().catch(() => undefined);
-    return { config: this.home.loadConfig(), home: this.home.dir, spentThisMonthUsd: monthSpend(this.home), viewer: this.viewerLogin };
+    if (!this.viewerLogin)
+      this.viewerLogin = await this.tracker.viewer().catch(() => undefined);
+    return {
+      config: this.home.loadConfig(),
+      home: this.home.dir,
+      spentThisMonthUsd: monthSpend(this.home),
+      viewer: this.viewerLogin,
+    };
   }
 
   async saveConfig(config: TwinConfig): Promise<Overview> {
@@ -45,11 +65,18 @@ export class TwinService implements CoreRpc {
 
   async getTicket(id: string): Promise<TicketDetail> {
     const ref = this.ref(id);
-    const [ticket, comments] = await Promise.all([this.tracker.getTicket(ref), this.tracker.getComments(ref)]);
+    const [ticket, comments] = await Promise.all([
+      this.tracker.getTicket(ref),
+      this.tracker.getComments(ref),
+    ]);
     return { ticket, comments };
   }
 
-  async createTicket(repo: string, title: string, body: string): Promise<Ticket> {
+  async createTicket(
+    repo: string,
+    title: string,
+    body: string,
+  ): Promise<Ticket> {
     this.assertRepo(repo);
     if (!title.trim()) throw new Error('課題のタイトルを入力してください');
     return this.tracker.createTicket(repo, title.trim(), body.trim());
@@ -62,7 +89,10 @@ export class TwinService implements CoreRpc {
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
-    if (this.current) throw new Error(`${this.current.ticket} を実行中です（MVP は同時に 1 つ）`);
+    if (this.current)
+      throw new Error(
+        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
+      );
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     const abort = new AbortController();
@@ -77,9 +107,19 @@ export class TwinService implements CoreRpc {
       emit: (e) => this.hooks.onRunEvent(e),
     })
       .catch((error: unknown) => {
-        const event: RunEvent = { ticket: id, kind: 'error', text: error instanceof Error ? error.message : String(error), at: new Date().toISOString() };
+        const event: RunEvent = {
+          ticket: id,
+          kind: 'error',
+          text: error instanceof Error ? error.message : String(error),
+          at: new Date().toISOString(),
+        };
         this.hooks.onRunEvent(event);
-        this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, { ticket: id, event: 'error', text: event.text, at: event.at });
+        this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+          ticket: id,
+          event: 'error',
+          text: event.text,
+          at: event.at,
+        });
         return 'failed' as const;
       })
       .then((status) => {
@@ -133,11 +173,15 @@ export class TwinService implements CoreRpc {
 
   private ref(id: string) {
     const ref = parseTicketId(id);
-    if (!ref) throw new Error(`チケットの形式が違います: ${id}（owner/repo#123 か Issue の URL）`);
+    if (!ref)
+      throw new Error(
+        `チケットの形式が違います: ${id}（owner/repo#123 か Issue の URL）`,
+      );
     return ref;
   }
 
   private assertRepo(repo: string): void {
-    if (!this.home.loadConfig().repos.includes(repo)) throw new Error(`${repo} は設定の repos にありません`);
+    if (!this.home.loadConfig().repos.includes(repo))
+      throw new Error(`${repo} は設定の repos にありません`);
   }
 }

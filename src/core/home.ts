@@ -19,7 +19,12 @@ export const DEFAULT_CONFIG: TwinConfig = {
   repos: [],
   autonomy: 'supervised',
   defaults: { base_branch: 'main', branch_prefix: 'twin/' },
-  claude: { model: undefined, monthly_budget_usd: 100, run_budget_usd: 10, max_turns: 60 },
+  claude: {
+    model: undefined,
+    monthly_budget_usd: 100,
+    run_budget_usd: 10,
+    max_turns: 60,
+  },
   preview: { port_range: [4900, 4999] },
 };
 
@@ -45,22 +50,31 @@ export class TwinHome {
   }
 
   ensure(): void {
-    for (const sub of ['', 'logs', 'state']) fs.mkdirSync(this.file(sub), { recursive: true });
-    if (!fs.existsSync(this.file('config.yaml'))) this.saveConfig(DEFAULT_CONFIG);
-    if (!fs.existsSync(this.file('profile.md'))) fs.writeFileSync(this.file('profile.md'), PROFILE_TEMPLATE);
+    for (const sub of ['', 'logs', 'state'])
+      fs.mkdirSync(this.file(sub), { recursive: true });
+    if (!fs.existsSync(this.file('config.yaml')))
+      this.saveConfig(DEFAULT_CONFIG);
+    if (!fs.existsSync(this.file('profile.md')))
+      fs.writeFileSync(this.file('profile.md'), PROFILE_TEMPLATE);
   }
 
   loadConfig(): TwinConfig {
     try {
-      return normalizeConfig(YAML.parse(fs.readFileSync(this.file('config.yaml'), 'utf8')));
+      return normalizeConfig(
+        YAML.parse(fs.readFileSync(this.file('config.yaml'), 'utf8')),
+      );
     } catch {
       return structuredClone(DEFAULT_CONFIG);
     }
   }
 
   saveConfig(config: TwinConfig): void {
-    const header = '# twin の設定（仕様書 5.2）。秘密の値（API キーなど）は書かない\n';
-    fs.writeFileSync(this.file('config.yaml'), header + YAML.stringify(normalizeConfig(config)));
+    const header =
+      '# twin の設定（仕様書 5.2）。秘密の値（API キーなど）は書かない\n';
+    fs.writeFileSync(
+      this.file('config.yaml'),
+      header + YAML.stringify(normalizeConfig(config)),
+    );
   }
 
   profile(): string {
@@ -103,20 +117,45 @@ const REPO = /^[\w.-]+\/[\w.-]+$/;
 /** 読み込んだ設定を検証し、足りない項目を既定値で埋める */
 export function normalizeConfig(raw: unknown): TwinConfig {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
-  const repos = Array.isArray(r.repos) ? r.repos.map((x: unknown) => String(x).trim()).filter((x: string) => REPO.test(x)) : [];
-  const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
-  const portRange = Array.isArray(r.preview?.port_range) && r.preview.port_range.length === 2 ? r.preview.port_range.map(Number) : DEFAULT_CONFIG.preview.port_range;
+  const repos = Array.isArray(r.repos)
+    ? r.repos
+        .map((x: unknown) => String(x).trim())
+        .filter((x: string) => REPO.test(x))
+    : [];
+  const num = (v: unknown, d: number) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d;
+  const portRange =
+    Array.isArray(r.preview?.port_range) && r.preview.port_range.length === 2
+      ? r.preview.port_range.map(Number)
+      : DEFAULT_CONFIG.preview.port_range;
   return {
     repos: [...new Set<string>(repos)],
-    autonomy: ['assist', 'supervised', 'dark'].includes(r.autonomy) ? r.autonomy : DEFAULT_CONFIG.autonomy,
+    autonomy: ['assist', 'supervised', 'dark'].includes(r.autonomy)
+      ? r.autonomy
+      : DEFAULT_CONFIG.autonomy,
     defaults: {
-      base_branch: typeof r.defaults?.base_branch === 'string' ? r.defaults.base_branch : DEFAULT_CONFIG.defaults.base_branch,
-      branch_prefix: typeof r.defaults?.branch_prefix === 'string' ? r.defaults.branch_prefix : DEFAULT_CONFIG.defaults.branch_prefix,
+      base_branch:
+        typeof r.defaults?.base_branch === 'string'
+          ? r.defaults.base_branch
+          : DEFAULT_CONFIG.defaults.base_branch,
+      branch_prefix:
+        typeof r.defaults?.branch_prefix === 'string'
+          ? r.defaults.branch_prefix
+          : DEFAULT_CONFIG.defaults.branch_prefix,
     },
     claude: {
-      model: typeof r.claude?.model === 'string' && r.claude.model ? r.claude.model : undefined,
-      monthly_budget_usd: num(r.claude?.monthly_budget_usd, DEFAULT_CONFIG.claude.monthly_budget_usd),
-      run_budget_usd: num(r.claude?.run_budget_usd, DEFAULT_CONFIG.claude.run_budget_usd),
+      model:
+        typeof r.claude?.model === 'string' && r.claude.model
+          ? r.claude.model
+          : undefined,
+      monthly_budget_usd: num(
+        r.claude?.monthly_budget_usd,
+        DEFAULT_CONFIG.claude.monthly_budget_usd,
+      ),
+      run_budget_usd: num(
+        r.claude?.run_budget_usd,
+        DEFAULT_CONFIG.claude.run_budget_usd,
+      ),
       max_turns: num(r.claude?.max_turns, DEFAULT_CONFIG.claude.max_turns),
     },
     preview: { port_range: [portRange[0], portRange[1]] as [number, number] },

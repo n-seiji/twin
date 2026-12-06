@@ -23,7 +23,14 @@ export interface Workflow {
   source: string;
 }
 
-const ESCALATIONS: EscalationKind[] = ['open_pr', 'merge_to_base', 'deploy', 'payment', 'data_deletion', 'external_send'];
+const ESCALATIONS: EscalationKind[] = [
+  'open_pr',
+  'merge_to_base',
+  'deploy',
+  'payment',
+  'data_deletion',
+  'external_send',
+];
 
 export const DEFAULT_WORKFLOW: Workflow = {
   hooks: {},
@@ -42,20 +49,46 @@ export function parseWorkflow(text: string, source: string): Workflow {
   const body = m ? (m[2] ?? '') : text;
   const f = front ?? {};
   const always = Array.isArray(f.escalation?.always)
-    ? (f.escalation.always as unknown[]).map(String).filter((k): k is EscalationKind => (ESCALATIONS as string[]).includes(k))
+    ? (f.escalation.always as unknown[])
+        .map(String)
+        .filter((k): k is EscalationKind =>
+          (ESCALATIONS as string[]).includes(k),
+        )
     : ESCALATIONS;
   const preview =
     typeof f.preview?.command === 'string'
-      ? { command: f.preview.command as string, ready_path: typeof f.preview.ready_path === 'string' ? f.preview.ready_path : '/' }
+      ? {
+          command: f.preview.command as string,
+          ready_path:
+            typeof f.preview.ready_path === 'string'
+              ? f.preview.ready_path
+              : '/',
+        }
       : undefined;
   return {
     hooks: {
-      after_create: typeof f.hooks?.after_create === 'string' ? f.hooks.after_create : undefined,
-      before_run: typeof f.hooks?.before_run === 'string' ? f.hooks.before_run : undefined,
+      after_create:
+        typeof f.hooks?.after_create === 'string'
+          ? f.hooks.after_create
+          : undefined,
+      before_run:
+        typeof f.hooks?.before_run === 'string'
+          ? f.hooks.before_run
+          : undefined,
     },
-    agent: { max_turns: typeof f.agent?.max_turns === 'number' ? f.agent.max_turns : undefined },
-    claude: { allowed_tools: Array.isArray(f.claude?.allowed_tools) ? f.claude.allowed_tools.map(String) : undefined },
-    review: { max_rounds: typeof f.review?.max_rounds === 'number' ? f.review.max_rounds : 3 },
+    agent: {
+      max_turns:
+        typeof f.agent?.max_turns === 'number' ? f.agent.max_turns : undefined,
+    },
+    claude: {
+      allowed_tools: Array.isArray(f.claude?.allowed_tools)
+        ? f.claude.allowed_tools.map(String)
+        : undefined,
+    },
+    review: {
+      max_rounds:
+        typeof f.review?.max_rounds === 'number' ? f.review.max_rounds : 3,
+    },
     escalation: { always },
     preview,
     feedback: { enabled: f.feedback?.enabled !== false },
@@ -68,14 +101,18 @@ export function parseWorkflow(text: string, source: string): Workflow {
 export function loadWorkflow(workspace: string | undefined): Workflow {
   if (workspace) {
     const file = path.join(workspace, 'WORKFLOW.md');
-    if (fs.existsSync(file)) return parseWorkflow(fs.readFileSync(file, 'utf8'), file);
+    if (fs.existsSync(file))
+      return parseWorkflow(fs.readFileSync(file, 'utf8'), file);
   }
   return DEFAULT_WORKFLOW;
 }
 
 const liquid = new Liquid({ strictVariables: true, strictFilters: true });
 
-export async function renderTemplate(template: string, vars: Record<string, unknown>): Promise<string> {
+export async function renderTemplate(
+  template: string,
+  vars: Record<string, unknown>,
+): Promise<string> {
   if (!template) return '';
   return liquid.parseAndRender(template, vars);
 }

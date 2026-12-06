@@ -22,20 +22,60 @@ broken: npx foo - × Failed to connect — CONNECTION_CLOSED: Connection closed`
 
 describe('mcpAddArgs', () => {
   it('HTTP はユーザー設定に URL とヘッダーで足す', () => {
-    expect(mcpAddArgs({ name: 'sentry', transport: 'http', url: 'https://mcp.sentry.dev/mcp', headers: ['Authorization: Bearer x'] })).toEqual([
-      'mcp', 'add', '--scope', 'user', '--transport', 'http', '--header', 'Authorization: Bearer x', 'sentry', 'https://mcp.sentry.dev/mcp',
+    expect(
+      mcpAddArgs({
+        name: 'sentry',
+        transport: 'http',
+        url: 'https://mcp.sentry.dev/mcp',
+        headers: ['Authorization: Bearer x'],
+      }),
+    ).toEqual([
+      'mcp',
+      'add',
+      '--scope',
+      'user',
+      '--transport',
+      'http',
+      '--header',
+      'Authorization: Bearer x',
+      'sentry',
+      'https://mcp.sentry.dev/mcp',
     ]);
   });
 
   it('stdio はコマンドと環境変数で足す', () => {
-    expect(mcpAddArgs({ name: 'fs', transport: 'stdio', command: 'npx -y @x/server /tmp', env: ['API_KEY=abc'] })).toEqual([
-      'mcp', 'add', '--scope', 'user', '-e', 'API_KEY=abc', 'fs', '--', 'npx', '-y', '@x/server', '/tmp',
+    expect(
+      mcpAddArgs({
+        name: 'fs',
+        transport: 'stdio',
+        command: 'npx -y @x/server /tmp',
+        env: ['API_KEY=abc'],
+      }),
+    ).toEqual([
+      'mcp',
+      'add',
+      '--scope',
+      'user',
+      '-e',
+      'API_KEY=abc',
+      'fs',
+      '--',
+      'npx',
+      '-y',
+      '@x/server',
+      '/tmp',
     ]);
   });
 
   it('おかしな入力は断る', () => {
-    expect(() => mcpAddArgs({ name: 'a b', transport: 'http', url: 'https://x' })).toThrow();
-    expect(() => mcpAddArgs({ name: 'x', transport: 'http', url: 'http://evil.example' })).toThrow();
-    expect(() => mcpAddArgs({ name: 'x', transport: 'stdio', command: ' ' })).toThrow();
+    expect(() =>
+      mcpAddArgs({ name: 'a b', transport: 'http', url: 'https://x' }),
+    ).toThrow();
+    expect(() =>
+      mcpAddArgs({ name: 'x', transport: 'http', url: 'http://evil.example' }),
+    ).toThrow();
+    expect(() =>
+      mcpAddArgs({ name: 'x', transport: 'stdio', command: ' ' }),
+    ).toThrow();
   });
 });

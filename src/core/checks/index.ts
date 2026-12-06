@@ -1,4 +1,8 @@
-import type { CheckId, CheckResult, RunChecksRequest } from '../../shared/types';
+import type {
+  CheckId,
+  CheckResult,
+  RunChecksRequest,
+} from '../../shared/types';
 import { checkAgent } from './agent';
 import { checkBrowser } from './browser';
 import { checkEntire } from './entire';
@@ -20,7 +24,12 @@ export async function runChecks(
   const ids = ORDER.filter((id) => !request.only || request.only.includes(id));
   const results: CheckResult[] = [];
   for (const id of ids) {
-    onUpdate({ id, title: CHECK_TITLES[id], status: 'running', summary: '確認中…' });
+    onUpdate({
+      id,
+      title: CHECK_TITLES[id],
+      status: 'running',
+      summary: '確認中…',
+    });
     const result = await runOne(id, request);
     results.push(result);
     onUpdate(result);

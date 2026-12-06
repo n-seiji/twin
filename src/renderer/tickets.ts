@@ -1,4 +1,11 @@
-import type { RunEvent, RunState, Stage, Ticket, TicketComment, TicketDetail } from '../shared/types';
+import type {
+  RunEvent,
+  RunState,
+  Stage,
+  Ticket,
+  TicketComment,
+  TicketDetail,
+} from '../shared/types';
 import { clear, el, errorText } from './dom';
 import { parseEscalation } from './escalation-view';
 import { describeAction, parseCommentBody, summarizeRun } from './run-view';
@@ -51,9 +58,18 @@ export function mountTickets(sidebar: HTMLElement, detailRoot: HTMLElement): voi
   const groupsBox = el('div', { class: 'groups' });
 
   const repoSelect = el('select');
-  const title = el('input', { type: 'text', placeholder: '課題（例: ログインが面倒）' });
-  const body = el('textarea', { rows: '4', placeholder: '詳しく（任意）。分かっていることや困っている場面など' });
-  const adoptInput = el('input', { type: 'text', placeholder: 'owner/repo#123 か Issue の URL' });
+  const title = el('input', {
+    type: 'text',
+    placeholder: '課題（例: ログインが面倒）',
+  });
+  const body = el('textarea', {
+    rows: '4',
+    placeholder: '詳しく（任意）。分かっていることや困っている場面など',
+  });
+  const adoptInput = el('input', {
+    type: 'text',
+    placeholder: 'owner/repo#123 か Issue の URL',
+  });
   const formStatus = el('span', { class: 'muted' });
 
   const createForm = el(
@@ -80,7 +96,8 @@ export function mountTickets(sidebar: HTMLElement, detailRoot: HTMLElement): voi
             })
             .catch((e: unknown) => (formStatus.textContent = errorText(e)));
         },
-      }, 'Issue を作る'),
+        'Issue を作る',
+      ),
       formStatus,
     ),
     el('p', { class: 'muted' }, 'または、既存の Issue を任せる'),
@@ -102,7 +119,8 @@ export function mountTickets(sidebar: HTMLElement, detailRoot: HTMLElement): voi
             })
             .catch((e: unknown) => (formStatus.textContent = errorText(e)));
         },
-      }, '任せる'),
+        '任せる',
+      ),
     ),
   );
 
@@ -175,7 +193,14 @@ export function mountTickets(sidebar: HTMLElement, detailRoot: HTMLElement): voi
   const nowBox = el('section', { class: 'now' });
   const logList = el('div', { class: 'log' });
 
-  const eventLine = (e: RunEvent) => el('div', { class: `ev ev-${e.kind}` }, el('time', {}, new Date(e.at).toLocaleTimeString()), ' ', e.text);
+  const eventLine = (e: RunEvent) =>
+    el(
+      'div',
+      { class: `ev ev-${e.kind}` },
+      el('time', {}, new Date(e.at).toLocaleTimeString()),
+      ' ',
+      e.text,
+    );
 
   // 連続する tool は 1 つの <details> に畳む。最新のまとまりだけ開いておき、過去分は閉じたままにする
   const groupBody = (entries: RunEvent[], latest: boolean) => {
@@ -187,8 +212,16 @@ export function mountTickets(sidebar: HTMLElement, detailRoot: HTMLElement): voi
         i++;
       } else if (e.kind === 'tool') {
         const run: RunEvent[] = [];
-        while (i < entries.length && entries[i]!.kind === 'tool') run.push(entries[i++]!);
-        nodes.push(el('details', { class: 'tools', open: latest && i === entries.length }, el('summary', {}, `道具を ${run.length} 回使った`), ...run.map(eventLine)));
+        while (i < entries.length && entries[i]!.kind === 'tool')
+          run.push(entries[i++]!);
+        nodes.push(
+          el(
+            'details',
+            { class: 'tools', open: latest && i === entries.length },
+            el('summary', {}, `道具を ${run.length} 回使った`),
+            ...run.map(eventLine),
+          ),
+        );
       } else {
         nodes.push(eventLine(e));
         i++;
@@ -201,7 +234,8 @@ export function mountTickets(sidebar: HTMLElement, detailRoot: HTMLElement): voi
     const { current, stages } = summarizeRun(events.get(id) ?? []);
     const running = runState.running === id;
     // 読み返している最中は一番下へ飛ばさない
-    const atBottom = logList.scrollHeight - logList.scrollTop - logList.clientHeight < 24;
+    const atBottom =
+      logList.scrollHeight - logList.scrollTop - logList.clientHeight < 24;
     clear(
       nowBox,
       ...(running && current
@@ -283,7 +317,17 @@ export function mountTickets(sidebar: HTMLElement, detailRoot: HTMLElement): voi
         el(
           'p',
           { class: 'muted' },
-          el('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); void window.twin.openGitHub(t.url); } }, `${t.repo}#${t.number}`),
+          el(
+            'a',
+            {
+              href: '#',
+              onclick: (e: Event) => {
+                e.preventDefault();
+                void window.twin.openGitHub(t.url);
+              },
+            },
+            `${t.repo}#${t.number}`,
+          ),
           t.state === 'closed' ? ' ・ 閉じています' : '',
         ),
         stageBar(t.stage),
@@ -347,7 +391,13 @@ function stageBar(current: Stage): HTMLElement {
   return el(
     'ol',
     { class: 'stagebar' },
-    ...STAGES.map((s, i) => el('li', { class: i < index ? 'past' : i === index ? 'current' : '' }, s.label)),
+    ...STAGES.map((s, i) =>
+      el(
+        'li',
+        { class: i < index ? 'past' : i === index ? 'current' : '' },
+        s.label,
+      ),
+    ),
   );
 }
 
@@ -372,15 +422,24 @@ function commentBody(text: string): HTMLElement {
 }
 
 function commentItem(c: TicketComment): HTMLElement {
-  const text = c.body.replace(/<!--[\s\S]*?-->/g, '').replace(/<sub>[\s\S]*?<\/sub>/g, '').trim();
+  const text = c.body
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<sub>[\s\S]*?<\/sub>/g, '')
+    .trim();
   const kind = c.marker?.kind;
   return el(
     'li',
-    { class: `comment${c.byTwin ? ' twin' : ' human'}${kind ? ` kind-${kind}` : ''}` },
+    {
+      class: `comment${c.byTwin ? ' twin' : ' human'}${kind ? ` kind-${kind}` : ''}`,
+    },
     el(
       'div',
       { class: 'row between muted' },
-      el('span', {}, c.byTwin ? `分身${kind ? `（${kind}）` : ''}` : `@${c.author}`),
+      el(
+        'span',
+        {},
+        c.byTwin ? `分身${kind ? `（${kind}）` : ''}` : `@${c.author}`,
+      ),
       el('time', {}, new Date(c.createdAt).toLocaleString()),
     ),
     commentBody(text),

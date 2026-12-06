@@ -19,7 +19,9 @@ export function summarizeRun(events: RunEvent[]): RunSummary {
   const action = events.slice(thoughtAt + 1).findLast((e) => e.kind === 'tool');
   const thought = thoughtAt >= 0 ? events[thoughtAt] : undefined;
   const source = thought ?? action;
-  const current = source ? { stage: source.stage, thought: thought?.text, action: action?.text } : undefined;
+  const current = source
+    ? { stage: source.stage, thought: thought?.text, action: action?.text }
+    : undefined;
   return { current, stages };
 }
 

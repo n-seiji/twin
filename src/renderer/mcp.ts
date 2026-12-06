@@ -21,38 +21,81 @@ export function mountMcp(section: HTMLElement): void {
 
   // 追加のフォーム
   const name = el('input', { type: 'text', placeholder: '名前（例: sentry）' });
-  const transport = el('select', {}, el('option', { value: 'http' }, 'HTTP（URL）'), el('option', { value: 'sse' }, 'SSE（URL）'), el('option', { value: 'stdio' }, 'ローカルのコマンド'));
-  const target = el('input', { type: 'text', placeholder: 'https://mcp.example.com/mcp' });
-  const extra = el('input', { type: 'password', placeholder: '任意: ヘッダー（Authorization: Bearer …）', autocomplete: 'off' });
+  const transport = el(
+    'select',
+    {},
+    el('option', { value: 'http' }, 'HTTP（URL）'),
+    el('option', { value: 'sse' }, 'SSE（URL）'),
+    el('option', { value: 'stdio' }, 'ローカルのコマンド'),
+  );
+  const target = el('input', {
+    type: 'text',
+    placeholder: 'https://mcp.example.com/mcp',
+  });
+  const extra = el('input', {
+    type: 'password',
+    placeholder: '任意: ヘッダー（Authorization: Bearer …）',
+    autocomplete: 'off',
+  });
   const formStatus = el('span', { class: 'muted' });
 
   transport.addEventListener('change', () => {
     const stdio = transport.value === 'stdio';
-    target.placeholder = stdio ? 'npx -y @example/mcp-server' : 'https://mcp.example.com/mcp';
-    extra.placeholder = stdio ? '任意: 環境変数（API_KEY=…、空白区切り）' : '任意: ヘッダー（Authorization: Bearer …）';
+    target.placeholder = stdio
+      ? 'npx -y @example/mcp-server'
+      : 'https://mcp.example.com/mcp';
+    extra.placeholder = stdio
+      ? '任意: 環境変数（API_KEY=…、空白区切り）'
+      : '任意: ヘッダー（Authorization: Bearer …）';
   });
 
   let loggingIn: string | undefined;
   let loginUrl: string | undefined;
 
   const render = (servers: McpServer[]) => {
-    status.textContent = servers.length ? '' : 'まだありません。Claude Code でつないだものもここに出ます';
+    status.textContent = servers.length
+      ? ''
+      : 'まだありません。Claude Code でつないだものもここに出ます';
     clear(
       list,
       ...servers.map((s) =>
         el(
           'li',
           { class: `mcp mcp-${s.status}` },
-          el('div', { class: 'row between' }, el('strong', {}, s.name), el('span', { class: 'badge' }, STATUS[s.status])),
+          el(
+            'div',
+            { class: 'row between' },
+            el('strong', {}, s.name),
+            el('span', { class: 'badge' }, STATUS[s.status]),
+          ),
           el('div', { class: 'muted target' }, s.target),
-          s.status !== 'connected' && s.detail ? el('div', { class: 'muted' }, s.detail) : null,
+          s.status !== 'connected' && s.detail
+            ? el('div', { class: 'muted' }, s.detail)
+            : null,
           el(
             'div',
             { class: 'row' },
             s.transport && s.transport !== 'stdio'
-              ? el('button', { type: 'button', class: 'secondary', disabled: Boolean(loggingIn), onclick: () => startLogin(s.name) }, 'ブラウザでログイン')
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'secondary',
+                    disabled: Boolean(loggingIn),
+                    onclick: () => startLogin(s.name),
+                  },
+                  'ブラウザでログイン',
+                )
               : null,
-            el('button', { type: 'button', class: 'secondary', onclick: () => remove(s.name) }, '削除'),
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'secondary',
+                onclick: () => remove(s.name),
+              },
+              '削除',
+            ),
           ),
         ),
       ),
@@ -68,9 +111,17 @@ export function mountMcp(section: HTMLElement): void {
   };
 
   const remove = (n: string) => {
-    if (!confirm(`${n} を削除しますか？（この Mac の Claude Code からも消えます）`)) return;
+    if (
+      !confirm(
+        `${n} を削除しますか？（この Mac の Claude Code からも消えます）`,
+      )
+    )
+      return;
     status.textContent = '削除しています…';
-    void window.twin.removeMcp(n).then(render).catch((e: unknown) => (status.textContent = errorText(e)));
+    void window.twin
+      .removeMcp(n)
+      .then(render)
+      .catch((e: unknown) => (status.textContent = errorText(e)));
   };
 
   const startLogin = (n: string) => {
@@ -78,12 +129,32 @@ export function mountMcp(section: HTMLElement): void {
     loginUrl = undefined;
     clear(
       loginBox,
-      el('p', { class: 'muted' }, `${n}: ブラウザでログインを続けてください。終わると自動で戻ります。`),
+      el(
+        'p',
+        { class: 'muted' },
+        `${n}: ブラウザでログインを続けてください。終わると自動で戻ります。`,
+      ),
       el(
         'div',
         { class: 'row' },
-        el('button', { type: 'button', class: 'secondary', onclick: () => loginUrl && void window.twin.openLoginUrl(loginUrl) }, 'ページを開く'),
-        el('button', { type: 'button', class: 'secondary', onclick: () => void window.twin.cancelLogin() }, '中止'),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'secondary',
+            onclick: () => loginUrl && void window.twin.openLoginUrl(loginUrl),
+          },
+          'ページを開く',
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'secondary',
+            onclick: () => void window.twin.cancelLogin(),
+          },
+          '中止',
+        ),
       ),
     );
     loginBox.hidden = false;
@@ -96,7 +167,8 @@ export function mountMcp(section: HTMLElement): void {
     if (event.type === 'done' || event.type === 'failed') {
       loggingIn = undefined;
       loginBox.hidden = true;
-      status.textContent = event.type === 'done' ? 'ログインしました' : event.message;
+      status.textContent =
+        event.type === 'done' ? 'ログインしました' : event.message;
       refresh();
     }
   });
@@ -118,7 +190,8 @@ export function mountMcp(section: HTMLElement): void {
         name.value = '';
         target.value = '';
         extra.value = '';
-        formStatus.textContent = '追加しました。ログインが必要なら「ブラウザでログイン」を押してください';
+        formStatus.textContent =
+          '追加しました。ログインが必要なら「ブラウザでログイン」を押してください';
         render(servers);
       })
       .catch((e: unknown) => (formStatus.textContent = errorText(e)));
@@ -126,8 +199,21 @@ export function mountMcp(section: HTMLElement): void {
 
   clear(
     section,
-    el('div', { class: 'row between' }, el('h2', {}, 'MCP'), el('button', { type: 'button', class: 'secondary', onclick: refresh }, '確認')),
-    el('p', { class: 'muted' }, 'Claude Code の設定に追加します。ここでつないだものは、普段の Claude Code と分身の両方で使えます'),
+    el(
+      'div',
+      { class: 'row between' },
+      el('h2', {}, 'MCP'),
+      el(
+        'button',
+        { type: 'button', class: 'secondary', onclick: refresh },
+        '確認',
+      ),
+    ),
+    el(
+      'p',
+      { class: 'muted' },
+      'Claude Code の設定に追加します。ここでつないだものは、普段の Claude Code と分身の両方で使えます',
+    ),
     list,
     status,
     loginBox,
@@ -138,8 +224,14 @@ export function mountMcp(section: HTMLElement): void {
       el('div', { class: 'row' }, name, transport),
       target,
       extra,
-      el('div', { class: 'row' }, el('button', { type: 'button', onclick: add }, '追加'), formStatus),
+      el(
+        'div',
+        { class: 'row' },
+        el('button', { type: 'button', onclick: add }, '追加'),
+        formStatus,
+      ),
     ),
   );
-  status.textContent = '「確認」を押すと、つないでいる MCP と接続の状態を表示します';
+  status.textContent =
+    '「確認」を押すと、つないでいる MCP と接続の状態を表示します';
 }

@@ -9,13 +9,17 @@ const TITLE = 'Agent SDK が動くか';
  * 確かめること 1: Electron の utility プロセスから Agent SDK を動かせるか。
  * ツールを使わない 1 ターンだけの問い合わせをして、返事と認証の出どころを見る。
  */
-export async function checkAgent(auth: AuthCredentials, timeoutMs = 120_000): Promise<CheckResult> {
+export async function checkAgent(
+  auth: AuthCredentials,
+  timeoutMs = 120_000,
+): Promise<CheckResult> {
   if (auth.mode === 'apiKey' && !auth.apiKey) {
     return {
       id: 'agent',
       title: TITLE,
       status: 'skipped',
-      summary: 'API キーが未設定です。設定画面で入力するか、サブスクリプションに切り替えてください',
+      summary:
+        'API キーが未設定です。設定画面で入力するか、サブスクリプションに切り替えてください',
     };
   }
 
@@ -54,18 +58,33 @@ export async function checkAgent(auth: AuthCredentials, timeoutMs = 120_000): Pr
             details,
           };
         }
-        const errorText = message.subtype === 'success' ? message.result : message.subtype;
-        return { id: 'agent', title: TITLE, status: 'fail', summary: `エラー: ${errorText}`, details };
+        const errorText =
+          message.subtype === 'success' ? message.result : message.subtype;
+        return {
+          id: 'agent',
+          title: TITLE,
+          status: 'fail',
+          summary: `エラー: ${errorText}`,
+          details,
+        };
       }
     }
-    return { id: 'agent', title: TITLE, status: 'fail', summary: '結果が返らないまま終了しました', details };
+    return {
+      id: 'agent',
+      title: TITLE,
+      status: 'fail',
+      summary: '結果が返らないまま終了しました',
+      details,
+    };
   } catch (error) {
     const aborted = abortController.signal.aborted;
     return {
       id: 'agent',
       title: TITLE,
       status: 'fail',
-      summary: aborted ? `${timeoutMs / 1000} 秒以内に返事がありませんでした` : `起動に失敗: ${errorMessage(error)}`,
+      summary: aborted
+        ? `${timeoutMs / 1000} 秒以内に返事がありませんでした`
+        : `起動に失敗: ${errorMessage(error)}`,
       details,
     };
   } finally {
