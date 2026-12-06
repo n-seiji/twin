@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Liquid } from 'liquidjs';
 import YAML from 'yaml';
+import { TICKET_KINDS, type Stage } from '../shared/types';
+import { DEFAULT_ROUTES, validateRoute, type Routes } from './domain';
 import type { EscalationKind } from './guard';
 
 /**
@@ -17,6 +19,10 @@ export interface Workflow {
   escalation: { always: EscalationKind[] };
   preview?: { command: string; ready_path: string };
   feedback: { enabled: boolean };
+  /** 種類ごとの手順。WORKFLOW.md の routes で上書きできる */
+  routes: Routes;
+  /** 読み込み時の警告（無視した routes など） */
+  warnings: string[];
   /** リポジトリ固有の指示（テンプレート） */
   template: string;
   /** どこから読んだか */
@@ -39,9 +45,32 @@ export const DEFAULT_WORKFLOW: Workflow = {
   review: { max_rounds: 3 },
   escalation: { always: ESCALATIONS },
   feedback: { enabled: true },
+  routes: DEFAULT_ROUTES,
+  warnings: [],
   template: '',
   source: '（既定）',
 };
+
+/** routes の上書き。決まりを守らない手順は無視して既定のままにし、警告を返す */
+function parseRoutes(raw: unknown): { routes: Routes; warnings: string[] } {
+  const routes: Routes = { ...DEFAULT_ROUTES };
+  const warnings: string[] = [];
+  const given = (raw ?? {}) as Record<string, unknown>;
+  for (const kind of TICKET_KINDS) {
+    if (!Array.isArray(given[kind])) continue;
+    const route = (given[kind] as unknown[]).map(String) as Stage[];
+    if (route.at(-1) !== 'done') route.push('done');
+    try {
+      validateRoute(route);
+      routes[kind] = route;
+    } catch (error) {
+      warnings.push(
+        `WORKFLOW.md の routes.${kind} を無視します: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return { routes, warnings };
+}
 
 export function parseWorkflow(text: string, source: string): Workflow {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
@@ -65,6 +94,7 @@ export function parseWorkflow(text: string, source: string): Workflow {
               : '/',
         }
       : undefined;
+  const { routes, warnings } = parseRoutes(f.routes);
   return {
     hooks: {
       after_create:
@@ -92,6 +122,8 @@ export function parseWorkflow(text: string, source: string): Workflow {
     escalation: { always },
     preview,
     feedback: { enabled: f.feedback?.enabled !== false },
+    routes,
+    warnings,
     template: body.trim(),
     source,
   };

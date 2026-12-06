@@ -1,14 +1,16 @@
-import type {
-  AuthCredentials,
-  CoreRpc,
-  McpAddRequest,
-  McpServer,
-  Overview,
-  RunEvent,
-  RunState,
-  Ticket,
-  TicketDetail,
-  TwinConfig,
+import {
+  TICKET_KINDS,
+  type AuthCredentials,
+  type CoreRpc,
+  type McpAddRequest,
+  type McpServer,
+  type Overview,
+  type RunEvent,
+  type RunState,
+  type Ticket,
+  type TicketDetail,
+  type TicketKind,
+  type TwinConfig,
 } from '../shared/types';
 import {
   belongsToTicket,
@@ -102,6 +104,17 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     return this.tracker.adopt(ref);
+  }
+
+  /** 種類を変える。実行中のチケットは、実行が種類のラベルを読み書きしているので触らない */
+  async setTicketKind(id: string, kind: TicketKind): Promise<Ticket> {
+    if (!TICKET_KINDS.includes(kind))
+      throw new Error(`知らない種類です: ${String(kind)}`);
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    if (this.current?.ticket === id)
+      throw new Error(`${id} は実行中なので、種類は変えられません`);
+    return this.tracker.setKind(await this.tracker.getTicket(ref), kind);
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {

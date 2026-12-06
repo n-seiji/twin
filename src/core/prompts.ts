@@ -1,4 +1,12 @@
-import type { Autonomy, Stage, Ticket, TicketComment } from '../shared/types';
+import {
+  KIND_NAME,
+  TICKET_KINDS,
+  type Autonomy,
+  type Stage,
+  type Ticket,
+  type TicketComment,
+  type TicketKind,
+} from '../shared/types';
 import { marker } from './domain';
 
 /**
@@ -13,6 +21,26 @@ export const STAGE_TITLE: Record<Stage, string> = {
   implementation: '④ 実装',
   review: '⑤ レビュー',
   report: '⑥ 結果共有',
+  done: '完了',
+};
+
+const STAGE_NUMBER: Record<Stage, string> = {
+  problem: '①',
+  solutions: '②',
+  selection: '③',
+  implementation: '④',
+  review: '⑤',
+  report: '⑥',
+  done: '',
+};
+
+const STAGE_SHORT: Record<Stage, string> = {
+  problem: '課題',
+  solutions: '解決策',
+  selection: '選択',
+  implementation: '実装',
+  review: 'レビュー',
+  report: '結果共有',
   done: '完了',
 };
 
@@ -49,6 +77,25 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
   report: `結果を本人に共有する。
 - 何をしたか、課題がどう解けたか、動作の見方（ブランチ、PR、起動方法）、残った課題を、短く分かりやすく書く`,
 };
+
+/** 調査（investigation）の ① と ⑥。変更せず、確かめたことと未確認を分けて報告する */
+const INVESTIGATION_GUIDE: Partial<Record<Exclude<Stage, 'done'>, string>> = {
+  problem: `依頼された内容を調べ、分かったことを報告するための調査。変更はしない。
+- ファイルを変更しない。コミット、push、PR は出さない（書き込みは止められる）
+- コード、資料、Web、MCP、読み取りのコマンドなど、使えるものはすべて使って調べる
+- 仮説を最低 2 つ立てる。仮説ごとに「確かめた」「未確認」を分け、確かめたことには根拠（コマンドと結果、見た資料）を付ける。確かめていないことを確かめたように書かない
+- goal に「何が分かればよいか」を 1 文で、smallest_change に「調べる範囲」と「変更しないこと」を書く
+- 成果: 調べたこと、仮説と確かめた結果、未確認のこと`,
+  report: `調査の結果を本人に共有する。PR は無いので、リンクは書かない。ファイルは変更しない。
+- 所見: 分かったことを短く
+- 根拠: 確かめたこと（コマンドと結果、見た資料）。未確認のことは未確認と分けて書く
+- 未解決: 分からなかったこと
+- 次のタスク候補: 1 行ずつ。やるかどうかは本人が決める`,
+};
+
+const stageGuide = (stage: Exclude<Stage, 'done'>, kind?: TicketKind) =>
+  (kind === 'investigation' && INVESTIGATION_GUIDE[stage]) ||
+  STAGE_GUIDE[stage];
 
 const PR_FORMAT = `PR のタイトルは \`type: 説明\`（type は feat / fix / refactor / docs / test / chore / perf / ci）。本文は次の見出しをこの順に使い、各節は 40 行まで、書くことが無い節は省く。
   - ## 理由
@@ -108,8 +155,11 @@ export interface StagePromptInput {
   repoInstructions: string;
   /** レビュアーの指摘や本人の返答など、今回特に踏まえること */
   notes: string[];
-  /** ① で決めたゴールと最小の変更 */
+  /** ① か振り分けで決めたゴールと最小の変更 */
   scope?: Scope;
+  kind?: TicketKind;
+  /** このチケットが通るステージ */
+  route?: Stage[];
 }
 
 export interface Scope {
@@ -119,7 +169,7 @@ export interface Scope {
 
 const scopeSection = (scope?: Scope) =>
   scope
-    ? `## ゴールと最小の変更（① で決めた。ここから外れない）
+    ? `## ゴールと最小の変更（① か振り分けで決めた。ここから外れない）
 - ゴール: ${scope.goal.trim()}
 - 最小の変更とやらないこと: ${scope.smallest_change.trim()}
 
@@ -133,18 +183,32 @@ const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは
 - recommended（1 始まり）と recommended_reason: 勧める案と、その理由
 - look_at: 本人が開くとよいもの（PR など）の title と url。無ければ空の配列`;
 
+const kindSection = (kind?: TicketKind, route?: Stage[]) =>
+  kind
+    ? `## チケットの種類: ${KIND_NAME[kind]}${
+        route
+          ? `（通るステージ: ${route
+              .filter((s) => s !== 'done')
+              .map((s) => `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}`)
+              .join(' → ')}）`
+          : ''
+      }
+
+`
+    : '';
+
 export function stagePrompt(i: StagePromptInput): string {
   return `# チケット ${i.ticket.id}: ${i.ticket.title}
 ${i.ticket.url}
 
-${scopeSection(i.scope)}## Issue の本文
+${kindSection(i.kind, i.route)}${scopeSection(i.scope)}## Issue の本文
 ${i.ticket.body.trim() || '（本文なし）'}
 
 ## これまでの経緯（Issue のコメント）
 ${formatComments(i.comments) || '（まだない）'}
 
 ## 今のステージ: ${STAGE_TITLE[i.stage]}
-${STAGE_GUIDE[i.stage]
+${stageGuide(i.stage, i.kind)
   .replace('{{PR}}', PR_RULE[i.autonomy])
   .replace(
     '{{CLOSES}}',
@@ -291,6 +355,67 @@ export function stageSchema(stage: Stage) {
       },
     },
   };
+}
+
+// ---- 振り分け（triage） ----
+
+export interface TriageOutput {
+  kind: TicketKind;
+  reason: string;
+  goal: string;
+  smallest_change: string;
+}
+
+export const TRIAGE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['kind', 'reason', 'goal', 'smallest_change'],
+  properties: {
+    kind: { type: 'string', enum: TICKET_KINDS },
+    reason: { type: 'string', description: 'この種類にした理由を 1〜2 文で' },
+    goal: { type: 'string', description: '本人が望む状態を 1 文で' },
+    smallest_change: {
+      type: 'string',
+      description:
+        'goal を満たす最小の変更。やらないこと（スコープ外）も明記する。調査なら調べる範囲と、変更しないこと',
+    },
+  },
+} as const;
+
+export function triagePrompt(i: {
+  ticket: Ticket;
+  comments: TicketComment[];
+}): string {
+  return `チケットを読み、どの種類かを決める。種類で、通るステージ（手順）が変わる。ファイルは書き換えられない。調べるのは、種類を決めるのに必要な分だけ（コードを軽く見る程度）。
+
+# チケット ${i.ticket.id}: ${i.ticket.title}
+${i.ticket.url}
+
+## Issue の本文
+${i.ticket.body.trim() || '（本文なし）'}
+
+## これまでの経緯（Issue のコメント）
+${formatComments(i.comments) || '（まだない）'}
+
+## 種類の選び方
+- docs（記載の修正）: README・文言・コメントなど、書いてあることの変更で、振る舞いは変わらない。課題・解決策・選択を省き、実装から始める
+- bug: 動いていた、または動くはずのものが壊れていて、あるべき振る舞いがはっきりしている。解決策・選択を省く
+- investigation（調査）: 本人が調べる・比べる・説明することを求めていて、変更は求めていない。調べて報告するだけで、コードは変えない
+- feature: 上のどれでもないもの。迷ったらこれにする（全ステージを通る）
+
+goal に「本人が望む状態」を 1 文で、smallest_change に「それを満たす最小の変更」と「やらないこと」を書く（調査なら、調べる範囲と変更しないこと）。頼まれた大きさに合わせる（1 行の依頼なら 1 行の変更）。
+reason に、その種類にした理由を書く。`;
+}
+
+export function isTriageOutput(v: unknown): v is TriageOutput {
+  const o = v as TriageOutput | undefined;
+  return Boolean(
+    o &&
+    TICKET_KINDS.includes(o.kind) &&
+    isText(o.reason) &&
+    isText(o.goal) &&
+    isText(o.smallest_change),
+  );
 }
 
 export interface Escalation {
@@ -459,6 +584,36 @@ export function stageComment(
 ### ${STAGE_TITLE[stage]}
 
 ${scope}${out.summary_markdown.trim()}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
+}
+
+/**
+ * 振り分けの結果。ゴールと最小の変更は ① と同じ見出しで書くので、① が無い手順でも parseScope が読み戻せる
+ */
+export function triageComment(out: TriageOutput, skipped: Stage[]): string {
+  const skips = skipped.length
+    ? `\n${skipped.map((s) => `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}`).join('と ')}は省きます。`
+    : '';
+  return `${marker('triage', { kind: out.kind })}
+### 振り分け: ${KIND_NAME[out.kind]}
+
+${GOAL_HEADING}
+${out.goal.trim()}
+
+${CHANGE_HEADING}
+${out.smallest_change.trim()}
+
+${RESULT_HEADING}
+${out.reason.trim()}${skips}${FOOTER}`;
+}
+
+/** 手順を変えたとき（広げたとき）の 1 行 */
+export function routeComment(
+  from: TicketKind | undefined,
+  to: TicketKind,
+  stage: Stage,
+): string {
+  return `${marker('route', { kind: to })}
+${STAGE_NUMBER[stage]} ${STAGE_SHORT[stage]}が要るので、種類を「${KIND_NAME[from ?? 'feature']}」から「${KIND_NAME[to]}」に広げました。${FOOTER}`;
 }
 
 export function decisionComment(

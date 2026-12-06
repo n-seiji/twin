@@ -132,6 +132,7 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         'getTicket',
         'createTicket',
         'adoptTicket',
+        'setTicketKind',
         'runTicket',
         'answerTicket',
         'stopRun',

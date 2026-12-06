@@ -3,6 +3,7 @@ import {
   agoLabel,
   boardColumns,
   localizeStages,
+  routeSteps,
   repoHue,
   repoName,
 } from '../src/renderer/board';
@@ -18,6 +19,7 @@ const t = (n: number, stage: Stage, over: Partial<Ticket> = {}): Ticket => ({
   state: 'open',
   labels: [],
   stage,
+  route: ['problem', 'done'],
   needsHuman: false,
   updatedAt: '2026-12-01T00:00:00Z',
   ...over,
@@ -102,5 +104,31 @@ describe('localizeStages', () => {
     expect(localizeStages('reviewer が problems を読む')).toBe(
       'reviewer が problems を読む',
     );
+  });
+});
+
+describe('routeSteps（ステージバー）', () => {
+  it('手順のステージだけを出し、いまと済んだ分に印を付ける', () => {
+    expect(
+      routeSteps(['implementation', 'review', 'report', 'done'], 'review'),
+    ).toEqual([
+      { id: 'implementation', label: '実装', state: 'past' },
+      { id: 'review', label: 'レビュー', state: 'current' },
+      { id: 'report', label: '共有', state: '' },
+      { id: 'done', label: '完了', state: '' },
+    ]);
+  });
+
+  it('手順に無いステージにいるときは、順序で前のものだけ済みにする', () => {
+    expect(
+      routeSteps(['implementation', 'review', 'report', 'done'], 'problem').map(
+        (s) => s.state,
+      ),
+    ).toEqual(['', '', '', '']);
+    expect(
+      routeSteps(['problem', 'implementation', 'done'], 'solutions').map(
+        (s) => s.state,
+      ),
+    ).toEqual(['past', '', '']);
   });
 });

@@ -332,3 +332,80 @@ describe('Tracker.listPullRequests: checks の例外', () => {
     ]);
   });
 });
+
+describe('Tracker: 種類（kind）', () => {
+  const raw = (labels: string[]) => ({
+    number: 1,
+    title: 't',
+    body: '',
+    html_url: 'u',
+    state: 'open',
+    updated_at: '2026-12-01T00:00:00Z',
+    labels: labels.map((name) => ({ name })),
+  });
+
+  it('listTickets は種類のラベルから kind と route を返す（コメントを読まない）', async () => {
+    const gh: GhApi = async (_m, path) =>
+      path.includes('state=open')
+        ? [
+            raw(['twin', 'twin:kind/docs', 'twin:implementation']),
+            { ...raw(['twin']), number: 2 },
+          ]
+        : [];
+    const [a, b] = (
+      await new Tracker(gh).listTickets(['me/app'], new Date('2026-12-07'))
+    ).sort((x, y) => x.number - y.number);
+    expect([a?.kind, a?.route]).toEqual([
+      'docs',
+      ['implementation', 'review', 'report', 'done'],
+    ]);
+    expect(b?.kind).toBeUndefined();
+    expect(b?.route).toContain('solutions');
+  });
+
+  it('setKind は種類のラベルを入れ替え、他のラベルは残す', async () => {
+    const puts: string[][] = [];
+    const gh: GhApi = async (method, path, body) => {
+      if (method === 'GET') return [];
+      if (method === 'PUT') puts.push((body as { labels: string[] }).labels);
+      return {};
+    };
+    const ticket = {
+      id: 'me/app#1',
+      repo: 'me/app',
+      number: 1,
+      title: 't',
+      body: '',
+      url: 'u',
+      state: 'open' as const,
+      labels: ['twin', 'twin:kind/docs', 'twin:review'],
+      stage: 'review' as const,
+      needsHuman: false,
+      updatedAt: '',
+      kind: 'docs' as const,
+      route: [],
+    };
+    const next = await new Tracker(gh).setKind(ticket, 'bug');
+    expect(puts).toEqual([['twin', 'twin:review', 'twin:kind/bug']]);
+    expect(next.kind).toBe('bug');
+    expect(next.route).toContain('problem');
+  });
+
+  it('ensureLabels は種類のラベルも作る', async () => {
+    const created: string[] = [];
+    const gh: GhApi = async (method, _p, body) => {
+      if (method === 'GET') return [];
+      created.push((body as { name: string }).name);
+      return {};
+    };
+    await new Tracker(gh).ensureLabels('me/app');
+    expect(created).toEqual(
+      expect.arrayContaining([
+        'twin:kind/feature',
+        'twin:kind/bug',
+        'twin:kind/docs',
+        'twin:kind/investigation',
+      ]),
+    );
+  });
+});

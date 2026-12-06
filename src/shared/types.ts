@@ -105,6 +105,23 @@ export type Stage =
   | 'report'
   | 'done';
 
+/** チケットの種類。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
+export type TicketKind = 'feature' | 'bug' | 'docs' | 'investigation';
+
+export const TICKET_KINDS: TicketKind[] = [
+  'feature',
+  'bug',
+  'docs',
+  'investigation',
+];
+
+export const KIND_NAME: Record<TicketKind, string> = {
+  feature: '機能',
+  bug: 'バグ',
+  docs: '記載の修正',
+  investigation: '調査',
+};
+
 export interface Ticket {
   /** owner/repo#number */
   id: string;
@@ -116,6 +133,10 @@ export interface Ticket {
   state: 'open' | 'closed';
   labels: string[];
   stage: Stage;
+  /** 種類のラベル（twin:kind/...）から。無ければ未判定 */
+  kind?: TicketKind;
+  /** 通るステージ。種類が無ければ機能の手順。done で終わる */
+  route: Stage[];
   needsHuman: boolean;
   updatedAt: string;
 }
@@ -226,6 +247,7 @@ export interface CoreRpc {
   getTicket(id: string): Promise<TicketDetail>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
+  setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
   answerTicket(
     id: string,
@@ -305,6 +327,8 @@ export interface TwinApi {
   getTicket(id: string): Promise<TicketDetail>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
+  /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
+  setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   runTicket(id: string): Promise<RunState>;
   answerTicket(id: string, text: string): Promise<RunState>;
   stopRun(): Promise<RunState>;

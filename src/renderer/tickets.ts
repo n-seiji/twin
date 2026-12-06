@@ -1,14 +1,16 @@
-import type {
-  RunEvent,
-  RunState,
-  Stage,
-  Ticket,
-  TicketComment,
-  TicketDetail,
+import {
+  KIND_NAME,
+  TICKET_KINDS,
+  type RunEvent,
+  type RunState,
+  type Ticket,
+  type TicketComment,
+  type TicketDetail,
+  type TicketKind,
 } from '../shared/types';
 import { boardView, repoSquare } from './board-view';
 import { commentBody, pullRequestSection } from './body-view';
-import { STAGES, localizeStages, repoName, stageLabel } from './board';
+import { localizeStages, repoName, routeSteps, stageLabel } from './board';
 import { chevronLeft, clear, el, errorText } from './dom';
 import { answerPanel } from './answer-panel';
 import { latestWins, shouldRedrawDetail } from './latest';
@@ -468,7 +470,12 @@ export function mountTickets(
           ),
           t.state === 'closed' ? ' ・ 閉じています' : '',
         ),
-        stageBar(t.stage),
+        el(
+          'div',
+          { class: 'stage-row' },
+          stageBar(t),
+          kindSelect(t, running, () => void renderDetail()),
+        ),
         el(
           'div',
           { class: 'row run-row' },
@@ -557,19 +564,44 @@ export function mountTickets(
   void renderList();
 }
 
-function stageBar(current: Stage): HTMLElement {
-  const index = STAGES.findIndex((s) => s.id === current);
+function stageBar(t: Ticket): HTMLElement {
   return el(
     'ol',
     { class: 'stagebar' },
-    ...STAGES.map((s, i) =>
-      el(
-        'li',
-        { class: i < index ? 'past' : i === index ? 'current' : '' },
-        s.label,
-      ),
+    ...routeSteps(t.route, t.stage).map((s) =>
+      el('li', { class: s.state }, s.label),
     ),
   );
+}
+
+/** 種類の小さな文字の札。選び直すと手順（ステージバー）が変わる。実行中は変えられない */
+function kindSelect(
+  t: Ticket,
+  running: boolean,
+  refresh: () => void,
+): HTMLElement {
+  const select = el(
+    'select',
+    {
+      class: 'kind-tag',
+      'aria-label': 'チケットの種類',
+      disabled: running,
+      onchange: () => {
+        select.disabled = true;
+        window.twin
+          .setTicketKind(t.id, select.value as TicketKind)
+          .then(refresh, (e: unknown) => {
+            select.value = t.kind ?? '';
+            select.disabled = false;
+            window.alert(errorText(e));
+          });
+      },
+    },
+    t.kind ? null : el('option', { value: '', disabled: true }, '種類は未判定'),
+    ...TICKET_KINDS.map((k) => el('option', { value: k }, KIND_NAME[k])),
+  );
+  select.value = t.kind ?? '';
+  return select;
 }
 
 /** Issue 本人の文章（依頼）。長いときは数行で畳み、「全文を読む」で開く */

@@ -8,7 +8,16 @@ import type {
   TicketComment,
 } from '../shared/types';
 import { runAgent, type AgentEvent, type AgentRunResult } from './agent';
-import { branchName, nextStage, ticketId, type TicketRef } from './domain';
+import {
+  branchName,
+  hasStageLabel,
+  nextStage,
+  routeFor,
+  skippedStages,
+  ticketId,
+  widenKind,
+  type TicketRef,
+} from './domain';
 import { augmentedPath } from './env';
 import {
   blockedDetails,
@@ -22,18 +31,23 @@ import {
 import type { TwinHome } from './home';
 import {
   REVIEW_SCHEMA,
+  TRIAGE_SCHEMA,
   decisionComment,
   escalationComment,
   isEscalation,
   isReviewOutput,
   isStageOutput,
+  isTriageOutput,
   parseScope,
   reviewComment,
   reviewerPrompt,
+  routeComment,
   stageComment,
   stagePrompt,
   stageSchema,
   systemAppend,
+  triageComment,
+  triagePrompt,
   type Escalation,
   type Scope,
   type StageOutput,
@@ -63,7 +77,7 @@ export interface OrchestratorDeps {
 interface RunRecord {
   ticket: string;
   stage: Stage;
-  role: 'lead' | 'reviewer';
+  role: 'lead' | 'reviewer' | 'triage';
   ok: boolean;
   costUsd: number;
   turns: number;
@@ -71,6 +85,9 @@ interface RunRecord {
 }
 
 const MAX_STEPS = 14;
+/** 振り分けは種類を決めるだけなので、短く切り上げる */
+const TRIAGE_MAX_TURNS = 8;
+const TRIAGE_MAX_BUDGET_USD = 1;
 
 /** 今月使った費用 */
 export function monthSpend(home: TwinHome, now = new Date()): number {
@@ -162,7 +179,7 @@ export function resumableStage(
   return { approved: gateReviews.length > 0 };
 }
 
-/** ① のコメントから、ゴールと最小の変更を読み戻す（最新のもの） */
+/** ① か振り分けのコメントから、ゴールと最小の変更を読み戻す（最新のもの）。① は振り分けより後なので、洗練されていればそちらが勝つ */
 function scopeFrom(
   comments: TicketComment[],
   owner: string,
@@ -170,14 +187,21 @@ function scopeFrom(
   for (const c of [...comments].reverse()) {
     if (
       c.author === owner &&
-      c.marker?.kind === 'stage' &&
-      c.marker.attrs.stage === 'problem'
+      ((c.marker?.kind === 'stage' && c.marker.attrs.stage === 'problem') ||
+        c.marker?.kind === 'triage')
     ) {
       const scope = parseScope(c.body);
       if (scope) return scope;
     }
   }
   return undefined;
+}
+
+/** back_to が無いときの戻り先。実装は ② へ、レビューは ④ へ。② が手順に無ければ手順の 1 つ前（種類を広げない） */
+function defaultBack(stage: Stage, route: Stage[]): Stage {
+  if (stage === 'review') return 'implementation';
+  if (route.includes('solutions')) return 'solutions';
+  return route[Math.max(route.indexOf(stage) - 1, 0)] as Stage;
 }
 
 export async function runTicket(
@@ -267,10 +291,6 @@ export async function runTicket(
     log('info', '本人の返答を受け取りました。続きから進めます');
   }
 
-  // ステージのラベルが無ければ ① から（6.1）
-  if (!ticket.labels.some((l) => l.startsWith('twin:')))
-    ticket = await tracker.setStage(ticket, 'problem');
-
   // ワークスペース（8 章）
   const branch = branchName(ref, config.defaults.branch_prefix);
   log('info', `ワークスペースを用意しています（${branch}）`);
@@ -283,6 +303,8 @@ export async function runTicket(
     config.defaults.base_branch,
   );
   const workflow: Workflow = loadWorkflow(workspace);
+  for (const w of workflow.warnings) log('info', w);
+  const routes = workflow.routes;
   if (!known.some((w) => w.branch === branch && w.path === workspace)) {
     home.appendJsonl('state/workspaces.jsonl', {
       ticket: id,
@@ -313,6 +335,58 @@ export async function runTicket(
       e.text,
     );
 
+  // 種類もステージのコメントも無ければ、先に種類を決める（導入前のチケットは機能の手順で続ける）
+  if (
+    !ticket.kind &&
+    !comments.some((c) => c.marker?.kind === 'stage') &&
+    !signal.aborted
+  ) {
+    const remaining = config.claude.monthly_budget_usd - monthSpend(home);
+    if (remaining <= 0) {
+      log('error', '今月の予算に達しています。設定で上限を変えるまで止めます');
+      return 'budget';
+    }
+    log('stage', '種類を振り分けます');
+    const triage = await agent({
+      prompt: triagePrompt({ ticket, comments }),
+      systemAppend: systemAppend(home.profile()),
+      cwd: workspace,
+      auth: deps.auth,
+      guard: { ...guardBase, readOnly: true },
+      schema: TRIAGE_SCHEMA as unknown as Record<string, unknown>,
+      maxTurns: TRIAGE_MAX_TURNS,
+      model: config.claude.model,
+      maxBudgetUsd: Math.min(TRIAGE_MAX_BUDGET_USD, remaining),
+      signal,
+      onEvent: onAgentEvent,
+    });
+    record(ticket.stage, 'triage', triage);
+    if (!triage.ok || !isTriageOutput(triage.output)) {
+      if (signal.aborted) return 'canceled';
+      log(
+        'error',
+        `振り分けに失敗しました: ${triage.error ?? '出力の形が違います'}`,
+      );
+      return 'failed';
+    }
+    const route = routeFor(triage.output.kind, routes);
+    // コメントを先に書く。ラベルのあとで落ちると、ゴールの読み戻し先が無いまま進んでしまう
+    await tracker.comment(
+      ref,
+      triageComment(triage.output, skippedStages(route)),
+    );
+    ticket = await tracker.setKind(ticket, triage.output.kind);
+    ticket = await tracker.setStage(ticket, route[0] as Stage);
+    comments = await tracker.getComments(ref);
+    log('info', `種類: ${triage.output.kind}（${triage.output.reason}）`);
+  }
+  // ステージのラベルが無ければ手順の最初から（6.1）
+  if (!hasStageLabel(ticket.labels))
+    ticket = await tracker.setStage(
+      ticket,
+      routeFor(ticket.kind, routes)[0] as Stage,
+    );
+
   const escalate = async (
     reason: string,
     e: Escalation,
@@ -334,6 +408,16 @@ export async function runTicket(
     return 'escalated' as const;
   };
 
+  /** 戻り先が今の手順に無ければ、そのステージを含む最小の手順まで種類を広げてから移る */
+  const goTo = async (to: Stage): Promise<Ticket> => {
+    const current = ticket as Ticket;
+    const widened = widenKind(current.kind, to, routes);
+    if (!widened) return tracker.setStage(current, to);
+    await tracker.comment(ref, routeComment(current.kind, widened, to));
+    log('stage', `${to} が要るので、種類を ${widened} に広げます`);
+    return tracker.setStage(await tracker.setKind(current, widened), to);
+  };
+
   for (let step = 0; step < MAX_STEPS; step++) {
     if (signal.aborted) {
       log('info', '中止しました');
@@ -344,6 +428,17 @@ export async function runTicket(
     if (stage === 'done') {
       log('done', '完了しました（マージは本人が行います）');
       return 'done';
+    }
+    // 種類を変えたあとなどで手順に無いステージにいるときは、手順の次のステージへ移す
+    const route = routeFor(ticket.kind, routes);
+    if (!route.includes(stage)) {
+      const to = nextStage(stage, route);
+      log(
+        'stage',
+        `${stage} は ${ticket.kind ?? 'feature'} の手順に無いので ${to} に進みます`,
+      );
+      ticket = await tracker.setStage(ticket, to);
+      continue;
     }
 
     // 予算（9.4）
@@ -404,11 +499,17 @@ export async function runTicket(
           repoInstructions,
           notes,
           scope,
+          kind: ticket.kind,
+          route,
         }),
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         auth: deps.auth,
-        guard: guardBase,
+        // 調査は変更しない。書き込みの道具を止めるので、コードも PR も作れない
+        guard:
+          ticket.kind === 'investigation'
+            ? { ...guardBase, readOnly: true }
+            : guardBase,
         schema: stageSchema(stage) as unknown as Record<string, unknown>,
         maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
         model: config.claude.model,
@@ -478,10 +579,9 @@ export async function runTicket(
       if (out.outcome === 'wontdo')
         return escalate('wontdo', wontdoEscalation(stage, out));
       if (out.outcome === 'back') {
-        const to: Stage =
-          out.back_to ?? (stage === 'review' ? 'implementation' : 'solutions');
+        const to: Stage = out.back_to ?? defaultBack(stage, route);
         log('stage', `${to} に戻ります`);
-        ticket = await tracker.setStage(ticket, to);
+        ticket = await goTo(to);
         comments = await tracker.getComments(ref);
         continue;
       }
@@ -557,13 +657,13 @@ export async function runTicket(
             : 'implementation';
         notes = [`AI レビュアーの指摘（${r.verdict}）: ${r.findings_markdown}`];
         log('stage', `レビューの指摘を受けて ${to} に戻ります`);
-        ticket = await tracker.setStage(ticket, to);
+        ticket = await goTo(to);
         comments = await tracker.getComments(ref);
         continue;
       }
     }
 
-    const next = nextStage(stage);
+    const next = nextStage(stage, route);
     ticket = await tracker.setStage(ticket, next);
     comments = await tracker.getComments(ref);
     log('stage', `${next} に進みました`);

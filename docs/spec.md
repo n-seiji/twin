@@ -124,6 +124,21 @@
 
 `problem` → `solutions` → `selection` → `implementation` → `review` → `report` → `done`
 
+すべてのチケットがすべてのステージを通るわけではない。チケットには種類（kind）があり、種類ごとに通るステージの並び（route）が決まる。route は上のステージ ID を、この順のまま省いたもので、`done` で終わる。ステージ ID や順序は足さない・変えない。
+
+| 種類（kind）    | 画面の名前 | route                                                                     |
+| --------------- | ---------- | ------------------------------------------------------------------------- |
+| `feature`       | 機能       | problem → solutions → selection → implementation → review → report → done |
+| `bug`           | バグ       | problem → implementation → review → report → done                         |
+| `docs`          | 記載の修正 | implementation → review → report → done                                   |
+| `investigation` | 調査       | problem → report → done                                                   |
+
+- 種類は Issue のラベル `twin:kind/<kind>` で持つ（6.1）。ラベルが無いチケットは「未判定」で、機能の route を通る
+- implementation を含む route は、必ず review を含まなければならない（MUST）。コードは、どの route でも独立した AI レビュアーを通る。この決まりを破る route の定義は拒否する
+- ③ 選択の AI レビュー（10 章）は、route に selection があるときだけ動く。⑤ のレビュアーは、review を通るすべての route で動く
+- 調査は、変更しない（9.3 の読み取り専用で動かす）。コードも PR も作らず、⑥ では所見・根拠・未解決・次のタスク候補を書く
+- route は WORKFLOW.md の `routes`（5.3）で、リポジトリごとに上書きできる
+
 戻りの遷移は 6.2 で定める。
 
 ### 4.3 Decision（判断）
@@ -243,6 +258,8 @@ preview: # 拡張: 開発サーバー
   ready_path: /
 feedback: # 拡張
   enabled: true
+routes: # 拡張: 種類ごとの手順。省略した種類は既定（4.2）。done は自動で付く
+  docs: [implementation, review, report]
 ---
 
 （プロンプト本文。①〜⑥ の進め方、深掘りのやり方、このリポジトリ固有のルールを書く。
@@ -250,6 +267,7 @@ Liquid 互換のテンプレートで、ticket / stage / attempt / profile を�
 ```
 
 - 未知のキーは無視しなければならない（Symphony 5.3 に同じ）
+- `routes` の定義が、未知のステージ ID を含む、4.2 の順序に反する、implementation を含むのに review を含まない、のどれかなら、その種類の定義だけを無視して既定を使い、実行の記録に警告を残さなければならない（MUST）
 - テンプレートの未知の変数はエラーにしなければならない（MUST）
 
 ## 6. チケットのライフサイクル
@@ -258,20 +276,22 @@ Liquid 互換のテンプレートで、ticket / stage / attempt / profile を�
 
 GitHub Issue には open / closed しかないので、ステージはラベルで表す。
 
-| ラベル                | 意味                                                             |
-| --------------------- | ---------------------------------------------------------------- |
-| `twin`                | 分身が扱うチケット。これが無い Issue は扱わない                  |
-| `twin:problem`        | ① 課題の深掘り中                                                 |
-| `twin:solutions`      | ② 解決策の検討中                                                 |
-| `twin:selection`      | ③ 選択（AI レビュー）中                                          |
-| `twin:implementation` | ④ 実装中                                                         |
-| `twin:review`         | ⑤ レビュー中                                                     |
-| `twin:report`         | ⑥ 結果共有中                                                     |
-| `twin:done`           | 完了。main へのマージ待ち（Symphony の `Human Review` に当たる） |
-| `twin:needs-human`    | エスカレーション中。他のステージラベルと併用する                 |
-| `twin:wontdo`         | 「やらない」と結論した（本人の確認後）                           |
+| ラベル                | 意味                                                                  |
+| --------------------- | --------------------------------------------------------------------- |
+| `twin`                | 分身が扱うチケット。これが無い Issue は扱わない                       |
+| `twin:problem`        | ① 課題の深掘り中                                                      |
+| `twin:solutions`      | ② 解決策の検討中                                                      |
+| `twin:selection`      | ③ 選択（AI レビュー）中                                               |
+| `twin:implementation` | ④ 実装中                                                              |
+| `twin:review`         | ⑤ レビュー中                                                          |
+| `twin:report`         | ⑥ 結果共有中                                                          |
+| `twin:kind/<kind>`    | 種類（`feature` / `bug` / `docs` / `investigation`）。同時に 1 つだけ |
+| `twin:done`           | 完了。main へのマージ待ち（Symphony の `Human Review` に当たる）      |
+| `twin:needs-human`    | エスカレーション中。他のステージラベルと併用する                      |
+| `twin:wontdo`         | 「やらない」と結論した（本人の確認後）                                |
 
 - ステージラベルは同時に 1 つだけ付けなければならない（MUST）
+- 種類のラベルも同時に 1 つだけ。本人やアプリが付けてよく、付いていれば振り分け（7.2）は行わない。route は、これからだけ決める（一覧は種類のラベルだけで route を求められるので、コメントを読まない）
 - ラベルが無ければ、コアは初回に作成する
 
 ### 6.2 遷移
@@ -287,6 +307,8 @@ problem → solutions → selection → implementation → review → report →
 problem ← （どのステージからでも）本人が「課題がずれている」と指摘した
 ```
 
+- 上の図は feature の route。ほかの種類は、route に無いステージを飛ばして同じ向きに進む（`nextStage(stage, route)`）。route に無いステージにいるとき（種類を変えたあとなど）は、順序で後ろの最初の route のステージへ移す
+- 戻り先（`back_to`、レビュアーの `reselect`・`revise`）が今の route に無いときは、種類を広げる。広げ先は、そのステージを含む最小の route の種類（`docs` → `bug` → `feature` の順で、最初に含むもの。調査は `feature`）。例: 記載の修正のレビュアーが `reselect` なら `feature`、課題に戻る必要が出たら `bug`。種類のラベルを入れ替え、広げたことを Issue に 1 行コメントする（印は `twin:route`）
 - ステージを進めるときは、そのステージの成果を Issue にコメントしてからラベルを変えなければならない（MUST）
 - 戻るときは、戻る理由をコメントしなければならない（MUST）
 
@@ -320,7 +342,8 @@ problem ← （どのステージからでも）本人が「課題がずれて�
 
 ### 7.2 1 回の実行の流れ
 
-1. チケットを Issue から読み、ステージを求める
+1. チケットを Issue から読み、ステージと種類（route）を求める
+   1a. 種類のラベルも `twin:stage` のコメントも無ければ、先に振り分ける（9.1 の triage）。結果は種類のラベル、route の最初のステージのラベル、`twin:triage kind=<kind>` の印のコメント 1 つ（種類、理由、省くステージ、ゴールと最小の変更。見出しは ① と同じ）。route が problem から始まれば ① が動き、ゴールと最小の変更を磨き直してよい（後のコメントが勝つ）。種類のラベルが既にあれば振り分けない。導入前のチケット（種類なし、ステージのコメントあり）は振り分けず、機能の route で続ける
 2. 未回収のフィードバックを回収する（12.3）
 3. ワークスペースを用意する（8 章）。`hooks` を実行する
 4. WORKFLOW.md のプロンプトに ticket、stage、profile、関連する過去のフィードバックを埋め込む
@@ -385,13 +408,14 @@ AI レビューの上限（`review.max_rounds`、10.3）に達してエスカレ
 
 Claude Agent SDK のサブエージェントとして定義する。
 
-| 役割           | 担当ステージ                                 | 主な道具                                             |
-| -------------- | -------------------------------------------- | ---------------------------------------------------- |
-| lead（実行役） | 全ステージの進行、判断の起案、Issue への記録 | すべて                                               |
-| researcher     | 仮説ごとの調査（並列に起動してよい）         | Web 検索、Web 取得、MCP、コード読み                  |
-| prototyper     | 試作と「触ってみる」                         | 編集、Bash、Playwright                               |
-| implementer    | ④ 実装                                       | 編集、Bash、テスト                                   |
-| reviewer       | ③ 選択と ⑤ レビューの判定                    | 読み取り、テスト実行、Playwright。**書き込みは不可** |
+| 役割           | 担当ステージ                                 | 主な道具                                                      |
+| -------------- | -------------------------------------------- | ------------------------------------------------------------- |
+| lead（実行役） | 全ステージの進行、判断の起案、Issue への記録 | すべて                                                        |
+| researcher     | 仮説ごとの調査（並列に起動してよい）         | Web 検索、Web 取得、MCP、コード読み                           |
+| prototyper     | 試作と「触ってみる」                         | 編集、Bash、Playwright                                        |
+| implementer    | ④ 実装                                       | 編集、Bash、テスト                                            |
+| triage         | 種類の振り分け（7.2 の 1a）                  | 読み取りのみ。ターン数の上限は小さく（8）。**書き込みは不可** |
+| reviewer       | ③ 選択と ⑤ レビューの判定                    | 読み取り、テスト実行、Playwright。**書き込みは不可**          |
 
 - reviewer は lead とは別のコンテキストで動かさなければならない（MUST）。lead の思考過程は渡さず、Issue に書かれた成果と差分だけを渡す
 - researcher と prototyper は軽いモデルを使ってよい（MAY）

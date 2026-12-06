@@ -12,7 +12,7 @@ const never = () => new Promise<never>(() => {});
 
 /** answerTicket が触る分だけの Tracker。getTicket に着いたら実行が始まった印 */
 function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
-  const log = { comments: [] as string[], started: 0 };
+  const log = { comments: [] as string[], kinds: [] as string[], started: 0 };
   const tracker = {
     viewer: async () => 'me',
     comment: async (_ref: unknown, body: string) => {
@@ -24,6 +24,10 @@ function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
       return never();
     },
     getComments: async () => [],
+    setKind: async (_t: unknown, kind: string) => {
+      log.kinds.push(kind);
+      return { kind };
+    },
     listPullRequests: async () => ({ pullRequests: [], errors: [] }),
   } as unknown as Tracker;
   return { tracker, log };
@@ -114,5 +118,36 @@ describe('TwinService.getTicket', () => {
     await expect(make(tracker).getTicket('other/repo#1')).rejects.toThrow(
       '設定の repos にありません',
     );
+  });
+});
+
+describe('TwinService.setTicketKind', () => {
+  it('実行中のチケットの種類は変えられない', async () => {
+    const { tracker, log } = fakeTracker();
+    const service = make(tracker);
+    await service.runTicket('me/app#1', auth);
+    await expect(service.setTicketKind('me/app#1', 'bug')).rejects.toThrow(
+      '実行中',
+    );
+    expect(log.kinds).toEqual([]);
+  });
+
+  it('知らない種類は断る', async () => {
+    const { tracker, log } = fakeTracker();
+    await expect(
+      make(tracker).setTicketKind('me/app#1', 'nope' as never),
+    ).rejects.toThrow('種類');
+    expect(log.kinds).toEqual([]);
+  });
+
+  it('実行していなければ、取ったチケットの種類のラベルを入れ替える', async () => {
+    const { tracker, log } = fakeTracker();
+    const service = make({
+      ...tracker,
+      getTicket: async () => ({ id: 'me/app#1' }),
+      setKind: tracker.setKind,
+    } as unknown as Tracker);
+    await service.setTicketKind('me/app#1', 'investigation');
+    expect(log.kinds).toEqual(['investigation']);
   });
 });

@@ -14,6 +14,20 @@ export const STAGES: { id: Stage; label: string }[] = [
 export const stageLabel = (s: Stage): string =>
   STAGES.find((x) => x.id === s)?.label ?? s;
 
+/** ステージバーに出す手順。手順に無いステージにいるときは、順序で前のものだけを済みにする */
+export function routeSteps(
+  route: Stage[],
+  current: Stage,
+): { id: Stage; label: string; state: 'past' | 'current' | '' }[] {
+  const order = (s: Stage) => STAGES.findIndex((x) => x.id === s);
+  return route.map((id) => ({
+    id,
+    label: stageLabel(id),
+    state:
+      id === current ? 'current' : order(id) < order(current) ? 'past' : '',
+  }));
+}
+
 const STAGE_ID = new RegExp(
   `(?<![A-Za-z_])(${STAGES.map((s) => s.id).join('|')})(?![A-Za-z_])`,
   'g',

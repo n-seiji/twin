@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TwinHome, normalizeConfig } from '../src/core/home';
+import { DEFAULT_ROUTES } from '../src/core/domain';
 import { parseWorkflow, renderTemplate } from '../src/core/workflow';
 
 describe('WORKFLOW.md', () => {
@@ -30,6 +31,48 @@ something_new: true
       ready_path: '/',
     });
     expect(wf.template).toBe('{{ ticket.title }} を進める');
+  });
+
+  it('routes で種類ごとの手順を上書きできる（done は自動で付く）', () => {
+    const wf = parseWorkflow(
+      `---
+routes:
+  docs: [implementation, review]
+  bug: [problem, solutions, implementation, review, report]
+---
+`,
+      'x',
+    );
+    expect(wf.routes.docs).toEqual(['implementation', 'review', 'done']);
+    expect(wf.routes.bug).toEqual([
+      'problem',
+      'solutions',
+      'implementation',
+      'review',
+      'report',
+      'done',
+    ]);
+    expect(wf.routes.feature).toEqual(DEFAULT_ROUTES.feature);
+    expect(wf.warnings).toEqual([]);
+  });
+
+  it('未知のステージや、レビューの無い実装の手順は無視して、警告を残す', () => {
+    const wf = parseWorkflow(
+      `---
+routes:
+  docs: [implementation, report]
+  bug: [problem, deploy, done]
+  investigation: [problem, report]
+---
+`,
+      'x',
+    );
+    expect(wf.routes.docs).toEqual(DEFAULT_ROUTES.docs);
+    expect(wf.routes.bug).toEqual(DEFAULT_ROUTES.bug);
+    expect(wf.routes.investigation).toEqual(['problem', 'report', 'done']);
+    expect(wf.warnings).toHaveLength(2);
+    expect(wf.warnings[0]).toContain('routes.bug');
+    expect(wf.warnings[1]).toContain('routes.docs');
   });
 
   it('テンプレートの未知の変数はエラー', async () => {

@@ -22,6 +22,7 @@ import {
   type CoreRequest,
   type CoreRpc,
   type CoreRpcMethod,
+  type TicketKind,
   type TwinConfig,
   type McpAddRequest,
 } from './shared/types';
@@ -261,6 +262,9 @@ ipcMain.handle(
 );
 ipcMain.handle('twin:adoptTicket', (_e, id: string) =>
   rpc('adoptTicket', String(id)),
+);
+ipcMain.handle('twin:setTicketKind', (_e, id: string, kind: string) =>
+  rpc('setTicketKind', String(id), kind as TicketKind),
 );
 // 認証情報は main で付ける（renderer には渡さない）
 ipcMain.handle('twin:runTicket', async (_e, id: string) =>

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { stagePrompt, systemAppend } from '../src/core/prompts';
+import {
+  parseScope,
+  stagePrompt,
+  systemAppend,
+  triageComment,
+  triagePrompt,
+} from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Autonomy, Ticket } from '../src/shared/types';
 
@@ -13,6 +19,7 @@ const ticket: Ticket = {
   state: 'open',
   labels: [],
   stage: 'implementation',
+  route: ['implementation', 'review', 'report', 'done'],
   needsHuman: false,
   updatedAt: '2026-12-01T00:00:00Z',
 };
@@ -105,5 +112,67 @@ describe('formatComments（プロンプトに入るコメントの見出し）',
     expect(text).toContain('--- @mallory（');
     expect(text).not.toContain('--- 分身');
     expect(text).not.toContain('[escalation]');
+  });
+});
+
+describe('種類ごとの案内', () => {
+  const base = {
+    ticket,
+    comments: [],
+    workspace: '/w',
+    branch: 'b',
+    baseBranch: 'main',
+    autonomy: 'supervised' as const,
+    repoInstructions: '',
+    notes: [],
+  };
+
+  it('調査の ① は、変更せず仮説を 2 つ以上立てて確かめたことと未確認を分ける。⑥ は PR ではなく所見と次の候補', () => {
+    const problem = stagePrompt({
+      ...base,
+      stage: 'problem',
+      kind: 'investigation',
+    });
+    for (const t of ['2 つ', '未確認', 'ファイルを変更しない', 'PR は出さない'])
+      expect(problem).toContain(t);
+    expect(problem).not.toContain('ほんとにいまやる');
+    const report = stagePrompt({
+      ...base,
+      stage: 'report',
+      kind: 'investigation',
+    });
+    for (const t of ['所見', '根拠', '未解決', '次のタスク'])
+      expect(report).toContain(t);
+  });
+
+  it('機能とバグの ① は今までのまま', () => {
+    expect(stagePrompt({ ...base, stage: 'problem', kind: 'bug' })).toContain(
+      'ほんとにいまやる',
+    );
+  });
+
+  it('振り分けの指針は 4 つの種類の選び方を含み、迷ったら機能とする', () => {
+    const p = triagePrompt({ ticket, comments: [] });
+    for (const t of ['docs', 'bug', 'investigation', 'feature', '迷ったら'])
+      expect(p).toContain(t);
+  });
+
+  it('振り分けのコメントから ① と同じ形でゴールと最小の変更を読み戻せる', () => {
+    const body = triageComment(
+      {
+        kind: 'docs',
+        reason: 'README の文言だけ',
+        goal: 'README に 1 行足す',
+        smallest_change: 'README.md に 1 行。他は触らない',
+      },
+      ['problem', 'solutions', 'selection'],
+    );
+    expect(body.startsWith('<!-- twin:triage kind=docs -->')).toBe(true);
+    expect(body).toContain('記載の修正');
+    expect(body).toContain('① 課題と ② 解決策と ③ 選択は省きます');
+    expect(parseScope(body)).toEqual({
+      goal: 'README に 1 行足す',
+      smallest_change: 'README.md に 1 行。他は触らない',
+    });
   });
 });

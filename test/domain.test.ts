@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_ROUTES,
   branchName,
   belongsToTicket,
+  kindFromLabels,
+  labelsForKind,
   labelsForStage,
   marker,
+  nextStage,
   parseMarker,
   parseTicketId,
+  routeFor,
+  skippedStages,
   stageFromLabels,
+  validateRoute,
+  widenKind,
 } from '../src/core/domain';
 
 describe('ステージとラベル', () => {
@@ -92,5 +100,76 @@ describe('parseMarker の位置', () => {
     );
     expect(parseMarker('引用\n<!-- twin:stage -->')).toBeUndefined();
     expect(parseMarker('> <!-- twin:stage -->')).toBeUndefined();
+  });
+});
+
+describe('種類と手順（route）', () => {
+  it('種類のラベルから種類を読む。無ければ未判定で、手順は機能と同じ', () => {
+    expect(kindFromLabels(['twin', 'twin:kind/docs'])).toBe('docs');
+    expect(kindFromLabels(['twin', 'twin:kind/unknown'])).toBeUndefined();
+    expect(kindFromLabels(['twin'])).toBeUndefined();
+    expect(routeFor(undefined)).toEqual(DEFAULT_ROUTES.feature);
+    expect(routeFor('investigation')).toEqual(['problem', 'report', 'done']);
+  });
+
+  it('種類のラベルは 1 つだけにし、ステージのラベルは残す', () => {
+    expect(
+      labelsForKind(['twin', 'twin:kind/docs', 'twin:review'], 'bug'),
+    ).toEqual(['twin', 'twin:review', 'twin:kind/bug']);
+    expect(labelsForStage(['twin', 'twin:kind/docs'], 'review')).toEqual([
+      'twin',
+      'twin:kind/docs',
+      'twin:review',
+    ]);
+  });
+
+  it('既定の手順はどれも done で終わり、実装を含むならレビューも含む', () => {
+    for (const route of Object.values(DEFAULT_ROUTES)) {
+      expect(route.at(-1)).toBe('done');
+      expect(() => validateRoute(route)).not.toThrow();
+    }
+  });
+
+  it('実装があってレビューが無い手順、done で終わらない手順、未知や順序違いのステージは拒む', () => {
+    expect(() => validateRoute(['implementation', 'report', 'done'])).toThrow(
+      'review',
+    );
+    expect(() => validateRoute(['implementation', 'review', 'report'])).toThrow(
+      'done',
+    );
+    expect(() => validateRoute(['nope' as never, 'done'])).toThrow('nope');
+    expect(() => validateRoute(['review', 'implementation', 'done'])).toThrow(
+      '順',
+    );
+  });
+
+  it('次のステージは手順の中で決まる。手順に無いステージからは、順序で後ろの最初のステージへ', () => {
+    const docs = DEFAULT_ROUTES.docs;
+    expect(nextStage('implementation', docs)).toBe('review');
+    expect(nextStage('report', docs)).toBe('done');
+    expect(nextStage('done', docs)).toBe('done');
+    expect(nextStage('problem', docs)).toBe('implementation');
+    expect(nextStage('selection', DEFAULT_ROUTES.bug)).toBe('implementation');
+    expect(nextStage('problem', DEFAULT_ROUTES.feature)).toBe('solutions');
+  });
+
+  it('手順に無いステージへ戻るときは、それを含む最小の手順まで種類を広げる', () => {
+    expect(widenKind('docs', 'implementation')).toBeUndefined();
+    expect(widenKind('docs', 'problem')).toBe('bug');
+    expect(widenKind('docs', 'solutions')).toBe('feature');
+    expect(widenKind('bug', 'solutions')).toBe('feature');
+    expect(widenKind('bug', 'implementation')).toBeUndefined();
+    expect(widenKind(undefined, 'solutions')).toBeUndefined();
+    expect(widenKind('feature', 'solutions')).toBeUndefined();
+    expect(widenKind('investigation', 'solutions')).toBe('feature');
+    expect(widenKind('investigation', 'problem')).toBeUndefined();
+  });
+
+  it('省くステージを数える（done は数えない）', () => {
+    expect(skippedStages(DEFAULT_ROUTES.bug)).toEqual([
+      'solutions',
+      'selection',
+    ]);
+    expect(skippedStages(DEFAULT_ROUTES.feature)).toEqual([]);
   });
 });

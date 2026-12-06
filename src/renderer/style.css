@@ -776,6 +776,28 @@ ol {
   font-weight: 600;
 }
 
+/* 種類の札。アクセントは本人の番のために取ってあるので、グレーのままにする */
+.stage-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.stage-row .stagebar {
+  flex: 1;
+}
+
+.kind-tag {
+  flex: none;
+  width: auto;
+  height: 24px;
+  padding: 0 6px;
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
 .run-row {
   gap: 12px;
 }

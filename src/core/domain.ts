@@ -1,6 +1,6 @@
 // チケットとステージ（仕様書 4、6 章）。外部に依存しない純粋な関数だけを置く。
 
-import type { Stage } from '../shared/types';
+import { TICKET_KINDS, type Stage, type TicketKind } from '../shared/types';
 
 export const STAGES: Stage[] = [
   'problem',
@@ -12,12 +12,51 @@ export const STAGES: Stage[] = [
   'done',
 ];
 
+export type Routes = Record<TicketKind, Stage[]>;
+
+/**
+ * 種類ごとの手順。実装があれば必ずレビューも通る（validateRoute）。
+ * 新しいステージは足さない。既存のステージを並べ替えず、省くだけ
+ */
+export const DEFAULT_ROUTES: Routes = {
+  feature: [...STAGES],
+  bug: ['problem', 'implementation', 'review', 'report', 'done'],
+  docs: ['implementation', 'review', 'report', 'done'],
+  investigation: ['problem', 'report', 'done'],
+};
+
+/** 手順の決まりを守っていなければ throw する。WORKFLOW.md の上書きにも使う */
+export function validateRoute(route: Stage[]): void {
+  const unknown = route.find((s) => !STAGES.includes(s));
+  if (unknown) throw new Error(`未知のステージ: ${String(unknown)}`);
+  if (route.at(-1) !== 'done') throw new Error('手順は done で終わります');
+  if (
+    route.some(
+      (s, i) => i > 0 && STAGES.indexOf(route[i - 1]!) >= STAGES.indexOf(s),
+    )
+  )
+    throw new Error(`ステージは ${STAGES.join(' → ')} の順に並べます`);
+  if (route.includes('implementation') && !route.includes('review'))
+    throw new Error('implementation を含む手順には review も要ります');
+}
+
+for (const route of Object.values(DEFAULT_ROUTES)) validateRoute(route);
+
 export const LABEL_PREFIX = 'twin:';
 export const BASE_LABEL = 'twin';
 export const NEEDS_HUMAN_LABEL = 'twin:needs-human';
 export const WONTDO_LABEL = 'twin:wontdo';
 
 export const stageLabel = (stage: Stage): string => `${LABEL_PREFIX}${stage}`;
+const KIND_PREFIX = `${LABEL_PREFIX}kind/`;
+export const kindLabel = (kind: TicketKind): string => `${KIND_PREFIX}${kind}`;
+
+const KIND_DESCRIPTION: Record<TicketKind, string> = {
+  feature: '機能（全ステージを通る）',
+  bug: 'バグ（② ③ を省く）',
+  docs: '記載の修正（① ② ③ を省く）',
+  investigation: '調査（調べて報告するだけ。変更しない）',
+};
 
 /** 分身が使うラベルと色・説明（無ければ作る） */
 export const LABEL_DEFS: {
@@ -57,6 +96,11 @@ export const LABEL_DEFS: {
     color: '0e8a16',
     description: '完了。マージ待ち',
   },
+  ...TICKET_KINDS.map((kind) => ({
+    name: kindLabel(kind),
+    color: 'e4e669',
+    description: `種類: ${KIND_DESCRIPTION[kind]}`,
+  })),
   { name: NEEDS_HUMAN_LABEL, color: 'd93f0b', description: '本人の判断待ち' },
   { name: WONTDO_LABEL, color: 'cccccc', description: 'やらないと結論した' },
 ];
@@ -77,9 +121,54 @@ export function labelsForStage(labels: string[], stage: Stage): string[] {
   return [...rest, stageLabel(stage)];
 }
 
-export function nextStage(stage: Stage): Stage {
-  const i = STAGES.indexOf(stage);
-  return STAGES[Math.min(i + 1, STAGES.length - 1)] as Stage;
+export const hasStageLabel = (labels: string[]): boolean =>
+  STAGES.some((s) => labels.includes(stageLabel(s)));
+
+export function kindFromLabels(labels: string[]): TicketKind | undefined {
+  return TICKET_KINDS.find((k) => labels.includes(kindLabel(k)));
+}
+
+/** 種類のラベルは同時に 1 つだけ。ステージのラベルなど他は残す */
+export function labelsForKind(labels: string[], kind: TicketKind): string[] {
+  const kindLabels = new Set(TICKET_KINDS.map(kindLabel));
+  return [...labels.filter((l) => !kindLabels.has(l)), kindLabel(kind)];
+}
+
+/** 種類が未判定のチケットは機能の手順（導入前のチケットもこれで今までどおり進む） */
+export const routeFor = (
+  kind: TicketKind | undefined,
+  routes: Routes = DEFAULT_ROUTES,
+): Stage[] => routes[kind ?? 'feature'];
+
+/** 手順に無いステージ（done は除く） */
+export const skippedStages = (route: Stage[]): Stage[] =>
+  STAGES.filter((s) => s !== 'done' && !route.includes(s));
+
+/**
+ * 手順の中で次のステージ。手順に無いステージ（種類を変えたあとなど）にいるときは、順序で後ろの最初の手順のステージ
+ */
+export function nextStage(stage: Stage, route: Stage[]): Stage {
+  const i = route.indexOf(stage);
+  if (i >= 0) return route[Math.min(i + 1, route.length - 1)] as Stage;
+  const at = STAGES.indexOf(stage);
+  return route.find((s) => STAGES.indexOf(s) > at) ?? 'done';
+}
+
+const WIDEN_ORDER: TicketKind[] = ['docs', 'bug', 'feature'];
+
+/**
+ * 手順に無いステージ to へ戻るとき、to を含む最小の手順の種類（docs → bug → feature の順に最初に含むもの）。
+ * 今の手順が to を含むなら undefined（広げない）。調査は変更を伴わないので、広げるなら機能へ
+ */
+export function widenKind(
+  kind: TicketKind | undefined,
+  to: Stage,
+  routes: Routes = DEFAULT_ROUTES,
+): TicketKind | undefined {
+  if (routeFor(kind, routes).includes(to)) return undefined;
+  const candidates: TicketKind[] =
+    kind === 'investigation' ? ['feature'] : WIDEN_ORDER;
+  return candidates.find((k) => routes[k].includes(to));
 }
 
 export interface TicketRef {

@@ -4,13 +4,17 @@ import type {
   Stage,
   Ticket,
   TicketComment,
+  TicketKind,
 } from '../shared/types';
 import {
   BASE_LABEL,
   LABEL_DEFS,
   NEEDS_HUMAN_LABEL,
+  kindFromLabels,
+  labelsForKind,
   labelsForStage,
   parseMarker,
+  routeFor,
   stageFromLabels,
   ticketId,
   type TicketRef,
@@ -159,6 +163,7 @@ const labelNames = (issue: RawIssue): string[] =>
 
 function toTicket(repo: string, issue: RawIssue): Ticket {
   const labels = labelNames(issue);
+  const kind = kindFromLabels(labels);
   return {
     id: ticketId({ repo, number: issue.number }),
     repo,
@@ -169,6 +174,8 @@ function toTicket(repo: string, issue: RawIssue): Ticket {
     state: issue.state === 'closed' ? 'closed' : 'open',
     labels,
     stage: stageFromLabels(labels),
+    kind,
+    route: routeFor(kind),
     needsHuman: labels.includes(NEEDS_HUMAN_LABEL),
     updatedAt: issue.updated_at,
   };
@@ -376,6 +383,17 @@ export class Tracker {
       { labels },
     );
     return { ...ticket, labels, stage };
+  }
+
+  async setKind(ticket: Ticket, kind: TicketKind): Promise<Ticket> {
+    await this.ensureLabels(ticket.repo);
+    const labels = labelsForKind(ticket.labels, kind);
+    await this.gh(
+      'PUT',
+      `repos/${ticket.repo}/issues/${ticket.number}/labels`,
+      { labels },
+    );
+    return { ...ticket, labels, kind, route: routeFor(kind) };
   }
 
   async setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
