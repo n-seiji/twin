@@ -1,7 +1,7 @@
 # twin（分身）仕様書
 
 > ステータス: ドラフト v0.1
-> 要件: [requirements.md](requirements.md)　技術選定: [tech-selection.md](tech-selection.md)（Electron の Mac アプリとして作ることに決定。本書の 3、14、15、19 章は今後これに合わせて更新する）　判断基準の初期値: profile（本人のローカルに置く。公開リポジトリには入れない）
+> 要件: [requirements.md](requirements.md)　技術選定: [tech-selection.md](tech-selection.md)（Electron の Mac アプリとして作ることに決定。本書の 3、14、15、19 章は今後これに合わせて更新する）　判断基準の初期値: profile（本人のローカルの TWIN_HOME に置く。コードのリポジトリには入れない）
 > 土台: [Symphony Service Specification](https://github.com/openai/symphony/blob/main/SPEC.md)（Apache-2.0）。本書は Symphony の構成と用語を引き継ぎ、分身向けの差分と拡張を定める。本書に書いていない実行基盤の細部（リトライの計算、照合の手順など）は Symphony SPEC に従う。
 
 ## 0. 規範語と用語
@@ -443,7 +443,7 @@ Issue に次の形式のコメントを書き、`twin:needs-human` を付ける�
 
 ### 12.2 profile.md
 
-- 初期値は要件ヒアリングから作った下書き（公開リポジトリには入れない）を、初回起動時に TWIN_HOME の `profile.md` へ写して使う
+- 初期値は要件ヒアリングから作った下書き（コードのリポジトリには入れない）を、初回起動時に TWIN_HOME の `profile.md` へ写して使う
 - 各項目に根拠（本人の発言、フィードバックの URL）を付けなければならない（MUST）。根拠のない推測を書いてはならない（MUST NOT）
 - 毎回のプロンプトに全文を入れる
 
@@ -581,7 +581,7 @@ typecheck = "tsc --noEmit"
 
 ## 21. 未決事項
 
-- 分身自身のリポジトリ → `n-seiji/twin`（公開）に決定。profile と feedback は TWIN_HOME に置き、リポジトリには入れない
+- 分身自身のリポジトリ → `n-seiji/twin`（当面は非公開、デフォルトブランチは main）に決定。profile と feedback は TWIN_HOME に置き、リポジトリには入れない
 - Entire → 当面は分身の作業の記録だけに使う。対象リポジトリが公開なら記録の送り先を非公開にする
 - 自前のサーバーは用意しない。すべてローカルで完結する
 - Mac アプリの殻の技術 → 技術選定で Electron を提案中

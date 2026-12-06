@@ -7,4 +7,4 @@
 - `src/core/` は Electron に依存させない（`entry.ts` だけが utility プロセスの API を使う）。将来 CLI からも呼ぶため。
 - 秘密の値（OAuth トークン、API キー）は main プロセスの `src/main/secrets.ts` だけが扱う。renderer に戻さない。ログに出さない。
 - 変更したら `mise run check`（= `pnpm typecheck && pnpm test`）。
-- 本人の判断基準（profile.md）やフィードバックの記録は、このリポジトリに入れない（公開リポジトリのため）。
+- 本人の判断基準（profile.md）やフィードバックの記録は、このリポジトリに入れない（コードとは分けてローカルの TWIN_HOME に置く。将来公開しても漏れないように）。

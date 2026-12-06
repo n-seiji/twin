@@ -13,7 +13,7 @@
 | チケットごとに Web のプレビューを画面内に出し、すぐ切り替えられる | R-19, R-20 |
 | 分身がブラウザを操作して「触ってみる」 | 3.1 |
 | ツールは mise で導入する | R-26 |
-| 分身のリポジトリは公開（`n-seiji/twin`） | 本人の指示 |
+| 分身のリポジトリは `n-seiji/twin`（当面は非公開） | 本人の指示 |
 
 ## 2. アプリの殻（いちばん大きな選択）
 
@@ -63,11 +63,11 @@ Electron アプリ
 | テスト | Vitest（core）、Playwright（画面） | |
 | 認証 | Claude のサブスクリプション（この Mac の Claude Code のログイン、または `claude setup-token` の OAuth トークン）と API キーの両方に対応し、設定画面で切り替える | 本人の指示。どちらも需要がある |
 | 秘密情報 | macOS キーチェーン（Electron の `safeStorage` の非同期 API） | トークンや API キーを平文で書かない |
-| データの置き場所 | `~/Library/Application Support/twin`（TWIN_HOME） | Mac アプリの標準。profile と feedback はここに置き、公開リポジトリには入れない |
+| データの置き場所 | `~/Library/Application Support/twin`（TWIN_HOME） | Mac アプリの標準。profile と feedback はここに置き、コードのリポジトリには入れない |
 
-## 5. 公開リポジトリにすることの注意
+## 5. 公開するときの注意（当面は非公開）
 
-- `profile.md` と `feedback.jsonl` は本人の判断の記録なので、**公開リポジトリには入れない**。TWIN_HOME（ローカル）に置く。バックアップしたい場合は別の非公開リポジトリにする
+- `profile.md` と `feedback.jsonl` は本人の判断の記録なので、**コードのリポジトリには入れない**。TWIN_HOME（ローカル）に置く。バックアップしたい場合は別の非公開リポジトリにする
 - 分身が作業する各リポジトリで Entire を使う場合、セッションの記録は push される。対象リポジトリが公開なら、記録の送り先を非公開リポジトリにする
 - テスト用のデータやスクリーンショットに個人情報を入れない
 
