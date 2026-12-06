@@ -95,7 +95,12 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
         g.comments.map((c) => c.body).join('\n\n----\n\n'),
       );
       expect(g.comments[0]?.body).toContain('twin:stage stage=problem');
-      expect(g.issue.labels.map((l) => l.name)).toContain('twin:solutions');
+      // 題材のリポジトリには README しか無いので、本人に聞く判断もありうる。どちらでも、成果は Issue に残る
+      const labels = g.issue.labels.map((l) => l.name);
+      expect(
+        labels.includes('twin:solutions') ||
+          labels.includes('twin:needs-human'),
+      ).toBe(true);
     },
     15 * 60_000,
   );
