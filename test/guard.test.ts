@@ -48,7 +48,6 @@ describe('本人の確認が要る操作（escalation.always）', () => {
     ['gh pr merge 3 --squash', 'merge_to_base'],
     ['git push origin main', 'merge_to_base'],
     ['git push origin HEAD:main', 'merge_to_base'],
-    ['git push --force origin twin/app-1', 'merge_to_base'],
     ['pnpm publish', 'deploy'],
     ['vercel --prod', 'deploy'],
     ['gh repo delete n-seiji/x --yes', 'data_deletion'],
@@ -75,6 +74,21 @@ describe('本人の確認が要る操作（escalation.always）', () => {
       bash('pnpm publish', { ...ctx, escalateOn: ['merge_to_base'] }).behavior,
     ).toBe('allow');
   });
+});
+
+describe('履歴の書き換え', () => {
+  it.each([
+    'git push --force origin twin/app-1',
+    'git push --force-with-lease=twin/app-1:abc origin twin/app-1',
+    'git push origin --delete twin/app-1',
+  ])(
+    '%s は断るが、本人には回さない（コミットを足せば済むので実行を止めない）',
+    (command) => {
+      const d = bash(command);
+      expect(d.behavior).toBe('deny');
+      expect(d).not.toHaveProperty('escalation');
+    },
+  );
 });
 
 describe('Issue への書き込み', () => {
