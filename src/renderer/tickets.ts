@@ -7,6 +7,7 @@ import type {
   TicketDetail,
 } from '../shared/types';
 import { clear, el, errorText } from './dom';
+import { summarizeRun } from './run-view';
 
 /** チケット一覧と詳細（仕様書 15 章）。データは GitHub Issue からだけ得る */
 
@@ -197,25 +198,84 @@ export function mountTickets(root: HTMLElement): void {
   );
 
   // ---- 詳細 ----
-  const logList = el('ol', { class: 'log' });
+  const nowBox = el('div', { class: 'now' });
+  const logList = el('div', { class: 'log' });
+
+  const eventLine = (e: RunEvent) =>
+    el(
+      'div',
+      { class: `ev ev-${e.kind}` },
+      el('time', {}, new Date(e.at).toLocaleTimeString()),
+      ' ',
+      e.text,
+    );
+
+  // 連続する tool は 1 つの <details> に畳む。最新のまとまりだけ開いておき、過去分は閉じたままにする
+  const groupBody = (entries: RunEvent[], latest: boolean) => {
+    const nodes: Node[] = [];
+    for (let i = 0; i < entries.length; ) {
+      const e = entries[i]!;
+      if (e.kind === 'agent') {
+        nodes.push(el('p', { class: 'thought' }, e.text));
+        i++;
+      } else if (e.kind === 'tool') {
+        const run: RunEvent[] = [];
+        while (i < entries.length && entries[i]!.kind === 'tool')
+          run.push(entries[i++]!);
+        nodes.push(
+          el(
+            'details',
+            { class: 'tools', open: latest && i === entries.length },
+            el('summary', {}, `道具を ${run.length} 回使った`),
+            ...run.map(eventLine),
+          ),
+        );
+      } else {
+        nodes.push(eventLine(e));
+        i++;
+      }
+    }
+    return nodes;
+  };
 
   const renderLog = (id: string) => {
-    const items = events.get(id) ?? [];
+    const { current, stages } = summarizeRun(events.get(id) ?? []);
+    const running = runState.running === id;
+    // 読み返している最中は一番下へ飛ばさない
+    const atBottom =
+      logList.scrollHeight - logList.scrollTop - logList.clientHeight < 24;
+    clear(
+      nowBox,
+      ...(running && current
+        ? [
+            el(
+              'div',
+              { class: 'now-label' },
+              `いま考えていること${current.stage ? `（${stageLabel(current.stage)}）` : ''}`,
+            ),
+            el(
+              'p',
+              { class: 'now-thought' },
+              current.thought ?? '（まだ文章はありません）',
+            ),
+            current.action
+              ? el('div', { class: 'now-action' }, current.action)
+              : null,
+          ]
+        : []),
+    );
     clear(
       logList,
-      ...items
-        .slice(-200)
-        .map((e) =>
-          el(
-            'li',
-            { class: `ev ev-${e.kind}` },
-            el('time', {}, new Date(e.at).toLocaleTimeString()),
-            ' ',
-            e.text,
-          ),
+      ...stages.map((g, i) =>
+        el(
+          'div',
+          { class: 'stage-group' },
+          el('h3', {}, g.stage ? stageLabel(g.stage) : 'その他'),
+          ...groupBody(g.entries, i === stages.length - 1),
         ),
+      ),
     );
-    logList.scrollTop = logList.scrollHeight;
+    if (atBottom) logList.scrollTop = logList.scrollHeight;
   };
 
   const renderDetail = async (id: string) => {
@@ -328,7 +388,7 @@ export function mountTickets(root: HTMLElement): void {
           ),
         ),
       ),
-      el('section', {}, el('h2', {}, '実行の記録'), logList),
+      el('section', {}, el('h2', {}, '実行の記録'), nowBox, logList),
       el(
         'section',
         {},

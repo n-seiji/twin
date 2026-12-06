@@ -107,11 +107,18 @@ export class TwinService implements CoreRpc {
       emit: (e) => this.hooks.onRunEvent(e),
     })
       .catch((error: unknown) => {
-        this.hooks.onRunEvent({
+        const event: RunEvent = {
           ticket: id,
           kind: 'error',
           text: error instanceof Error ? error.message : String(error),
           at: new Date().toISOString(),
+        };
+        this.hooks.onRunEvent(event);
+        this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+          ticket: id,
+          event: 'error',
+          text: event.text,
+          at: event.at,
         });
         return 'failed' as const;
       })

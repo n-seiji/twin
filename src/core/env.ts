@@ -33,6 +33,9 @@ const AUTH_ENV_KEYS = [
   'CLAUDE_CODE_OAUTH_TOKEN',
 ];
 
+/** 本物のエージェントを動かすテスト（test/live）の起動条件。分身に渡すと、分身が走らせたテストから分身が入れ子で動く */
+const LIVE_TEST_ENV_KEYS = ['TWIN_E2E', 'TWIN_LIVE'];
+
 /**
  * Agent SDK（が起動する Claude Code）に渡す環境変数を作る。
  *
@@ -49,6 +52,7 @@ export function buildAgentEnv(
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...base };
   for (const key of AUTH_ENV_KEYS) delete env[key];
+  for (const key of LIVE_TEST_ENV_KEYS) delete env[key];
   env.PATH = augmentedPath(base.PATH);
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'twin/0.0.1';
   if (auth.mode === 'apiKey' && auth.apiKey)
