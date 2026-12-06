@@ -646,3 +646,32 @@ describe('I-1: Issue に書くコメントは、秘密を伏せてから送る',
     expect(body).toContain('b'.repeat(40));
   });
 });
+
+describe('retryTransient: GitHub 側の一時的な失敗', () => {
+  const failing = (errors: string[]) => {
+    let n = 0;
+    const gh: GhApi = async () => {
+      const message = errors[n++];
+      if (message) throw new Error(message);
+      return { ok: true };
+    };
+    return { gh, calls: () => n };
+  };
+  it('読み取り（GET）は 502 / 503 / 504 でもやり直す', async () => {
+    const f = failing([
+      'gh api GET x: gh: Server Error (HTTP 502)',
+      'gh: HTTP 503',
+    ]);
+    await expect(retryTransient(f.gh, [0, 0])('GET', 'x')).resolves.toEqual({
+      ok: true,
+    });
+    expect(f.calls()).toBe(3);
+  });
+  it('書き込みは 502 でもやり直さない（届いているかもしれない）', async () => {
+    const f = failing(['gh api POST x: gh: Server Error (HTTP 502)']);
+    await expect(retryTransient(f.gh, [0, 0])('POST', 'x', {})).rejects.toThrow(
+      '502',
+    );
+    expect(f.calls()).toBe(1);
+  });
+});

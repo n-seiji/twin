@@ -37,7 +37,10 @@ export type GhApi = (
 const NOT_SENT =
   /dial tcp|no such host|connection refused|TLS handshake timeout|network is unreachable/i;
 
-/** つながらなかっただけの失敗をやり直す。GitHub が応答した失敗（4xx、5xx）はやり直さない: 書き込みが届いているかもしれない */
+/** GitHub 側の一時的な失敗。読み取りならやり直しても害が無い */
+const SERVER_BUSY = /HTTP 50[234]\b/;
+
+/** つながらなかっただけの失敗をやり直す。GitHub が応答した失敗は、読み取りの 502/503/504 だけやり直す: 書き込みは届いているかもしれない */
 export function retryTransient(
   gh: GhApi,
   delaysMs: number[] = [2000, 10000, 30000],
@@ -48,7 +51,10 @@ export function retryTransient(
         return await gh(method, path, body);
       } catch (error) {
         const delay = delaysMs[attempt];
-        if (delay === undefined || !NOT_SENT.test(String(error))) throw error;
+        const retryable =
+          NOT_SENT.test(String(error)) ||
+          (method === 'GET' && SERVER_BUSY.test(String(error)));
+        if (delay === undefined || !retryable) throw error;
         await new Promise((r) => setTimeout(r, delay));
       }
     }
