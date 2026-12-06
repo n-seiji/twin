@@ -30,6 +30,12 @@ describe('buildAgentEnv', () => {
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
   });
 
+  it('費用のかかるテストを起動する変数は渡さない（分身が自分のリポジトリでテストを走らせても、分身が入れ子で動かない）', () => {
+    const env = buildAgentEnv({ mode: 'subscription' }, { ...base, TWIN_E2E: 'me/app#1', TWIN_LIVE: '1' });
+    expect(env.TWIN_E2E).toBeUndefined();
+    expect(env.TWIN_LIVE).toBeUndefined();
+  });
+
   it('mise の shims を PATH に足す', () => {
     const env = buildAgentEnv({ mode: 'subscription' }, base);
     expect(env.PATH?.split(path.delimiter)).toContain(path.join(process.env.HOME ?? '', '.local/share/mise/shims'));
