@@ -19,9 +19,27 @@ import { augmentedPath } from './env';
 
 export type GhApi = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown) => Promise<unknown>;
 
+/** 相手に届く前の失敗（名前解決、接続、TLS）。届いていないので、書き込みでもやり直してよい */
+const NOT_SENT = /dial tcp|no such host|connection refused|TLS handshake timeout|network is unreachable/i;
+
+/** つながらなかっただけの失敗をやり直す。GitHub が応答した失敗（4xx、5xx）はやり直さない: 書き込みが届いているかもしれない */
+export function retryTransient(gh: GhApi, delaysMs: number[] = [2000, 10000, 30000]): GhApi {
+  return async (method, path, body) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await gh(method, path, body);
+      } catch (error) {
+        const delay = delaysMs[attempt];
+        if (delay === undefined || !NOT_SENT.test(String(error))) throw error;
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
+  };
+}
+
 /** 実際の gh を呼ぶ */
 export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
-  return (method, path, body) =>
+  return retryTransient((method, path, body) =>
     new Promise((resolve, reject) => {
       const args = ['api', '-X', method, path, '-H', 'Accept: application/vnd.github+json'];
       if (body !== undefined) args.push('--input', '-');
@@ -45,7 +63,7 @@ export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
       if (body !== undefined) {
         child.stdin?.end(JSON.stringify(body));
       }
-    });
+    }));
 }
 
 interface RawIssue {
