@@ -529,7 +529,7 @@ Symphony SPEC 13 章に準じ、構造化ログ（JSON Lines）を `$TWIN_HOME/l
 
 ```toml
 [tools]
-node = "lts"
+node = "26"                         # LTS（Lithium）
 "github:cli/cli" = "latest"        # gh（mise のレジストリ名 "gh" でもよい）
 ghq = "latest"
 "github:n-seiji/hop" = "latest"

@@ -49,7 +49,7 @@ Electron アプリ
 | 領域 | 選択 | 理由 |
 |---|---|---|
 | 言語 | TypeScript | Agent SDK、Electron、画面を 1 言語でそろえる |
-| 実行環境 | Node.js（LTS、mise で導入） | Agent SDK の実行環境 |
+| 実行環境 | Node.js 26（LTS「Lithium」、mise で導入） | Agent SDK の実行環境 |
 | パッケージ管理 | pnpm 12.26.0（mise で導入）。`allowBuilds` でビルドスクリプトを許可制にし、`minimumReleaseAge` で公開 3 日未満のパッケージを入れない | team と同じ。pnpm には 2026 年に複数の脆弱性が報告されているため、修正版に固定する |
 | アプリの殻 | Electron | 2 章 |
 | ビルド・配布 | Electron Forge（Vite プラグイン） | 公式の推奨。署名なしのローカルビルドで始め、配布するときに署名と公証を足す |
