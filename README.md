@@ -13,6 +13,7 @@ GitHub Issue を受け取り、課題の深掘り → 解決策の比較 → 実
 
 - macOS
 - [mise](https://mise.jdx.dev/)（Node、pnpm、gh、ghq、hop をまとめて入れる）
+- gh（GitHub CLI）にログイン済み（`gh auth login`）。分身は gh で Issue と PR を読み書きする
 - Claude のサブスクリプション（この Mac の Claude Code にログイン済み）か、Claude Console の API キー
 
 ## 動かす
