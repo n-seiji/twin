@@ -87,7 +87,7 @@ describe('C-2: WORKFLOW.md は GitHub のベースブランチから読む', () 
     expect(g.contentRefs).toEqual([BASE_SHA]);
   });
 
-  it('フックの中の git も、行き先と危ない設定の無効化が環境で渡る', async () => {
+  it('フックの中の git には、危ない設定の無効化だけが環境で渡る（行き先は渡さない）', async () => {
     const out = path.join(tmp('env'), 'env.txt');
     const g = implementing();
     g.setWorkflow(
@@ -101,11 +101,10 @@ describe('C-2: WORKFLOW.md は GitHub のベースブランチから読む', () 
         .filter(Boolean)
         .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
     );
-    expect(env.GIT_DIR).toBe(
-      `/root/app/.git/worktrees/${path.basename(workspace)}`,
-    );
-    expect(env.GIT_COMMON_DIR).toBe('/root/app/.git');
-    expect(env.GIT_CONFIG_COUNT).toBe('6');
+    expect(env.GIT_DIR).toBeUndefined();
+    expect(env.GIT_WORK_TREE).toBeUndefined();
+    expect(env.GIT_COMMON_DIR).toBeUndefined();
+    expect(env.GIT_CONFIG_COUNT).toBe('5');
     expect(env.GIT_CONFIG_KEY_0).toBe('core.fsmonitor');
     expect(env.GIT_CONFIG_VALUE_0).toBe('false');
   });

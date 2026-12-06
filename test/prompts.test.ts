@@ -76,6 +76,25 @@ describe('systemAppend', () => {
   });
 });
 
+describe('systemAppend のサンドボックスの説明', () => {
+  it('シェルでできることとできないこと、ブランチを替えないことを伝える', () => {
+    const s = systemAppend('');
+    for (const t of [
+      '作業用のコピーと一時ディレクトリ',
+      'git commit',
+      'git push origin',
+      'refs/remotes',
+      'git stash',
+      'git gc',
+      'git fetch',
+      '共有のキャッシュ',
+      'このチケットのブランチ',
+      '実行ごとの専用のキャッシュ',
+    ])
+      expect(s).toContain(t);
+  });
+});
+
 describe('PR の書き方', () => {
   it.each(['supervised', 'dark'] as const)(
     '%s: タイトルと本文の節を指定する',

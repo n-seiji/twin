@@ -51,6 +51,11 @@ describe('sandboxFor（エージェントのシェルの OS サンドボック�
     expect(s.filesystem?.allowWrite).not.toContain(os.homedir());
   });
 
+  it('TWIN_HOME は読めなくする（承認・確認・答えの記録と、デバッグポートの番号がある）', () => {
+    expect(s.filesystem?.denyRead).toContain(twinHome);
+    expect(s.filesystem?.denyRead).not.toContain(workspace);
+  });
+
   it('ネットワークは絞らない（gh、パッケージの取得、fetch を使うため）', () => {
     expect(s.network?.allowedDomains).toBeUndefined();
     expect(s.network?.strictAllowlist).toBeUndefined();

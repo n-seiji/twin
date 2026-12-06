@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { Autonomy, PullRequest, TicketComment } from '../shared/types';
 import { marker, ticketId, type TicketRef } from './domain';
@@ -160,6 +159,8 @@ export interface LandingContext {
   git: Gits;
   /** WORKFLOW.md の merge.verify を動かす（承認した sha をチェックアウトした、きれいな場所で） */
   runScript: (script: string, cwd: string) => Promise<string>;
+  /** 確認用のコピーを作る親のディレクトリ（TWIN_HOME の下）。一時ディレクトリは、サンドボックスのエージェントも書ける */
+  verifyRoot: string;
   /** 分身の本体が、レビューのコメントと一緒に残した承認の記録（TWIN_HOME の state/approvals.jsonl） */
   approvals: ApprovalRecord[];
   /** 分身の本体が出した確認の記録（state/consultations.jsonl）と、アプリで答えた返答の記録（state/answers.jsonl） */
@@ -450,7 +451,8 @@ async function verifyInCleanCheckout(
   sha: string,
   verify: string,
 ): Promise<string> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-verify-'));
+  fs.mkdirSync(c.verifyRoot, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(c.verifyRoot, 'v-'));
   try {
     await c.git.root(['worktree', 'add', '--detach', dir, sha]);
     // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）
@@ -699,7 +701,15 @@ export async function landPullRequest(
         `PR #${pr.number} がまだ draft のままで、マージできません。`,
       );
     // PR のコードを本人の権限で動かすので、本人が見てから（聞く設定のときは答えのあとに）。安い確認（チェック、変更の大きさ）は済んでいる
-    if (verify && !c.verified.some((v) => v.head === approved)) {
+    if (
+      verify &&
+      !c.verified.some(
+        (v) =>
+          v.head === approved &&
+          v.verify === verify &&
+          v.ticket === ticketId(ref),
+      )
+    ) {
       try {
         log('info', `マージの前の確認を動かしています（${verify}）`);
         log(

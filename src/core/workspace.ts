@@ -93,7 +93,6 @@ const SAFE_CONFIG = [
   'core.fsmonitor=false',
   'core.hooksPath=/dev/null',
   'core.pager=cat',
-  'diff.external=',
   'protocol.ext.allow=never',
   'submodule.recurse=false',
 ];
@@ -107,7 +106,7 @@ export interface Gits {
   /** root clone での git（fetch、ls-remote、worktree、参照）。作業用のコピーのファイルを読まない */
   root: Git;
   assertWorkspace: () => void;
-  /** 作業用のコピーで動かすフック（シェル）の中の git も同じ行き先と設定で動くようにする環境変数 */
+  /** 作業用のコピーで動かすフック（シェル）の中の git も、同じ安全な設定で動くようにする環境変数（.git の指す先を確かめてから渡す） */
   hookEnv: () => Record<string, string>;
 }
 
@@ -141,10 +140,8 @@ export function gitsFor(exec: Exec, t: GitTrust): Gits {
     assertWorkspace: () => assertWorkspaceGit(t),
     hookEnv: () => {
       assertWorkspaceGit(t);
+      // GIT_DIR などは渡さない。固定すると、フックの中の git clone や git -C（mise、asdf、git の依存）が壊れる
       return {
-        GIT_DIR: t.gitDir,
-        GIT_COMMON_DIR: t.commonDir,
-        GIT_WORK_TREE: t.workspace,
         GIT_CONFIG_COUNT: String(SAFE_CONFIG.length),
         ...Object.fromEntries(
           SAFE_CONFIG.flatMap((c, i) => {

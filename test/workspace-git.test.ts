@@ -77,11 +77,11 @@ describe('gitsFor（作業用のコピーでの git は、設定を信用せず�
       'core.fsmonitor=false',
       'core.hooksPath=/dev/null',
       'core.pager=cat',
-      'diff.external=',
       'protocol.ext.allow=never',
       'submodule.recurse=false',
     ])
       expect(args).toContain(c);
+    expect(args).not.toContain('diff.external=');
     expect(args.slice(-2)).toEqual(['status', '--porcelain']);
     expect(env?.GIT_DIR).toBe(path.join(root, '.git/worktrees/ws'));
     expect(env?.GIT_COMMON_DIR).toBe(path.join(root, '.git'));
@@ -129,6 +129,36 @@ describe('gitsFor（作業用のコピーでの git は、設定を信用せず�
     expect((await g.root(['rev-parse', 'main'])).trim()).toMatch(
       /^[0-9a-f]{40}$/,
     );
+  });
+});
+
+describe('フックの git（hookEnv）', () => {
+  it('本物の git: 差分を読める（diff.external を空にすると git diff が動かなくなる）', async () => {
+    const { root, ws } = repo();
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'b\n');
+    const g = gitsFor(execTool, resolveGitTrust(root, ws));
+    // 手元の diff.external（difftastic など）に依存しないよう --no-ext-diff を付ける
+    expect(await g.ticket(['diff', '--no-ext-diff'])).toContain('+b');
+  });
+
+  it('GIT_DIR などを渡さない（フックの中の git clone や git -C が動くように）', () => {
+    const { root, ws } = repo();
+    const env = gitsFor(execTool, resolveGitTrust(root, ws)).hookEnv();
+    for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'])
+      expect(env[k]).toBeUndefined();
+  });
+
+  it('本物の git: フックの中で git clone ができ、作業用のコピーの git も動く', () => {
+    const { root, ws } = repo();
+    const bare = path.join(tmp('bare'), 'r.git');
+    git(root, 'clone', '-q', '--bare', root, bare);
+    const dest = path.join(tmp('dest'), 'c');
+    const env = gitsFor(execTool, resolveGitTrust(root, ws)).hookEnv();
+    execFileSync('bash', ['-c', `git clone -q ${bare} ${dest} && git status`], {
+      cwd: ws,
+      env: { ...process.env, ...env },
+    });
+    expect(fs.existsSync(path.join(dest, 'a.txt'))).toBe(true);
   });
 });
 

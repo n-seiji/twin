@@ -420,7 +420,7 @@ route が implementation を含む種類は、結果共有（report）のあと�
 
 **レビュアーを動かす前の確認。** ⑤ のレビュアーは `git diff origin/<base>...HEAD` を見る。動かす前に、(a) `git status --porcelain --untracked-files=all` が空であること（何も無視しない。空でなければ、未コミットのパスを書いて実装に戻す。実装に戻して片付けさせるのは 1 回の実行につき 1 回だけで、2 回目は本人に聞く（理由 `review_blocked`、「分身に片付けさせる（もう一度）」「自分で片付けてから続ける」「方針を書く」）。レビューのステージのリードには、コミットしていないファイルを残さないよう伝える）、(b) 開いている PR があれば、作業用コピーの HEAD が PR の head と同じ（違えば、push していないコミットがあるかもしれないので、実装に戻して 1 回だけ push させ、続けて違えば本人に聞く）、(c) `git rev-parse origin/<base>` が GitHub の `GET branches/<base>` の sha と同じ、を確かめる。(c) が違えば `git fetch origin <base>` を 1 回して確かめ直し、まだ違えば、レビューせず本人に聞く（理由 `review_blocked`）。
 
-**確かめる。** `merge.verify` は PR 自身のコードを、分身の本体の権限（サンドボックスの外）で動かす。Agent SDK には、エージェント抜きでコマンドをサンドボックスの中で動かす公開の仕組みが無いので、サンドボックスには入れない。代わりに、本人が見てから動かし、安い確認を先に済ませる。順序は、(1) 前提（base、head、作業用コピーのずれ、未コミットの変更、`mergeable`）、(2) GitHub のチェック（下）、(3) 変更の大きさと触れたパス、(4) マージすると決まったとき（本人が「マージする」と答えた、または `dark` で人が要らないと決まった）だけ、`merge.verify`。`assist` と `supervised` では、本人に聞くあいだは動かさない（確認の背景に「答えたあとに動かします」と書く）。`dark` で人が見るべきと決まったときも同じ。動かすときは、承認した sha を `git worktree add --detach <一時の場所> <sha>` でチェックアウトしたきれいな場所で動かし（作業用コピーでは動かさない。`hooks.after_create` があれば先にその場所で動かす）、終わったら `git worktree remove` で片付ける。終了コード 0 を要る（出力の終わりをログに残す）。失敗したら、マージせず、出力の終わりを添えて本人に聞く（`merge_blocked`）。通ったコミットは `state/verified.jsonl`（`{ticket, head, verify}`）に残し、同じコミットでは依存の入れ直しからやり直さない（失敗は残さない）。チェックは、`gh pr ready` の**あと**に読む（draft の PR は CI が飛ばされがちなので）: check-runs と従来の commit status（`GET commits/{sha}/status`。状態が 1 件も無いときの `pending` は未完了と読まない）をあわせ、失敗が 1 つでもあれば failing、未完了があれば pending。check-runs の `skipped` と `neutral` は確かめた証拠に数えないが、「チェックがあった」ことには数える。ready にする前に、その head の check-runs か commit status が 1 件でもあった（skipped と neutral を含む）か、ready のあとに現れたのに、ready のあとの結果が「無い」なら、ready のあとのチェックがまだ走り出していないかもしれないので pending と同じに待つ（`merge.verify` があっても、それだけではマージしない）。check-runs も commit status も、ready の前にも後にも 1 件も無い repo だけが「無い」。failing ならマージせず本人に聞く（`merge_blocked`）。pending なら、この実行ではマージせず、聞かずに「CI の結果を待っています」と記録して止まる（実行の結果は `waiting_ci`。本人の返答待ち `waiting` とは別）。次の実行が同じ着地を最初から評価する。アプリを開いているあいだは、画面の 60 秒ごとの読み直しが、`waiting_ci` で止まったチケットを 2 分あけて自動で実行し直し、30 分たっても終わらなければ止めて「CI が終わりません。確認してください」と出す（ボードのカードと「ここまでの流れ」には「CI の結果待ち」と出し、判断待ちの印は付けない）。チェックが 1 件も無く `merge.verify` も無いときは確かめる手段が無いので、人が見る。
+**確かめる。** `merge.verify` は PR 自身のコードを、分身の本体の権限（サンドボックスの外）で動かす。まだサンドボックスには入れていない（Claude Code のサンドボックスの仕組みを単体で使う方法があるので、入れる予定）。今は、本人が見てから動かし、安い確認を先に済ませる。順序は、(1) 前提（base、head、作業用コピーのずれ、未コミットの変更、`mergeable`）、(2) GitHub のチェック（下）、(3) 変更の大きさと触れたパス、(4) マージすると決まったとき（本人が「マージする」と答えた、または `dark` で人が要らないと決まった）だけ、`merge.verify`。`assist` と `supervised` では、本人に聞くあいだは動かさない（確認の背景に「答えたあとに動かします」と書く）。`dark` で人が見るべきと決まったときも同じ。動かすときは、承認した sha を `git worktree add --detach <TWIN_HOME>/state/verify/<ランダム> <sha>` でチェックアウトしたきれいな場所（一時ディレクトリは、サンドボックスのエージェントが書けるので使わない）で動かし（作業用コピーでは動かさない。`hooks.after_create` があれば先にその場所で動かす）、終わったら `git worktree remove` で片付ける。終了コード 0 を要る（出力の終わりをログに残す）。失敗したら、マージせず、出力の終わりを添えて本人に聞く（`merge_blocked`）。通ったコミットは `state/verified.jsonl`（`{ticket, head, verify}`）に残し、3 つとも合うときだけ、依存の入れ直しからやり直さない（確認コマンドが変わった、別のチケット、別のコミットなら動かし直す。失敗は残さない）。このチェックアウトは、ローカルのオブジェクト置き場（エージェントが書ける）から作る。verify が GitHub からコミットを取って専用の置き場で動かすまで、verify と AI レビュアーが見るのは GitHub のものではなく、ローカルのオブジェクトである（既知の穴。「マージまで任せる」を勧められない理由の 1 つ）。チェックは、`gh pr ready` の**あと**に読む（draft の PR は CI が飛ばされがちなので）: check-runs と従来の commit status（`GET commits/{sha}/status`。状態が 1 件も無いときの `pending` は未完了と読まない）をあわせ、失敗が 1 つでもあれば failing、未完了があれば pending。check-runs の `skipped` と `neutral` は確かめた証拠に数えないが、「チェックがあった」ことには数える。ready にする前に、その head の check-runs か commit status が 1 件でもあった（skipped と neutral を含む）か、ready のあとに現れたのに、ready のあとの結果が「無い」なら、ready のあとのチェックがまだ走り出していないかもしれないので pending と同じに待つ（`merge.verify` があっても、それだけではマージしない）。check-runs も commit status も、ready の前にも後にも 1 件も無い repo だけが「無い」。failing ならマージせず本人に聞く（`merge_blocked`）。pending なら、この実行ではマージせず、聞かずに「CI の結果を待っています」と記録して止まる（実行の結果は `waiting_ci`。本人の返答待ち `waiting` とは別）。次の実行が同じ着地を最初から評価する。アプリを開いているあいだは、画面の 60 秒ごとの読み直しが、`waiting_ci` で止まったチケットを 2 分あけて自動で実行し直し、30 分たっても終わらなければ止めて「CI が終わりません。確認してください」と出す（ボードのカードと「ここまでの流れ」には「CI の結果待ち」と出し、判断待ちの印は付けない）。チェックが 1 件も無く `merge.verify` も無いときは確かめる手段が無いので、人が見る。
 
 **前提。** どれかが崩れていれば、マージせず本人に聞く。(a) PR の base（`GET pulls/{n}` の `base.ref`）が設定のベースブランチと同じ（違えば `merge_blocked`: 「マージ先が違う」）。(b) PR の head が承認した sha と同じ（違えば理由 `merge_head`: 「もう一度レビューさせる（推奨）」「そのまま確認する」）。作業用コピーの HEAD も同じで、`git status --porcelain --untracked-files=all` が空。(c) `mergeable` が true。(d) 確認コマンドの成功とチェックの状態。(a)(c)(d) と、作業用コピーのずれ・未コミットの変更、PR が複数のときは理由 `merge_blocked`（「直してほしい点を書く」「マージしないで終える」）。PR は、作業ブランチを head にし、head のリポジトリが同じものだけを数える（`listPullRequests` は応答を head で絞り直す）。
 
@@ -438,7 +438,7 @@ route が implementation を含む種類は、結果共有（report）のあと�
 
 1. マージの許可は、アプリから送って記録された返答だけが持つ（`answers.jsonl`。GitHub に直接書かれた返信は許可に読まない）
 2. 確認と承認は、分身の本体が書いて記録したものだけを読む（`consultations.jsonl`、`approvals.jsonl`。記録の無い印は無視する）
-3. エージェントのシェルは OS のサンドボックスの中で動き、書けるのは、作業用のコピー、一時ディレクトリ、worktree のコミットに要る git の場所（8.2 の一覧）だけ。TWIN_HOME、共有のパッケージキャッシュ、root clone の `.git/config` と `hooks` などには書けない
+3. エージェントのシェルは OS のサンドボックスの中で動き、書けるのは、作業用のコピー、一時ディレクトリ、worktree のコミットに要る git の場所（8.2 の一覧）だけ。TWIN_HOME、共有のパッケージキャッシュ、root clone の `.git/config` と `hooks` などには書けない。TWIN_HOME は読むこともできない（`filesystem.denyRead`）
 4. 分身の本体の git は、すべて 8.3 の経路を通る（行き先を、エージェントが書けない情報から決め、設定が動かすプログラムを無効にする）。hooks、routes、`merge.verify` は GitHub のベースブランチから読む
 5. マージは、承認した sha を指定して行う（head が動いていれば GitHub が断る）
 6. Issue のコメントは、gh のトークンと API キーの値、既知の形の秘密を伏せてから送る
@@ -448,10 +448,13 @@ route が implementation を含む種類は、結果共有（report）のあと�
 - エージェントは、本人の gh トークン（`GH_TOKEN`。サンドボックスの中の gh が、キーチェーンを読めないため環境変数で渡す）を持つ。サンドボックスはネットワークを絞らないので、本人のアカウントにできることは、ネットワーク越しにすべてできる。文字列の規則が止めるのは、よくある書き方だけ
 - `supervised`（既定）が守るのは、エージェントの**間違い**であって、悪意あるエージェントではない
 - Write / Edit などのファイルの道具は、サンドボックスの外。ガードが、作業用のコピーの中（リンクをたどった先で判定）に限り、`.git`、`.gitmodules`、`.claude`、`.mcp.json` を拒む。シェルでこれらを書くことは、サンドボックスでは止めない（`.git` ファイルだけは止める）。Claude Code 自身が読むプロジェクトの設定（`.claude/settings.json` のフックなど）は、次の実行でサンドボックスの外で動く
-- 分身の本体が動かす `hooks.before_run`、`hooks.after_create`、`merge.verify` は、作業用のコピー（エージェントが書いたもの）の中で、サンドボックスの外で動く。コマンド自体は GitHub のベースブランチのものだが、`pnpm install` の `package.json` のスクリプトなど、作業用のコピーの中身が動く。Agent SDK に、エージェント抜きでコマンドをサンドボックスの中で動かす仕組みが無いので閉じられない
+- 分身の本体が動かす `hooks.before_run`、`hooks.after_create`、`merge.verify` は、作業用のコピー（エージェントが書いたもの）の中で、サンドボックスの外で動く。コマンド自体は GitHub のベースブランチのものだが、`pnpm install` の `package.json` のスクリプトなど、作業用のコピーの中身が動く。まだサンドボックスに入れていない。Claude Code のサンドボックスの仕組みを単体で使う方法があるので、入れる予定
+- `merge.verify` と AI レビュアーが見るのは、ローカルのオブジェクト置き場（エージェントが書ける）の承認したコミットで、GitHub にあるものとは限らない。既知の穴（7.7）
+- `git push` が成功したあとも、git は refs/remotes を更新できないというエラーを出す（push は通っている）
+- ブラウザの確認用のデバッグポートは、既定では閉じる（`TWIN_CDP_PORT` を付けたときだけ開く。9.3）
 - `merge.verify` の前の `hooks.after_create`（依存の入れ直し）も同じ
 
-「マージまで任せる」（`dark`）を勧められる条件（未達）: マージの権限を持たない別の GitHub アカウントをエージェントに使わせること、ブランチの保護（ruleset。必須のレビューとチェック）、上の 2 つの hooks と `merge.verify` のサンドボックス化。それができるまで、`dark` は実験的である。
+「マージまで任せる」（`dark`）を勧められる条件（未達）: verify を GitHub のオブジェクトから専用のリポジトリで動かすこと、AI レビュアーが GitHub の PR の差分を読むこと、hooks と `merge.verify` のサンドボックス化、プロジェクトの `.claude/settings.json` のフックをサンドボックスの外で動かさないこと、マージの権限を持たない別の GitHub アカウントをエージェントに使わせること、ブランチの保護（ruleset。必須のレビューとチェック）、アプリには記録した確認だけを出すこと。それができるまで、`dark` は実験的である。
 
 PR へのレビューコメントへの対応は、この手順に含まない（次の課題）。
 
@@ -476,19 +479,20 @@ PR へのレビューコメントへの対応は、この手順に含まない�
   - `autoAllowBashIfSandboxed: false`: サンドボックスの中のコマンドも、ガード（9.3）を通す
   - `filesystem.allowWrite`: 作業用のコピー、一時ディレクトリ（`os.tmpdir()`、`/tmp`、`/var/tmp`）、worktree のコミットに要る git の場所だけ（`<common>` は root clone の `.git`）: `<common>/objects`（コミットのオブジェクト）、`<common>/refs/heads/<作業ブランチ>` とその `.lock`（ブランチの参照）、`<common>/logs/refs/heads/<作業ブランチ>`（reflog）、`<common>/worktrees/<名前>`（その worktree の HEAD、index、ORIG_HEAD、reflog）、`<common>/packed-refs.lock`（コミットが一度作って消す。許さないと、コミットのたびに stderr にエラーが出る）。共有のパッケージキャッシュ（`~/.npm`、`~/.cache`、`~/.local/state`、`~/.local/share/pnpm`、`~/Library/Caches`、`~/Library/pnpm`）は許さない。pnpm や npm のキャッシュ、gh の設定は、実行ごとの一時ディレクトリ（`os.tmpdir()/twin-run-*`。実行が終わると消す）に環境変数で向ける（`npm_config_store_dir`、`pnpm_config_store_dir`、`npm_config_cache`、`pnpm_config_cache_dir`、`XDG_CACHE_HOME`、`XDG_STATE_HOME`、`GH_CONFIG_DIR`）。共有のものは読めるが、パッケージは取り直す
   - `filesystem.denyWrite`（許可の中でも書けなくする）: TWIN_HOME（承認・確認・答えの記録。エージェントの環境変数には無いので、パスを明示して止める）、作業用のコピーの `.git` ファイル、`<common>/{config, config.worktree, hooks, info, HEAD, packed-refs, refs/remotes, refs/heads/<ベースブランチ>（と .lock）, objects/info}`、`<common>/worktrees/<名前>/{commondir, gitdir, config.worktree}`。許可に含まれないもの（ほかの worktree、タグ、ほかのブランチの参照、`refs/stash`）は、そもそも書けない。`git push -u` は、upstream の設定を書けず、`refs/remotes/origin/*` を更新できないので、push は通るが stderr にエラーが出る（終了コードは 0）
+  - `filesystem.denyRead`: TWIN_HOME（承認・確認・答えの記録）。エージェントに読ませない
   - ネットワークは絞らない（`gh`、パッケージ、fetch のため）。サンドボックスが確認を求める `SandboxNetworkAccess` はガードが通す
 - ブランチの参照の置き場（`refs/heads/<作業ブランチ>` の親のディレクトリ）は、packed-refs にまとめられると無くなる。許可は参照のファイルだけなので、`Workspaces.gitTrust` が実行のたびに、親のディレクトリ（`refs/heads/…`、`logs/refs/heads/…`）を本体の権限で作っておく
-- サンドボックスが止めるのは、**シェルから起動したプロセスの書き込み**だけ。止めないもの: 読み取り（Agent SDK の既定の保護で、macOS のキーチェーンと `~/.config/gh/hosts.yml` は、実際に読めなかった（観測）。それ以外の認証情報の置き場は、twin は読み取りを制限していないので読める。`GH_TOKEN` と、API キーのモードでは `ANTHROPIC_API_KEY` は、環境変数で渡すので読める）、ネットワーク、Write / Edit などのファイルの道具（ガードが、リンクをたどった先で作業用のコピーの中に限り、`.git`、`.gitmodules`、`.claude`、`.mcp.json` を、大文字小文字を区別せずに拒む。文字列と同じ種類の規則）、リポジトリの `.claude/settings.json` のフック（Claude Code 自身が起動するので、次の実行でサンドボックスの外で動く）、分身の本体が動かす `merge.verify` と `hooks.*`（作業用のコピーの中身を、サンドボックスの外で動かす）
+- サンドボックスが止めるのは、**シェルから起動したプロセスの書き込み**だけ。止めないもの: 読み取り（Agent SDK の既定の保護で、macOS のキーチェーンと `~/.config/gh/hosts.yml` は、実際に読めなかった（観測）。それ以外の認証情報の置き場は、twin は読み取りを制限していないので読める（TWIN_HOME だけは `denyRead` で読めない）。`GH_TOKEN` と、API キーのモードでは `ANTHROPIC_API_KEY` は、環境変数で渡すので読める）、ネットワーク、Write / Edit などのファイルの道具（ガードが、リンクをたどった先で作業用のコピーの中に限り、`.git`、`.gitmodules`、`.claude`、`.mcp.json` を、大文字小文字を区別せずに拒む。文字列と同じ種類の規則）、リポジトリの `.claude/settings.json` のフック（Claude Code 自身が起動するので、次の実行でサンドボックスの外で動く）、分身の本体が動かす `merge.verify` と `hooks.*`（作業用のコピーの中身を、サンドボックスの外で動かす）
 
 ### 8.3 git の経路
 
 分身の本体が git を動かすときは、必ず `gitsFor` を通す（`workspace.ts`）。作業用のコピーの `.git` ファイルと、そこから辿れる設定は、エージェントが書き換えられるので、行き先に使わない。
 
 - 行き先は、ghq の root clone と作業用のコピーのフォルダ名から決める（`<root>/.git/worktrees/<名前>`）。作業用のコピーの `.git` ファイルの中身が `gitdir: <その場所>` と違えば、git もフックも動かさず、理由を日本語で記録して実行を失敗にする（毎回確かめる）
-- `GIT_DIR`、`GIT_COMMON_DIR`（worktree の `commondir` ファイルを無視させる）、`GIT_WORK_TREE` を明示し、`-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat -c diff.external= -c protocol.ext.allow=never -c submodule.recurse=false`、環境変数 `GIT_OPTIONAL_LOCKS=0`、`GIT_TERMINAL_PROMPT=0` を付ける。`status` は `--ignore-submodules=all`
+- `GIT_DIR`、`GIT_COMMON_DIR`（worktree の `commondir` ファイルを無視させる）、`GIT_WORK_TREE` を明示し、`-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat -c protocol.ext.allow=never -c submodule.recurse=false`、環境変数 `GIT_OPTIONAL_LOCKS=0`、`GIT_TERMINAL_PROMPT=0` を付ける。`status` は `--ignore-submodules=all`
 - `core.sshCommand` と `credential.helper` は空にしない（本人のネットワークの認証がこわれる。空の `core.sshCommand` は「実行できない」エラーになることを確かめた）。リポジトリ側の `config` は、サンドボックスがエージェントに書かせない（8.2）ので、これらは本人の設定のまま。この変更より前の実行は、より広い書き込みを許していたので、root clone の `.git/config` と `hooks` を一度確かめること
 - 作業用のコピーのファイルを読む git（`status`、`HEAD`、差分）は `ticket`、参照とネットワークと worktree の操作（`fetch`、`ls-remote`、`worktree add|remove`、`origin/<base>`）は root clone の `root` で動かす
-- フック（`hooks.*`）には、同じ `GIT_*` と `GIT_CONFIG_COUNT`・`GIT_CONFIG_KEY_n`・`GIT_CONFIG_VALUE_n` を環境変数で渡し、動かす前に `.git` ファイルを確かめる。`gh` は作業用のコピーを cwd にしない
+- フック（`hooks.*`）には、`GIT_CONFIG_COUNT`・`GIT_CONFIG_KEY_n`・`GIT_CONFIG_VALUE_n` を環境変数で渡し、動かす前に `.git` ファイルを確かめる。`GIT_DIR`・`GIT_WORK_TREE`・`GIT_COMMON_DIR` は渡さない（固定すると、フックの中の `git clone` や `git -C` が壊れる）。`diff.external` も空にしない（空だと `git diff` が動かない。設定を書ける場所は、エージェントに書かせない）。`gh` は作業用のコピーを cwd にしない
 
 ## 9. エージェント
 
@@ -526,6 +530,7 @@ PR を出すとき（`supervised` と `dark`）は、タイトルを `type: 説�
 - `escalation.always` に当たる操作（main へのマージ、デプロイ、課金、データ削除、外部への送信）は、Agent SDK のフックで実行前に止め、エスカレーションに変えなければならない（MUST）
 - ブランチへの push と PR の作成は自律で行ってよい（MAY）
 - エージェントに渡す環境変数から、認証の変数に加えて `TWIN_E2E` / `TWIN_LIVE`（テストの起動条件）と `TWIN_HOME` / `TWIN_CDP_PORT`（twin 自身のデータとデバッグポート）を外さなければならない（MUST）
+- Chromium のデバッグポートは、環境変数 `TWIN_CDP_PORT` を付けて起動したときだけ開く（開けると、エージェントがアプリの画面を外から操作して確認に答えられる）。付けないとき、画面内のブラウザの確認（`browser`）は `skipped` になる
 - 調査（noDelivery）の delivery の止め方は 4.2 に従う。結果共有（report）のステージも noDelivery で動かし、断る理由は調査と結果共有で言い分ける
 - エージェントのシェルは OS サンドボックスの中で動かす（8.2）
 - すべてのツール呼び出しをログに残す（16 章）

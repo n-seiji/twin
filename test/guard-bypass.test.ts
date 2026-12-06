@@ -148,6 +148,8 @@ describe('レビュアーが実際に使った読み取りの git', () => {
     'git -C /w/app diff origin/main...HEAD',
     'git fetch origin main',
     'pnpm vitest run test/board.test.ts 2>&1 | tail -6',
+    'pnpm vitest',
+    'pnpm exec vitest run test/a.test.ts',
   ])('通す: %s', (command) => {
     expect(decide('Bash', { command }, ro).behavior).toBe('allow');
   });
@@ -157,6 +159,19 @@ describe('レビュアーが実際に使った読み取りの git', () => {
     'git fetch origin +refs/heads/x:refs/remotes/origin/main',
     'git -C /elsewhere diff',
     'git fetch --upload-pack=./x origin',
+    // vitest の名前に似た別のパッケージ、npx（取得して動かす）、書き込みになる引数
+    'npx vitest run',
+    'npx vitest-evil',
+    'pnpm vitest-evil',
+    'pnpm vitest@1 run',
+    'pnpm exec vitest-evil',
+    'pnpm vitest run -u',
+    'pnpm vitest run --update',
+    'pnpm vitest run --outputFile=out.json',
+    'pnpm vitest run --reporter=junit --outputFile out.xml',
+    'pnpm vitest run --reporter ./evil.js',
+    'pnpm exec vitest run --config ./evil.config.ts',
+    'pnpm test -u',
   ])('断る: %s', (command) => {
     expect(decide('Bash', { command }, ro).behavior).toBe('deny');
   });

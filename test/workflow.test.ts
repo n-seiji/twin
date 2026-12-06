@@ -12,6 +12,14 @@ import {
 } from '../src/core/workflow';
 
 describe('WORKFLOW.md', () => {
+  it('先頭に BOM があっても、front matter を読む', () => {
+    const wf = parseWorkflow(
+      '\uFEFF---\nhooks:\n  after_create: mise install\n---\n本文',
+      'WORKFLOW.md',
+    );
+    expect(wf.hooks.after_create).toBe('mise install');
+  });
+
   it('設定と本文を読み、未知のキーは無視する', () => {
     const wf = parseWorkflow(
       `---

@@ -140,7 +140,10 @@ const positive = (v: unknown, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
 
 export function parseWorkflow(text: string, source: string): Workflow {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  // BOM があると先頭が --- に合わず、front matter がまるごと黙って無視される
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(
+    text.replace(/^\uFEFF/, ''),
+  );
   const front = (m ? YAML.parse(m[1] ?? '') : {}) as Record<string, any> | null;
   const body = m ? (m[2] ?? '') : text;
   const f = front ?? {};

@@ -29,13 +29,14 @@ import {
 
 const SPIKE_REPORT = process.argv.includes('--spike-report');
 
-// 画面に出さないブラウザ（WebContentsView）に Playwright が CDP で接続できるようにする。
-// ポート 0 で空いている番号を割り当て、Chromium が書く DevToolsActivePort から読む。
-// 待ち受けは 127.0.0.1 のみ（Chromium の既定）。
-app.commandLine.appendSwitch(
-  'remote-debugging-port',
-  process.env.TWIN_CDP_PORT ?? '0',
-);
+// 画面に出さないブラウザ（WebContentsView）に Playwright が CDP で接続できるようにするのは、TWIN_CDP_PORT を付けたときだけ。
+// 普段から開けると、エージェントがアプリの画面を外から操作し、確認に答えられてしまう。
+// ポート 0 なら空いている番号を割り当て、Chromium が書く DevToolsActivePort から読む。待ち受けは 127.0.0.1 のみ（Chromium の既定）。
+if (process.env.TWIN_CDP_PORT)
+  app.commandLine.appendSwitch(
+    'remote-debugging-port',
+    process.env.TWIN_CDP_PORT,
+  );
 // コンテナ（root 実行）での動作確認用。普段の Mac では使わない
 if (process.env.TWIN_NO_SANDBOX === '1')
   app.commandLine.appendSwitch('no-sandbox');
@@ -105,7 +106,8 @@ function startCore(): void {
 
 async function cdpEndpoint(timeoutMs = 5000): Promise<string | undefined> {
   const fixed = process.env.TWIN_CDP_PORT;
-  if (fixed && fixed !== '0') return `http://127.0.0.1:${fixed}`;
+  if (!fixed) return undefined;
+  if (fixed !== '0') return `http://127.0.0.1:${fixed}`;
   const file = path.join(app.getPath('userData'), 'DevToolsActivePort');
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

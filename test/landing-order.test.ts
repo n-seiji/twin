@@ -124,6 +124,22 @@ describe('I-3: 確認コマンド（merge.verify）は、PR のコードを動�
     ]);
   });
 
+  it.each([
+    ['確認コマンドが変わった', { ticket: 'me/app#1', verify: 'echo old' }],
+    ['別のチケットの記録', { ticket: 'me/other#9', verify: 'true' }],
+  ])(
+    '記録が合わなければ（%s）、同じコミットでも確認をやり直す',
+    async (_n, rec) => {
+      setAutonomy('dark');
+      const g = atLanding();
+      g.openPull();
+      env.home.appendJsonl('state/verified.jsonl', { head: HEAD_SHA, ...rec });
+      const ex = env.exec({ workflow: VERIFY });
+      expect(await run(g.gh, undefined, ex.exec)).toBe('done');
+      expect(adds(ex.calls)).toBe(1);
+    },
+  );
+
   it('確認が失敗したコミットは、記録しない（直さずに再実行しても、もう一度動かす）', async () => {
     setAutonomy('dark');
     const g = atLanding();

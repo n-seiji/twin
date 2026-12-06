@@ -240,6 +240,8 @@ describe('I4: 未コミットの変更があるまま、レビューも着地も
     const dir = (add as string).split(' ')[4] as string;
     expect(add).toBe(`git worktree add --detach ${dir} ${HEAD_SHA}`);
     expect(dir).not.toBe(env.workspace);
+    // 一時ディレクトリは、サンドボックスのエージェントが書ける。確認の場所は、書けない TWIN_HOME の下に作る
+    expect(dir.startsWith(env.home.file('state/verify') + path.sep)).toBe(true);
     // 片付けたあとなので、実パスではなく名前で比べる（/var と /private/var の違いを避ける）
     expect(path.basename(fs.readFileSync(out, 'utf8').trim())).toBe(
       path.basename(dir),

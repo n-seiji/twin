@@ -1055,6 +1055,7 @@ export async function runTicket(
           exec,
           git,
           runScript: runHook,
+          verifyRoot: home.file('state/verify'),
           verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
           onVerified: (record) =>
             home.appendJsonl('state/verified.jsonl', record),

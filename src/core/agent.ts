@@ -165,6 +165,8 @@ export function sandboxFor(
           ),
         ),
       ],
+      // 承認の記録とデバッグポートの番号が TWIN_HOME にある。エージェントには読ませない
+      denyRead: [...new Set(spellings(twinHome))],
       // 作業用のコピーの .git ファイルは、git の行き先を決める。許可の中（作業用のコピー）でも書けなくする
       denyWrite: [
         ...new Set(
