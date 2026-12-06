@@ -60,9 +60,9 @@ export function parseAuthStatus(output: string): ClaudeLoginStatus {
 
 type Env = Record<string, string | undefined>;
 
-function run(args: string[], env: Env, timeoutMs = 30_000): Promise<{ code: number | null; stdout: string; stderr: string }> {
+export function run(args: string[], env: Env, timeoutMs = 30_000, cwd?: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(claudeBinaryPath(), args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(claudeBinaryPath(), args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
@@ -95,7 +95,7 @@ export async function logout(env: Env): Promise<void> {
   if (code !== 0) throw new Error(lastLine(stderr || stdout) || `logout exited with ${code}`);
 }
 
-function lastLine(text: string): string {
+export function lastLine(text: string): string {
   const lines = stripAnsi(text)
     .replace(/Paste code here if prompted >/g, '\n')
     .split('\n')
@@ -119,8 +119,29 @@ export interface LoginSession {
 
 /** ログインを始める。ブラウザは Claude Code が開く */
 export function startLogin(env: Env, handlers: LoginHandlers, timeoutMs = 10 * 60_000): LoginSession {
-  const child: ChildProcessWithoutNullStreams = spawn(claudeBinaryPath(), ['auth', 'login', '--claudeai'], {
+  return startBrowserFlow(['auth', 'login', '--claudeai'], env, handlers, extractLoginUrl, timeoutMs);
+}
+
+/** 出力の最初の https の URL（MCP の認可のページなど、形が決まっていないもの） */
+export function extractAnyUrl(output: string): string | undefined {
+  return /https:\/\/[^\s"'<>]+/.exec(stripAnsi(output))?.[0];
+}
+
+/**
+ * ブラウザでの認可を伴う Claude Code のコマンドを動かす（`auth login`、`mcp login`）。
+ * URL が出たら知らせ、標準入力でコード（またはリダイレクト先の URL）を受け付ける。
+ */
+export function startBrowserFlow(
+  args: string[],
+  env: Env,
+  handlers: LoginHandlers,
+  findUrl: (output: string) => string | undefined = extractAnyUrl,
+  timeoutMs = 10 * 60_000,
+  cwd?: string,
+): LoginSession {
+  const child: ChildProcessWithoutNullStreams = spawn(claudeBinaryPath(), args, {
     env,
+    cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let output = '';
@@ -129,7 +150,7 @@ export function startLogin(env: Env, handlers: LoginHandlers, timeoutMs = 10 * 6
   const onData = (d: Buffer): void => {
     output += d.toString();
     if (!urlSent) {
-      const url = extractLoginUrl(output);
+      const url = findUrl(output);
       if (url) {
         urlSent = true;
         handlers.onUrl(url);

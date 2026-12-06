@@ -7,7 +7,7 @@ GitHub Issue を受け取り、課題の深掘り → 解決策の比較 → 実
 - 仕様: [docs/spec.md](docs/spec.md)（[Symphony SPEC](https://github.com/openai/symphony/blob/main/SPEC.md) に準拠して拡張）
 - 技術選定: [docs/tech-selection.md](docs/tech-selection.md)
 
-> 現在は **MVP を作っている**段階。チケット（Issue）を ① から完了まで進める本体はできた。フィードバックの回収、プレビュー、MCP の画面からの追加はこれから。
+> 現在は **MVP を作っている**段階。チケット（Issue）を ① から完了まで進める本体はできた。フィードバックの回収とプレビューはこれから。
 
 ## 必要なもの
 
@@ -34,6 +34,13 @@ pnpm dev              # アプリを開発モードで起動（mise run dev で�
 - 完了（`twin:done`）。マージは本人（任せ方が Dark なら分身）
 - 本人の判断が要る（`twin:needs-human`）。Issue に返信してから、もう一度「▶ 続きを進める」
 - 予算の上限、失敗、中止
+
+### MCP
+
+「設定」タブの MCP から、MCP サーバーを追加・削除し、ブラウザでログインできる。中身は同梱の Claude Code の `claude mcp add / list / remove / login` で、設定は Claude Code のユーザー設定（`~/.claude.json`）に入る。
+
+- 普段の Claude Code でつないだ MCP（claude.ai のコネクタを含む）も、そのまま分身が使える。分身のエージェントは Claude Code の設定（ユーザー・プロジェクト）を読み込んで動くため
+- ヘッダーや環境変数に入れた API キーは Claude Code の設定に渡すだけで、twin は保存しない。リモートの MCP は、なるべく「ブラウザでログイン」（OAuth）を使う
 
 ### 任せ方
 
@@ -109,8 +116,9 @@ src/
     workflow.ts       リポジトリごとの WORKFLOW.md
     home.ts           TWIN_HOME（config.yaml、profile.md、記録）
     domain.ts         ステージ、ラベル、ID、コメントの印
+    claude-auth.ts    サブスクリプションのログイン（同梱の `claude auth`）
+    mcp.ts            MCP の追加・削除・ログイン（同梱の `claude mcp`）
     env.ts            Agent SDK に渡す環境変数（認証、PATH）
-    claude-auth.ts    サブスクリプションのログイン（同梱の `claude auth login / status / logout` を呼ぶ）
     checks/           試作の確認 4 点
   shared/types.ts     main・core・renderer で共有する型
 ```

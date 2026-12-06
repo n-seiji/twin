@@ -1,5 +1,7 @@
-import type { AuthCredentials, CoreRpc, Overview, RunEvent, RunState, Ticket, TicketDetail, TwinConfig } from '../shared/types';
+import type { AuthCredentials, CoreRpc, McpAddRequest, McpServer, Overview, RunEvent, RunState, Ticket, TicketDetail, TwinConfig } from '../shared/types';
 import { parseTicketId } from './domain';
+import { buildAgentEnv } from './env';
+import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
 import { monthSpend, runTicket } from './orchestrator';
 import { Tracker, ghCli } from './tracker';
@@ -97,6 +99,20 @@ export class TwinService implements CoreRpc {
 
   private state(): RunState {
     return { running: this.current?.ticket, lastStatus: this.lastStatus };
+  }
+
+  async listMcp(): Promise<McpServer[]> {
+    return listMcp(buildAgentEnv({ mode: 'subscription' }));
+  }
+
+  async addMcp(request: McpAddRequest): Promise<McpServer[]> {
+    await addMcp(buildAgentEnv({ mode: 'subscription' }), request);
+    return this.listMcp();
+  }
+
+  async removeMcp(name: string): Promise<McpServer[]> {
+    await removeMcp(buildAgentEnv({ mode: 'subscription' }), name);
+    return this.listMcp();
   }
 
   private ref(id: string) {

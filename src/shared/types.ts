@@ -39,11 +39,37 @@ export interface ClaudeLoginStatus {
   error?: string;
 }
 
-/** ログインの進み具合（core → main → renderer） */
-export type LoginEvent =
+/** ログインの進み具合（core → main → renderer）。target は 'claude' か MCP サーバーの名前 */
+export type LoginEvent = { target: string } & (
   | { type: 'url'; url: string }
-  | { type: 'done'; status: ClaudeLoginStatus }
-  | { type: 'failed'; message: string };
+  | { type: 'done'; status?: ClaudeLoginStatus }
+  | { type: 'failed'; message: string }
+);
+
+// ---- MCP（Claude Code の設定を共有する） ----
+
+export type McpStatus = 'connected' | 'needs_auth' | 'failed' | 'pending' | 'unknown';
+
+export interface McpServer {
+  name: string;
+  /** URL かコマンド */
+  target: string;
+  transport?: string;
+  status: McpStatus;
+  detail: string;
+}
+
+export interface McpAddRequest {
+  name: string;
+  transport: 'http' | 'sse' | 'stdio';
+  url?: string;
+  /** stdio のときのコマンド（空白区切り） */
+  command?: string;
+  /** `Name: value`。API キーなど。Claude Code の設定に渡すだけで、twin は保存しない */
+  headers?: string[];
+  /** stdio のときの `KEY=value` */
+  env?: string[];
+}
 
 export type CheckId = 'agent' | 'browser' | 'tools' | 'entire';
 
@@ -147,6 +173,9 @@ export interface CoreRpc {
   runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;
+  listMcp(): Promise<McpServer[]>;
+  addMcp(request: McpAddRequest): Promise<McpServer[]>;
+  removeMcp(name: string): Promise<McpServer[]>;
 }
 
 export type CoreRpcMethod = keyof CoreRpc;
@@ -156,7 +185,7 @@ export type CoreRequest =
   | RunChecksRequest
   | { type: 'rpc'; requestId: string; method: CoreRpcMethod; params: unknown[] }
   | { type: 'loginStatus'; requestId: string }
-  | { type: 'loginStart' }
+  | { type: 'loginStart'; mcp?: string }
   | { type: 'loginCode'; code: string }
   | { type: 'loginCancel' }
   | { type: 'logout'; requestId: string };
@@ -216,6 +245,13 @@ export interface TwinApi {
   onRunState(listener: (state: RunState) => void): () => void;
   /** GitHub の URL をブラウザで開く */
   openGitHub(url: string): Promise<void>;
+
+  // ---- MCP ----
+  listMcp(): Promise<McpServer[]>;
+  addMcp(request: McpAddRequest): Promise<McpServer[]>;
+  removeMcp(name: string): Promise<McpServer[]>;
+  /** MCP サーバーにブラウザでログインする。進み具合は onLoginEvent（target が名前）に届く */
+  loginMcp(name: string): Promise<void>;
 }
 
 /** 左側（チケット・設定・確認結果）の幅。右側の残りがプレビュー欄 */

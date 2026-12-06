@@ -16,6 +16,7 @@ import {
   type CoreRpc,
   type CoreRpcMethod,
   type TwinConfig,
+  type McpAddRequest,
 } from './shared/types';
 
 const SPIKE_REPORT = process.argv.includes('--spike-report');
@@ -59,6 +60,7 @@ function startCore(): void {
           pendingStatus.delete(event.requestId);
           break;
         case 'login':
+          if (event.event.type === 'url') issuedLoginUrls.add(event.event.url);
           mainWindow?.webContents.send('twin:loginEvent', event.event);
           break;
         case 'rpcResult': {
@@ -141,8 +143,12 @@ async function requestLoginStatus(type: 'loginStatus' | 'logout'): Promise<Claud
   });
 }
 
+/** core（Claude Code）が出したログインの URL。MCP の認可のページは提供元ごとに違うので、出たものだけ開く */
+const issuedLoginUrls = new Set<string>();
+
 /** ログインの URL として開いてよいか（renderer から任意の URL を開かせない） */
 function isLoginUrl(url: string): boolean {
+  if (issuedLoginUrls.has(url)) return url.startsWith('https://') || url.startsWith('http://localhost');
   try {
     const u = new URL(url);
     return u.protocol === 'https:' && ['claude.ai', 'claude.com', 'console.anthropic.com'].includes(u.hostname);
@@ -203,6 +209,10 @@ ipcMain.handle('twin:adoptTicket', (_e, id: string) => rpc('adoptTicket', String
 ipcMain.handle('twin:runTicket', async (_e, id: string) => rpc('runTicket', String(id), await getAuthCredentials()));
 ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
 ipcMain.handle('twin:runState', () => rpc('runState'));
+ipcMain.handle('twin:listMcp', () => rpc('listMcp'));
+ipcMain.handle('twin:addMcp', (_e, request: McpAddRequest) => rpc('addMcp', request));
+ipcMain.handle('twin:removeMcp', (_e, name: string) => rpc('removeMcp', String(name)));
+ipcMain.handle('twin:loginMcp', (_e, name: string) => sendToCore({ type: 'loginStart', mcp: String(name) }));
 ipcMain.handle('twin:openGitHub', async (_e, url: string) => {
   const u = new URL(String(url));
   if (u.protocol !== 'https:' || u.hostname !== 'github.com') throw new Error('GitHub 以外の URL は開けません');

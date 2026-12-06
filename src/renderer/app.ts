@@ -1,5 +1,6 @@
 import './style.css';
 import { mountConfig } from './config';
+import { mountMcp } from './mcp';
 import { mountTickets } from './tickets';
 import type { AuthMode, AuthSettingsView, CheckId, CheckResult, ClaudeLoginStatus, LoginEvent } from '../shared/types';
 
@@ -37,6 +38,7 @@ app.innerHTML = `
 
   <div class="panel" id="panel-settings">
   <section id="config"></section>
+  <section id="mcp"></section>
   <section>
     <h2>Claude の認証</h2>
     <form id="auth">
@@ -102,6 +104,7 @@ showTab('tickets');
 
 mountTickets(document.getElementById('panel-tickets') as HTMLDivElement);
 mountConfig(document.getElementById('config') as HTMLElement, document.getElementById('overview') as HTMLSpanElement);
+mountMcp(document.getElementById('mcp') as HTMLElement);
 
 const form = document.getElementById('auth') as HTMLFormElement;
 const loginStatusText = document.getElementById('loginStatus') as HTMLSpanElement;
@@ -173,13 +176,14 @@ function setLoginPending(pending: boolean): void {
 }
 
 window.twin.onLoginEvent((event: LoginEvent) => {
+  if (event.target !== 'claude') return;
   switch (event.type) {
     case 'url':
       loginUrl = event.url;
       break;
     case 'done':
       setLoginPending(false);
-      renderLogin(event.status);
+      if (event.status) renderLogin(event.status);
       break;
     case 'failed':
       setLoginPending(false);

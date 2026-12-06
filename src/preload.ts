@@ -42,6 +42,10 @@ const api: TwinApi = {
     return () => ipcRenderer.off('twin:runState', handler);
   },
   openGitHub: (url) => ipcRenderer.invoke('twin:openGitHub', url),
+  listMcp: () => ipcRenderer.invoke('twin:listMcp'),
+  addMcp: (request) => ipcRenderer.invoke('twin:addMcp', request),
+  removeMcp: (name) => ipcRenderer.invoke('twin:removeMcp', name),
+  loginMcp: (name) => ipcRenderer.invoke('twin:loginMcp', name),
 };
 
 contextBridge.exposeInMainWorld('twin', api);

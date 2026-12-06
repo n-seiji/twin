@@ -445,3 +445,38 @@ button.danger {
   flex: 1;
   min-width: 0;
 }
+
+/* ---- MCP ---- */
+.mcp {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.mcp:first-child {
+  border-top: none;
+}
+
+.mcp .target {
+  word-break: break-all;
+}
+
+.mcp .row {
+  margin-top: 6px;
+}
+
+.mcp-connected .badge {
+  color: var(--ok);
+}
+
+.mcp-needs_auth .badge {
+  color: var(--warn);
+}
+
+.mcp-failed .badge {
+  color: var(--fail);
+}
+
+.new input[type='password'] {
+  margin: 6px 0;
+  width: 100%;
+}
