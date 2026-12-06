@@ -97,6 +97,31 @@ describe('外部への送信の見分け', () => {
   });
 });
 
+describe('調査（届けない）', () => {
+  const inv = { ...ctx, noDelivery: true };
+  it.each([
+    'pnpm install && pnpm package',
+    'node -e "console.log(1)"',
+    'pnpm test',
+  ])('確かめるためのコマンドは動かせる: %s', (command) => {
+    expect(bash(command, inv).behavior).toBe('allow');
+  });
+  it.each([
+    'git commit -am wip',
+    'git push -u origin twin/app-1',
+    'gh pr create --draft --fill',
+  ])('コミット・push・PR は断り、本人には回さない: %s', (command) => {
+    const d = bash(command, inv);
+    expect(d.behavior).toBe('deny');
+    expect(d).not.toHaveProperty('escalation');
+  });
+  it('調査でなければ、コミットと push は止めない', () => {
+    expect(
+      bash('git commit -am x && git push -u origin twin/app-1').behavior,
+    ).toBe('allow');
+  });
+});
+
 describe('履歴の書き換え', () => {
   it.each([
     'git push --force origin twin/app-1',

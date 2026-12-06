@@ -749,7 +749,7 @@ describe('種類ごとの手順（route）', () => {
     expect(g.labelHistory[0]).toContain('twin:problem');
   });
 
-  it('調査は ① と ⑥ だけ。どちらも読み取り専用で動かし、コードも PR も作らない', async () => {
+  it('調査は ① と ⑥ だけ。試すコマンドは動かせるが、コミットも PR も出せない', async () => {
     const g = fakeGitHub();
     g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/investigation' }];
     const { agent, calls } = scriptedAgent([
@@ -762,8 +762,9 @@ describe('種類ごとの手順（route）', () => {
     expect(await run(g.gh, agent)).toBe('done');
     expect(stagesWritten(g)).toEqual(['problem', 'report']);
     expect(calls).toHaveLength(2);
-    expect(calls.every((c) => c.guard.readOnly === true)).toBe(true);
-    expect(calls[0]?.prompt).toContain('ファイルを変更しない');
+    expect(calls.every((c) => c.guard.noDelivery === true)).toBe(true);
+    expect(calls.every((c) => c.guard.readOnly === undefined)).toBe(true);
+    expect(calls[0]?.prompt).toContain('コミット、push、PR は出さない');
   });
 
   it('導入前に作ったチケット（種類なし、ステージのコメントあり）は振り分けず、機能の手順で続ける', async () => {

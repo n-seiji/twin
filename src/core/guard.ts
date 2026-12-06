@@ -29,6 +29,8 @@ export interface GuardContext {
   baseBranch: string;
   /** 読み取りだけを許す（reviewer 用） */
   readOnly?: boolean;
+  /** コミット・push・PR を出させない（調査用）。確かめるためのコマンドは動かせる */
+  noDelivery?: boolean;
   /** escalation.always。WORKFLOW.md で絞れる */
   escalateOn?: EscalationKind[];
   /** 任せ方。assist なら PR を出す前に、supervised（既定）ならマージの前に止める */
@@ -60,7 +62,7 @@ const ALL_ESCALATIONS: EscalationKind[] = [
 ];
 
 interface Rule {
-  kind: EscalationKind | 'issue_write' | 'history_rewrite';
+  kind: EscalationKind | 'issue_write' | 'history_rewrite' | 'delivery';
   test: (cmd: string, ctx: GuardContext) => boolean;
   reason: string;
 }
@@ -68,6 +70,14 @@ interface Rule {
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const RULES: Rule[] = [
+  {
+    kind: 'delivery',
+    reason:
+      '調査のチケットではコミット、push、PR を出しません。分かったことは最後の出力に書いてください',
+    test: (cmd, ctx) =>
+      Boolean(ctx.noDelivery) &&
+      /\b(?:git\s+(?:commit|push)|gh\s+pr\s+create)\b/.test(cmd),
+  },
   {
     kind: 'history_rewrite',
     reason:
@@ -272,7 +282,9 @@ export function decide(
     const cmd = String(input.command ?? '');
     for (const rule of RULES) {
       const plain =
-        rule.kind === 'issue_write' || rule.kind === 'history_rewrite';
+        rule.kind === 'issue_write' ||
+        rule.kind === 'history_rewrite' ||
+        rule.kind === 'delivery';
       if (
         !plain &&
         rule.kind !== 'open_pr' &&
