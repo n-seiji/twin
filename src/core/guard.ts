@@ -111,6 +111,31 @@ const RULES: Rule[] = [
 const READ_ONLY_COMMANDS =
   /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame)|ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
 
+const MCP_READ_WORDS = new Set(['get', 'list', 'search', 'read', 'find', 'fetch', 'describe', 'view', 'whoami']);
+const MCP_WRITE_WORDS = new Set([
+  'create', 'update', 'delete', 'remove', 'send', 'write', 'execute', 'run', 'post', 'put', 'set', 'add', 'edit', 'insert', 'patch',
+  'upload', 'publish', 'deploy', 'trash', 'cancel', 'reply', 'forward', 'apply', 'move', 'merge', 'approve', 'buy', 'pay', 'archive',
+  'rename', 'invite', 'share',
+]);
+
+/**
+ * MCP の道具（mcp__server__tool）を名前から分類する。道具の中身は見えないので名前の単語で決める。
+ * `get_or_create_x` のような名前があるので先頭の単語だけでは決めない。書き込みの単語が 1 つでもあれば write。
+ * `query` や `use_x` のように読み取りと言い切れないものは unknown（`query` は任意の SQL を流す道具がある）。
+ */
+function classifyMcpTool(toolName: string): 'read' | 'write' | 'unknown' {
+  const words = toolName
+    .split('__')
+    .slice(2)
+    .join('_')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[_-]+/);
+  if (words.includes('readonly')) return 'read';
+  if (words.some((w) => MCP_WRITE_WORDS.has(w))) return 'write';
+  return words.some((w) => MCP_READ_WORDS.has(w)) ? 'read' : 'unknown';
+}
+
 function isInside(file: string, dir: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(dir, file));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
@@ -149,8 +174,49 @@ export function decide(toolName: string, input: Record<string, unknown>, ctx: Gu
     return { behavior: 'allow' };
   }
 
-  if (ctx.readOnly && !toolName.startsWith('mcp__')) {
-    return { behavior: 'deny', reason: `レビュアーは ${toolName} を使えません` };
+  if (toolName.startsWith('mcp__')) {
+    const kind = classifyMcpTool(toolName);
+    if (kind === 'read') return { behavior: 'allow' };
+    if (ctx.readOnly) return { behavior: 'deny', reason: `レビュアーは ${toolName} を使えません` };
+    // 読み取りかもしれない道具で実行を止めない。断るだけにして、本人への確認には回さない
+    if (kind === 'unknown') return { behavior: 'deny', reason: `${toolName} は読み取りと判断できないため使えません` };
+    const reason = 'MCP 経由の書き込み（送信・作成・更新・削除など）は本人の確認が必要です';
+    // external_send を escalateOn から外していても、書き込み自体は止める
+    return escalateOn.has('external_send') ? { behavior: 'deny', reason, escalation: 'external_send' } : { behavior: 'deny', reason };
   }
+
+  if (ctx.readOnly) return { behavior: 'deny', reason: `レビュアーは ${toolName} を使えません` };
   return { behavior: 'allow' };
+}
+
+export function summarizeInput(tool: string, input: Record<string, unknown>): string {
+  // MCP は入力の形が道具ごとに違う。何を誰に送ろうとしたかが本人に分かるよう、そのまま載せる
+  const v = tool.startsWith('mcp__')
+    ? JSON.stringify(input)
+    : (input.command ?? input.file_path ?? input.pattern ?? input.url ?? input.query ?? input.description ?? '');
+  return `${tool} ${String(v).slice(0, 200)}`.trim();
+}
+
+export interface BlockedOperation {
+  kind: EscalationKind;
+  reason: string;
+  command: string;
+}
+
+/**
+ * ガードの判定を、拒否の記録つきで行う。canUseTool と PreToolUse フックの両方から呼ぶ。
+ * 同じ tool_use id は 1 回だけ記録する（フックが先に拒否しても、後から canUseTool に来ても重複しない）。
+ */
+export function createDenialRecorder(ctx: GuardContext, onDenied: (tool: string, input: Record<string, unknown>, d: Extract<GuardDecision, { behavior: 'deny' }>) => void) {
+  const blocked: BlockedOperation[] = [];
+  const seen = new Set<string>();
+  const check = (tool: string, input: Record<string, unknown>, toolUseId: string): GuardDecision => {
+    const d = decide(tool, input, ctx);
+    if (d.behavior === 'allow' || seen.has(toolUseId)) return d;
+    seen.add(toolUseId);
+    onDenied(tool, input, d);
+    if (d.escalation) blocked.push({ kind: d.escalation, reason: d.reason, command: summarizeInput(tool, input) });
+    return d;
+  };
+  return { check, blocked };
 }

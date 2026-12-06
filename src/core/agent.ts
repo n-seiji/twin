@@ -1,7 +1,7 @@
 import { query, type CanUseTool, type HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import type { AuthCredentials } from '../shared/types';
 import { buildAgentEnv } from './env';
-import { decide, type EscalationKind, type GuardContext } from './guard';
+import { createDenialRecorder, summarizeInput, type BlockedOperation, type GuardContext } from './guard';
 
 /**
  * Agent Runner（仕様書 9 章）。Claude Agent SDK で 1 回分のエージェントを動かす。
@@ -40,34 +40,22 @@ export interface AgentRunResult {
   costUsd: number;
   turns: number;
   /** ガードで止めたうち、本人の確認が要る操作 */
-  blocked: { kind: EscalationKind; reason: string; command: string }[];
-}
-
-function summarizeInput(tool: string, input: Record<string, unknown>): string {
-  const v = input.command ?? input.file_path ?? input.pattern ?? input.url ?? input.query ?? input.description ?? '';
-  return `${tool} ${String(v).slice(0, 200)}`.trim();
+  blocked: BlockedOperation[];
 }
 
 export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
-  const blocked: AgentRunResult['blocked'] = [];
+  const { check, blocked } = createDenialRecorder(o.guard, (tool, input, d) =>
+    o.onEvent({ kind: 'denied', text: `${summarizeInput(tool, input)} → ${d.reason}` }),
+  );
 
-  const check = (tool: string, input: Record<string, unknown>) => {
-    const d = decide(tool, input, o.guard);
-    if (d.behavior === 'deny') {
-      o.onEvent({ kind: 'denied', text: `${summarizeInput(tool, input)} → ${d.reason}` });
-      if (d.escalation) blocked.push({ kind: d.escalation, reason: d.reason, command: summarizeInput(tool, input) });
-    }
-    return d;
-  };
-
-  const canUseTool: CanUseTool = async (tool, input) => {
-    const d = check(tool, input);
+  const canUseTool: CanUseTool = async (tool, input, options) => {
+    const d = check(tool, input, options.toolUseID);
     return d.behavior === 'allow' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: d.reason };
   };
 
   const preToolUse: HookCallback = async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
-    const d = decide(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, o.guard);
+    const d = check(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, input.tool_use_id);
     if (d.behavior === 'allow') return {};
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: d.reason } };
   };

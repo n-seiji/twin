@@ -26,7 +26,7 @@ export function fakeGitHub() {
     if (method === 'GET' && p === 'user') return { login: 'me' };
     throw new Error(`unexpected ${method} ${p}`);
   };
-  const reply = (text: string) => comments.push({ id: comments.length + 1, body: text, html_url: 'u#reply', created_at: now(), user: { login: 'me' } });
+  const reply = (text: string, login = 'me') => comments.push({ id: comments.length + 1, body: text, html_url: 'u#reply', created_at: now(), user: { login } });
   return { gh, issue, comments, labelHistory, reply };
 }
 

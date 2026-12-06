@@ -72,11 +72,11 @@ function runHook(script: string, cwd: string): Promise<string> {
   });
 }
 
-/** 本人の返答: 最後のエスカレーションより後の、分身の印が無いコメント */
-export function humanRepliesAfterEscalation(comments: TicketComment[]): { escalation?: TicketComment; replies: TicketComment[] } {
-  const escalation = [...comments].reverse().find((c) => c.marker?.kind === 'escalation');
+/** 本人の返答: 最後のエスカレーションより後の、本人（owner）が書いた分身の印が無いコメント。Issue は他人も書けるので author で絞る */
+export function humanRepliesAfterEscalation(comments: TicketComment[], owner: string): { escalation?: TicketComment; replies: TicketComment[] } {
+  const escalation = [...comments].reverse().find((c) => c.author === owner && c.marker?.kind === 'escalation');
   if (!escalation) return { replies: [] };
-  return { escalation, replies: comments.filter((c) => !c.byTwin && c.createdAt > escalation.createdAt) };
+  return { escalation, replies: comments.filter((c) => !c.byTwin && c.author === owner && c.createdAt > escalation.createdAt) };
 }
 
 export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise<RunStatus> {
@@ -114,7 +114,7 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
 
   // エスカレーション中なら、本人の返答を待つ（11.2）
   if (ticket.needsHuman) {
-    const { escalation, replies } = humanRepliesAfterEscalation(comments);
+    const { escalation, replies } = humanRepliesAfterEscalation(comments, await tracker.viewer());
     if (!replies.length) {
       log('info', '本人の返答待ちです。Issue に返信してから、もう一度実行してください');
       return 'waiting';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decide, type GuardContext } from '../src/core/guard';
+import { createDenialRecorder, decide, type GuardContext } from '../src/core/guard';
 
 const ctx: GuardContext = { workspace: '/w/_worktree/app/twin/app-1', baseBranch: 'main' };
 const bash = (command: string, c: GuardContext = ctx) => decide('Bash', { command }, c);
@@ -78,5 +78,92 @@ describe('任せ方（autonomy）', () => {
     expect(bash('gh pr merge 3 --squash', dark).behavior).toBe('allow');
     expect(bash('git push origin main', dark).behavior).toBe('deny');
     expect(bash('vercel --prod', dark).behavior).toBe('deny');
+  });
+});
+
+describe('MCP の道具', () => {
+  it.each([
+    'mcp__gmail__search_threads',
+    'mcp__gmail__get_message',
+    'mcp__claude_ai_Slack__slack_read_channel',
+    'mcp__claude_ai_Notion__notion-fetch',
+    'mcp__claude_ai_Stripe__stripe_api_read',
+    'mcp__claude_ai_Google_Cloud_BigQuery__execute_sql_readonly',
+    'mcp__github__getIssue',
+    'mcp__x__whoami',
+  ])(
+    '%s は読み取りの形なので通す',
+    (tool) => {
+      expect(decide(tool, {}, ctx).behavior).toBe('allow');
+    },
+  );
+
+  it.each([
+    'mcp__gmail__send_message',
+    'mcp__claude_ai_Slack__slack_send_message',
+    'mcp__claude_ai_Stripe__stripe_api_write',
+    'mcp__claude_ai_Vercel__get_or_create_drive',
+    'mcp__srv__send__get_x',
+    'mcp__github__createIssue',
+  ])(
+    '%s は外部への書き込みとして本人に回す',
+    (tool) => {
+      expect(decide(tool, {}, ctx)).toMatchObject({ behavior: 'deny', escalation: 'external_send' });
+    },
+  );
+
+  it.each(['mcp__postgres__query', 'mcp__x__getaway', 'mcp__figma__use_figma'])('%s は読み取りと判断できないので断る（確認には回さず、実行は止めない）', (tool) => {
+    const d = decide(tool, {}, ctx);
+    expect(d.behavior).toBe('deny');
+    expect(d).not.toHaveProperty('escalation');
+  });
+
+  it('本人への確認には、MCP に渡そうとした中身を載せる', () => {
+    const r = createDenialRecorder(ctx, () => {});
+    r.check('mcp__gmail__send_message', { to: 'a@example.com', subject: 'hi' }, 'toolu_1');
+    expect(r.blocked[0]?.command).toContain('a@example.com');
+  });
+
+  it('レビュアーは読み取りだけ通し、書き込みは確認に回さず断る', () => {
+    const ro = { ...ctx, readOnly: true };
+    expect(decide('mcp__gmail__get_message', {}, ro).behavior).toBe('allow');
+    const d = decide('mcp__gmail__send_message', {}, ro);
+    expect(d.behavior).toBe('deny');
+    expect(d).not.toHaveProperty('escalation');
+  });
+
+  it('external_send を escalateOn から外していても書き込みは止める（確認には回さない）', () => {
+    const d = decide('mcp__gmail__send_message', {}, { ...ctx, escalateOn: ['deploy'] });
+    expect(d.behavior).toBe('deny');
+    expect(d).not.toHaveProperty('escalation');
+  });
+});
+
+describe('拒否の記録', () => {
+  it('同じ tool_use id は 1 回だけ記録する', () => {
+    const denied: string[] = [];
+    const r = createDenialRecorder(ctx, (tool) => denied.push(tool));
+    const first = r.check('mcp__gmail__send_message', {}, 'toolu_1');
+    const second = r.check('mcp__gmail__send_message', {}, 'toolu_1');
+    expect(first.behavior).toBe('deny');
+    expect(second.behavior).toBe('deny');
+    expect(r.blocked).toHaveLength(1);
+    expect(denied).toHaveLength(1);
+  });
+
+  it('id が違えば別々に記録する', () => {
+    const r = createDenialRecorder(ctx, () => {});
+    r.check('mcp__gmail__send_message', {}, 'toolu_1');
+    r.check('mcp__gmail__send_message', {}, 'toolu_2');
+    expect(r.blocked).toHaveLength(2);
+  });
+
+  it('通した呼び出しと、確認が要らない拒否は blocked に入れない', () => {
+    const denied: string[] = [];
+    const r = createDenialRecorder(ctx, (tool) => denied.push(tool));
+    r.check('Read', {}, 'toolu_1');
+    r.check('Write', { file_path: '/etc/x' }, 'toolu_2');
+    expect(r.blocked).toHaveLength(0);
+    expect(denied).toEqual(['Write']);
   });
 });
