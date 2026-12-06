@@ -14,6 +14,15 @@ export const STAGES: { id: Stage; label: string }[] = [
 export const stageLabel = (s: Stage): string =>
   STAGES.find((x) => x.id === s)?.label ?? s;
 
+const STAGE_ID = new RegExp(
+  `(?<![A-Za-z_])(${STAGES.map((s) => s.id).join('|')})(?![A-Za-z_])`,
+  'g',
+);
+
+/** 実行の記録の文に出てくる英語のステージ名（core が書く）を、画面の言い方にする */
+export const localizeStages = (text: string): string =>
+  text.replace(STAGE_ID, (id) => stageLabel(id as Stage));
+
 export type ColumnId =
   | 'yours'
   | 'thinking'

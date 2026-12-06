@@ -8,10 +8,16 @@ import type {
 } from '../shared/types';
 import { boardView, repoSquare } from './board-view';
 import { commentBody, pullRequestSection } from './body-view';
-import { STAGES, repoName, stageLabel } from './board';
-import { clear, el, errorText } from './dom';
+import { STAGES, localizeStages, repoName, stageLabel } from './board';
+import { chevronLeft, clear, el, errorText } from './dom';
 import { parseEscalation } from './escalation-view';
-import { describeAction, summarizeRun } from './run-view';
+import {
+  EMPTY_COMMENTS_TEXT,
+  describeAction,
+  emptyLogText,
+  stripMarkers,
+  summarizeRun,
+} from './run-view';
 
 /** チケット一覧と詳細（仕様書 15 章）。データは GitHub Issue からだけ得る */
 
@@ -40,6 +46,8 @@ export function mountTickets(
   let tickets: Ticket[] = [];
   let tab: Tab = 'log';
   let detailSeq = 0;
+  // 分身がもう動いた課題か（「始める」と「続きを進める」の出し分けと、空の案内に使う）
+  let started = false;
 
   const show = (id?: string) => {
     selected = id;
@@ -150,23 +158,25 @@ export function mountTickets(
   const glyph = (t: Ticket) =>
     runState.running === t.id
       ? el('i', { class: 'live-dot' })
-      : el(
-          'span',
-          { class: 'glyph' },
-          t.needsHuman ? '?' : t.stage === 'done' ? '✓' : '○',
-        );
+      : el('span', {
+          class: `glyph${t.stage === 'done' ? ' done' : ''}`,
+          'aria-hidden': 'true',
+        });
 
-  const ticketLine = (t: Ticket) =>
-    el(
+  const ticketLine = (t: Ticket) => {
+    const waiting = t.needsHuman && runState.running !== t.id;
+    return el(
       'li',
       {
-        class: `ticket${t.id === selected ? ' selected' : ''}${t.needsHuman && runState.running !== t.id ? ' waiting' : ''}`,
+        class: `ticket${t.id === selected ? ' selected' : ''}${waiting ? ' waiting' : ''}`,
         title: `${t.repo}#${t.number} ${t.title}`,
         onclick: () => show(t.id),
       },
       glyph(t),
       el('span', { class: 'ticket-name' }, t.title),
+      waiting ? el('span', { class: 'flag' }, '判断待ち') : null,
     );
+  };
 
   // repo ごとにまとめる。順番は一覧（更新が新しい順）に最初に出た順
   const drawList = () => {
@@ -188,7 +198,7 @@ export function mountTickets(
             repoSquare(repo),
             el('span', { class: 'repo-name' }, repoName(repo)),
             waiting
-              ? el('span', { class: 'count hot' }, `判断待ち ${waiting}`)
+              ? el('span', { class: 'flag' }, `判断待ち ${waiting}`)
               : null,
             running
               ? el('span', { class: 'count' }, `実行中 ${running}`)
@@ -231,7 +241,7 @@ export function mountTickets(
       { class: `ev ev-${e.kind}` },
       el('time', {}, new Date(e.at).toLocaleTimeString()),
       ' ',
-      e.text,
+      e.kind === 'stage' ? localizeStages(e.text) : e.text,
     );
 
   // 連続する tool は 1 つの <details> に畳む。最新のまとまりだけ開いておき、過去分は閉じたままにする
@@ -319,7 +329,15 @@ export function mountTickets(
               ...groupBody(g.entries, i === stages.length - 1),
             ),
           )
-        : [el('p', { class: 'muted' }, 'まだ記録はありません')]),
+        : [
+            el(
+              'p',
+              { class: 'empty' },
+              running
+                ? '分身が作業を始めています。記録がここに出てきます。'
+                : emptyLogText(started),
+            ),
+          ]),
     );
     if (atBottom) logList.scrollTop = logList.scrollHeight;
   };
@@ -356,6 +374,7 @@ export function mountTickets(
         : undefined;
     // 実行中は、Issue のラベルがまだ残っていても答えさせない
     const answering = t.needsHuman && !running;
+    started = t.stage !== 'problem' || detail.comments.some((c) => c.byTwin);
 
     const tabButton = (id: Tab, label: string) =>
       el(
@@ -383,7 +402,7 @@ export function mountTickets(
         { class: 'pane' },
         detail.comments.length
           ? el('ol', { class: 'comments' }, ...detail.comments.map(commentItem))
-          : el('p', { class: 'muted' }, 'まだコメントはありません'),
+          : el('p', { class: 'empty' }, EMPTY_COMMENTS_TEXT),
       ),
     };
     const setTab = (next: Tab) => {
@@ -405,8 +424,9 @@ export function mountTickets(
         { class: 'detail-head' },
         el(
           'button',
-          { type: 'button', class: 'link', onclick: () => show() },
-          '← ボードへ',
+          { type: 'button', class: 'link back', onclick: () => show() },
+          chevronLeft(),
+          'ボードへ',
         ),
         el('h2', { class: 'ticket-title' }, t.title),
         el(
@@ -459,10 +479,7 @@ export function mountTickets(
                       );
                     },
                   },
-                  t.stage === 'problem' &&
-                    !detail.comments.some((c) => c.byTwin)
-                    ? '始める'
-                    : '続きを進める',
+                  started ? '続きを進める' : '始める',
                 ),
           el(
             'span',
@@ -475,8 +492,9 @@ export function mountTickets(
           ),
         ),
       ),
-      pullRequestSection(detail.pullRequests, detail.pullRequestErrors),
       answering ? answerPanel(t, detail.comments) : null,
+      requestSection(t.body),
+      pullRequestSection(detail.pullRequests, detail.pullRequestErrors),
       nowBox,
       el('div', { class: 'tabs', role: 'tablist' }, ...tabs),
       panes.log,
@@ -536,11 +554,43 @@ function stageBar(current: Stage): HTMLElement {
   );
 }
 
+/** Issue 本人の文章（依頼）。長いときは数行で畳み、「全文を読む」で開く */
+function requestSection(body: string): HTMLElement {
+  const text = stripMarkers(body);
+  const box = el(
+    'div',
+    { class: 'request-body clamped' },
+    text ? commentBody(text) : el('p', { class: 'muted' }, '本文はありません'),
+  );
+  const toggle = el(
+    'button',
+    {
+      type: 'button',
+      class: 'link more',
+      hidden: true,
+      onclick: () => {
+        const folded = box.classList.toggle('clamped');
+        toggle.textContent = folded ? '全文を読む' : '閉じる';
+      },
+    },
+    '全文を読む',
+  );
+  // 描いたあとで高さを測り、はみ出すときだけ畳んで見せる
+  requestAnimationFrame(() => {
+    if (box.scrollHeight > box.clientHeight + 1) toggle.hidden = false;
+    else box.classList.remove('clamped');
+  });
+  return el(
+    'section',
+    { class: 'request' },
+    el('h3', {}, 'Issue の本文'),
+    box,
+    toggle,
+  );
+}
+
 function commentItem(c: TicketComment): HTMLElement {
-  const text = c.body
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<sub>[\s\S]*?<\/sub>/g, '')
-    .trim();
+  const text = stripMarkers(c.body);
   const kind = c.marker?.kind;
   return el(
     'li',
@@ -614,7 +664,8 @@ function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
     el(
       'h3',
       { class: 'answer-title' },
-      'あなたの番です。分身が判断を求めています',
+      el('span', { class: 'flag' }, 'あなたの番'),
+      '分身が判断を求めています',
     ),
     parsed?.question
       ? el('p', { class: 'answer-question' }, parsed.question)
