@@ -29,8 +29,10 @@ export interface GuardContext {
   baseBranch: string;
   /** 読み取りだけを許す（reviewer 用） */
   readOnly?: boolean;
-  /** コミット・push・PR を出させない（調査用）。確かめるためのコマンドは動かせる */
+  /** コミット・push・PR を出させない（調査と結果共有）。確かめるためのコマンドは動かせる */
   noDelivery?: boolean;
+  /** 断る理由の言い方。無ければ調査 */
+  noDeliveryReason?: 'investigation' | 'report';
   /** escalation.always。WORKFLOW.md で絞れる */
   escalateOn?: EscalationKind[];
   /** 任せ方。assist なら PR を出す前に、supervised（既定）ならマージの前に止める */
@@ -49,6 +51,8 @@ const READ_TOOLS = new Set([
   'ToolSearch',
   'NotebookRead',
   'StructuredOutput',
+  // サンドボックスの中のコマンドが、まだ許していないホストに出るときの確認。ネットワークは絞らない
+  'SandboxNetworkAccess',
 ]);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
@@ -70,8 +74,18 @@ interface Rule {
     | 'delivery'
     | 'landing';
   test: (cmd: string, ctx: GuardContext) => boolean;
-  reason: string;
+  reason: string | ((ctx: GuardContext) => string);
 }
+
+const NO_DELIVERY_REASON: Record<
+  NonNullable<GuardContext['noDeliveryReason']>,
+  string
+> = {
+  investigation:
+    '調査のチケットではコミット、push、PR を出しません。分かったことは最後の出力に書いてください',
+  report:
+    '結果共有のステージではコミット、push、PR を出しません。承認のあとにコードを変えないため、要約だけを最後の出力に書いてください',
+};
 
 // コマンドの先頭に限らない: sudo / env / xargs / $( ) / 絶対パス の後ろにも現れる
 const FETCH_TOOL = /(?:^|[\s/("'`{=])(?:curl|wget|http|xh)\s/;
@@ -144,8 +158,8 @@ const FORGE = new RegExp(
 const RULES: Rule[] = [
   {
     kind: 'delivery',
-    reason:
-      '調査のチケットではコミット、push、PR を出しません。分かったことは最後の出力に書いてください',
+    reason: (ctx) =>
+      NO_DELIVERY_REASON[ctx.noDeliveryReason ?? 'investigation'],
     test: (cmd, ctx) =>
       Boolean(ctx.noDelivery) && DELIVERY.test(normalize(cmd)),
   },
@@ -396,11 +410,13 @@ export function decide(
       )
         continue;
       if (rule.test(cmd, ctx)) {
+        const reason =
+          typeof rule.reason === 'function' ? rule.reason(ctx) : rule.reason;
         return plain
-          ? { behavior: 'deny', reason: rule.reason }
+          ? { behavior: 'deny', reason }
           : {
               behavior: 'deny',
-              reason: rule.reason,
+              reason,
               escalation: rule.kind as EscalationKind,
             };
       }

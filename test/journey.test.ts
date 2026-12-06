@@ -217,6 +217,20 @@ describe('summarizeJourney の言い方', () => {
     expect(merged.at(-1)).toBe('マージ: PR #7 をマージしました');
     expect(merged.join('\n')).not.toContain('マージはあなたが行います');
   });
+  it('CI の結果を待っているときは、あなたの判断待ちとは言わず、CI を待っていると言う', () => {
+    const lines = summarizeJourney(
+      ticket({
+        route: ['implementation', 'review', 'report', 'done'],
+        stage: 'report',
+        needsHuman: false,
+      }),
+      [],
+      [],
+      true,
+    );
+    expect(lines.at(-1)).toBe('マージ待ち: CI の結果を待っています');
+    expect(lines.join('\n')).not.toContain('あなたの判断待ち');
+  });
   it('どの行にも円数字と内部の用語を出さない', () => {
     const lines = summarizeJourney(
       ticket(),

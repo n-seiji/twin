@@ -30,6 +30,7 @@ function card(
   running: boolean,
   events: RunEvent[],
   headline: string | undefined,
+  ciWaiting: boolean,
   open: (id: string) => void,
 ): HTMLElement {
   const waiting = t.needsHuman && !running;
@@ -59,7 +60,7 @@ function card(
       'div',
       { class: 'card-meta' },
       el('span', { class: 'repo-tag' }, repoSquare(t.repo), repoName(t.repo)),
-      el('span', {}, cardStatusLine(t, waiting)),
+      el('span', {}, cardStatusLine(t, waiting, ciWaiting && !running)),
     ),
     running
       ? el(
@@ -77,6 +78,7 @@ export function boardView(
   runningId: string | undefined,
   events: Map<string, RunEvent[]>,
   headlineOf: (t: Ticket) => string | undefined,
+  ciWaitingId: string | undefined,
   open: (id: string) => void,
 ): HTMLElement {
   return el(
@@ -109,6 +111,7 @@ export function boardView(
                   t.id === runningId,
                   events.get(t.id) ?? [],
                   headlineOf(t),
+                  t.id === ciWaitingId,
                   open,
                 ),
               ),

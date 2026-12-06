@@ -90,8 +90,12 @@ export function boardColumns(
 }
 
 /** カードの最後の行。判断待ちは止まっている段階を言う。種類が未判定なら種類は省く */
-export function cardStatusLine(t: Ticket, waiting: boolean): string {
-  const stage = `${stageLabel(t.stage)}${waiting ? 'で停止' : ''}`;
+export function cardStatusLine(
+  t: Ticket,
+  waiting: boolean,
+  ciWaiting = false,
+): string {
+  const stage = `${stageLabel(t.stage)}${waiting ? 'で停止' : ciWaiting ? ' · CI の結果待ち' : ''}`;
   return t.kind ? `${KIND_NAME[t.kind]} · ${stage}` : stage;
 }
 

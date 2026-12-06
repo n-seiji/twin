@@ -2,7 +2,12 @@ import type { Autonomy } from '../shared/types';
 
 /** 任せ方（autonomy）の画面での言い方。英語のモード名は出さない */
 
-export const AUTONOMY_OPTIONS: { value: Autonomy; label: string }[] = [
+export const AUTONOMY_OPTIONS: {
+  value: Autonomy;
+  label: string;
+  /** 選んだときに添える注意 */
+  caveat?: string;
+}[] = [
   {
     value: 'assist',
     label: 'ブランチの中の作業まで任せる（PR を出す前に聞く）',
@@ -14,6 +19,8 @@ export const AUTONOMY_OPTIONS: { value: Autonomy; label: string }[] = [
   {
     value: 'dark',
     label: 'マージまで任せる（人が見るべきと判断したときだけ聞く）',
+    caveat:
+      '実験的です。分身はあなたの GitHub アカウントで動くので、マージを止める仕組みは完全ではありません。別の GitHub アカウントとブランチの保護ができるまでは、試すだけにしてください',
   },
 ];
 

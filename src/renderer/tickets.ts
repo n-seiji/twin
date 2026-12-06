@@ -13,6 +13,12 @@ import { commentBody, pullRequestSection } from './body-view';
 import { headlineDue, localizeStages, routeSteps, stageLabel } from './board';
 import { chevronLeft, clear, el, errorText } from './dom';
 import { answerPanel } from './answer-panel';
+import {
+  CI_GIVE_UP_TEXT,
+  CI_WAIT_TEXT,
+  ciWaitStep,
+  type CiWatch,
+} from './ci-wait';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
 import { latestWins, shouldRedrawDetail } from './latest';
 import { newTaskForm } from './new-task-form';
@@ -31,6 +37,7 @@ const STATUS_TEXT: Record<string, string> = {
   done: '完了しました',
   escalated: '本人の判断待ちで止まりました',
   waiting: '本人の返答待ちです',
+  waiting_ci: CI_WAIT_TEXT,
   failed: '失敗しました',
   budget: '予算の上限で止まりました',
   canceled: '中止しました',
@@ -40,6 +47,9 @@ const STATUS_TEXT: Record<string, string> = {
 const AUTO_REFRESH_MS = 60_000;
 const events = new Map<string, RunEvent[]>();
 let runState: RunState = {};
+/** CI 待ちを自動で続けている課題（待ち始めと、直近に動かした時刻）。あきらめた課題は ciGaveUp に入れ、手で動かすまで続けない */
+const ciWatches = new Map<string, CiWatch>();
+const ciGaveUp = new Set<string>();
 
 type Tab = 'log' | 'comments';
 
@@ -194,6 +204,34 @@ export function mountTickets(
   const autoRefresh = () => {
     if (listLoading === 0 && document.visibilityState === 'visible')
       void renderList(true);
+    continueCiWait();
+  };
+  // CI の結果待ちは、本人の返答待ちではなく、終われば進める。アプリを開いているあいだ、一定の間隔で続きを実行する
+  const continueCiWait = () => {
+    const last = runState.lastStatus;
+    // 直近の実行が CI 待ちでなくなった課題の記録は捨てる（あとで CI 待ちになったとき、古い待ち始めから数えない）
+    for (const id of [...ciWatches.keys(), ...ciGaveUp])
+      if (id !== last?.ticket || last.status !== 'waiting_ci') {
+        ciWatches.delete(id);
+        ciGaveUp.delete(id);
+      }
+    const step = ciWaitStep({
+      last,
+      running: runState.running,
+      watch: last ? ciWatches.get(last.ticket) : undefined,
+      now: Date.now(),
+    });
+    if (!last) return;
+    if (step.watch) ciWatches.set(last.ticket, step.watch);
+    else ciWatches.delete(last.ticket);
+    if (step.action === 'give_up' && !ciGaveUp.has(last.ticket)) {
+      ciGaveUp.add(last.ticket);
+      drawList();
+      refreshRunRow();
+    } else if (step.action === 'run') {
+      // 記録は消さず、続きを足す
+      void window.twin.runTicket(last.ticket).catch(() => undefined);
+    }
   };
   window.addEventListener('focus', autoRefresh);
   setInterval(autoRefresh, AUTO_REFRESH_MS);
@@ -309,12 +347,20 @@ export function mountTickets(
     if (atBottom) logList.scrollTop = logList.scrollHeight;
   };
 
+  /** CI の結果待ちで止まっている課題（あきらめたものは除く） */
+  const ciWaitingId = () =>
+    runState.lastStatus?.status === 'waiting_ci' &&
+    !ciGaveUp.has(runState.lastStatus.ticket)
+      ? runState.lastStatus.ticket
+      : undefined;
+
   // 詳細を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
   let runButton: HTMLButtonElement | undefined;
   let runNote: HTMLElement | undefined;
   const runNoteText = (id: string) => {
     if (runState.running === id) return '実行中…';
     if (runState.running) return `${runState.running} を実行中`;
+    if (ciGaveUp.has(id)) return CI_GIVE_UP_TEXT;
     return runState.lastStatus?.ticket === id
       ? (STATUS_TEXT[runState.lastStatus.status] ?? '')
       : '';
@@ -330,7 +376,14 @@ export function mountTickets(
     detailRoot.classList.add('board-mode');
     clear(
       detailRoot,
-      boardView(tickets, runState.running, events, headlineOf, show),
+      boardView(
+        tickets,
+        runState.running,
+        events,
+        headlineOf,
+        ciWaitingId(),
+        show,
+      ),
     );
   };
 
@@ -482,7 +535,14 @@ export function mountTickets(
           runNote,
         ),
       ),
-      journeySection(summarizeJourney(t, detail.comments, detail.pullRequests)),
+      journeySection(
+        summarizeJourney(
+          t,
+          detail.comments,
+          detail.pullRequests,
+          ciWaitingId() === id,
+        ),
+      ),
       answering ? answerPanel(t, detail.comments, detail.pullRequests) : null,
       requestSection(t.body),
       // 相談に答えるときは、PR は相談の中に出している
@@ -504,6 +564,8 @@ export function mountTickets(
 
   /** 実行を始める。前の記録は画面から外し、これからの記録だけを出す */
   const startRun = (id: string) => {
+    ciWatches.delete(id);
+    ciGaveUp.delete(id);
     events.set(id, []);
     return window.twin.runTicket(id);
   };
@@ -528,6 +590,8 @@ export function mountTickets(
   window.twin.onRunState((s) => {
     const prev = runState;
     runState = s;
+    // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
+    if (s.lastStatus?.status === 'waiting_ci') continueCiWait();
     void renderList(true);
     // 選んでいる課題の動き始め・止まりだけが詳細を変える。他の課題の実行で書きかけの返答を消さない
     if (shouldRedrawDetail(selected, prev, s)) void renderDetail();

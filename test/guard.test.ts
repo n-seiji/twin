@@ -115,6 +115,16 @@ describe('調査（届けない）', () => {
     expect(d.behavior).toBe('deny');
     expect(d).not.toHaveProperty('escalation');
   });
+  it('断る理由は、止めている理由（調査か、結果共有か）に合わせて言う', () => {
+    const investigation = bash('git commit -am wip', inv);
+    const report = bash('git commit -am wip', {
+      ...inv,
+      noDeliveryReason: 'report',
+    });
+    expect(JSON.stringify(investigation)).toContain('調査のチケット');
+    expect(JSON.stringify(report)).not.toContain('調査のチケット');
+    expect(JSON.stringify(report)).toContain('結果共有');
+  });
   it('調査でなければ、コミットと push は止めない', () => {
     expect(
       bash('git commit -am x && git push -u origin twin/app-1').behavior,

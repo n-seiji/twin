@@ -17,6 +17,14 @@ describe('autonomy の言い方', () => {
     ]);
   });
 
+  it('「マージまで任せる」には、実験的であることの注意を添える（ほかの選択肢には添えない）', () => {
+    const caveat = (v: string) =>
+      AUTONOMY_OPTIONS.find((o) => o.value === v)?.caveat;
+    expect(caveat('dark')).toContain('実験的');
+    expect(caveat('assist')).toBeUndefined();
+    expect(caveat('supervised')).toBeUndefined();
+  });
+
   it('Issue を作ったあとに何が起きるかを、任せ方に合わせて書く', () => {
     expect(afterCreateNote('supervised')).toBe(
       '分身がすぐ着手し、PR を出し、マージの前にあなたに聞きます。調査なら、報告を Issue にコメントします。',

@@ -67,6 +67,8 @@ export function summarizeJourney(
   t: Ticket,
   comments: TicketComment[],
   pullRequests: PullRequest[],
+  /** 直近の実行が CI の結果待ちで終わったか。Issue には残らないので、アプリが覚えているものを渡す */
+  ciWaiting = false,
 ): string[] {
   const twin = comments.filter((c) => c.byTwin && c.marker);
   const markers = (kind: string) => twin.filter((c) => c.marker?.kind === kind);
@@ -109,7 +111,9 @@ export function summarizeJourney(
     lines.push(
       `${STAGE_LABEL[t.stage]}で止まっています${headline ? `: ${headline}` : ''}（${clock(escalated.createdAt)} から待っています）`,
     );
-  } else if (merged)
+  } else if (ciWaiting && !merged)
+    lines.push('マージ待ち: CI の結果を待っています');
+  else if (merged)
     lines.push(`マージ: PR #${merged.marker?.attrs.pr} をマージしました`);
   else if (t.stage === 'done') lines.push('完了');
 

@@ -218,6 +218,8 @@ export type RunStatus =
   | 'done'
   | 'escalated'
   | 'waiting'
+  /** CI の結果待ち。本人の返答待ちではなく、終われば自動で続けられる */
+  | 'waiting_ci'
   | 'failed'
   | 'budget'
   | 'canceled'

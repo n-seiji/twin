@@ -78,6 +78,18 @@ export function landingEnv() {
         ...over,
       });
     },
+    /** 本人がアプリで答えた返答（Issue にコメントを書き、分身の本体が答えを記録する）。GitHub に直接書いた返答は g.reply だけ */
+    answer(g: ReturnType<typeof fakeGitHub>, text: string) {
+      const consultation = g.comments.findLast((c) =>
+        c.body.startsWith('<!-- twin:escalation'),
+      );
+      g.reply(text);
+      env.home.appendJsonl('state/answers.jsonl', {
+        ticket: 'me/app#1',
+        commentId: g.comments.length,
+        consultationCommentId: consultation?.id,
+      });
+    },
     /** 実装のレビューが承認され、結果共有まで済んだところ（あとは着地だけ）の Issue。承認の記録も付ける */
     atLanding(
       review: ReviewOutput = approve,

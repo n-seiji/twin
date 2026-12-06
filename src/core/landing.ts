@@ -160,11 +160,40 @@ export interface LandingContext {
   runScript: (script: string, cwd: string) => Promise<string>;
   /** 分身の本体が、レビューのコメントと一緒に残した承認の記録（TWIN_HOME の state/approvals.jsonl） */
   approvals: ApprovalRecord[];
+  /** 分身の本体が出した確認の記録（state/consultations.jsonl）と、アプリで答えた返答の記録（state/answers.jsonl） */
+  consultations: ConsultationRecord[];
+  answers: AnswerRecord[];
   /** テスト用に差し替えられる待ち */
   sleep?: (ms: number) => Promise<void>;
   log: (kind: 'info' | 'error', text: string) => void;
-  /** 本人の、直近のマージの確認への返答（あれば） */
-  reply?: { reason: LandingReason; text: string; head?: string };
+  /** 本人の、直近のマージの確認への返答（あれば）。fromApp: アプリから送った返答か（記録と合うか） */
+  reply?: {
+    reason: LandingReason;
+    text: string;
+    head?: string;
+    fromApp: boolean;
+  };
+}
+
+/** 分身の本体が確認のコメントを書くたびに残す記録。確認の印も、本人のアカウントで誰でも（エージェントも）書ける */
+export interface ConsultationRecord {
+  ticket: string;
+  commentId: number;
+  reason: string;
+  head?: string;
+}
+
+/** アプリが本人の返答を書くたびに残す記録。GitHub に直接書いた返答は、ここに無い */
+export interface AnswerRecord {
+  ticket: string;
+  commentId: number;
+  consultationCommentId?: number;
+}
+
+export interface LandingRecords {
+  ticket: string;
+  consultations: ConsultationRecord[];
+  answers: AnswerRecord[];
 }
 
 /** 分身の本体がレビューのコメントを書くたびに残す記録。コメントの印は本人のアカウントで誰でも（エージェントも）書けるので、承認はこちらと突き合わせる */
@@ -184,21 +213,56 @@ interface ReviewInfo {
   lookAt: LookAtPlace[];
 }
 
+/** 確認の印が、分身の本体が残した記録のとおりか。コメントを書き換えて理由やコミットを変えても、記録とは食い違う */
+const consultationRecorded = (rec: LandingRecords, c: TicketComment): boolean =>
+  rec.consultations.some(
+    (r) =>
+      r.ticket === rec.ticket &&
+      r.commentId === c.id &&
+      r.reason === c.marker?.attrs.reason &&
+      (r.head ?? '') === (c.marker?.attrs.head ?? ''),
+  );
+
+/** 最後の確認。マージの確認は、記録にあるものだけ（記録に無いものは無視する） */
+export function lastTrustedEscalation(
+  comments: TicketComment[],
+  owner: string,
+  rec: LandingRecords,
+  log?: LandingContext['log'],
+): TicketComment | undefined {
+  return comments
+    .filter((c) => c.author === owner && c.marker?.kind === 'escalation')
+    .filter((c) => {
+      if (
+        !isLandingReason(c.marker?.attrs.reason) ||
+        consultationRecorded(rec, c)
+      )
+        return true;
+      log?.(
+        'info',
+        `記録に無いマージの確認の印を無視しました（コメント ${c.id}）`,
+      );
+      return false;
+    })
+    .at(-1);
+}
+
 /**
  * 最後の確認がマージの確認で、本人がそれに答え、その後に分身が別のステージを進めていなければ、その返答。
- * 結果共有をやり直さずに、答えに従って着地するために使う
+ * 結果共有をやり直さずに、答えに従って着地するために使う。
+ * マージの確認は、記録にあるものだけを読む（無いものは無視して、着地が確認を出し直す）。
+ * fromApp: 最後の返信が、アプリが送って記録した、その確認への返答か
  */
 export function landingAnswer(
   comments: TicketComment[],
   owner: string,
+  rec: LandingRecords,
+  log?: LandingContext['log'],
 ): LandingContext['reply'] {
-  const at = comments.findLastIndex(
-    (c) => c.author === owner && c.marker?.kind === 'escalation',
-  );
-  const escalation = comments[at];
+  const escalation = lastTrustedEscalation(comments, owner, rec, log);
   const reason = escalation?.marker?.attrs.reason;
   if (!escalation || !isLandingReason(reason)) return undefined;
-  const after = comments.slice(at + 1);
+  const after = comments.slice(comments.indexOf(escalation) + 1);
   if (
     after.some(
       (c) =>
@@ -214,6 +278,12 @@ export function landingAnswer(
     reason,
     text: last.body.trim(),
     head: escalation.marker?.attrs.head,
+    fromApp: rec.answers.some(
+      (a) =>
+        a.ticket === rec.ticket &&
+        a.commentId === last.id &&
+        a.consultationCommentId === escalation.id,
+    ),
   };
 }
 
@@ -350,8 +420,16 @@ export async function landPullRequest(
   let forceReasons: string[] = [];
 
   if (c.reply) {
-    const { reason, text } = c.reply;
-    const choice = parseLandingReply(reason, text);
+    const { reason, text, fromApp } = c.reply;
+    let choice = parseLandingReply(reason, text);
+    // GitHub に直接書けるのは、本人のアカウントを使うエージェントも同じ。マージの許可は、アプリが記録した返答だけ
+    if (choice === 'merge' && !fromApp) {
+      log(
+        'info',
+        'マージの許可は、アプリで答えたものだけを読みます。GitHub に直接書かれた返答は、直してほしい点として読みます（マージするときは、アプリで「マージする」と答えてください）',
+      );
+      choice = FALLBACK[reason];
+    }
     if (readReply(reason, text).at === undefined)
       log(
         'info',
@@ -525,7 +603,10 @@ export async function landPullRequest(
   // 聞くときも、マージするときも ready にする（assist は PR を出す前に聞く決まりなので、本人が決めるまで ready にしない）。
   // draft の間は CI が飛ばされがちなので、チェックは ready にしたあとに読む
   let draft = status.draft;
+  // ready の前に、チェックが 1 件でもあったか（skipped や neutral も）。draft のあいだに飛ばされたチェックの代わりに、ready のあとのチェックが走り出すのが遅れても、「無い」と読まないため
+  let checksSeen = false;
   if (draft && (confirmed || c.autonomy !== 'assist')) {
+    checksSeen = (await tracker.getCheckState(ref.repo, approved)).seen;
     try {
       await exec('gh', ['pr', 'ready', String(pr.number), '--repo', ref.repo], {
         cwd: c.workspace,
@@ -536,7 +617,8 @@ export async function landPullRequest(
       log('error', `PR を ready にできませんでした: ${String(error)}`);
     }
   }
-  const checks = await tracker.getChecks(ref.repo, approved);
+  const state = await tracker.getCheckState(ref.repo, approved);
+  const checks = state.checks;
   if (checks === 'failing')
     return blockedConsult(
       ref.repo,
@@ -544,10 +626,15 @@ export async function landPullRequest(
       'チェックが失敗している',
       `PR #${pr.number} の GitHub のチェックが失敗しています。`,
     );
-  if (checks === 'pending') {
+  if (
+    checks === 'pending' ||
+    (checks === 'none' && (checksSeen || state.seen))
+  ) {
     log(
       'info',
-      'CI の結果を待っています。終わってから、もう一度実行してください',
+      checks === 'pending'
+        ? 'CI の結果を待っています。終わってから、もう一度実行してください'
+        : 'チェックはありましたが、まだ結果が出ていません（飛ばされたものだけ）。CI が走り出すのを待っています',
     );
     return { kind: 'wait', note: 'CI の結果を待っています' };
   }
@@ -678,27 +765,62 @@ async function cleanup(
   }
 }
 
+/** その sha のマージを、分身が本人の許可のもとで行ったと言える記録があるか。承認の記録か、アプリで答えたマージの確認 */
+function mergeRecorded(
+  c: Pick<LandingContext, 'approvals' | 'consultations' | 'answers'>,
+  ticket: string,
+  sha: string,
+): boolean {
+  if (
+    c.approvals.some(
+      (r) =>
+        r.ticket === ticket &&
+        r.gate === 'review' &&
+        r.verdict === 'approve' &&
+        r.head === sha,
+    )
+  )
+    return true;
+  return c.answers.some(
+    (a) =>
+      a.ticket === ticket &&
+      c.consultations.some(
+        (k) =>
+          k.ticket === ticket &&
+          k.commentId === a.consultationCommentId &&
+          k.reason === 'merge' &&
+          k.head === sha,
+      ),
+  );
+}
+
 /**
- * 前の実行が、マージのあとで（印を書く前に）落ちていたか。PR がマージ済みで、マージの印が無ければ、印を書き、
- * 作業用のコピーを片付ける。印があれば何もしない（くり返しても同じ）。書いたときだけ true
+ * 前の実行が、マージのあとで（印を書く前に）落ちていたか。PR がマージ済みで、マージの印が無ければ、
+ * 分身のマージだと言えるときだけ印を書き、作業用のコピーを片付ける（recorded）。
+ * ベースブランチ以外へのマージ、記録の無いコミットのマージは、人が別の場所でしたものかもしれないので、何も書かない（foreign）。
+ * 印があれば何もしない（くり返しても同じ）
  */
 export async function recordMergeIfMissed(
   c: Pick<
     LandingContext,
     | 'ref'
     | 'branch'
+    | 'baseBranch'
     | 'owner'
     | 'comments'
     | 'tracker'
     | 'workspaces'
     | 'exec'
+    | 'approvals'
+    | 'consultations'
+    | 'answers'
     | 'log'
   >,
-): Promise<boolean> {
+): Promise<'none' | 'recorded' | 'foreign'> {
   if (
     c.comments.some((x) => x.author === c.owner && x.marker?.kind === 'merged')
   )
-    return false;
+    return 'none';
   const { pullRequests, errors } = await c.tracker.listPullRequests(
     [c.ref.repo],
     c.branch,
@@ -706,8 +828,15 @@ export async function recordMergeIfMissed(
   if (errors.length)
     throw new Error(`PR を読めませんでした: ${errors.join(' / ')}`);
   const pr = pullRequests.find((p) => p.state === 'merged');
-  if (!pr) return false;
-  const { head } = await c.tracker.getPull(c.ref.repo, pr.number);
+  if (!pr) return 'none';
+  const { head, base } = await c.tracker.getPull(c.ref.repo, pr.number);
+  if (base !== c.baseBranch || !mergeRecorded(c, ticketId(c.ref), head)) {
+    c.log(
+      'info',
+      `PR #${pr.number} はマージ済みですが、分身のマージとは確かめられません（マージ先 ${base}、コミット ${short(head)}${base === c.baseBranch ? '、承認とマージの確認の記録が無い' : `、設定のベースブランチは ${c.baseBranch}`}）。人が別の場所でマージしたものとして、マージの印は書きません`,
+    );
+    return 'foreign';
+  }
   await c.tracker.comment(
     c.ref,
     `${marker('merged', { pr: pr.number, sha: head })}
@@ -716,5 +845,5 @@ export async function recordMergeIfMissed(
 PR #${pr.number}（${pr.url}）は ${short(head)} でマージ済みです。分身の記録（マージの印）が無かったので、あとから書きました。マージのあとで実行が止まったときは、このようになります。${FOOTER}`,
   );
   await cleanup(c);
-  return true;
+  return 'recorded';
 }

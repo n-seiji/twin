@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TwinHome, normalizeConfig } from '../src/core/home';
 import { DEFAULT_ROUTES } from '../src/core/domain';
+import { matchesGlob } from '../src/core/landing';
 import {
   DEFAULT_SENSITIVE_PATHS,
   parseWorkflow,
@@ -117,6 +118,30 @@ describe('WORKFLOW.md の merge', () => {
     expect(merge.verify).toBeUndefined();
     expect(merge.sensitive_paths).toContain('src/core/guard.ts');
     expect(merge.sensitive_paths).toContain('**/migrations/**');
+  });
+
+  it.each([
+    'src/core/tracker.ts',
+    'src/core/workspace-checks.ts',
+    'src/core/env.ts',
+    'src/core/home.ts',
+    'src/core/service.ts',
+    'src/core/redact.ts',
+    'src/main.ts',
+    'src/main/secrets.ts',
+    'src/preload.ts',
+    '.mise.toml',
+    'tools/mise.toml',
+    'tsconfig.json',
+    'tsconfig.build.json',
+    'vitest.config.mts',
+    'vite.renderer.config.mts',
+    'forge.config.mts',
+  ])('人が見る既定のパスに入っている: %s', (file) => {
+    const { merge } = parseWorkflow('', 'x');
+    expect(
+      merge.sensitive_paths.some((pattern) => matchesGlob(file, pattern)),
+    ).toBe(true);
   });
 
   it('上限、パスの一覧、確かめるコマンドを上書きできる。型が違うものは既定のまま', () => {

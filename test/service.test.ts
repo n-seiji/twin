@@ -17,7 +17,7 @@ function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
     viewer: async () => 'me',
     comment: async (_ref: unknown, body: string) => {
       log.comments.push(body);
-      return over.comment ? over.comment() : {};
+      return over.comment ? over.comment() : { id: 1 };
     },
     getTicket: async () => {
       log.started++;
@@ -109,6 +109,52 @@ describe('TwinService.answerTicket', () => {
     expect(log.comments).toEqual(['2 で']);
     expect(state.running).toBe('me/app#1');
     expect(states.at(-1)?.running).toBe('me/app#1');
+  });
+});
+
+describe('TwinService.answerTicket の記録（I-1b）', () => {
+  const answered = async (comments: unknown[]) => {
+    const { tracker } = fakeTracker({ comment: async () => ({ id: 77 }) });
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-')),
+    );
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    home.appendJsonl('state/consultations.jsonl', {
+      ticket: 'me/app#1',
+      commentId: 55,
+      reason: 'merge',
+    });
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      {
+        tracker: { ...tracker, getComments: async () => comments } as Tracker,
+        workspaces: {} as Workspaces,
+      },
+    );
+    await service.answerTicket('me/app#1', '1. マージする', auth);
+    return home.readJsonl('state/answers.jsonl');
+  };
+
+  it('書いたコメントの id と、答えた確認のコメントの id を state/answers.jsonl に残す', async () => {
+    expect(
+      await answered([
+        {
+          id: 55,
+          author: 'me',
+          byTwin: true,
+          marker: { kind: 'escalation', attrs: { reason: 'merge' } },
+          createdAt: '2026-12-01T00:00:01Z',
+        },
+      ]),
+    ).toEqual([
+      { ticket: 'me/app#1', commentId: 77, consultationCommentId: 55 },
+    ]);
+  });
+
+  it('確認が無い返答も、コメントの id は残す（確認の id は無し）', async () => {
+    expect(await answered([])).toEqual([{ ticket: 'me/app#1', commentId: 77 }]);
   });
 });
 

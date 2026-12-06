@@ -228,6 +228,13 @@ describe('landingAnswer は最後の返答だけを読む', () => {
         c(3, 'やっぱりマージしないでください。3 で'),
       ],
       'me',
+      {
+        ticket: 'me/app#1',
+        consultations: [
+          { ticket: 'me/app#1', commentId: 1, reason: 'merge', head: 'abc' },
+        ],
+        answers: [],
+      },
     );
     expect(r?.text).toBe('やっぱりマージしないでください。3 で');
     expect(parseLandingReply('merge', r?.text ?? '')).toBe('fix');

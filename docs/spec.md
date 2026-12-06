@@ -197,7 +197,7 @@ $TWIN_HOME/
   config.yaml        全体設定（5.2）
   profile.md         判断基準（12 章）
   feedback.jsonl     回収したフィードバック
-  state/             実行中の状態（再起動時に消えてよい。approvals.jsonl は 7.7 の承認の記録で、消えるとマージ前に本人に聞く）
+  state/             実行中の状態（再起動時に消えてよい。approvals.jsonl、consultations.jsonl、answers.jsonl は 7.7 の記録で、消えるとマージ前に本人に聞く）
   logs/              構造化ログ
 ```
 
@@ -408,25 +408,39 @@ route が implementation を含む種類は、結果共有（report）のあと�
 1. AI レビュアーの判定（10.1）: ⑤ の `approve` は `human_review`（`not_needed` / `needed`）、`human_review_reason`（1 文）、`look_at`（`{file, lines?, why}` の配列。`needed` なら 1 件以上）を必須とする（MUST）。`needed` にするのは、利用者が頼る振る舞いをテストで確かめきれない形で変えるとき、セキュリティ・認証・権限・お金・データの削除・migration に触れるとき、分身自身の決まりを変えるとき、大事なことを確かめられなかったとき。ドキュメント、テスト、テストで十分に確かめられた小さな変更は `not_needed`。形が崩れていれば、レビュアーの失敗として扱う
 2. コードの下限 `humanReviewFloor(diffStat, paths, workflow)`: **GitHub が数えた値**から決める。ローカルの git の参照は、エージェントが書き換えられるので使わない。大きさは `GET pulls/{n}` の `additions + deletions`（行数）と `changed_files`（ファイル数）、パスは `GET pulls/{n}/files`（`per_page=100` で最後まで。改名は `previous_filename` も）。行数が `merge.max_lines`（既定 200）、ファイル数が `merge.max_files`（既定 10）を超える、または変えたパスが `merge.sensitive_paths` に当たる。パスは大文字小文字を区別せずに当てる。`max_lines` と `max_files` は有限の正の数だけ（`.nan`、0、負の数は既定に戻す）。レビュアーが `not_needed` でも、これが当たれば人が見る。設定は、ほかの設定と同じくベースブランチの WORKFLOW.md から読む
 
-`merge.sensitive_paths` の既定: `src/core/guard.ts`、`src/core/landing.ts`、`src/core/orchestrator.ts`、`src/core/prompts.ts`、`src/core/workflow.ts`、`src/core/agent.ts`、`CLAUDE.md`、`AGENTS.md`、`.claude/**`、`WORKFLOW.md`、`mise.toml`、`package.json`、`**/package.json`、`pnpm-lock.yaml`、`package-lock.json`、`yarn.lock`、`bun.lock*`、`**/*.lock`、`pnpm-workspace.yaml`、`.npmrc`、`.env*`、`**/.env*`、`.github/**`、`.husky/**`、`lefthook.yml`、`**/*secret*`、`**/migrations/**`。WORKFLOW.md の `merge.sensitive_paths` は、これに**足す**（置き換えて既定の守りを外すことはできない）。
+`merge.sensitive_paths` の既定: `src/core/guard.ts`、`src/core/landing.ts`、`src/core/orchestrator.ts`、`src/core/prompts.ts`、`src/core/workflow.ts`、`src/core/agent.ts`、`src/core/tracker.ts`、`src/core/workspace-checks.ts`、`src/core/env.ts`、`src/core/home.ts`、`src/core/service.ts`、`src/core/redact.ts`、`src/main.ts`、`src/main/**`、`src/preload.ts`、`CLAUDE.md`、`AGENTS.md`、`.claude/**`、`WORKFLOW.md`、`mise.toml`、`.mise.toml`、`**/mise.toml`、`tsconfig*.json`、`vitest.config.*`、`vite*.config.*`、`forge.config.*`、`package.json`、`**/package.json`、`pnpm-lock.yaml`、`package-lock.json`、`yarn.lock`、`bun.lock*`、`**/*.lock`、`pnpm-workspace.yaml`、`.npmrc`、`.env*`、`**/.env*`、`.github/**`、`.husky/**`、`lefthook.yml`、`**/*secret*`、`**/migrations/**`。WORKFLOW.md の `merge.sensitive_paths` は、これに**足す**（置き換えて既定の守りを外すことはできない）。
 
 **承認を、記録と突き合わせる。** コメントの印は本人の gh アカウントで書かれるので、エージェントが偽造できるかもしれない（ガードは Issue・PR へのコメントの書き込みを止めるが、それに頼らない）。分身の本体は、レビューのコメントを書くたびに、`state/approvals.jsonl`（TWIN_HOME、0600）へ `{ticket, commentId, gate, verdict, head, human_review}` を 1 行足す。着地は、承認のコメントの id が記録にあり、印（gate、verdict、head、human_review）が記録と一致するものだけを承認として読む。記録に無い、または食い違う印は無いものとして扱い、ログに残す。記録のファイルが無い（別の端末、状態の消去）ときは、承認を確かめられないので、マージせず本人に聞く（理由 `merge_head`）。
 
-**レビュアーを動かす前の確認。** ⑤ のレビュアーは `git diff origin/<base>...HEAD` を見る。動かす前に、(a) `git status --porcelain --untracked-files=all` が空であること（何も無視しない。空でなければ、未コミットのパスを書いて実装に戻す）、(b) 開いている PR があれば、作業用コピーの HEAD が PR の head と同じ、(c) `git rev-parse origin/<base>` が GitHub の `GET branches/<base>` の sha と同じ、を確かめる。(c) が違えば `git fetch origin <base>` を 1 回して確かめ直し、まだ違えば、レビューせず本人に聞く（理由 `review_blocked`）。(b) が違っても同じ。
+**確認と答えも、記録と突き合わせる。** 確認（`twin:escalation`）の印も、本人の gh アカウントで誰でも書ける。マージの確認を、本人が答えたものとして読む材料にするため、次の 2 つの記録を TWIN_HOME（0600）に残す。記録のファイルが無いときは「記録なし」として扱い、許可には読まない（もう一度聞く）。
 
-**確かめる。** `merge.verify` があれば、承認した sha を `git worktree add --detach <一時の場所> <sha>` でチェックアウトしたきれいな場所で動かし（作業用コピーでは動かさない。`hooks.after_create` があれば先にその場所で動かす）、終わったら `git worktree remove` で片付ける。終了コード 0 を要る（出力の終わりをログに残す）。チェックは、`gh pr ready` の**あと**に読む（draft の PR は CI が飛ばされがちなので）: check-runs と従来の commit status（`GET commits/{sha}/status`。状態が 1 件も無いときの `pending` は未完了と読まない）をあわせ、失敗が 1 つでもあれば failing、未完了があれば pending。check-runs の `skipped` と `neutral` は確かめた証拠に数えない。failing ならマージせず本人に聞く（`merge_blocked`）。pending なら、この実行ではマージせず、聞かずに「CI の結果を待っています」と記録して止まる（`waiting`）。次の実行が同じ着地を最初から評価する。チェックが 1 件も無く `merge.verify` も無いときは確かめる手段が無いので、人が見る。
+- `state/consultations.jsonl`: 分身の本体が確認のコメントを書くたびに `{ticket, commentId, reason, head?}` を 1 行足す（理由を問わず、すべての確認）。着地は、`merge` / `merge_head` / `merge_blocked` の確認のうち、コメントの id が記録にあり、理由と `head` が印と一致するものだけを確認として読む。記録に無い確認の印は無視してログに残し、着地は最初からやり直して、自分で確認を出す
+- `state/answers.jsonl`: `TwinService.answerTicket`（アプリからの返答）が、書いたコメントの id と、答えた確認のコメントの id を `{ticket, commentId, consultationCommentId}` として足す。マージの確認では、本人の最後の返信の id がこの記録にあり、その確認への返答になっているときだけ「マージする」と読む。GitHub に直接書かれた返信は、マージの許可としては読まない（直してほしい点として扱い、「マージする答えはアプリでしてください」とログに残す）。マージ以外の確認への返答は、GitHub に直接書いたものも読む
+
+**レビュアーを動かす前の確認。** ⑤ のレビュアーは `git diff origin/<base>...HEAD` を見る。動かす前に、(a) `git status --porcelain --untracked-files=all` が空であること（何も無視しない。空でなければ、未コミットのパスを書いて実装に戻す。実装に戻して片付けさせるのは 1 回の実行につき 1 回だけで、2 回目は本人に聞く（理由 `review_blocked`、「分身に片付けさせる（もう一度）」「自分で片付けてから続ける」「方針を書く」）。レビューのステージのリードには、コミットしていないファイルを残さないよう伝える）、(b) 開いている PR があれば、作業用コピーの HEAD が PR の head と同じ（違えば、push していないコミットがあるかもしれないので、実装に戻して 1 回だけ push させ、続けて違えば本人に聞く）、(c) `git rev-parse origin/<base>` が GitHub の `GET branches/<base>` の sha と同じ、を確かめる。(c) が違えば `git fetch origin <base>` を 1 回して確かめ直し、まだ違えば、レビューせず本人に聞く（理由 `review_blocked`）。
+
+**確かめる。** `merge.verify` があれば、承認した sha を `git worktree add --detach <一時の場所> <sha>` でチェックアウトしたきれいな場所で動かし（作業用コピーでは動かさない。`hooks.after_create` があれば先にその場所で動かす）、終わったら `git worktree remove` で片付ける。終了コード 0 を要る（出力の終わりをログに残す）。チェックは、`gh pr ready` の**あと**に読む（draft の PR は CI が飛ばされがちなので）: check-runs と従来の commit status（`GET commits/{sha}/status`。状態が 1 件も無いときの `pending` は未完了と読まない）をあわせ、失敗が 1 つでもあれば failing、未完了があれば pending。check-runs の `skipped` と `neutral` は確かめた証拠に数えないが、「チェックがあった」ことには数える。ready にする前に、その head の check-runs か commit status が 1 件でもあった（skipped と neutral を含む）か、ready のあとに現れたのに、ready のあとの結果が「無い」なら、ready のあとのチェックがまだ走り出していないかもしれないので pending と同じに待つ（`merge.verify` があっても、それだけではマージしない）。check-runs も commit status も、ready の前にも後にも 1 件も無い repo だけが「無い」。failing ならマージせず本人に聞く（`merge_blocked`）。pending なら、この実行ではマージせず、聞かずに「CI の結果を待っています」と記録して止まる（実行の結果は `waiting_ci`。本人の返答待ち `waiting` とは別）。次の実行が同じ着地を最初から評価する。アプリを開いているあいだは、画面の 60 秒ごとの読み直しが、`waiting_ci` で止まったチケットを 2 分あけて自動で実行し直し、30 分たっても終わらなければ止めて「CI が終わりません。確認してください」と出す（ボードのカードと「ここまでの流れ」には「CI の結果待ち」と出し、判断待ちの印は付けない）。チェックが 1 件も無く `merge.verify` も無いときは確かめる手段が無いので、人が見る。
 
 **前提。** どれかが崩れていれば、マージせず本人に聞く。(a) PR の base（`GET pulls/{n}` の `base.ref`）が設定のベースブランチと同じ（違えば `merge_blocked`: 「マージ先が違う」）。(b) PR の head が承認した sha と同じ（違えば理由 `merge_head`: 「もう一度レビューさせる（推奨）」「そのまま確認する」）。作業用コピーの HEAD も同じで、`git status --porcelain --untracked-files=all` が空。(c) `mergeable` が true。(d) 確認コマンドの成功とチェックの状態。(a)(c)(d) と、作業用コピーのずれ・未コミットの変更、PR が複数のときは理由 `merge_blocked`（「直してほしい点を書く」「マージしないで終える」）。PR は、作業ブランチを head にし、head のリポジトリが同じものだけを数える（`listPullRequests` は応答を head で絞り直す）。
 
 **着地。** `dark` で、レビュアーが `not_needed`、下限も通り、前提が揃い、確かめる手段があるときは、分身の本体が (1) draft なら `gh pr ready <n> --repo <repo>`、(2) `PUT repos/{repo}/pulls/{n}/merge`（`merge_method: squash`、`sha: <承認した sha>`。head が動いていれば GitHub が断る）、(3) `GET pulls/{n}` で `merged=true` を確かめる、(4) 印 `twin:merged pr=<n> sha=<sha>` のコメントに、何をマージしたか・なぜ人が要らなかったかを書く、(5) `done` にする、(6) `hop rm <branch>` で作業用コピーを片付ける（失敗してもマージは済んでいるので、ログに残して続ける）。
 
-マージのあとで実行が落ちても、次の実行の最初に、Issue が閉じている（または report で止まっている）チケットの PR がマージ済みで、`twin:merged` が無ければ、印を書き、`done` にし、作業用コピーを片付ける。印があれば何もしない（べき等）。
+マージのあとで実行が落ちても、次の実行の最初に、Issue が閉じている（または report で止まっている）チケットの PR がマージ済みで、`twin:merged` が無ければ、分身のマージだと言えるときだけ印を書き、`done` にし、作業用コピーを片付ける。言えるのは、マージ済みの PR の base が設定のベースブランチで、head のブランチがチケットの作業ブランチで、その head の sha について、承認の記録、またはアプリで「マージする」と答えた確認の記録があるとき。そうでなければ（人が別の場所でマージした PR など）、何も書かず、見たことをログに残し、印を付けずに `done` にする。印があれば何もしない（べき等）。
 
 それ以外（`assist` と `supervised`、人が見るべきとき）は、`assist` 以外なら PR を ready にして、本人に聞く（理由 `merge`）。見出しは「PR #n をマージしてよいか」、背景に人が見るべき理由、見てほしいもの（`look_at` の file・lines・why と下限の理由。リンクは PR の files 画面）、選択肢は「マージする」「直してほしい点を書く」「マージしないで終える」。「マージする」を勧めるのは、レビュアーが `not_needed` で、下限も通り、確かめる手段があるときだけ。確認の印には、見せた head を `head=<sha>` で残す。
 
 **答えを受けたとき。** 読むのは、確認より後の本人の**最後の返答 1 件だけ**（あとから取り消せる）。1 行目が、アプリが送る「`<番号>. <選択肢の名前>`」と完全に同じか、番号だけのときに限り、その選択肢と読む。「1 は不安なので…」「マージするのは来週まで」のように、先頭が合うだけの文は選択肢と読まない。「マージする」は、この読み方に当たり、かつ 1 行目のほかに何も書かれていないときだけ（補足が付いていたら、取り返せないので、補足を持って「直してほしい点を書く」として扱う）。そのうえで、同じ着地の手順をもう一度通し（head と確認を確かめ直し）、確認が見せた sha にマージする。「直してほしい点を書く」は、書かれた文を持って実装に戻る。「マージしないで終える」は、マージせず done にする（PR は開いたまま）。どれにも当たらない文は「直してほしい点」として扱い、ログに残す（安全な読み方）。`merge_head` では「もう一度レビューさせる」は ⑤ に戻り、「そのまま確認する」は、今の head を見せて `merge` の確認を出す。当たらない文は再レビュー。結果共有はやり直さない。
 
 **ガード（8.2）。** マージ、`ready`、PR の base の付け替え（`gh pr edit --base`）、`gh api` の `merge` / `merges`、ブランチの参照の書き込み、GraphQL の `mergePullRequest` / `markPullRequestReadyForReview` / `enablePullRequestAutoMerge` / `updatePullRequest`、`hub` のマージ・PR の作成・書き込みの API は、どの任せ方でも、`escalation.always` を外しても、エージェントには止める。Issue と PR のコメントの書き込み・編集・削除（`gh issue comment`、`gh pr comment`、`gh pr review`、`gh api` の書き込み、GraphQL の mutation）も止める（分身の印の偽造を防ぐ）。`git update-ref`、`git config remote.*`、`git remote add|set-url` も止める（レビュアーの差分の基準を書き換えさせない）。判定の前に、引用符・バックスラッシュと、gh の全体の指定（`-R`、`--repo`、`--hostname`）、git の全体の指定を取り除く。
+
+**何が保証され、何が保証されないか。** 上のガードは、シェルのコマンドの**文字列**を見て、よくある書き方を止めるだけで、完全ではない（書き方を変えれば抜けられるかもしれない）。文字列の規則に頼らずに成り立つ保証は次の 4 つ。
+
+1. マージの許可は、アプリから送って記録された返答だけが持つ（`answers.jsonl`。GitHub に直接書かれた返信は許可に読まない）
+2. 確認と承認は、分身の本体が書いて記録したものだけを読む（`consultations.jsonl`、`approvals.jsonl`。記録の無い印は無視する）
+3. エージェントのシェルは OS のサンドボックスの中で動き、作業用のコピーの外（特に TWIN_HOME の記録）に書けない（8.2 に、何を止め、何を止めないかを書く）
+4. マージは、承認した sha を指定して行う（head が動いていれば GitHub が断る）
+
+残るリスク: エージェントは、本人の gh アカウントで GitHub に届く。サンドボックスはネットワークを絞らないので、gh の認証が使える間は、GitHub 側の操作そのものは文字列の規則でしか止めていない。次の段階は、マージの権限を持たない別の GitHub アカウントをエージェントに使わせることと、ブランチの保護（ruleset）。それができるまで、任せ方の「マージまで任せる」は実験的である。
 
 PR へのレビューコメントへの対応は、この手順に含まない（次の課題）。
 
@@ -445,6 +459,14 @@ PR へのレビューコメントへの対応は、この手順に含まない�
 
 - エージェントのファイル操作とコマンドは `workspace_path` の中に限らなければならない（MUST）。Agent SDK の作業ディレクトリと権限設定で制限する
 - 例外として、調査のための読み取りは他の場所を許してよい（MAY）
+- エージェントのシェル（Bash）は、すべての実行（振り分け、リード、レビュアー）で、Agent SDK の OS サンドボックス（macOS は seatbelt、Linux は bubblewrap）の中で動かさなければならない（MUST）。設定は `sandboxFor(workspace, twinHome)`:
+  - `enabled: true`、`failIfUnavailable: true`: 使えなければ、サンドボックスの外では動かさず、実行を失敗させて理由を日本語で出す
+  - `allowUnsandboxedCommands: false`: サンドボックスの外で動かす指定（`dangerouslyDisableSandbox`）を無視させる。プロジェクトの設定（エージェントが書き換えられる）が書き込み先を足すのも、SDK が無視する
+  - `autoAllowBashIfSandboxed: false`: サンドボックスの中のコマンドも、ガード（9.3）を通す
+  - `filesystem.allowWrite`: 作業用のコピー、root clone の `.git`（worktree のコミットはここに書かれる）、一時ディレクトリ（`os.tmpdir()`、`/tmp`、`/var/tmp`）、パッケージの取得が書くユーザーのキャッシュ（`~/.npm`、`~/.cache`、`~/.local/state`、`~/.local/share/pnpm`、`~/Library/Caches`、`~/Library/pnpm`）
+  - `filesystem.denyWrite`: TWIN_HOME（承認・確認・答えの記録。エージェントの環境変数には無いので、パスを明示して止める）
+  - ネットワークは絞らない（`gh`、パッケージ、fetch のため）。サンドボックスが確認を求める `SandboxNetworkAccess` はガードが通す
+- サンドボックスが止めるのは、**シェルから起動したプロセスの書き込み**だけ。止めないもの: 読み取り（認証情報を含め、読める）、ネットワーク、Write / Edit などのファイルの道具（ガードが作業用のコピーの中に限る。文字列と同じ種類の規則）、root clone の `.git` への書き込み、リポジトリの `.claude/settings.json` のフック（Claude Code 自身が起動するので、次の実行でサンドボックスの外で動く）、分身の本体が動かす `merge.verify` と `hooks.*`（エージェントが書いたコードを、サンドボックスの外で動かす）
 
 ## 9. エージェント
 
@@ -482,7 +504,8 @@ PR を出すとき（`supervised` と `dark`）は、タイトルを `type: 説�
 - `escalation.always` に当たる操作（main へのマージ、デプロイ、課金、データ削除、外部への送信）は、Agent SDK のフックで実行前に止め、エスカレーションに変えなければならない（MUST）
 - ブランチへの push と PR の作成は自律で行ってよい（MAY）
 - エージェントに渡す環境変数から、認証の変数に加えて `TWIN_E2E` / `TWIN_LIVE`（テストの起動条件）と `TWIN_HOME` / `TWIN_CDP_PORT`（twin 自身のデータとデバッグポート）を外さなければならない（MUST）
-- 調査（noDelivery）の delivery の止め方は 4.2 に従う
+- 調査（noDelivery）の delivery の止め方は 4.2 に従う。結果共有（report）のステージも noDelivery で動かし、断る理由は調査と結果共有で言い分ける
+- エージェントのシェルは OS サンドボックスの中で動かす（8.2）
 - すべてのツール呼び出しをログに残す（16 章）
 
 ### 9.4 予算
@@ -716,7 +739,7 @@ typecheck = "tsc --noEmit"
 ## 18. 安全
 
 - 扱うリポジトリは `config.yaml` の `repos` に限る
-- エージェントの作業は `workspace_path` の中に限る
+- エージェントの作業は `workspace_path` の中に限る（シェルは OS サンドボックス、ファイルの道具はガード。8.2）
 - `escalation.always` の操作はフックで止める
 - 秘密情報は設定ファイルやログに書かない。ログに出る前に伏せる
 - ローカル API は 127.0.0.1 のみ

@@ -21,6 +21,12 @@ export function mountConfig(
     {},
     ...AUTONOMY_OPTIONS.map((o) => el('option', { value: o.value }, o.label)),
   );
+  const autonomyCaveat = el('p', { class: 'muted' });
+  const showCaveat = () => {
+    autonomyCaveat.textContent =
+      AUTONOMY_OPTIONS.find((o) => o.value === autonomy.value)?.caveat ?? '';
+  };
+  autonomy.addEventListener('change', showCaveat);
   const model = el('input', {
     type: 'text',
     placeholder: '空欄なら Claude Code の既定',
@@ -33,6 +39,7 @@ export function mountConfig(
     budget.value = String(o.config.claude.monthly_budget_usd);
     runBudget.value = String(o.config.claude.run_budget_usd);
     autonomy.value = o.config.autonomy;
+    showCaveat();
     model.value = o.config.claude.model ?? '';
     home.textContent = `データの置き場所: ${o.home}`;
     overviewText.textContent = [
@@ -76,6 +83,7 @@ export function mountConfig(
       'ここに書いた GitHub のリポジトリ（owner/repo）の Issue だけを扱います。分身は作業用のコピーをこの Mac に作って進めるので、元のリポジトリの作業中のファイルには触りません',
     ),
     el('label', { class: 'field' }, el('span', {}, '任せ方'), autonomy),
+    autonomyCaveat,
     el(
       'p',
       { class: 'muted' },

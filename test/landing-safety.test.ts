@@ -39,7 +39,7 @@ describe('I1: PR のマージ先（base）を確かめる', () => {
     const pull = g.openPull();
     expect(await run(g.gh)).toBe('escalated');
     pull.base.ref = 'develop';
-    g.reply('1. マージする');
+    env.answer(g, '1. マージする');
     expect(await run(g.gh)).toBe('escalated');
     expect(g.merges).toHaveLength(0);
     expect(lastBody(g)).toContain('reason=merge_blocked');
@@ -279,7 +279,7 @@ describe('I4: 未コミットの変更があるまま、レビューも着地も
 });
 
 describe('I5: チェックは ready にしたあとに読み、証拠にならないものは数えない', () => {
-  it('skipped と neutral だけでは確かめた証拠にならない（確認コマンドも無ければ聞く）', async () => {
+  it('skipped と neutral だけのときは、ready のあとのチェックが走り出すのを待つ（結果が出るまでマージしない）', async () => {
     setAutonomy('dark');
     const g = atLanding();
     g.openPull();
@@ -289,9 +289,8 @@ describe('I5: チェックは ready にしたあとに読み、証拠になら�
       { status: 'completed', conclusion: 'skipped' },
       { status: 'completed', conclusion: 'neutral' },
     );
-    expect(await run(g.gh)).toBe('escalated');
+    expect(await run(g.gh)).toBe('waiting_ci');
     expect(g.merges).toHaveLength(0);
-    expect(lastBody(g)).toContain('確かめる手段が設定されていません');
   });
 
   it('draft の間は CI が飛ばされる。ready にしたあとの結果を読んで、成功ならマージする', async () => {
@@ -328,7 +327,7 @@ describe('I5: チェックは ready にしたあとに読み、証拠になら�
     });
     const before = g.comments.length;
     const events: RunEvent[] = [];
-    expect(await run(g.gh, undefined, undefined, events)).toBe('waiting');
+    expect(await run(g.gh, undefined, undefined, events)).toBe('waiting_ci');
     expect(g.merges).toHaveLength(0);
     expect(text(events)).toContain('CI の結果を待っています');
     expect(g.comments).toHaveLength(before);
@@ -336,7 +335,7 @@ describe('I5: チェックは ready にしたあとに読み、証拠になら�
     expect(labels(g)).toContain('twin:report');
 
     // まだ実行中なら、また待つ（確認は増えない）
-    expect(await run(g.gh)).toBe('waiting');
+    expect(await run(g.gh)).toBe('waiting_ci');
     expect(g.comments).toHaveLength(before);
 
     g.checkRuns.splice(0, 1, { status: 'completed', conclusion: 'success' });
@@ -355,7 +354,7 @@ describe('I5: チェックは ready にしたあとに読み、証拠になら�
     const g2 = atLanding();
     g2.openPull();
     g2.statusesBySha.set(HEAD_SHA, [{ state: 'pending' }]);
-    expect(await run(g2.gh)).toBe('waiting');
+    expect(await run(g2.gh)).toBe('waiting_ci');
     expect(g2.merges).toHaveLength(0);
   });
 

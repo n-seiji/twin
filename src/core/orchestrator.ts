@@ -63,10 +63,12 @@ import {
   landPullRequest,
   landingAnswer,
   recordMergeIfMissed,
+  type AnswerRecord,
   type ApprovalRecord,
+  type ConsultationRecord,
   type LandingResult,
 } from './landing';
-import { checkReviewBase } from './workspace-checks';
+import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import type { Tracker } from './tracker';
 import { redact } from './redact';
 import {
@@ -317,16 +319,30 @@ export async function runTicket(
     const recovered = await recordMergeIfMissed({
       ref,
       branch,
+      baseBranch: config.defaults.base_branch,
       owner,
       comments: await tracker.getComments(ref),
       tracker,
       workspaces,
       exec,
+      approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
+      consultations: home.readJsonl<ConsultationRecord>(
+        'state/consultations.jsonl',
+      ),
+      answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
       log: (kind, text) => log(kind, text),
     });
-    if (recovered) {
+    if (recovered === 'recorded') {
       await tracker.setStage(ticket, 'done');
       log('done', '完了しました（マージ済みの PR の記録を書きました）');
+      return 'done';
+    }
+    if (recovered === 'foreign' && ticket.stage !== 'done') {
+      await tracker.setStage(ticket, 'done');
+      log(
+        'done',
+        '完了しました（マージ済みの PR は、分身のマージではないので印は書いていません）',
+      );
       return 'done';
     }
   }
@@ -455,6 +471,7 @@ export async function runTicket(
         prompt: triagePrompt({ ticket, comments }),
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
+        twinHome: home.dir,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
         schema: TRIAGE_SCHEMA as unknown as Record<string, unknown>,
@@ -503,7 +520,7 @@ export async function runTicket(
   ) => {
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
-    await tracker.comment(
+    const posted = await tracker.comment(
       ref,
       escalationComment(
         `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
@@ -513,6 +530,13 @@ export async function runTicket(
         attrs,
       ),
     );
+    // 確認の印は本人のアカウントで誰でも書けるので、分身の本体が出したことを記録する。マージの確認は、この記録にあるものだけを読む
+    home.appendJsonl('state/consultations.jsonl', {
+      ticket: id,
+      commentId: posted.id,
+      reason,
+      ...(attrs?.head ? { head: attrs.head } : {}),
+    } satisfies ConsultationRecord);
     ticket = await tracker.setNeedsHuman(ticket as Ticket, true);
     log('escalated', `本人に確認: ${e.headline}`);
     return 'escalated' as const;
@@ -575,7 +599,9 @@ export async function runTicket(
   /** 完了のログに添える、マージについて実際に起きたこと */
   let landedNote: string | undefined;
 
+  // 同じ実行の中で、実装に戻して片付けさせるのは 1 回だけ。2 回目は本人に聞く（片付かない原因は、リードを回しても変わらない）
   let unpushedSeen = false;
+  let dirtySeen = false;
   for (let step = 0; step < MAX_STEPS; step++) {
     if (signal.aborted) {
       log('info', '中止しました');
@@ -654,8 +680,19 @@ export async function runTicket(
     });
 
     // マージの確認に本人が答えたあとは、結果共有をやり直さず、答えに従って着地する
+    const landingRecords = {
+      ticket: id,
+      consultations: home.readJsonl<ConsultationRecord>(
+        'state/consultations.jsonl',
+      ),
+      answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+    };
     const landingReply =
-      stage === 'report' ? landingAnswer(comments, owner) : undefined;
+      stage === 'report'
+        ? landingAnswer(comments, owner, landingRecords, (kind, text) =>
+            log(kind, text),
+          )
+        : undefined;
     // 前回、ステージのコメントを書いたあとで落ちていたら、リードはやり直さない（7.5）
     const resumed = landingReply
       ? { approved: true }
@@ -684,13 +721,19 @@ export async function runTicket(
         }),
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
+        twinHome: home.dir,
         auth: deps.auth,
         // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
         // 届ける操作（コミット、push、PR）だけを止める
         // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
         guard:
           ticket.kind === 'investigation' || stage === 'report'
-            ? { ...guardBase, noDelivery: true }
+            ? {
+                ...guardBase,
+                noDelivery: true,
+                noDeliveryReason:
+                  ticket.kind === 'investigation' ? 'investigation' : 'report',
+              }
             : guardBase,
         schema: stageSchema(stage) as unknown as Record<string, unknown>,
         maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
@@ -845,7 +888,11 @@ export async function runTicket(
             continue;
           }
           if (base.kind === 'dirty') {
+            if (dirtySeen)
+              return escalate('review_blocked', dirtyEscalation(base.paths));
+            dirtySeen = true;
             notes = [
+              ...notes,
               `作業用のコピーに、コミットしていない変更があります。コミットするか、消してください（レビューはコミットしたものを見ます）: ${base.paths.join('、')}`,
             ];
             log(
@@ -906,6 +953,7 @@ export async function runTicket(
         }),
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
+        twinHome: home.dir,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
         schema: reviewSchema(stage) as unknown as Record<string, unknown>,
@@ -981,6 +1029,8 @@ export async function runTicket(
           exec,
           runScript: runHook,
           approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
+          consultations: landingRecords.consultations,
+          answers: landingRecords.answers,
           sleep: deps.sleep,
           log: (kind, text) => log(kind, text),
           reply: landingReply,
@@ -997,7 +1047,7 @@ export async function runTicket(
           landing.head ? { head: landing.head } : undefined,
         );
       // CI の結果待ち。聞かずに止まり、次の実行が同じ着地を最初から評価する
-      if (landing.kind === 'wait') return 'waiting';
+      if (landing.kind === 'wait') return 'waiting_ci';
       if (landing.kind === 'fix' || landing.kind === 'review') {
         const to: Stage = landing.kind === 'fix' ? 'implementation' : 'review';
         notes = [landing.note];

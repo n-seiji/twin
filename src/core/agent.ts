@@ -1,7 +1,11 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   query,
   type CanUseTool,
   type HookCallback,
+  type SandboxSettings,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { AuthCredentials } from '../shared/types';
 import { buildAgentEnv } from './env';
@@ -32,6 +36,8 @@ export interface AgentRunOptions {
   prompt: string;
   systemAppend: string;
   cwd: string;
+  /** TWIN_HOME。エージェントの env には無いが、シェルから書けないよう、サンドボックスで明示して止める */
+  twinHome: string;
   auth: AuthCredentials;
   guard: GuardContext;
   schema: Record<string, unknown>;
@@ -65,6 +71,88 @@ export function denialMessage(
 - question と options: 本人に決めてほしいことと、選択肢ごとに選んだら何が起きるか
 - recommended と recommended_reason: 勧める案とその理由
 - look_at: 本人が開くとよいもの（PR など）`;
+}
+
+/** パッケージの取得や build が書く、ユーザーのキャッシュ（作業用のコピーの外）。ここに分身の状態は無い */
+const CACHE_DIRS = [
+  '.npm',
+  '.cache',
+  '.local/state',
+  '.local/share/pnpm',
+  'Library/Caches',
+  'Library/pnpm',
+];
+
+const spellings = (p: string): string[] => {
+  try {
+    const real = fs.realpathSync(p);
+    return real === p ? [p] : [p, real];
+  } catch {
+    return [p];
+  }
+};
+
+/**
+ * エージェントのシェル（Bash）を動かす OS サンドボックス。書き込みを作業用のコピー、一時ディレクトリ、キャッシュに限り、
+ * TWIN_HOME（承認・確認・答えの記録）は明示して書けなくする。ネットワークは絞らない（gh、パッケージの取得に要る）。
+ * allowUnsandboxedCommands: false は、サンドボックスの外で動かす道を塞ぐほか、プロジェクトの設定（エージェントが書き換えられる）が
+ * 書き込み先を足すのも SDK に無視させる。autoAllowBashIfSandboxed を切るのは、サンドボックスの中のコマンドもガードに通すため。
+ * Write や Edit などのファイルの道具はサンドボックスの対象外で、ガード（guard.ts）が作業用のコピーの中に限る
+ */
+export function sandboxFor(
+  workspace: string,
+  twinHome: string,
+  gitDir?: string,
+): SandboxSettings {
+  const home = os.homedir();
+  return {
+    enabled: true,
+    failIfUnavailable: true,
+    allowUnsandboxedCommands: false,
+    autoAllowBashIfSandboxed: false,
+    filesystem: {
+      allowWrite: [
+        ...new Set(
+          [
+            workspace,
+            ...(gitDir ? [gitDir] : []),
+            os.tmpdir(),
+            '/tmp',
+            '/var/tmp',
+            ...CACHE_DIRS.map((d) => path.join(home, d)),
+          ].flatMap(spellings),
+        ),
+      ],
+      denyWrite: spellings(twinHome),
+    },
+  };
+}
+
+/** worktree のコミットは、root clone の .git（共通ディレクトリ）に書かれる。作業用のコピーの .git ファイルから辿る */
+export function gitCommonDir(workspace: string): string | undefined {
+  try {
+    const dotGit = path.join(workspace, '.git');
+    if (fs.statSync(dotGit).isDirectory()) return dotGit;
+    const gitdir = /^gitdir:\s*(.+)$/m.exec(
+      fs.readFileSync(dotGit, 'utf8'),
+    )?.[1];
+    if (!gitdir) return undefined;
+    const dir = path.resolve(workspace, gitdir.trim());
+    const common = fs.readFileSync(path.join(dir, 'commondir'), 'utf8').trim();
+    return fs.realpathSync(path.resolve(dir, common));
+  } catch {
+    return undefined;
+  }
+}
+
+/** サンドボックスを使えないときに、サンドボックスの外で動かさず、止めた理由を日本語で返す */
+function sandboxUnavailable(m: {
+  startup_failure_reason?: string;
+  errors?: string[];
+}): string | undefined {
+  if (m.startup_failure_reason !== 'sandbox_required_unavailable')
+    return undefined;
+  return `エージェントのシェルを閉じ込めるサンドボックスを使えないため、動かしていません（${(m.errors ?? []).join(' / ') || '依存が足りないか、この環境が対応していません'}）`;
 }
 
 export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
@@ -116,6 +204,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
         maxTurns: o.maxTurns,
         maxBudgetUsd: o.maxBudgetUsd,
         permissionMode: 'default',
+        sandbox: sandboxFor(o.cwd, o.twinHome, gitCommonDir(o.cwd)),
         canUseTool,
         hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
         settingSources: ['user', 'project', 'local'],
@@ -156,7 +245,10 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
         }
         return {
           ok: false,
-          error: m.subtype === 'success' ? m.result : m.subtype,
+          error:
+            m.subtype === 'success'
+              ? m.result
+              : (sandboxUnavailable(m) ?? m.subtype),
           costUsd,
           turns,
           blocked,

@@ -181,7 +181,7 @@ describe('supervised: マージの前に聞く', () => {
     expect(asked).toContain('1. マージする（推奨）');
     expect(asked).toContain(`head=${HEAD_SHA}`);
 
-    g.reply('1. マージする');
+    env.answer(g, '1. マージする');
     expect(await run(g.gh, undefined, ex.exec)).toBe('done');
     expect(g.merges).toHaveLength(1);
     expect(lastBody(g)).toContain('あなたの返答（マージする）に従いました');
@@ -195,7 +195,7 @@ describe('supervised: マージの前に聞く', () => {
     const pull = g.openPull();
     expect(await run(g.gh)).toBe('escalated');
     pull.head.sha = '3'.repeat(40);
-    g.reply('1');
+    env.answer(g, '1');
     expect(await run(g.gh)).toBe('escalated');
     expect(g.merges).toHaveLength(0);
     expect(lastBody(g)).toContain('reason=merge_head');

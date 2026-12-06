@@ -42,6 +42,25 @@ const prompt = (autonomy: Autonomy) =>
     notes: [],
   });
 
+describe('レビューのステージのリード（I-2）', () => {
+  it('コミットしていないファイルを残さないよう伝える。生成物は消すか、既に無視している種類のときだけ .gitignore に足す', () => {
+    const p = stagePrompt({
+      ticket,
+      stage: 'review',
+      comments: [],
+      workspace: '/w',
+      branch: 'b',
+      baseBranch: 'main',
+      autonomy: 'supervised',
+      repoInstructions: '',
+      notes: [],
+    });
+    expect(p).toContain('コミットしていないファイルを残さない');
+    expect(p).toContain('.gitignore');
+    expect(p).toContain('既に無視している');
+  });
+});
+
 describe('systemAppend', () => {
   it('既定の作業ルールを含む', () => {
     const s = systemAppend('');

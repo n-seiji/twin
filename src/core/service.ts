@@ -22,6 +22,11 @@ import { escalationHeadline } from '../shared/escalation';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
+import {
+  lastTrustedEscalation,
+  type AnswerRecord,
+  type ConsultationRecord,
+} from './landing';
 import { monthSpend, runTicket } from './orchestrator';
 import { redact } from './redact';
 import { readRunLog } from './run-log';
@@ -207,7 +212,24 @@ export class TwinService implements CoreRpc {
     const abort = new AbortController();
     this.current = { ticket: id, abort };
     try {
-      await this.tracker.comment(ref, answer);
+      // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
+      const escalation = lastTrustedEscalation(
+        await this.tracker.getComments(ref),
+        await this.tracker.viewer(),
+        {
+          ticket: id,
+          consultations: this.home.readJsonl<ConsultationRecord>(
+            'state/consultations.jsonl',
+          ),
+          answers: [],
+        },
+      );
+      const posted = await this.tracker.comment(ref, answer);
+      this.home.appendJsonl('state/answers.jsonl', {
+        ticket: id,
+        commentId: posted.id,
+        ...(escalation ? { consultationCommentId: escalation.id } : {}),
+      } satisfies AnswerRecord);
     } catch (error) {
       this.current = undefined;
       throw error;

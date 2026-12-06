@@ -191,6 +191,14 @@ describe('cardStatusLine', () => {
   });
 });
 
+describe('cardStatusLine（CI 待ち）', () => {
+  it('CI の結果待ちは、判断待ちの言い方にせず、CI を待っていると言う', () => {
+    const line = cardStatusLine(t(1, 'report', { kind: 'bug' }), false, true);
+    expect(line).toBe('バグ · 共有 · CI の結果待ち');
+    expect(line).not.toContain('停止');
+  });
+});
+
 describe('調査のステージバーの呼び名', () => {
   it('調査だけ、課題を「調べる」、共有を「報告する」と表示する。id は変えない', () => {
     expect(

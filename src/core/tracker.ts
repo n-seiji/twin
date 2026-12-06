@@ -387,6 +387,17 @@ export class Tracker {
    * 読めなければ投げる（none にすると、確かめていないのに確かめた扱いになる）
    */
   async getChecks(repo: string, sha: string): Promise<PullRequest['checks']> {
+    return (await this.getCheckState(repo, sha)).checks;
+  }
+
+  /**
+   * getChecks に加えて、check-runs か commit status が 1 件でもあったか（skipped と neutral も数える）。
+   * draft のあいだに飛ばされたチェックは checks では none になるが、ready のあとに別のチェックが走り出すことがある
+   */
+  async getCheckState(
+    repo: string,
+    sha: string,
+  ): Promise<{ checks: PullRequest['checks']; seen: boolean }> {
     const runs = (await this.gh(
       'GET',
       `repos/${repo}/commits/${sha}/check-runs?per_page=100`,
@@ -398,7 +409,7 @@ export class Tracker {
       state: string;
       statuses: { state: string }[];
     };
-    return combineChecks(
+    const checks = combineChecks(
       checksOf(runs.check_runs),
       // 100 件に収まらないときは、見ていない分があるので終わっていない扱い
       (runs.total_count ?? 0) > runs.check_runs.length ? 'pending' : 'none',
@@ -411,6 +422,13 @@ export class Tracker {
             ? 'pending'
             : 'passing',
     );
+    return {
+      checks,
+      seen:
+        runs.check_runs.length > 0 ||
+        (runs.total_count ?? 0) > 0 ||
+        status.statuses.length > 0,
+    };
   }
 
   /** sha を付けるので、承認したあとに head が動いていれば GitHub が断る */

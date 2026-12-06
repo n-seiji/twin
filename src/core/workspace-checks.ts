@@ -34,6 +34,35 @@ export type ReviewBaseCheck =
 
 const short = (sha: string) => sha.slice(0, 7);
 
+/** 2 回続けてコミットしていない変更が残ったときに、本人に聞く（実装に戻して片付けさせるのは 1 回だけ） */
+export function dirtyEscalation(paths: string[]): Escalation {
+  return {
+    headline: 'コミットしていない変更が片付かない',
+    background: `作業用のコピーに、コミットしていない変更が残っています（${paths.slice(0, 10).join('、')}${paths.length > 10 ? ' など' : ''}）。実装に戻して片付けさせましたが、まだ残っています。レビューはコミットしたものだけを見るので、このままでは進めません。テストの生成物などかもしれません。`,
+    question: 'どうしますか？',
+    options: [
+      {
+        label: '分身に片付けさせる（もう一度）',
+        consequence: '実装に戻して、もう一度片付けさせます。',
+      },
+      {
+        label: '自分で片付けてから続ける',
+        consequence:
+          '作業用のコピーを自分で片付けたあと、続きからレビューに進みます。',
+      },
+      {
+        label: '方針を書く',
+        consequence: '書いた方針を持って、実装に戻します。',
+        needs_input: true,
+        input_hint: '残すもの、消すもの、.gitignore に足すものなど',
+      },
+    ],
+    recommended_reason:
+      '残っているものによって対応が変わるので、勧める案はありません。',
+    look_at: [],
+  };
+}
+
 function mismatch(headline: string, background: string): ReviewBaseCheck {
   return {
     kind: 'consult',
