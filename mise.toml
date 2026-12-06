@@ -1,0 +1,19 @@
+# 開発と実行に必要なツール。`mise install` で揃う。
+[tools]
+node = "24"
+pnpm = "12.26.0"             # 12.10.0 未満には CVE-2026-145650 などがある。上げるときは修正版か確認する
+gh = "latest"
+ghq = "latest"
+"github:n-seiji/hop" = "latest"
+
+[tasks.dev]
+description = "アプリを開発モードで起動する"
+run = "pnpm start"
+
+[tasks.check]
+description = "型チェックとテスト"
+run = ["pnpm typecheck", "pnpm test"]
+
+[tasks.spike]
+description = "試作の確認 4 点を実行して結果を出力する"
+run = "pnpm spike"

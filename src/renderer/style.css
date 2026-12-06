@@ -1,0 +1,193 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f5f1;
+  --panel: #ffffff;
+  --text: #1f1f1d;
+  --muted: #6b6a66;
+  --line: #e2e0da;
+  --ok: #2f7d4f;
+  --warn: #a86a12;
+  --fail: #b3362f;
+  --accent: #2d5bd7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1b;
+    --panel: #262625;
+    --text: #ecebe7;
+    --muted: #a3a29d;
+    --line: #3a3936;
+    --ok: #5fbf86;
+    --warn: #e0a54a;
+    --fail: #ef7a73;
+    --accent: #7ea0ff;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  /* 右側は main プロセスが置くプレビュー欄。左の幅は SIDEBAR_WIDTH と合わせる */
+  width: 440px;
+  min-height: 100vh;
+  font: 13px/1.5 -apple-system, system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  border-right: 1px solid var(--line);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 20px 8px;
+}
+
+h1 {
+  font-size: 17px;
+  margin: 0;
+  letter-spacing: 0.02em;
+}
+
+h2 {
+  font-size: 13px;
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.tag {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+section {
+  margin: 8px 12px;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.between {
+  justify-content: space-between;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.choice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 8px 0 6px;
+  cursor: pointer;
+}
+
+.choice small {
+  display: block;
+  color: var(--muted);
+}
+
+input[type='password'] {
+  margin: 0 0 6px 24px;
+  width: calc(100% - 24px);
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+button {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font: inherit;
+  padding: 5px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+code {
+  font-size: 11px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--bg);
+}
+
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.check {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.check:first-child {
+  border-top: none;
+}
+
+.check p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+.badge {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.check.ok .badge {
+  color: var(--ok);
+}
+.check.warn .badge {
+  color: var(--warn);
+}
+.check.fail .badge {
+  color: var(--fail);
+}
+.check.running .badge,
+.check.pending .badge,
+.check.skipped .badge {
+  color: var(--muted);
+}
+
+pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  font-size: 11px;
+  background: var(--bg);
+  border-radius: 6px;
+  overflow: auto;
+  max-height: 180px;
+}

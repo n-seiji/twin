@@ -1,0 +1,9 @@
+# ビルドスクリプト（postinstall など）は、許可した依存しか実行しない。
+# 今は許可が必要な依存がない（Electron 45 は初回起動時に本体を取得する）。
+allowBuilds: {}
+# 公開から 3 日（分単位）経っていないパッケージは入れない（乗っ取られたリリースへの備え）
+minimumReleaseAge: 4320
+# Electron Forge は node_modules を平らに置く構成を前提にしている
+nodeLinker: hoisted
+# グローバル仮想ストアは使わない（CVE-2026-145650 はこの機能が有効なときに影響する）
+enableGlobalVirtualStore: false

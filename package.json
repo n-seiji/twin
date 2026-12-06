@@ -1,0 +1,45 @@
+{
+  "name": "twin",
+  "productName": "twin",
+  "version": "0.0.1",
+  "private": true,
+  "description": "分身: 課題の深掘りから実装・レビューまで本人の代わりに進めるローカル Mac アプリ",
+  "keywords": [],
+  "license": "MIT",
+  "author": {
+    "name": "n-seiji"
+  },
+  "main": ".vite/build/main.cjs",
+  "scripts": {
+    "start": "electron-forge start",
+    "package": "electron-forge package",
+    "make": "electron-forge make",
+    "release": "electron-forge release",
+    "lint": "oxlint && oxfmt --check",
+    "lint:fix": "oxlint --fix && oxfmt --write",
+    "typecheck": "tsc --noEmit",
+    "spike": "electron-forge start -- --spike-report",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "^8.0.1",
+    "@electron-forge/maker-zip": "^8.0.1",
+    "@electron-forge/plugin-auto-unpack-natives": "^8.0.1",
+    "@electron-forge/plugin-fuses": "^8.0.1",
+    "@electron-forge/plugin-vite": "^8.0.1",
+    "@electron-forge/shared-types": "^8.0.1",
+    "@electron/fuses": "^2.1.3",
+    "@types/node": "^26.6.11",
+    "electron": "45.6.0",
+    "oxfmt": "^0.41.0",
+    "oxlint": "^1.96.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.335",
+    "playwright-core": "^1.65.2"
+  },
+  "packageManager": "pnpm@12.26.0"
+}

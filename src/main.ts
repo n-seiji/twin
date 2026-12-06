@@ -1,0 +1,171 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { app, BrowserWindow, ipcMain, utilityProcess, WebContentsView, type UtilityProcess } from 'electron';
+import { getAuthCredentials, getAuthView, updateAuth } from './main/secrets';
+import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
+import {
+  PREVIEW_TITLE,
+  SIDEBAR_WIDTH,
+  type AuthSettingsUpdate,
+  type CheckId,
+  type CheckResult,
+  type CoreEvent,
+  type CoreRequest,
+} from './shared/types';
+
+const SPIKE_REPORT = process.argv.includes('--spike-report');
+
+// 画面内のブラウザ（プレビュー欄）に Playwright が CDP で接続できるようにする。
+// ポート 0 で空いている番号を割り当て、Chromium が書く DevToolsActivePort から読む。
+// 待ち受けは 127.0.0.1 のみ（Chromium の既定）。
+app.commandLine.appendSwitch('remote-debugging-port', process.env.TWIN_CDP_PORT ?? '0');
+// コンテナ（root 実行）での動作確認用。普段の Mac では使わない
+if (process.env.TWIN_NO_SANDBOX === '1') app.commandLine.appendSwitch('no-sandbox');
+
+let mainWindow: BrowserWindow | undefined;
+let previewView: WebContentsView | undefined;
+let core: UtilityProcess | undefined;
+let coreReady: Promise<void> | undefined;
+const pending = new Map<string, (results: CheckResult[]) => void>();
+
+function startCore(): void {
+  core = utilityProcess.fork(path.join(__dirname, 'entry.cjs'), [], {
+    serviceName: 'twin-core',
+    stdio: 'inherit',
+  });
+  coreReady = new Promise((resolve) => {
+    core?.on('message', (event: CoreEvent) => {
+      switch (event.type) {
+        case 'ready':
+          resolve();
+          break;
+        case 'checkUpdate':
+          mainWindow?.webContents.send('twin:checkUpdate', event.result);
+          break;
+        case 'checksDone':
+          pending.get(event.requestId)?.(event.results);
+          pending.delete(event.requestId);
+          break;
+        case 'log':
+          console[event.level](`[core] ${event.message}`);
+          break;
+      }
+    });
+  });
+  core.on('exit', (code) => console.warn(`[core] exited with code ${code}`));
+}
+
+async function cdpEndpoint(timeoutMs = 5000): Promise<string | undefined> {
+  const fixed = process.env.TWIN_CDP_PORT;
+  if (fixed && fixed !== '0') return `http://127.0.0.1:${fixed}`;
+  const file = path.join(app.getPath('userData'), 'DevToolsActivePort');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const port = fs.readFileSync(file, 'utf8').split('\n')[0]?.trim();
+      if (port) return `http://127.0.0.1:${port}`;
+    } catch {
+      // まだ書かれていない
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return undefined;
+}
+
+async function runChecks(only?: CheckId[]): Promise<CheckResult[]> {
+  await coreReady;
+  const requestId = randomUUID();
+  const request: CoreRequest = {
+    type: 'runChecks',
+    requestId,
+    only,
+    auth: await getAuthCredentials(),
+    cdpEndpoint: await cdpEndpoint(),
+    previewTitle: PREVIEW_TITLE,
+  };
+  return new Promise((resolve) => {
+    pending.set(requestId, resolve);
+    core?.postMessage(request);
+  });
+}
+
+function layoutPreview(): void {
+  if (!mainWindow || !previewView) return;
+  const [width, height] = mainWindow.getContentSize();
+  previewView.setBounds({ x: SIDEBAR_WIDTH, y: 0, width: Math.max(0, width - SIDEBAR_WIDTH), height });
+}
+
+function createWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    title: 'twin',
+    show: !SPIKE_REPORT || process.env.TWIN_SHOW === '1',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // プレビュー欄。本番ではチケットごとの開発サーバーの URL を読み込む
+  previewView = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true } });
+  win.contentView.addChildView(previewView);
+  void previewView.webContents.loadURL(PREVIEW_FIXTURE_URL);
+  win.on('resize', layoutPreview);
+
+  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
+    void win.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+  } else {
+    void win.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
+  }
+  return win;
+}
+
+ipcMain.handle('twin:getAuthSettings', () => getAuthView());
+ipcMain.handle('twin:updateAuthSettings', (_event, update: AuthSettingsUpdate) => updateAuth(update));
+ipcMain.handle('twin:runChecks', (_event, only?: CheckId[]) => runChecks(only));
+
+function waitForLoad(contents: Electron.WebContents): Promise<void> {
+  if (!contents.isLoading()) return Promise.resolve();
+  return new Promise((resolve) => contents.once('did-finish-load', () => resolve()));
+}
+
+/** 確認をすべて実行して結果を出力し、終了する（コンテナや CI での確認用） */
+async function spikeReport(): Promise<void> {
+  if (!mainWindow || !previewView) return;
+  await Promise.all([waitForLoad(mainWindow.webContents), waitForLoad(previewView.webContents)]);
+  const only = process.env.TWIN_SPIKE_ONLY?.split(',') as CheckId[] | undefined;
+  const results = await runChecks(only);
+  fs.writeFileSync(path.join(app.getPath('userData'), 'spike-report.json'), JSON.stringify(results, null, 2));
+  console.log(`TWIN_SPIKE_REPORT ${JSON.stringify(results)}`);
+  const shot = process.env.TWIN_SPIKE_SCREENSHOT;
+  if (shot) {
+    await new Promise((r) => setTimeout(r, 800));
+    fs.writeFileSync(shot, (await mainWindow.webContents.capturePage()).toPNG());
+    fs.writeFileSync(shot.replace(/\.png$/, '-preview.png'), (await previewView.webContents.capturePage()).toPNG());
+  }
+  app.exit(results.some((r) => r.status === 'fail') ? 1 : 0);
+}
+
+app.whenReady().then(() => {
+  startCore();
+  mainWindow = createWindow();
+  layoutPreview();
+  if (SPIKE_REPORT) void spikeReport();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createWindow();
+      layoutPreview();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => core?.kill());
