@@ -67,6 +67,13 @@ interface Rule {
   reason: string;
 }
 
+// コマンドの先頭に限らない: sudo / env / xargs / $( ) / 絶対パス の後ろにも現れる
+const FETCH_TOOL = /(?:^|[\s/("'`{=])(?:curl|wget|http|xh)\s/;
+// 短い印は -sd のようにまとめて書けるので、まとまりの中の d / F / T を見る（-f は「失敗を返す」で送信ではない）
+const SEND_FLAG =
+  /(?:\s-X\s*(?:POST|PUT|PATCH|DELETE|post|put|patch|delete)\b|\s--request[=\s]+(?:POST|PUT|PATCH|DELETE|post|put|patch|delete)\b|\s--data\b|\s--data-[a-z]+\b|\s--form\b|\s--json\b|\s--upload-file\b|\s--post-(?:data|file)\b|\s--method[=\s]+(?:POST|PUT|PATCH|DELETE)\b|\s-[A-Za-z]*[dFT](?:[\s@=]|$))/;
+const LOCAL_HOST = /\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\b/;
+
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const RULES: Rule[] = [
@@ -147,23 +154,23 @@ const RULES: Rule[] = [
     reason:
       '外部への送信（メール、チャット、外部 API への書き込み）は本人の確認が必要です',
     test: (cmd) => {
-      // 送信の印（-d、--json など）は、同じコマンドの中にあるときだけ数える。
-      // 全体で見ると `curl -sL <url> | grep …; gh pr view --json …` のような読み取りまで止めてしまう
-      const sends = cmd
-        .replace(/'[^']*'|"[^"]*"/g, '""')
-        .split(/&&|\|\||;|\|/)
-        .some(
-          (part) =>
-            /^\s*(?:\w+=\S*\s+)*(?:curl|wget|http|xh)\s/.test(part) &&
-            /(?:\s-X\s*(?:POST|PUT|PATCH|DELETE)\b|\s--data\b|\s-d\s|\s--form\b|\s-F\s|\s--json\b|--method=(?:POST|PUT|PATCH|DELETE))/.test(
-              part,
-            ),
-        );
-      const local = /\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\b/.test(
-        cmd,
+      // 送信の印は、同じコマンドの中にあるときだけ数える（全体で見ると、読むだけの curl と
+      // 別のコマンドの --json を合わせて止めてしまう）。
+      // 区切りは引用符を消さずに行う: `sh -c "curl -d …"` の中身を見失わないため。
+      // 引用符の中の | で切れて見逃す形に備え、引用符を消した区切りでも同じ判定をする
+      const noRedirect = cmd.replace(/[0-9]?>&[0-9-]|&>>?/g, ' ');
+      const split = (text: string) => text.split(/&&|\|\||[;|&\n]/);
+      const sends = [
+        ...split(noRedirect),
+        ...split(noRedirect.replace(/'[^']*'|"[^"]*"/g, '""')),
+      ].some(
+        (part) =>
+          FETCH_TOOL.test(part) &&
+          SEND_FLAG.test(part) &&
+          !LOCAL_HOST.test(part),
       );
       return (
-        (sends && !local) ||
+        sends ||
         /\b(?:sendmail|mail|mailx)\s/.test(cmd) ||
         /\bslack\s+(?:chat|send)/.test(cmd)
       );
@@ -181,6 +188,10 @@ const RULES: Rule[] = [
 ];
 
 /** 書き換えをしないコマンド（reviewer 用）。先頭のコマンドで判定する */
+// 読み取りのコマンドでも、書き換えになる使い方（find -delete、sort -o、awk の system、git branch -D など）
+const READ_ONLY_WRITES =
+  /^(?:find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|sort\b.*\s(?:-o\b|--output\b)|awk\b|git\s+branch\b.*\s(?:-[dDmMcCf]\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--edit-description\b))/;
+
 const READ_ONLY_COMMANDS =
   /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|pnpm\s+exec\s+(?:oxlint|tsc|vitest|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
 
@@ -302,18 +313,26 @@ export function decide(
       }
     }
     if (ctx.readOnly) {
-      // 引用符の中の | や ; で区切らないよう、先に引用符の中身を落とす
-      const bare = cmd.replace(/'[^']*'|"[^"]*"/g, '""');
+      // 引用符の中の | や ; で区切らないよう、先に引用符の中身を落とす。
+      // ただし $( ) とバッククォートは引用符の中でも実行されるので、元の文字列で見る
+      const substitutes = /\$\(|`/.test(cmd);
+      const bare = cmd
+        .replace(/'[^']*'|"[^"]*"/g, '""')
+        .replace(/[0-9]?>&[0-9-]/g, '');
       const redirects = /(?:^|[^0-9&>])>>?\s*(?!\/dev\/null\b)\S/.test(
-        bare
-          .replace(/[0-9]?>&[0-9]/g, '')
-          .replace(/[0-9]>>?\s*\/dev\/null/g, ''),
+        bare.replace(/[0-9]>>?\s*\/dev\/null/g, ''),
       );
       const parts = bare
-        .split(/&&|\|\||;|\|/)
+        .split(/&&|\|\||[;|&\n]/)
         .map((p) => p.trim())
         .filter(Boolean);
-      if (redirects || !parts.every((p) => READ_ONLY_COMMANDS.test(p))) {
+      const writes = parts.some((p) => READ_ONLY_WRITES.test(p));
+      if (
+        substitutes ||
+        redirects ||
+        writes ||
+        !parts.every((p) => READ_ONLY_COMMANDS.test(p))
+      ) {
         return {
           behavior: 'deny',
           reason: 'レビュアーは読み取りとテストのコマンドだけ使えます',
