@@ -24,6 +24,7 @@ function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
       return never();
     },
     getComments: async () => [],
+    setSecrets: () => {},
     setKind: async (_t: unknown, kind: string) => {
       log.kinds.push(kind);
       return { kind };
@@ -149,12 +150,96 @@ describe('TwinService.answerTicket の記録（I-1b）', () => {
         },
       ]),
     ).toEqual([
-      { ticket: 'me/app#1', commentId: 77, consultationCommentId: 55 },
+      expect.objectContaining({
+        ticket: 'me/app#1',
+        text: '1. マージする',
+        consultationCommentId: 55,
+        pendingId: expect.any(String),
+      }),
+      expect.objectContaining({
+        ticket: 'me/app#1',
+        commentId: 77,
+        consultationCommentId: 55,
+        pendingId: expect.any(String),
+      }),
     ]);
   });
 
   it('確認が無い返答も、コメントの id は残す（確認の id は無し）', async () => {
-    expect(await answered([])).toEqual([{ ticket: 'me/app#1', commentId: 77 }]);
+    const [pending, done] = await answered([]);
+    expect(pending).not.toHaveProperty('consultationCommentId');
+    expect(done).toMatchObject({ ticket: 'me/app#1', commentId: 77 });
+  });
+
+  it('途中の記録は、コメントを書く前に残す（書いている途中で落ちても、返答を読めるように）', async () => {
+    const seen: unknown[] = [];
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-')),
+    );
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const { tracker } = fakeTracker({
+      comment: async () => {
+        seen.push(...home.readJsonl('state/answers.jsonl'));
+        throw new Error('接続が切れた');
+      },
+    });
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      { tracker, workspaces: {} as Workspaces },
+    );
+    await expect(
+      service.answerTicket('me/app#1', '1. マージする', auth),
+    ).rejects.toThrow('接続');
+    expect(seen).toEqual([
+      expect.objectContaining({
+        pendingId: expect.any(String),
+        text: '1. マージする',
+      }),
+    ]);
+  });
+});
+
+describe('TwinService.answerTicket は、最新でない確認への答えを断る', () => {
+  const comments = [
+    {
+      id: 55,
+      author: 'me',
+      byTwin: true,
+      marker: { kind: 'escalation', attrs: { reason: 'agent' } },
+    },
+    {
+      id: 60,
+      author: 'me',
+      byTwin: true,
+      marker: { kind: 'escalation', attrs: { reason: 'merge' } },
+    },
+  ];
+  const build = () => {
+    const { tracker, log } = fakeTracker();
+    return {
+      log,
+      service: make({
+        ...tracker,
+        getComments: async () => comments,
+      } as Tracker),
+    };
+  };
+
+  it('画面が見せていた確認が最新でなければ、コメントを書かず、実行もしない', async () => {
+    const { service, log } = build();
+    await expect(
+      service.answerTicket('me/app#1', '1', auth, 55),
+    ).rejects.toThrow('新しい確認');
+    expect(log.comments).toEqual([]);
+    expect((await service.runState()).running).toBeUndefined();
+  });
+
+  it('最新の確認なら通す', async () => {
+    const { service, log } = build();
+    await service.answerTicket('me/app#1', '1', auth, 60);
+    expect(log.comments).toEqual(['1']);
   });
 });
 

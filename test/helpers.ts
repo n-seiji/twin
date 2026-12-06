@@ -5,7 +5,9 @@ import type {
   TriageOutput,
 } from '../src/core/prompts';
 import type { GhApi } from '../src/core/tracker';
-import type { Exec } from '../src/core/workspace';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Exec, GitTrust, Workspaces } from '../src/core/workspace';
 
 /** 作業用のコピーの HEAD、レビューが承認したコミット、PR の先頭（既定は全部同じ） */
 export const HEAD_SHA = '1111111111111111111111111111111111111111';
@@ -53,6 +55,10 @@ export function fakeGitHub() {
   const statusesBySha = new Map<string, { state: string }[]>();
   const readyHooks: ((pull: FakePull) => void)[] = [];
   const state = { baseSha: BASE_SHA };
+  /** GET contents/{path}?ref=<sha> が返すファイル。無ければ 404 */
+  const files = new Map<string, string>();
+  /** contents を読んだときの ref（GitHub のベースブランチの先頭で読んでいるかの確認用） */
+  const contentRefs: string[] = [];
   const openPull = (
     o: Partial<Omit<FakePull, 'files'>> & {
       files?: (string | { filename: string; previous_filename?: string })[];
@@ -174,6 +180,18 @@ export function fakeGitHub() {
         statuses: list,
       };
     }
+    const content = /^repos\/me\/app\/contents\/([^?]+)\?ref=(\w+)$/.exec(p);
+    if (method === 'GET' && content) {
+      contentRefs.push(content[2] as string);
+      const text = files.get(content[1] as string);
+      if (text === undefined)
+        throw new Error(`gh api GET ${p}: gh: Not Found (HTTP 404)`);
+      return {
+        type: 'file',
+        encoding: 'base64',
+        content: Buffer.from(text).toString('base64'),
+      };
+    }
     const branch = /^repos\/me\/app\/branches\/([^?]+)$/.exec(p);
     if (method === 'GET' && branch)
       return { name: branch[1], commit: { sha: state.baseSha } };
@@ -219,6 +237,13 @@ export function fakeGitHub() {
     /** `gh pr ready` が動いたとき（draft が外れたあと）に呼ばれる。CI が走り出すところを真似るのに使う */
     readyHooks,
     state,
+    files,
+    contentRefs,
+    /** ベースブランチの WORKFLOW.md（GitHub にあるもの） */
+    setWorkflow: (text: string | undefined) => {
+      if (text === undefined) files.delete('WORKFLOW.md');
+      else files.set('WORKFLOW.md', text);
+    },
   };
 }
 
@@ -273,7 +298,6 @@ export const approveNeedsHuman: ReviewOutput = {
  */
 export function fakeExec(
   state: {
-    workflow?: string;
     ahead?: number;
     pushed?: string;
     head?: string;
@@ -288,17 +312,15 @@ export function fakeExec(
 ) {
   const calls: string[] = [];
   const cwds: (string | undefined)[] = [];
+  const envs: (Record<string, string> | undefined)[] = [];
   const exec: Exec = async (cmd, args, opts) => {
-    const line = `${cmd} ${args.join(' ')}`;
+    // 分身の本体の git は、危ない設定を無効にする -c を先頭に付けて動く。場面の判定には、その後ろだけを使う
+    let rest = args;
+    while (cmd === 'git' && rest[0] === '-c') rest = rest.slice(2);
+    const line = `${cmd} ${rest.join(' ')}`;
     calls.push(line);
     cwds.push(opts.cwd);
-    if (line.startsWith('git show ') && line.endsWith(':WORKFLOW.md')) {
-      if (state.workflow === undefined)
-        throw new Error(
-          "fatal: path 'WORKFLOW.md' does not exist in 'origin/main'",
-        );
-      return state.workflow;
-    }
+    envs.push(opts.env);
     if (line.startsWith('git rev-list --count')) return `${state.ahead ?? 0}\n`;
     if (line.startsWith('git ls-remote --heads')) return state.pushed ?? '';
     if (line === 'git rev-parse HEAD') return `${state.head ?? HEAD_SHA}\n`;
@@ -308,7 +330,10 @@ export function fakeExec(
       if (state.afterFetchBase) state.originBase = state.afterFetchBase;
       return '';
     }
-    if (line === 'git status --porcelain --untracked-files=all')
+    if (
+      line ===
+      'git status --porcelain --untracked-files=all --ignore-submodules=all'
+    )
       return state.dirty ?? '';
     if (line.startsWith('git worktree ')) return '';
     if (line.startsWith('gh pr ready ')) {
@@ -324,5 +349,29 @@ export function fakeExec(
     if (line.startsWith('hop rm ')) return '';
     throw new Error(`unexpected ${line}`);
   };
-  return { exec, calls, cwds, state };
+  return { exec, calls, cwds, envs, state };
 }
+
+/**
+ * Workspaces の代わり。ensure は作業用のコピーを返し、gitTrust は、その .git ファイルを想定どおりに書いたうえで、行き先を返す
+ * （本物の git での確かめは workspace-git のテスト）
+ */
+export const fakeWorkspaces = (workspace: () => string) =>
+  ({
+    ensure: async () => workspace(),
+    rootClone: async () => '/root/app',
+    gitTrust: async (
+      _repo: string,
+      ws: string,
+      _branch: string,
+    ): Promise<GitTrust> => {
+      const gitDir = `/root/app/.git/worktrees/${path.basename(ws)}`;
+      fs.writeFileSync(path.join(ws, '.git'), `gitdir: ${gitDir}\n`);
+      return {
+        workspace: ws,
+        root: '/root/app',
+        commonDir: '/root/app/.git',
+        gitDir,
+      };
+    },
+  }) as unknown as Workspaces;

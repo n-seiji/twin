@@ -67,17 +67,24 @@ import {
   type ApprovalRecord,
   type ConsultationRecord,
   type LandingResult,
+  type VerifiedRecord,
 } from './landing';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import type { Tracker } from './tracker';
 import { redact } from './redact';
 import {
-  baseBranchReader,
+  githubWorkflowReader,
   loadWorkflow,
   renderTemplate,
   type Workflow,
 } from './workflow';
-import { execTool, type Exec, type Workspaces } from './workspace';
+import {
+  execTool,
+  gitsFor,
+  type Exec,
+  type Gits,
+  type Workspaces,
+} from './workspace';
 
 /**
  * Orchestrator（仕様書 7 章）。1 つのチケットを「止まるところ」まで進める。
@@ -95,7 +102,7 @@ export interface OrchestratorDeps {
   emit: (event: RunEvent) => void;
   /** テスト用に差し替えられるエージェント */
   agent?: typeof runAgent;
-  /** git を呼ぶ（ベースブランチの WORKFLOW.md、調査の後の確認）。テスト用に差し替えられる */
+  /** git と gh を呼ぶ（調査の後の確認、レビューと着地の前の確認）。テスト用に差し替えられる */
   exec?: Exec;
   /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
   sleep?: (ms: number) => Promise<void>;
@@ -125,14 +132,18 @@ export function monthSpend(home: TwinHome, now = new Date()): number {
     .reduce((sum, r) => sum + (r.costUsd || 0), 0);
 }
 
-function runHook(script: string, cwd: string): Promise<string> {
+function runHook(
+  script: string,
+  cwd: string,
+  env: Record<string, string> = {},
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       'bash',
       ['-lc', script],
       {
         cwd,
-        env: { ...process.env, PATH: augmentedPath(process.env.PATH) },
+        env: { ...process.env, PATH: augmentedPath(process.env.PATH), ...env },
         timeout: 15 * 60_000,
         maxBuffer: 16 * 1024 * 1024,
       },
@@ -264,6 +275,11 @@ export async function runTicket(
   const ghToken = await exec('gh', ['auth', 'token'], {})
     .then((out) => out.trim() || undefined)
     .catch(() => undefined);
+  // 画面にも、ログにも、Issue のコメントにも出さない値。実行のたびに登録し直す
+  const secrets = [ghToken, deps.auth.apiKey].filter((v): v is string =>
+    Boolean(v),
+  );
+  tracker.setSecrets(secrets);
   const id = ticketId(ref);
   let ticket: Ticket | undefined;
   const emit = (kind: RunEvent['kind'], text: string) =>
@@ -281,7 +297,7 @@ export async function runTicket(
     extra?: Record<string, string>,
   ) => {
     // エージェントは .env や gh の出力を読むので、画面にもログにも出す前に秘密を伏せる（ここが記録の出入口）
-    const text = redact(rawText, deps.auth.apiKey ? [deps.auth.apiKey] : []);
+    const text = redact(rawText, secrets);
     emit(kind, text);
     home.appendJsonl(`logs/${new Date().toISOString().slice(0, 10)}.jsonl`, {
       ticket: id,
@@ -398,10 +414,19 @@ export async function runTicket(
     ref.repo,
     branch,
     config.defaults.base_branch,
+    (text) => log('error', text),
   );
+  let git: Gits;
+  try {
+    git = gitsFor(exec, await workspaces.gitTrust(ref.repo, workspace, branch));
+    git.assertWorkspace();
+  } catch (error) {
+    log('error', error instanceof Error ? error.message : String(error));
+    return 'failed';
+  }
   const workflow: Workflow = await loadWorkflow(
-    baseBranchReader(exec, workspace, config.defaults.base_branch),
-    `origin/${config.defaults.base_branch}:WORKFLOW.md`,
+    githubWorkflowReader(tracker, ref.repo, config.defaults.base_branch),
+    `GitHub の ${config.defaults.base_branch}:WORKFLOW.md`,
   );
   for (const w of workflow.warnings) log('info', w);
   const routes = workflow.routes;
@@ -413,12 +438,12 @@ export async function runTicket(
     });
     if (workflow.hooks.after_create) {
       log('info', '作業用のコピーの準備コマンドを実行しています');
-      await runHook(workflow.hooks.after_create, workspace);
+      await runHook(workflow.hooks.after_create, workspace, git.hookEnv());
     }
   }
   if (workflow.hooks.before_run)
-    await runHook(workflow.hooks.before_run, workspace).catch((e) =>
-      log('error', `before_run: ${String(e)}`),
+    await runHook(workflow.hooks.before_run, workspace, git.hookEnv()).catch(
+      (e) => log('error', `before_run: ${String(e)}`),
     );
   log('info', '作業用のコピーを用意しました', {
     workspace,
@@ -426,6 +451,12 @@ export async function runTicket(
     branch,
   });
 
+  const gitAccess = {
+    commonDir: git.trust.commonDir,
+    gitDir: git.trust.gitDir,
+    branch,
+    baseBranch: config.defaults.base_branch,
+  };
   const guardBase = {
     workspace,
     baseBranch: config.defaults.base_branch,
@@ -476,6 +507,7 @@ export async function runTicket(
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
+        git: gitAccess,
         ghToken,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
@@ -566,25 +598,13 @@ export async function runTicket(
   };
 
   /** 調査はコミットも push もしない決まり。ガードをすり抜けた分を、git で確かめて記録する */
-  const verifyNoDelivery = async (
-    cwd: string,
-    workBranch: string,
-    baseBranch: string,
-  ) => {
+  const verifyNoDelivery = async (workBranch: string, baseBranch: string) => {
     try {
       const ahead = (
-        await exec(
-          'git',
-          ['rev-list', '--count', `origin/${baseBranch}..HEAD`],
-          {
-            cwd,
-          },
-        )
+        await git.ticket(['rev-list', '--count', `origin/${baseBranch}..HEAD`])
       ).trim();
       const pushed = (
-        await exec('git', ['ls-remote', '--heads', 'origin', workBranch], {
-          cwd,
-        })
+        await git.root(['ls-remote', '--heads', 'origin', workBranch])
       ).trim();
       if (ahead !== '0')
         log(
@@ -727,6 +747,7 @@ export async function runTicket(
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
+        git: gitAccess,
         ghToken,
         auth: deps.auth,
         // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
@@ -750,7 +771,7 @@ export async function runTicket(
       });
       record(stage, 'lead', lead);
       if (ticket.kind === 'investigation')
-        await verifyNoDelivery(workspace, branch, config.defaults.base_branch);
+        await verifyNoDelivery(branch, config.defaults.base_branch);
       if (!lead.ok || !isStageOutput(lead.output)) {
         if (signal.aborted) return 'canceled';
         if (lead.error === 'error_max_turns') {
@@ -848,9 +869,7 @@ export async function runTicket(
       let reviewedHead: string | undefined;
       if (stage === 'review') {
         try {
-          reviewedHead = (
-            await exec('git', ['rev-parse', 'HEAD'], { cwd: workspace })
-          ).trim();
+          reviewedHead = (await git.ticket(['rev-parse', 'HEAD'])).trim();
         } catch (error) {
           log(
             'error',
@@ -862,8 +881,7 @@ export async function runTicket(
         try {
           const base = await checkReviewBase({
             tracker,
-            exec,
-            workspace,
+            git,
             repo: ref.repo,
             branch,
             baseBranch: config.defaults.base_branch,
@@ -960,6 +978,7 @@ export async function runTicket(
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
+        git: gitAccess,
         ghToken,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
@@ -1034,7 +1053,11 @@ export async function runTicket(
           tracker,
           workspaces,
           exec,
+          git,
           runScript: runHook,
+          verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
+          onVerified: (record) =>
+            home.appendJsonl('state/verified.jsonl', record),
           approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
           consultations: landingRecords.consultations,
           answers: landingRecords.answers,

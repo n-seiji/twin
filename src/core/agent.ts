@@ -38,6 +38,8 @@ export interface AgentRunOptions {
   cwd: string;
   /** TWIN_HOME。エージェントの env には無いが、シェルから書けないよう、サンドボックスで明示して止める */
   twinHome: string;
+  /** コミットに要る git の場所（無ければ git には書けない） */
+  git?: GitWriteAccess;
   /** gh の認証トークン（本体が `gh auth token` で取る）。サンドボックスの中で gh を使うために渡す */
   ghToken?: string;
   auth: AuthCredentials;
@@ -75,16 +77,6 @@ export function denialMessage(
 - look_at: 本人が開くとよいもの（PR など）`;
 }
 
-/** パッケージの取得や build が書く、ユーザーのキャッシュ（作業用のコピーの外）。ここに分身の状態は無い */
-const CACHE_DIRS = [
-  '.npm',
-  '.cache',
-  '.local/state',
-  '.local/share/pnpm',
-  'Library/Caches',
-  'Library/pnpm',
-];
-
 const spellings = (p: string): string[] => {
   try {
     const real = fs.realpathSync(p);
@@ -94,9 +86,59 @@ const spellings = (p: string): string[] => {
   }
 };
 
+/** コミットに要る git の場所。本体が、ghq の root clone と worktree の名前から決めたもの（作業用のコピーの .git からは辿らない） */
+export interface GitWriteAccess {
+  /** root clone の .git */
+  commonDir: string;
+  /** `<commonDir>/worktrees/<名前>` */
+  gitDir: string;
+  /** チケットの作業ブランチ */
+  branch: string;
+  baseBranch: string;
+}
+
 /**
- * エージェントのシェル（Bash）を動かす OS サンドボックス。書き込みを作業用のコピー、一時ディレクトリ、キャッシュに限り、
- * TWIN_HOME（承認・確認・答えの記録）は明示して書けなくする。ネットワークは絞らない（gh、パッケージの取得に要る）。
+ * git の許可と禁止。root clone の .git は、本体が信用する設定（config、hooks）と参照（ベースブランチ、origin/*）を持つ。
+ * エージェントが書けると、本体が作業用のコピーで動かす git が、置かれた設定のプログラムを動かしてしまう。
+ * linked worktree のコミットに要る分だけを許す: オブジェクト、作業ブランチの参照とそのロックと reflog、worktree 自身のディレクトリ。
+ * packed-refs は書かせない（ベースブランチの参照が packed のとき、書き換えで動かせる）。そのロックだけは、コミットが一度作るので許す
+ */
+function gitPaths(g: GitWriteAccess): { allow: string[]; deny: string[] } {
+  const c = g.commonDir;
+  const worktree = g.gitDir;
+  const base = path.join(c, 'refs/heads', g.baseBranch);
+  return {
+    allow: [
+      path.join(c, 'objects'),
+      path.join(c, 'refs/heads', g.branch),
+      `${path.join(c, 'refs/heads', g.branch)}.lock`,
+      path.join(c, 'logs/refs/heads', g.branch),
+      path.join(c, 'packed-refs.lock'),
+      worktree,
+    ],
+    // 許可の中にあるもの（objects/info、worktree の commondir と gitdir）と、許可の外でも明示しておくもの
+    deny: [
+      path.join(c, 'config'),
+      path.join(c, 'config.worktree'),
+      path.join(c, 'hooks'),
+      path.join(c, 'info'),
+      path.join(c, 'HEAD'),
+      path.join(c, 'packed-refs'),
+      path.join(c, 'refs/remotes'),
+      base,
+      `${base}.lock`,
+      path.join(c, 'objects/info'),
+      path.join(worktree, 'commondir'),
+      path.join(worktree, 'gitdir'),
+      path.join(worktree, 'config.worktree'),
+    ],
+  };
+}
+
+/**
+ * エージェントのシェル（Bash）を動かす OS サンドボックス。書き込みを作業用のコピー、一時ディレクトリ、git のコミットに要る分に限り、
+ * TWIN_HOME（承認・確認・答えの記録）は明示して書けなくする。共有のキャッシュ（~/.npm、~/Library/Caches など）にも書かせない
+ * （環境変数で、実行ごとの一時ディレクトリに向ける。env.ts）。ネットワークは絞らない（gh、パッケージの取得に要る）。
  * allowUnsandboxedCommands: false は、サンドボックスの外で動かす道を塞ぐほか、プロジェクトの設定（エージェントが書き換えられる）が
  * 書き込み先を足すのも SDK に無視させる。autoAllowBashIfSandboxed を切るのは、サンドボックスの中のコマンドもガードに通すため。
  * Write や Edit などのファイルの道具はサンドボックスの対象外で、ガード（guard.ts）が作業用のコピーの中に限る
@@ -104,9 +146,9 @@ const spellings = (p: string): string[] => {
 export function sandboxFor(
   workspace: string,
   twinHome: string,
-  gitDir?: string,
+  git?: GitWriteAccess,
 ): SandboxSettings {
-  const home = os.homedir();
+  const paths = git ? gitPaths(git) : { allow: [], deny: [] };
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -118,36 +160,21 @@ export function sandboxFor(
     filesystem: {
       allowWrite: [
         ...new Set(
-          [
-            workspace,
-            ...(gitDir ? [gitDir] : []),
-            os.tmpdir(),
-            '/tmp',
-            '/var/tmp',
-            ...CACHE_DIRS.map((d) => path.join(home, d)),
-          ].flatMap(spellings),
+          [workspace, ...paths.allow, os.tmpdir(), '/tmp', '/var/tmp'].flatMap(
+            spellings,
+          ),
         ),
       ],
-      denyWrite: spellings(twinHome),
+      // 作業用のコピーの .git ファイルは、git の行き先を決める。許可の中（作業用のコピー）でも書けなくする
+      denyWrite: [
+        ...new Set(
+          [twinHome, path.join(workspace, '.git'), ...paths.deny].flatMap(
+            spellings,
+          ),
+        ),
+      ],
     },
   };
-}
-
-/** worktree のコミットは、root clone の .git（共通ディレクトリ）に書かれる。作業用のコピーの .git ファイルから辿る */
-export function gitCommonDir(workspace: string): string | undefined {
-  try {
-    const dotGit = path.join(workspace, '.git');
-    if (fs.statSync(dotGit).isDirectory()) return dotGit;
-    const gitdir = /^gitdir:\s*(.+)$/m.exec(
-      fs.readFileSync(dotGit, 'utf8'),
-    )?.[1];
-    if (!gitdir) return undefined;
-    const dir = path.resolve(workspace, gitdir.trim());
-    const common = fs.readFileSync(path.join(dir, 'commondir'), 'utf8').trim();
-    return fs.realpathSync(path.resolve(dir, common));
-  } catch {
-    return undefined;
-  }
 }
 
 /** サンドボックスを使えないときに、サンドボックスの外で動かさず、止めた理由を日本語で返す */
@@ -192,6 +219,8 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
     };
   };
 
+  // この実行だけのキャッシュ、gh の設定の置き場。共有の場所に書かせないため（終わったら消す）
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-run-'));
   const abortController = new AbortController();
   const onAbort = () => abortController.abort();
   o.signal.addEventListener('abort', onAbort);
@@ -204,12 +233,15 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
       options: {
         abortController,
         cwd: o.cwd,
-        env: buildAgentEnv(o.auth, process.env, { ghToken: o.ghToken }),
+        env: buildAgentEnv(o.auth, process.env, {
+          ghToken: o.ghToken,
+          runDir,
+        }),
         model: o.model,
         maxTurns: o.maxTurns,
         maxBudgetUsd: o.maxBudgetUsd,
         permissionMode: 'default',
-        sandbox: sandboxFor(o.cwd, o.twinHome, gitCommonDir(o.cwd)),
+        sandbox: sandboxFor(o.cwd, o.twinHome, o.git),
         canUseTool,
         hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
         settingSources: ['user', 'project', 'local'],
@@ -281,6 +313,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
     };
   } finally {
     o.signal.removeEventListener('abort', onAbort);
+    fs.rmSync(runDir, { recursive: true, force: true });
   }
 }
 

@@ -624,3 +624,25 @@ describe('Tracker.getChecks（check-runs と従来の commit status をあわせ
     await expect(t.getChecks('me/app', 's')).rejects.toThrow('403');
   });
 });
+
+describe('I-1: Issue に書くコメントは、秘密を伏せてから送る', () => {
+  const gho = 'gho_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+  it('登録した値（gh のトークン、API キー）と、形のある秘密を伏せる', async () => {
+    const posted: string[] = [];
+    const t = new Tracker(async (method, p, body) => {
+      if (method === 'GET' && p === 'user') return { login: 'me' };
+      posted.push((body as { body: string }).body);
+      return { id: 1, body: '', html_url: '', created_at: '', user: null };
+    });
+    t.setSecrets(['plain-secret-value-1234', gho]);
+    await t.comment(
+      { repo: 'me/app', number: 1 },
+      `ok ${gho}\nkey plain-secret-value-1234\nAuthorization: token ${'a'.repeat(40)}\nsha ${'b'.repeat(40)}`,
+    );
+    const body = posted[0] as string;
+    expect(body).not.toContain(gho);
+    expect(body).not.toContain('plain-secret-value-1234');
+    expect(body).not.toContain('a'.repeat(40));
+    expect(body).toContain('b'.repeat(40));
+  });
+});

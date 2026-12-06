@@ -18,14 +18,14 @@ import {
   approve,
   fakeExec,
   fakeGitHub,
+  fakeWorkspaces,
   scriptedAgent,
 } from './helpers';
-import type { Workspaces } from '../src/core/workspace';
 import type { RunEvent } from '../src/shared/types';
 
 let home: TwinHome;
 let workspace: string;
-const workspaces = { ensure: async () => workspace } as unknown as Workspaces;
+const workspaces = fakeWorkspaces(() => workspace);
 
 beforeEach(() => {
   home = new TwinHome(fs.mkdtempSync(path.join(os.tmpdir(), 'twin-orch-')));
@@ -939,10 +939,9 @@ describe('種類ごとの手順（route）', () => {
   });
 
   it('WORKFLOW.md の routes がレビューの無い実装を含むなら、無視して警告を出す', async () => {
-    const exec = fakeExec({
-      workflow: '---\nroutes:\n  docs: [implementation, report]\n---\n',
-    }).exec;
+    const exec = fakeExec().exec;
     const g = fakeGitHub();
+    g.setWorkflow('---\nroutes:\n  docs: [implementation, report]\n---\n');
     g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/docs' }];
     const events: RunEvent[] = [];
     const { agent, calls } = scriptedAgent([

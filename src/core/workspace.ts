@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { augmentedPath } from './env';
 
 /**
@@ -10,7 +11,7 @@ import { augmentedPath } from './env';
 export type Exec = (
   cmd: string,
   args: string[],
-  opts: { cwd?: string },
+  opts: { cwd?: string; env?: Record<string, string> },
 ) => Promise<string>;
 
 export const execTool: Exec = (cmd, args, opts) =>
@@ -20,7 +21,11 @@ export const execTool: Exec = (cmd, args, opts) =>
       args,
       {
         cwd: opts.cwd,
-        env: { ...process.env, PATH: augmentedPath(process.env.PATH) },
+        env: {
+          ...process.env,
+          PATH: augmentedPath(process.env.PATH),
+          ...opts.env,
+        },
         maxBuffer: 16 * 1024 * 1024,
       },
       (error, stdout, stderr) => {
@@ -34,6 +39,126 @@ export const execTool: Exec = (cmd, args, opts) =>
       },
     );
   });
+
+/**
+ * 作業用のコピーの git が、どこを指すべきか。エージェントが書き換えられない情報（ghq の root clone と worktree の名前）から決める。
+ * 作業用のコピーの `.git` ファイル、worktree の設定、共通の設定は、エージェントが書き換えうるので、そこから辿らない
+ */
+export interface GitTrust {
+  workspace: string;
+  root: string;
+  /** root clone の .git（コミットや参照が書かれる共通ディレクトリ） */
+  commonDir: string;
+  /** `<commonDir>/worktrees/<名前>`。名前は作業用のコピーのフォルダ名（git が重複で番号を足した名前は、不一致として断る） */
+  gitDir: string;
+}
+
+export function resolveGitTrust(root: string, workspace: string): GitTrust {
+  const realRoot = fs.realpathSync(root);
+  const commonDir = path.join(realRoot, '.git');
+  if (!fs.statSync(commonDir).isDirectory())
+    throw new Error(`${root} は通常の git のリポジトリではありません`);
+  return {
+    workspace,
+    root: realRoot,
+    commonDir,
+    gitDir: path.join(commonDir, 'worktrees', path.basename(workspace)),
+  };
+}
+
+/** 作業用のコピーの `.git` ファイルが、想定の場所を指しているか。違えば、この作業用のコピーでは何も動かさない */
+export function assertWorkspaceGit(t: GitTrust): void {
+  const dotGit = path.join(t.workspace, '.git');
+  let pointed: string | undefined;
+  try {
+    if (fs.lstatSync(dotGit).isFile())
+      pointed = /^gitdir:\s*(.+?)\s*$/m.exec(
+        fs.readFileSync(dotGit, 'utf8'),
+      )?.[1];
+  } catch {
+    // 無い、読めない: 下で断る
+  }
+  const resolved = pointed && path.resolve(t.workspace, pointed);
+  if (resolved !== t.gitDir)
+    throw new Error(
+      `作業用のコピーの .git が想定の場所（${t.gitDir}）を指していないので、git を動かしません（${resolved ?? '.git ファイルが読めません'}）。作業用のコピーを確かめてください`,
+    );
+}
+
+/**
+ * リポジトリの設定が動かす外部のプログラムを止める。ネットワークの認証（credential.helper、core.sshCommand）は
+ * 本人の設定（システム、ユーザー）に頼るので空にしない。リポジトリ側の config は、サンドボックスがエージェントに書かせない
+ */
+const SAFE_CONFIG = [
+  'core.fsmonitor=false',
+  'core.hooksPath=/dev/null',
+  'core.pager=cat',
+  'diff.external=',
+  'protocol.ext.allow=never',
+  'submodule.recurse=false',
+];
+
+export type Git = (args: string[]) => Promise<string>;
+
+export interface Gits {
+  trust: GitTrust;
+  /** 作業用のコピーの中の git（status、HEAD、差分）。.git の指す先を毎回確かめる */
+  ticket: Git;
+  /** root clone での git（fetch、ls-remote、worktree、参照）。作業用のコピーのファイルを読まない */
+  root: Git;
+  assertWorkspace: () => void;
+  /** 作業用のコピーで動かすフック（シェル）の中の git も同じ行き先と設定で動くようにする環境変数 */
+  hookEnv: () => Record<string, string>;
+}
+
+const runGit = (
+  exec: Exec,
+  args: string[],
+  cwd: string,
+  env: Record<string, string>,
+): Promise<string> =>
+  exec('git', [...SAFE_CONFIG.flatMap((c) => ['-c', c]), ...args], {
+    cwd,
+    env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+  });
+
+/** 分身の本体が作業用のコピーで動かす git は、すべてここを通す */
+export function gitsFor(exec: Exec, t: GitTrust): Gits {
+  const run = (args: string[], cwd: string, env: Record<string, string>) =>
+    runGit(exec, args, cwd, env);
+  return {
+    trust: t,
+    ticket: async (args) => {
+      assertWorkspaceGit(t);
+      return run(args, t.workspace, {
+        GIT_DIR: t.gitDir,
+        GIT_COMMON_DIR: t.commonDir,
+        GIT_WORK_TREE: t.workspace,
+      });
+    },
+    root: (args) =>
+      run(args, t.root, { GIT_DIR: t.commonDir, GIT_WORK_TREE: t.root }),
+    assertWorkspace: () => assertWorkspaceGit(t),
+    hookEnv: () => {
+      assertWorkspaceGit(t);
+      return {
+        GIT_DIR: t.gitDir,
+        GIT_COMMON_DIR: t.commonDir,
+        GIT_WORK_TREE: t.workspace,
+        GIT_CONFIG_COUNT: String(SAFE_CONFIG.length),
+        ...Object.fromEntries(
+          SAFE_CONFIG.flatMap((c, i) => {
+            const eq = c.indexOf('=');
+            return [
+              [`GIT_CONFIG_KEY_${i}`, c.slice(0, eq)],
+              [`GIT_CONFIG_VALUE_${i}`, c.slice(eq + 1)],
+            ];
+          }),
+        ),
+      };
+    },
+  };
+}
 
 export class Workspaces {
   constructor(private readonly exec: Exec = execTool) {}
@@ -62,11 +187,15 @@ export class Workspaces {
     repo: string,
     branch: string,
     baseBranch: string,
+    log?: (text: string) => void,
   ): Promise<string> {
     const root = await this.rootClone(repo);
-    await this.exec('git', ['fetch', 'origin', baseBranch], {
-      cwd: root,
-    }).catch(() => undefined);
+    await runGit(this.exec, ['fetch', 'origin', baseBranch], root, {
+      GIT_DIR: path.join(root, '.git'),
+      GIT_WORK_TREE: root,
+    }).catch((error: unknown) =>
+      log?.(`fetch できませんでした: ${String(error)}`),
+    );
     // `command hop` は hop のシェル関数（cd する）を避け、実行ファイルを直接呼ぶ。ここでは関数が無いので hop を直接呼ぶ
     const out = await this.exec('hop', [branch, '--create'], { cwd: root });
     const workspace = out
@@ -78,5 +207,23 @@ export class Workspaces {
       throw new Error(`hop が worktree のパスを返しませんでした（${branch}）`);
     }
     return workspace;
+  }
+
+  /**
+   * 作業用のコピーで使う git の行き先（root clone と worktree の名前から決める。作業用のコピーの .git からは辿らない）。
+   * 作業ブランチの参照の置き場は、packed-refs にまとめられると無くなる。サンドボックスは、その参照のファイルだけを許すので、
+   * 親のディレクトリは本体が先に作っておく（エージェントには、refs/heads を作る権限を渡さない）
+   */
+  async gitTrust(
+    repo: string,
+    workspace: string,
+    branch: string,
+  ): Promise<GitTrust> {
+    const trust = resolveGitTrust(await this.rootClone(repo), workspace);
+    for (const dir of ['refs/heads', 'logs/refs/heads'])
+      fs.mkdirSync(path.dirname(path.join(trust.commonDir, dir, branch)), {
+        recursive: true,
+      });
+    return trust;
   }
 }

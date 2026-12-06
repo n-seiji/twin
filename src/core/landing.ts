@@ -12,7 +12,7 @@ import {
 import type { PullStatus, Tracker } from './tracker';
 import type { Workflow } from './workflow';
 import { uncommittedPaths } from './workspace-checks';
-import type { Exec, Workspaces } from './workspace';
+import type { Exec, Gits, Workspaces } from './workspace';
 
 /**
  * 着地（仕様書 7.7）。結果共有のあと、PR をマージするか、本人に聞くかを決める。
@@ -155,7 +155,9 @@ export interface LandingContext {
   comments: TicketComment[];
   tracker: Tracker;
   workspaces: Pick<Workspaces, 'rootClone'>;
+  /** gh、hop を呼ぶ。git は git を通す */
   exec: Exec;
+  git: Gits;
   /** WORKFLOW.md の merge.verify を動かす（承認した sha をチェックアウトした、きれいな場所で） */
   runScript: (script: string, cwd: string) => Promise<string>;
   /** 分身の本体が、レビューのコメントと一緒に残した承認の記録（TWIN_HOME の state/approvals.jsonl） */
@@ -163,6 +165,9 @@ export interface LandingContext {
   /** 分身の本体が出した確認の記録（state/consultations.jsonl）と、アプリで答えた返答の記録（state/answers.jsonl） */
   consultations: ConsultationRecord[];
   answers: AnswerRecord[];
+  /** 確認コマンドが通ったコミット（state/verified.jsonl）。同じコミットでは、依存の入れ直しからやり直さない */
+  verified: VerifiedRecord[];
+  onVerified: (record: VerifiedRecord) => void;
   /** テスト用に差し替えられる待ち */
   sleep?: (ms: number) => Promise<void>;
   log: (kind: 'info' | 'error', text: string) => void;
@@ -175,6 +180,13 @@ export interface LandingContext {
   };
 }
 
+/** 確認コマンド（merge.verify）が通ったコミット。失敗は残さない（直さずに再実行したときは、もう一度動かす） */
+export interface VerifiedRecord {
+  ticket: string;
+  head: string;
+  verify: string;
+}
+
 /** 分身の本体が確認のコメントを書くたびに残す記録。確認の印も、本人のアカウントで誰でも（エージェントも）書ける */
 export interface ConsultationRecord {
   ticket: string;
@@ -183,12 +195,23 @@ export interface ConsultationRecord {
   head?: string;
 }
 
-/** アプリが本人の返答を書くたびに残す記録。GitHub に直接書いた返答は、ここに無い */
+/**
+ * アプリが本人の返答を書くたびに残す記録。GitHub に直接書いた返答は、ここに無い。
+ * コメントの id は投稿のあとでしか分からないので、投稿の前に「途中」の記録（pendingId、text、at）を書き、
+ * 投稿のあとに id を付けた記録（同じ pendingId）を書く。途中のまま残った記録は、書いた直後の同じ文面の返信を、アプリの答えとして扱う
+ */
 export interface AnswerRecord {
   ticket: string;
-  commentId: number;
+  commentId?: number;
   consultationCommentId?: number;
+  pendingId?: string;
+  text?: string;
+  at?: string;
 }
+
+/** 途中の記録から、この時間のあいだに本人のアカウントで書かれた同じ文面の返信を、アプリの答えとみなす（時計のずれの分を前に足す） */
+const PENDING_WINDOW_MS = 10 * 60 * 1000;
+const CLOCK_SKEW_MS = 2 * 60 * 1000;
 
 export interface LandingRecords {
   ticket: string;
@@ -274,15 +297,26 @@ export function landingAnswer(
   // 取り消す返答が後から来ることがある。読むのは最後の 1 件だけ
   const last = after.findLast((c) => !c.byTwin && c.author === owner);
   if (!last) return undefined;
+  const text = last.body.trim();
+  const sent = Date.parse(last.createdAt);
   return {
     reason,
-    text: last.body.trim(),
+    text,
     head: escalation.marker?.attrs.head,
     fromApp: rec.answers.some(
       (a) =>
         a.ticket === rec.ticket &&
-        a.commentId === last.id &&
-        a.consultationCommentId === escalation.id,
+        a.consultationCommentId === escalation.id &&
+        (a.commentId === last.id ||
+          // 投稿のあとの記録が書かれなかったもの（途中の記録だけが残っている）
+          (a.pendingId !== undefined &&
+            a.commentId === undefined &&
+            a.text === text &&
+            !rec.answers.some(
+              (d) => d.pendingId === a.pendingId && d.commentId !== undefined,
+            ) &&
+            sent >= Date.parse(a.at ?? '') - CLOCK_SKEW_MS &&
+            sent <= Date.parse(a.at ?? '') + PENDING_WINDOW_MS)),
     ),
   };
 }
@@ -378,6 +412,32 @@ function blockedConsult(
   };
 }
 
+/** GitHub に書かれた「マージする」を、マージの許可として読めないとき。同じコミットについて、アプリで答え直してもらう */
+function askInApp(repo: string, head: string | undefined): LandingResult {
+  return {
+    kind: 'consult',
+    reason: 'merge',
+    head,
+    escalation: {
+      headline: 'マージするなら、アプリで答え直してください',
+      background:
+        'GitHub に書かれた返答では、マージしません（Issue には分身以外も書けるので、マージの許可は、アプリで答えたものだけを読みます）。マージするときは、このアプリの確認の画面で「マージする」を選んでください。',
+      question: 'この PR をマージしてよいですか？',
+      options: [
+        {
+          label: 'マージする',
+          consequence: '分身がこの PR をマージし、作業用のコピーを片付けます。',
+        },
+        FIX_OPTION,
+        CLOSE_OPTION,
+      ],
+      recommended_reason:
+        '先の確認と同じ内容です。勧める案はありません。見てほしいところは、先の確認に書いてあります。',
+      look_at: [],
+    },
+  };
+}
+
 /** `gh pr ready` のあと、CI が走り出すまでの間。すぐ読むと、まだ 1 件も無い */
 const READY_SETTLE_MS = 5000;
 
@@ -392,16 +452,14 @@ async function verifyInCleanCheckout(
 ): Promise<string> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-verify-'));
   try {
-    await c.exec('git', ['worktree', 'add', '--detach', dir, sha], {
-      cwd: c.workspace,
-    });
+    await c.git.root(['worktree', 'add', '--detach', dir, sha]);
     // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）
     if (c.workflow.hooks.after_create)
       await c.runScript(c.workflow.hooks.after_create, dir);
     return await c.runScript(verify, dir);
   } finally {
-    await c
-      .exec('git', ['worktree', 'remove', '--force', dir], { cwd: c.workspace })
+    await c.git
+      .root(['worktree', 'remove', '--force', dir])
       .catch((error: unknown) =>
         c.log(
           'error',
@@ -422,13 +480,14 @@ export async function landPullRequest(
   if (c.reply) {
     const { reason, text, fromApp } = c.reply;
     let choice = parseLandingReply(reason, text);
-    // GitHub に直接書けるのは、本人のアカウントを使うエージェントも同じ。マージの許可は、アプリが記録した返答だけ
+    // GitHub に直接書けるのは、本人のアカウントを使うエージェントも同じ。マージの許可は、アプリが記録した返答だけ。
+    // 本人は「マージする」と言ったつもりなので、実装に戻して費用をかけず、アプリで答え直してもらう
     if (choice === 'merge' && !fromApp) {
       log(
         'info',
-        'マージの許可は、アプリで答えたものだけを読みます。GitHub に直接書かれた返答は、直してほしい点として読みます（マージするときは、アプリで「マージする」と答えてください）',
+        'マージの許可は、アプリで答えたものだけを読みます。GitHub に直接書かれた「マージする」では、マージしません（アプリで答え直してください）',
       );
-      choice = FALLBACK[reason];
+      return askInApp(ref.repo, c.reply.head);
     }
     if (readReply(reason, text).at === undefined)
       log(
@@ -540,9 +599,7 @@ export async function landPullRequest(
       },
     };
 
-  const local = (
-    await exec('git', ['rev-parse', 'HEAD'], { cwd: c.workspace })
-  ).trim();
+  const local = (await c.git.ticket(['rev-parse', 'HEAD'])).trim();
   if (local !== approved)
     return blockedConsult(
       ref.repo,
@@ -550,7 +607,7 @@ export async function landPullRequest(
       '作業用のコピーが PR と違う',
       `作業用のコピーのコミット（${short(local)}）が PR の先頭（${short(approved)}）と違うので、確認コマンドを正しく動かせません。`,
     );
-  const dirty = await uncommittedPaths(exec, c.workspace);
+  const dirty = await uncommittedPaths(c.git);
   if (dirty.length)
     return blockedConsult(
       ref.repo,
@@ -569,26 +626,6 @@ export async function landPullRequest(
     );
 
   const verify = workflow.merge.verify;
-  if (verify) {
-    try {
-      log('info', `マージの前の確認を動かしています（${verify}）`);
-      log(
-        'info',
-        `確認が成功しました: ${tail((await verifyInCleanCheckout(c, approved, verify)).trim(), 600)}`,
-      );
-    } catch (error) {
-      const output = tail(
-        String(error instanceof Error ? error.message : error),
-      );
-      log('error', `マージの前の確認が失敗しました: ${output}`);
-      return blockedConsult(
-        ref.repo,
-        pr,
-        'マージ前の確認が失敗した',
-        `マージの前に動かす確認コマンド（${verify}）が失敗しました。出力の最後: ${tail(output, 400)}`,
-      );
-    }
-  }
 
   // 変更の大きさと触れたパスは、GitHub が数えたもの。ローカルの git の参照は、エージェントが書き換えられる
   const floor = humanReviewFloor(
@@ -608,9 +645,12 @@ export async function landPullRequest(
   if (draft && (confirmed || c.autonomy !== 'assist')) {
     checksSeen = (await tracker.getCheckState(ref.repo, approved)).seen;
     try {
-      await exec('gh', ['pr', 'ready', String(pr.number), '--repo', ref.repo], {
-        cwd: c.workspace,
-      });
+      // gh は作業用のコピーの git を読ませない（--repo で足りる）
+      await exec(
+        'gh',
+        ['pr', 'ready', String(pr.number), '--repo', ref.repo],
+        {},
+      );
       draft = false;
       await (c.sleep ?? sleep)(READY_SETTLE_MS);
     } catch (error) {
@@ -658,6 +698,28 @@ export async function landPullRequest(
         'PR を ready にできなかった',
         `PR #${pr.number} がまだ draft のままで、マージできません。`,
       );
+    // PR のコードを本人の権限で動かすので、本人が見てから（聞く設定のときは答えのあとに）。安い確認（チェック、変更の大きさ）は済んでいる
+    if (verify && !c.verified.some((v) => v.head === approved)) {
+      try {
+        log('info', `マージの前の確認を動かしています（${verify}）`);
+        log(
+          'info',
+          `確認が成功しました: ${tail((await verifyInCleanCheckout(c, approved, verify)).trim(), 600)}`,
+        );
+        c.onVerified({ ticket: ticketId(ref), head: approved, verify });
+      } catch (error) {
+        const output = tail(
+          String(error instanceof Error ? error.message : error),
+        );
+        log('error', `マージの前の確認が失敗しました: ${output}`);
+        return blockedConsult(
+          ref.repo,
+          pr,
+          'マージ前の確認が失敗した',
+          `マージの前に動かす確認コマンド（${verify}）が失敗しました。出力の最後: ${tail(output, 400)}`,
+        );
+      }
+    }
     await tracker.mergePull(ref.repo, pr.number, approved);
     if (!(await tracker.getPull(ref.repo, pr.number)).merged)
       throw new Error(
@@ -696,9 +758,11 @@ export async function landPullRequest(
     head: approved,
     escalation: {
       headline: `PR #${pr.number} をマージしてよいか`,
-      background: sure
-        ? `AI レビュアーは「人が見なくてよい」と判断し（${review?.reason ?? ''}）、変更の大きさも基準内でした。任せ方の設定で、マージの前に聞くことになっています。`
-        : `分身は、人が見たほうがよいと判断しました。${why[0]}${why.length > 1 ? `。ほかの理由は、見てほしいものに書きました。` : ''}`,
+      background: `${
+        sure
+          ? `AI レビュアーは「人が見なくてよい」と判断し（${review?.reason ?? ''}）、変更の大きさも基準内でした。任せ方の設定で、マージの前に聞くことになっています。`
+          : `分身は、人が見たほうがよいと判断しました。${why[0]}${why.length > 1 ? `。ほかの理由は、見てほしいものに書きました。` : ''}`
+      }${verify ? `マージの前の確認（${verify}）は、PR のコードを動かすので、「マージする」と答えたあとに動かします。` : ''}`,
       question: 'この PR をマージしてよいですか？',
       options: [
         {
@@ -712,7 +776,7 @@ export async function landPullRequest(
         ? {
             recommended: 1,
             recommended_reason:
-              'AI レビュアーが人の確認は不要と判断し、変更の大きさと触れたパスも基準内で、確認も通っているためです。',
+              'AI レビュアーが人の確認は不要と判断し、変更の大きさと触れたパスも基準内で、GitHub のチェックも通っているためです。',
           }
         : {
             recommended_reason:

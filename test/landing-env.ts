@@ -10,7 +10,6 @@ import {
   type ReviewOutput,
 } from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
-import type { Workspaces } from '../src/core/workspace';
 import type { Autonomy, RunEvent } from '../src/shared/types';
 import {
   HEAD_SHA,
@@ -18,6 +17,7 @@ import {
   approve,
   fakeExec,
   fakeGitHub,
+  fakeWorkspaces,
   scriptedAgent,
 } from './helpers';
 
@@ -28,8 +28,14 @@ export function landingEnv() {
     workspace: '',
     github: undefined as unknown as ReturnType<typeof fakeGitHub>,
     /** 本物と同じく `gh pr ready` で draft が外れる exec */
-    exec: (state: Parameters<typeof fakeExec>[0] = {}) =>
-      fakeExec({ github: env.github, ...state }),
+    exec: (
+      state: Parameters<typeof fakeExec>[0] & { workflow?: string } = {},
+    ) => {
+      // WORKFLOW.md は GitHub のベースブランチから読む
+      const { workflow, ...rest } = state;
+      if (workflow !== undefined) env.github.setWorkflow(workflow);
+      return fakeExec({ github: env.github, ...rest });
+    },
     gitHub() {
       env.github = fakeGitHub();
       return env.github;
@@ -47,10 +53,7 @@ export function landingEnv() {
       exec = env.exec().exec,
       events: RunEvent[] = [],
     ) {
-      const workspaces = {
-        ensure: async () => env.workspace,
-        rootClone: async () => '/root/app',
-      } as unknown as Workspaces;
+      const workspaces = fakeWorkspaces(() => env.workspace);
       return runTicket(
         { repo: 'me/app', number: 1 },
         {

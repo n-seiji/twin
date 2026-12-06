@@ -273,6 +273,8 @@ export interface CoreRpc {
     id: string,
     text: string,
     auth: AuthCredentials,
+    /** 画面が見せていた確認のコメントの id。最新の確認でなければ断る */
+    consultationId?: number,
   ): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;
@@ -354,7 +356,11 @@ export interface TwinApi {
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   runTicket(id: string): Promise<RunState>;
-  answerTicket(id: string, text: string): Promise<RunState>;
+  answerTicket(
+    id: string,
+    text: string,
+    consultationId?: number,
+  ): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;
   onRunEvent(listener: (event: RunEvent) => void): () => void;

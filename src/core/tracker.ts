@@ -20,6 +20,7 @@ import {
   type TicketRef,
 } from './domain';
 import { augmentedPath } from './env';
+import { redact } from './redact';
 
 /**
  * Tracker（仕様書 3.2）。GitHub Issue を `gh api`（REST）で読み書きする。
@@ -236,6 +237,7 @@ function toComment(c: RawComment, viewer: string): TicketComment {
 export class Tracker {
   private readonly labelsReady = new Set<string>();
   private viewerLogin?: Promise<string>;
+  private secrets: string[] = [];
 
   constructor(private readonly gh: GhApi) {}
 
@@ -383,6 +385,32 @@ export class Tracker {
   }
 
   /**
+   * その sha のファイルの中身。無ければ undefined（404 のときだけ。ほかの失敗は投げる:
+   * 読めなかったのに「無い」と読むと、リポジトリの設定が黙って既定に戻る）
+   */
+  async getFile(
+    repo: string,
+    file: string,
+    sha: string,
+  ): Promise<string | undefined> {
+    let raw: { type?: string; content?: string; encoding?: string };
+    try {
+      raw = (await this.gh(
+        'GET',
+        `repos/${repo}/contents/${file}?ref=${sha}`,
+      )) as typeof raw;
+    } catch (error) {
+      if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
+      throw error;
+    }
+    if (raw.type !== 'file' || raw.encoding !== 'base64' || !raw.content)
+      throw new Error(
+        `${repo} の ${file} を読めませんでした（応答の形が違います）`,
+      );
+    return Buffer.from(raw.content, 'base64').toString('utf8');
+  }
+
+  /**
    * コミットのチェックの状態。check-runs（GitHub Actions など）と、従来の commit status をあわせる。
    * 読めなければ投げる（none にすると、確かめていないのに確かめた扱いになる）
    */
@@ -503,13 +531,19 @@ export class Tracker {
     return this.getTicket(ref);
   }
 
+  /** この実行で、Issue のコメントに出してはいけない値（gh のトークン、API キー） */
+  setSecrets(values: string[]): void {
+    this.secrets = values;
+  }
+
   async comment(ref: TicketRef, body: string): Promise<TicketComment> {
     const viewer = await this.viewer();
     return toComment(
       (await this.gh(
         'POST',
         `repos/${ref.repo}/issues/${ref.number}/comments`,
-        { body },
+        // エージェントの出力や、止めたコマンドの全文は、トークンを含みうる。Issue は残り続け、共有もされる
+        { body: redact(body, this.secrets) },
       )) as RawComment,
       viewer,
     );

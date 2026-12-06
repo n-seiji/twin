@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   TICKET_KINDS,
   type AuthCredentials,
@@ -199,6 +200,7 @@ export class TwinService implements CoreRpc {
     id: string,
     text: string,
     auth: AuthCredentials,
+    consultationId?: number,
   ): Promise<RunState> {
     const answer = text.trim();
     if (!answer) throw new Error('返答を入力してください');
@@ -213,22 +215,41 @@ export class TwinService implements CoreRpc {
     this.current = { ticket: id, abort };
     try {
       // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
-      const escalation = lastTrustedEscalation(
-        await this.tracker.getComments(ref),
-        await this.tracker.viewer(),
-        {
-          ticket: id,
-          consultations: this.home.readJsonl<ConsultationRecord>(
-            'state/consultations.jsonl',
-          ),
-          answers: [],
-        },
+      const comments = await this.tracker.getComments(ref);
+      const owner = await this.tracker.viewer();
+      // 画面が見せた確認が、いまの最新でなければ、古い確認への答えになる（別の確認が出たあとに、前の画面から答えた場合など）
+      const latest = comments.findLast(
+        (c) => c.author === owner && c.marker?.kind === 'escalation',
       );
+      if (consultationId !== undefined && latest?.id !== consultationId)
+        throw new Error(
+          '答えようとした確認より新しい確認が出ています。画面を開き直して、新しい確認に答えてください',
+        );
+      const escalation = lastTrustedEscalation(comments, owner, {
+        ticket: id,
+        consultations: this.home.readJsonl<ConsultationRecord>(
+          'state/consultations.jsonl',
+        ),
+        answers: [],
+      });
+      // コメントの id は投稿のあとでしか分からない。投稿で落ちて id の記録が残らなくても、返答を読めるように、先に途中の記録を書く
+      const pendingId = randomUUID();
+      const consultation = escalation
+        ? { consultationCommentId: escalation.id }
+        : {};
+      this.home.appendJsonl('state/answers.jsonl', {
+        ticket: id,
+        pendingId,
+        text: redact(answer),
+        at: new Date().toISOString(),
+        ...consultation,
+      } satisfies AnswerRecord);
       const posted = await this.tracker.comment(ref, answer);
       this.home.appendJsonl('state/answers.jsonl', {
         ticket: id,
         commentId: posted.id,
-        ...(escalation ? { consultationCommentId: escalation.id } : {}),
+        pendingId,
+        ...consultation,
       } satisfies AnswerRecord);
     } catch (error) {
       this.current = undefined;

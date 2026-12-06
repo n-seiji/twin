@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Autonomy } from '../shared/types';
 
@@ -295,7 +296,7 @@ const RULES: Rule[] = [
 /** 書き換えをしないコマンド（reviewer 用）。先頭のコマンドで判定する */
 // 読み取りのコマンドでも、書き換えになる使い方（find -delete、sort -o、awk の system、git branch -D など）
 const READ_ONLY_WRITES =
-  /^(?:find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|sort\b.*\s(?:-o\b|--output\b)|awk\b|git\s+fetch\b.*(?::|--upload-pack|--exec\b|--update-head-ok|\s-u\b)|git\s+branch\b.*\s(?:-[dDmMcCf]\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--edit-description\b))/;
+  /^(?:git\s+(?:log|show|diff)\b.*\s(?:--output\b|--ext-diff\b)|git\s+fetch\b.*\s--recurse-submodules\b|find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|sort\b.*\s(?:-o\b|--output\b)|awk\b|git\s+fetch\b.*(?::|--upload-pack|--exec\b|--update-head-ok|\s-u\b)|git\s+branch\b.*\s(?:-[dDmMcCf]\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--edit-description\b))/;
 
 const READ_ONLY_COMMANDS =
   /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame|fetch)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|pnpm\s+exec\s+(?:oxlint|tsc|vitest|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
@@ -364,10 +365,48 @@ function classifyMcpTool(toolName: string): 'read' | 'write' | 'unknown' {
   return words.some((w) => MCP_READ_WORDS.has(w)) ? 'read' : 'unknown';
 }
 
-function isInside(file: string, dir: string): boolean {
-  const rel = path.relative(path.resolve(dir), path.resolve(dir, file));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+/**
+ * リンクをたどった実体のパス。まだ無いファイルは、ある中でいちばん深い親の実体に、残りをつなぐ。
+ * 先の無いリンクは undefined（書くと、リンクの先にファイルができる）
+ */
+function realPath(target: string): string | undefined {
+  const rest: string[] = [];
+  for (let cur = target; ; ) {
+    try {
+      return path.join(fs.realpathSync(cur), ...rest);
+    } catch {
+      try {
+        fs.lstatSync(cur);
+        return undefined;
+      } catch {
+        // まだ無い: 親を見る
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return undefined;
+    rest.unshift(path.basename(cur));
+    cur = parent;
+  }
 }
+
+function relativeInside(file: string, dir: string): string | undefined {
+  const real = realPath(path.resolve(dir, file));
+  const realDir = realPath(path.resolve(dir));
+  if (!real || !realDir) return undefined;
+  const rel = path.relative(realDir, real);
+  return rel.startsWith('..') || path.isAbsolute(rel) ? undefined : rel;
+}
+
+/**
+ * 書くと、分身の本体や Claude Code が、あとで実行するものを変えられる場所（git の設定とフック、サブモジュール、Claude Code の設定と MCP）。
+ * APFS は大文字小文字を区別しないので、区別せずに見る
+ */
+const EXECUTABLE_CONFIG = /^(?:\.git|\.gitmodules|\.claude|\.mcp\.json)$/i;
+
+const sameDir = (dir: string, workspace: string): boolean => {
+  const a = realPath(path.resolve(workspace, dir));
+  return a !== undefined && a === realPath(path.resolve(workspace));
+};
 
 export function decide(
   toolName: string,
@@ -385,12 +424,27 @@ export function decide(
         reason: 'レビュアーはファイルを書き換えられません',
       };
     const file = String(input.file_path ?? input.notebook_path ?? '');
-    if (!file || !isInside(file, ctx.workspace)) {
+    // リンクをたどったあとの場所で、作業用のコピーの中かを見る（置かれたリンクで外に出さない）
+    const real = file ? relativeInside(file, ctx.workspace) : undefined;
+    if (real === undefined) {
       return {
         behavior: 'deny',
         reason: `ワークスペース（${ctx.workspace}）の外には書き込めません`,
       };
     }
+    const given = path.relative(
+      path.resolve(ctx.workspace),
+      path.resolve(ctx.workspace, file),
+    );
+    if (
+      [...real.split(path.sep), ...given.split(path.sep)].some((c) =>
+        EXECUTABLE_CONFIG.test(c),
+      )
+    )
+      return {
+        behavior: 'deny',
+        reason: `${file} には書き込めません。.git、.gitmodules、.claude、.mcp.json は、分身や Claude Code が実行するものを変えるので、エージェントには書かせません`,
+      };
     return { behavior: 'allow' };
   }
 
@@ -437,7 +491,7 @@ export function decide(
         // レビュアーは `git -C <作業用のコピー> diff` と書くことがある。作業用のコピーを指すときだけ外して読む
         .map((p) =>
           p.replace(/^git\s+-C\s+(\S+)\s+/, (all, dir: string) =>
-            path.resolve(dir) === path.resolve(ctx.workspace) ? 'git ' : all,
+            sameDir(dir, ctx.workspace) ? 'git ' : all,
           ),
         )
         .filter(Boolean);

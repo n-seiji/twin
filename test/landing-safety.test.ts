@@ -199,7 +199,9 @@ describe('I4: 未コミットの変更があるまま、レビューも着地も
     ]);
     const ex = env.exec({ dirty: ' M src/a.ts\n?? scratch/out.txt\n' });
     await run(g.gh, agent, ex.exec);
-    expect(ex.calls).toContain('git status --porcelain --untracked-files=all');
+    expect(ex.calls).toContain(
+      'git status --porcelain --untracked-files=all --ignore-submodules=all',
+    );
     expect(calls).toHaveLength(2);
     expect(calls[1]?.guard.readOnly).toBeFalsy();
     expect(calls[1]?.prompt).toContain('src/a.ts');

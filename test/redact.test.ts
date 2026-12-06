@@ -29,6 +29,23 @@ describe('redact', () => {
     ).toBe('key is [秘匿]');
   });
 
+  const hex = '0123456789abcdef0123456789abcdef01234567';
+  it.each([
+    `Authorization: token ${hex}`,
+    `curl -H "X: y" -u token ${hex} https://api.github.com`,
+    `Bearer ${hex}`,
+    `GH_TOKEN=${hex} gh api user`,
+    `export GITHUB_TOKEN="${hex}"`,
+  ])('古い形式の 40 桁のトークンは、印のある書き方なら伏せる: %s', (text) => {
+    expect(redact(text)).not.toContain(hex);
+  });
+
+  it('印の無い 40 桁の 16 進（コミットの sha）は残す', () => {
+    const text = `HEAD は ${hex}（PR の先頭 ${hex.slice(0, 7)}）`;
+    expect(redact(text)).toBe(text);
+    expect(redact(`git rev-parse HEAD\n${hex}`)).toContain(hex);
+  });
+
   it('秘密でない文はそのまま返す', () => {
     const text = 'Bash gh pr view 5 --json title // ticket me/app#1';
     expect(redact(text)).toBe(text);

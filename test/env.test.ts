@@ -1,4 +1,3 @@
-import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { augmentedPath, buildAgentEnv } from '../src/core/env';
@@ -66,8 +65,26 @@ describe('gh の認証', () => {
       ghToken: 'gho_abc',
     });
     expect(env.GH_TOKEN).toBe('gho_abc');
-    // gh の設定の場所（~/.config/gh）はサンドボックスの中から読めないので、一時フォルダに向ける
-    expect(env.GH_CONFIG_DIR).toBe(path.join(os.tmpdir(), 'twin-gh-config'));
+  });
+  it('実行ごとのディレクトリを渡されたら、gh の設定とキャッシュをそこに向ける（共有の場所に書かせない）', () => {
+    const env = buildAgentEnv({ mode: 'subscription' }, base, {
+      ghToken: 'gho_abc',
+      runDir: '/tmp/twin-run-x',
+    });
+    // gh の設定の場所（~/.config/gh）はサンドボックスの中から読めないので、書ける場所に向ける
+    expect(env.GH_CONFIG_DIR).toBe('/tmp/twin-run-x/gh');
+    expect(env.npm_config_store_dir).toBe('/tmp/twin-run-x/pnpm-store');
+    // pnpm 11 以降は npm_config_ ではなく pnpm_config_ を読む
+    expect(env.pnpm_config_store_dir).toBe('/tmp/twin-run-x/pnpm-store');
+    expect(env.npm_config_cache).toBe('/tmp/twin-run-x/npm-cache');
+    expect(env.pnpm_config_cache_dir).toBe('/tmp/twin-run-x/pnpm-cache');
+    expect(env.XDG_CACHE_HOME).toBe('/tmp/twin-run-x/cache');
+    expect(env.XDG_STATE_HOME).toBe('/tmp/twin-run-x/state');
+  });
+  it('実行ごとのディレクトリが無ければ、キャッシュの場所には触れない', () => {
+    const env = buildAgentEnv({ mode: 'subscription' }, base);
+    expect(env.XDG_CACHE_HOME).toBeUndefined();
+    expect(env.npm_config_store_dir).toBeUndefined();
   });
   it('渡されなければ、シェルに残っていた GH_TOKEN もそのまま（変えない）', () => {
     expect(

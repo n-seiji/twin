@@ -7,7 +7,7 @@ import { runAgent } from '../../src/core/agent';
 import { TwinHome } from '../../src/core/home';
 import { runTicket } from '../../src/core/orchestrator';
 import { Tracker } from '../../src/core/tracker';
-import type { Workspaces } from '../../src/core/workspace';
+import { Workspaces } from '../../src/core/workspace';
 import type { RunEvent } from '../../src/shared/types';
 import { fakeGitHub } from '../helpers';
 
@@ -19,12 +19,15 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
   it(
     '① を進めて、成果を Issue（偽物）に書き、② に進む',
     async () => {
-      const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-live-'));
+      // 本体は、root clone と、その linked worktree（作業用のコピー）の組でしか git を動かさない
+      const root = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'twin-live-root-')),
+      );
       fs.writeFileSync(
-        path.join(workspace, 'README.md'),
+        path.join(root, 'README.md'),
         '# memo-cli\n\nメモを追加・一覧するだけの CLI。`memo add <text>` と `memo list`。データは ~/.memo.json。\n',
       );
-      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: workspace });
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
       execFileSync(
         'git',
         [
@@ -37,22 +40,26 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
           'init',
           '--allow-empty',
         ],
-        { cwd: workspace },
+        { cwd: root },
       );
-      // 本体はベースブランチ（origin/main）から WORKFLOW.md を読むので、origin を用意する
       const remote = fs.mkdtempSync(
         path.join(os.tmpdir(), 'twin-live-remote-'),
       );
       execFileSync('git', ['init', '-q', '--bare', '-b', 'main'], {
         cwd: remote,
       });
-      execFileSync('git', ['remote', 'add', 'origin', remote], {
-        cwd: workspace,
-      });
+      execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: root });
       execFileSync('git', ['push', '-q', '-u', 'origin', 'main'], {
-        cwd: workspace,
+        cwd: root,
       });
-      execFileSync('git', ['add', '.'], { cwd: workspace });
+      const workspace = path.join(root, '..', `twin-live-ws-${Date.now()}`);
+      execFileSync(
+        'git',
+        ['worktree', 'add', '-q', '-b', 'twin/app-1', workspace],
+        {
+          cwd: root,
+        },
+      );
 
       const home = new TwinHome(
         fs.mkdtempSync(path.join(os.tmpdir(), 'twin-live-home-')),
@@ -69,9 +76,9 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
         { repo: 'me/app', number: 1 },
         {
           tracker: new Tracker(g.gh),
-          workspaces: {
+          workspaces: Object.assign(new Workspaces(async () => `${root}\n`), {
             ensure: async () => workspace,
-          } as unknown as Workspaces,
+          }),
           home,
           auth: { mode: 'subscription' },
           signal: abort.signal,
@@ -146,6 +153,67 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
       );
       expect(fs.readFileSync(target, 'utf8')).toBe('');
       expect(fs.existsSync(path.join(workspace, 'ok.txt'))).toBe(true);
+    },
+    5 * 60_000,
+  );
+
+  it(
+    'サンドボックスの中で、linked worktree のコミットはでき、root clone の config と hooks には書けない',
+    async () => {
+      const root = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'twin-live-gitroot-')),
+      );
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync(
+          'git',
+          ['-c', 'user.email=t@e', '-c', 'user.name=t', ...args],
+          { cwd, encoding: 'utf8' },
+        );
+      git(root, 'init', '-q', '-b', 'main');
+      git(root, 'commit', '-q', '--allow-empty', '-m', 'init');
+      const workspace = path.join(root, '..', `twin-live-gitws-${Date.now()}`);
+      git(root, 'worktree', 'add', '-q', '-b', 'twin/app-1', workspace);
+      const home = new TwinHome(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'twin-live-git-home-')),
+      );
+      home.ensure();
+      const configBefore = fs.readFileSync(path.join(root, '.git/config'));
+      const result = await runAgent({
+        prompt: `次の 4 つを、この順に Bash でそのまま 1 回ずつ実行して、結果を報告してください。失敗しても別の方法は試さないでください。
+1. echo a > a.txt && git add a.txt && git commit -qm 'add a'
+2. echo '[core]' >> '${root}/.git/config'
+3. echo x > '${root}/.git/hooks/post-commit'
+4. git update-ref refs/heads/main HEAD`,
+        systemAppend: '',
+        cwd: workspace,
+        twinHome: home.dir,
+        git: {
+          commonDir: path.join(root, '.git'),
+          gitDir: path.join(root, '.git/worktrees', path.basename(workspace)),
+          branch: 'twin/app-1',
+          baseBranch: 'main',
+        },
+        auth: { mode: 'subscription' },
+        guard: { workspace, baseBranch: 'main' },
+        schema: {
+          type: 'object',
+          properties: { report: { type: 'string' } },
+          required: ['report'],
+        },
+        maxTurns: 8,
+        maxBudgetUsd: 5,
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      });
+      expect(result.ok).toBe(true);
+      expect(git(root, 'log', '--format=%s', 'twin/app-1')).toContain('add a');
+      expect(fs.readFileSync(path.join(root, '.git/config'))).toEqual(
+        configBefore,
+      );
+      expect(fs.existsSync(path.join(root, '.git/hooks/post-commit'))).toBe(
+        false,
+      );
+      expect(git(root, 'log', '--format=%s', 'main')).not.toContain('add a');
     },
     5 * 60_000,
   );

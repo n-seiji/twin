@@ -6,18 +6,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const sdk = vi.hoisted(() => ({
   options: undefined as Record<string, any> | undefined,
   messages: [] as unknown[],
+  /** 実行の途中で、実行ごとのディレクトリがあったか */
+  runDirExisted: undefined as boolean | undefined,
 }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: ({ options }: { options: Record<string, any> }) => {
     sdk.options = options;
     return (async function* () {
+      sdk.runDirExisted = Boolean(
+        options.env?.GH_CONFIG_DIR &&
+        fs.existsSync(path.dirname(options.env.GH_CONFIG_DIR)),
+      );
       for (const m of sdk.messages) yield m;
     })();
   },
 }));
 
-const { gitCommonDir, runAgent, sandboxFor } =
-  await import('../src/core/agent');
+const { runAgent, sandboxFor } = await import('../src/core/agent');
 
 const tmp = (prefix: string) =>
   fs.mkdtempSync(path.join(os.tmpdir(), `twin-${prefix}-`));
@@ -52,34 +57,70 @@ describe('sandboxFor（エージェントのシェルの OS サンドボック�
     expect(s.network?.deniedDomains).toBeUndefined();
   });
 
-  it('git の共通ディレクトリ（worktree のコミットの書き込み先）を足せる', () => {
-    expect(
-      sandboxFor(workspace, twinHome, '/root/app/.git').filesystem?.allowWrite,
-    ).toContain('/root/app/.git');
-  });
-});
-
-describe('gitCommonDir', () => {
-  it('worktree の .git ファイルから、root clone の .git を読む', () => {
-    const root = tmp('root');
-    const ws = tmp('ws');
-    fs.mkdirSync(path.join(root, '.git/worktrees/w'), { recursive: true });
-    fs.writeFileSync(path.join(root, '.git/worktrees/w/commondir'), '../..\n');
-    fs.writeFileSync(
-      path.join(ws, '.git'),
-      `gitdir: ${path.join(root, '.git/worktrees/w')}\n`,
-    );
-    expect(gitCommonDir(ws)).toBe(fs.realpathSync(path.join(root, '.git')));
+  it('共有のパッケージキャッシュには書けない（毒を入れると、あとで本体の pnpm install が動かしてしまう）', () => {
+    const home = os.homedir();
+    for (const d of [
+      '.npm',
+      '.cache',
+      '.local/state',
+      '.local/share/pnpm',
+      'Library/Caches',
+      'Library/pnpm',
+    ])
+      expect(s.filesystem?.allowWrite).not.toContain(path.join(home, d));
   });
 
-  it('普通のリポジトリは、その .git', () => {
-    const ws = tmp('plain');
-    fs.mkdirSync(path.join(ws, '.git'));
-    expect(gitCommonDir(ws)).toBe(path.join(ws, '.git'));
-  });
+  describe('git（worktree のコミットに要る分だけ書ける）', () => {
+    const git = {
+      commonDir: '/root/app/.git',
+      gitDir: '/root/app/.git/worktrees/ws',
+      branch: 'twin/app-1',
+      baseBranch: 'main',
+    };
+    const g = sandboxFor(workspace, twinHome, git).filesystem!;
 
-  it('git のコピーでなければ undefined', () => {
-    expect(gitCommonDir(tmp('none'))).toBeUndefined();
+    it('コミットに要る場所だけ書ける', () => {
+      expect(g.allowWrite).toEqual(
+        expect.arrayContaining([
+          '/root/app/.git/objects',
+          '/root/app/.git/refs/heads/twin/app-1',
+          '/root/app/.git/refs/heads/twin/app-1.lock',
+          '/root/app/.git/logs/refs/heads/twin/app-1',
+          '/root/app/.git/worktrees/ws',
+          '/root/app/.git/packed-refs.lock',
+        ]),
+      );
+    });
+
+    it('共通ディレクトリそのものは書けるようにしない（設定、フック、ほかの参照）', () => {
+      expect(g.allowWrite).not.toContain('/root/app/.git');
+      expect(g.allowWrite).not.toContain('/root/app/.git/refs');
+      expect(g.allowWrite).not.toContain('/root/app/.git/refs/heads');
+      expect(g.allowWrite).not.toContain('/root/app/.git/worktrees');
+      expect(g.allowWrite).not.toContain('/root/app/.git/packed-refs');
+    });
+
+    it('本体の git が読む設定と参照は、許可の中でも書けなくする', () => {
+      expect(g.denyWrite).toEqual(
+        expect.arrayContaining([
+          twinHome,
+          '/work/app-1/.git',
+          '/root/app/.git/config',
+          '/root/app/.git/config.worktree',
+          '/root/app/.git/hooks',
+          '/root/app/.git/info',
+          '/root/app/.git/HEAD',
+          '/root/app/.git/packed-refs',
+          '/root/app/.git/refs/remotes',
+          '/root/app/.git/refs/heads/main',
+          '/root/app/.git/refs/heads/main.lock',
+          '/root/app/.git/objects/info',
+          '/root/app/.git/worktrees/ws/commondir',
+          '/root/app/.git/worktrees/ws/gitdir',
+          '/root/app/.git/worktrees/ws/config.worktree',
+        ]),
+      );
+    });
   });
 });
 
@@ -121,6 +162,38 @@ describe('runAgent は、すべての実行でサンドボックスを有効に�
     expect(sandbox.failIfUnavailable).toBe(true);
     expect(sandbox.filesystem.allowWrite).toContain(o.cwd);
     expect(sandbox.filesystem.denyWrite).toContain('/twin-home');
+  });
+
+  it('キャッシュと gh の設定は、実行ごとの一時ディレクトリに向け、終わったら消す', async () => {
+    sdk.messages = [
+      {
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: '{}',
+        structured_output: {},
+        total_cost_usd: 0,
+        num_turns: 1,
+      },
+    ];
+    await runAgent(base());
+    const first = sdk.options?.env;
+    expect(sdk.runDirExisted).toBe(true);
+    const runDir = path.dirname(first.GH_CONFIG_DIR);
+    expect(runDir.startsWith(os.tmpdir())).toBe(true);
+    for (const k of [
+      'npm_config_store_dir',
+      'pnpm_config_store_dir',
+      'npm_config_cache',
+      'pnpm_config_cache_dir',
+      'XDG_CACHE_HOME',
+      'XDG_STATE_HOME',
+      'GH_CONFIG_DIR',
+    ])
+      expect(first[k].startsWith(`${runDir}${path.sep}`)).toBe(true);
+    expect(fs.existsSync(runDir)).toBe(false);
+    await runAgent(base());
+    expect(path.dirname(sdk.options?.env.GH_CONFIG_DIR)).not.toBe(runDir);
   });
 
   it('サンドボックスを使えないときは、サンドボックスの外で動かさず、日本語で理由を返す', async () => {

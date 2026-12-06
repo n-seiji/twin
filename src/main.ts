@@ -277,13 +277,16 @@ ipcMain.handle('twin:setTicketKind', (_e, id: string, kind: string) =>
 ipcMain.handle('twin:runTicket', async (_e, id: string) =>
   rpc('runTicket', String(id), await getAuthCredentials()),
 );
-ipcMain.handle('twin:answerTicket', async (_e, id: string, text: string) =>
-  rpc(
-    'answerTicket',
-    String(id),
-    String(text ?? ''),
-    await getAuthCredentials(),
-  ),
+ipcMain.handle(
+  'twin:answerTicket',
+  async (_e, id: string, text: string, consultationId?: number) =>
+    rpc(
+      'answerTicket',
+      String(id),
+      String(text ?? ''),
+      await getAuthCredentials(),
+      typeof consultationId === 'number' ? consultationId : undefined,
+    ),
 );
 ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
 ipcMain.handle('twin:runState', () => rpc('runState'));

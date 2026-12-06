@@ -224,7 +224,7 @@ export function answerPanel(
     status.textContent = '';
     setBusy(true);
     // 成功すると実行が始まり、onRunState が詳細を描き直す。失敗したときだけ操作を戻す
-    void window.twin.answerTicket(t.id, answer).then(
+    void window.twin.answerTicket(t.id, answer, escalation?.id).then(
       () => {
         drafts.delete(t.id);
         pastes.delete(pasteKey);

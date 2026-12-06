@@ -3,7 +3,7 @@ import YAML from 'yaml';
 import { TICKET_KINDS, type Stage } from '../shared/types';
 import { DEFAULT_ROUTES, validateRoute, type Routes } from './domain';
 import type { EscalationKind } from './guard';
-import type { Exec } from './workspace';
+import type { Tracker } from './tracker';
 
 /**
  * WORKFLOW.md（仕様書 5.3、Symphony 準拠）。YAML の設定と、リポジトリ固有の指示（Liquid テンプレート）から成る。
@@ -54,6 +54,7 @@ export const DEFAULT_SENSITIVE_PATHS = [
   'src/core/agent.ts',
   'src/core/tracker.ts',
   'src/core/workspace-checks.ts',
+  'src/core/workspace.ts',
   'src/core/env.ts',
   'src/core/home.ts',
   'src/core/service.ts',
@@ -63,7 +64,10 @@ export const DEFAULT_SENSITIVE_PATHS = [
   'src/preload.ts',
   'CLAUDE.md',
   'AGENTS.md',
-  '.claude/**',
+  '**/.claude/**',
+  '.mcp.json',
+  '.gitmodules',
+  '.gitattributes',
   'WORKFLOW.md',
   'mise.toml',
   '.mise.toml',
@@ -211,26 +215,22 @@ export function parseWorkflow(text: string, source: string): Workflow {
 
 /**
  * WORKFLOW.md の中身を読んで返す関数。無ければ undefined。
- * 作業用コピーのファイルは実装役が書き換えられる（手順からレビューを外せてしまう）ので、ベースブランチのものを読む
+ * 作業用のコピーのファイルも、そこの git の参照（origin/<base>）も、エージェントが書き換えられる。
+ * hooks（本人の権限で動く）と merge の設定を握られないよう、GitHub のベースブランチの先頭から読む
  */
 export type WorkflowReader = () => Promise<string | undefined>;
 
-export function baseBranchReader(
-  exec: Exec,
-  workspace: string,
+export function githubWorkflowReader(
+  tracker: Pick<Tracker, 'getBranchSha' | 'getFile'>,
+  repo: string,
   baseBranch: string,
 ): WorkflowReader {
-  return async () => {
-    try {
-      return await exec('git', ['show', `origin/${baseBranch}:WORKFLOW.md`], {
-        cwd: workspace,
-      });
-    } catch (error) {
-      if (/does not exist|exists on disk, but not in/.test(String(error)))
-        return undefined;
-      throw error;
-    }
-  };
+  return async () =>
+    tracker.getFile(
+      repo,
+      'WORKFLOW.md',
+      await tracker.getBranchSha(repo, baseBranch),
+    );
 }
 
 /** WORKFLOW.md を読む。無ければ既定 */
