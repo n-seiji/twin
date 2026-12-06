@@ -1,0 +1,81 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Liquid } from 'liquidjs';
+import YAML from 'yaml';
+import type { EscalationKind } from './guard';
+
+/**
+ * WORKFLOW.md（仕様書 5.3、Symphony 準拠）。YAML の設定と、リポジトリ固有の指示（Liquid テンプレート）から成る。
+ * リポジトリに無ければ既定のものを使う。未知のキーは無視し、テンプレートの未知の変数はエラーにする。
+ */
+
+export interface Workflow {
+  hooks: { after_create?: string; before_run?: string };
+  agent: { max_turns?: number };
+  claude: { allowed_tools?: string[] };
+  review: { max_rounds: number };
+  escalation: { always: EscalationKind[] };
+  preview?: { command: string; ready_path: string };
+  feedback: { enabled: boolean };
+  /** リポジトリ固有の指示（テンプレート） */
+  template: string;
+  /** どこから読んだか */
+  source: string;
+}
+
+const ESCALATIONS: EscalationKind[] = ['merge_to_base', 'deploy', 'payment', 'data_deletion', 'external_send'];
+
+export const DEFAULT_WORKFLOW: Workflow = {
+  hooks: {},
+  agent: {},
+  claude: {},
+  review: { max_rounds: 3 },
+  escalation: { always: ESCALATIONS },
+  feedback: { enabled: true },
+  template: '',
+  source: '（既定）',
+};
+
+export function parseWorkflow(text: string, source: string): Workflow {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  const front = (m ? YAML.parse(m[1] ?? '') : {}) as Record<string, any> | null;
+  const body = m ? (m[2] ?? '') : text;
+  const f = front ?? {};
+  const always = Array.isArray(f.escalation?.always)
+    ? (f.escalation.always as unknown[]).map(String).filter((k): k is EscalationKind => (ESCALATIONS as string[]).includes(k))
+    : ESCALATIONS;
+  const preview =
+    typeof f.preview?.command === 'string'
+      ? { command: f.preview.command as string, ready_path: typeof f.preview.ready_path === 'string' ? f.preview.ready_path : '/' }
+      : undefined;
+  return {
+    hooks: {
+      after_create: typeof f.hooks?.after_create === 'string' ? f.hooks.after_create : undefined,
+      before_run: typeof f.hooks?.before_run === 'string' ? f.hooks.before_run : undefined,
+    },
+    agent: { max_turns: typeof f.agent?.max_turns === 'number' ? f.agent.max_turns : undefined },
+    claude: { allowed_tools: Array.isArray(f.claude?.allowed_tools) ? f.claude.allowed_tools.map(String) : undefined },
+    review: { max_rounds: typeof f.review?.max_rounds === 'number' ? f.review.max_rounds : 3 },
+    escalation: { always },
+    preview,
+    feedback: { enabled: f.feedback?.enabled !== false },
+    template: body.trim(),
+    source,
+  };
+}
+
+/** ワークスペースの WORKFLOW.md を読む。無ければ既定 */
+export function loadWorkflow(workspace: string | undefined): Workflow {
+  if (workspace) {
+    const file = path.join(workspace, 'WORKFLOW.md');
+    if (fs.existsSync(file)) return parseWorkflow(fs.readFileSync(file, 'utf8'), file);
+  }
+  return DEFAULT_WORKFLOW;
+}
+
+const liquid = new Liquid({ strictVariables: true, strictFilters: true });
+
+export async function renderTemplate(template: string, vars: Record<string, unknown>): Promise<string> {
+  if (!template) return '';
+  return liquid.parseAndRender(template, vars);
+}

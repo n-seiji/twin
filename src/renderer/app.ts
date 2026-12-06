@@ -1,8 +1,9 @@
 import './style.css';
+import { mountConfig } from './config';
+import { mountTickets } from './tickets';
 import type { AuthMode, AuthSettingsView, CheckId, CheckResult, ClaudeLoginStatus, LoginEvent } from '../shared/types';
 
-// 試作の画面: 左に「認証の設定」と「確かめること 4 点」、右（main が配置する）にプレビュー欄。
-// MVP ではここにチケット一覧と経過が入る。
+// 画面の枠: 左にタブ（チケット / 設定 / 確認）、右（main が配置する）にプレビュー欄。
 
 const CHECKS: { id: CheckId; title: string }[] = [
   { id: 'tools', title: 'mise で入れたツールを見つけられるか' },
@@ -24,9 +25,18 @@ const app = document.getElementById('app') as HTMLDivElement;
 app.innerHTML = `
   <header>
     <h1>twin</h1>
-    <span class="tag">試作</span>
+    <span id="overview" class="muted"></span>
   </header>
+  <nav class="tabs">
+    <button type="button" class="tab" data-tab="tickets">チケット</button>
+    <button type="button" class="tab" data-tab="settings">設定</button>
+    <button type="button" class="tab" data-tab="checks">確認</button>
+  </nav>
 
+  <div class="panel" id="panel-tickets"></div>
+
+  <div class="panel" id="panel-settings">
+  <section id="config"></section>
   <section>
     <h2>Claude の認証</h2>
     <form id="auth">
@@ -38,12 +48,10 @@ app.innerHTML = `
         </span>
       </label>
       <div id="login" class="login">
-        <div class="row between">
-          <span id="loginStatus" class="muted">ログイン状態を確認中…</span>
-          <span class="row">
-            <button type="button" id="loginButton">Claude でログイン</button>
-            <button type="button" id="logoutButton" class="secondary" hidden>ログアウト</button>
-          </span>
+        <p id="loginStatus" class="muted">ログイン状態を確認中…</p>
+        <div class="row">
+          <button type="button" id="loginButton">Claude でログイン</button>
+          <button type="button" id="logoutButton" class="secondary" hidden>ログアウト</button>
         </div>
         <div id="loginPending" hidden>
           <p class="muted">ブラウザでログインを続けてください。終わると自動でここに戻ります。</p>
@@ -71,7 +79,9 @@ app.innerHTML = `
       </div>
     </form>
   </section>
+  </div>
 
+  <div class="panel" id="panel-checks">
   <section>
     <div class="row between">
       <h2>確かめること</h2>
@@ -79,7 +89,19 @@ app.innerHTML = `
     </div>
     <ul id="checks"></ul>
   </section>
+  </div>
 `;
+
+// ---- タブ ----
+function showTab(name: string): void {
+  for (const tab of document.querySelectorAll<HTMLButtonElement>('.tab')) tab.classList.toggle('active', tab.dataset.tab === name);
+  for (const panel of document.querySelectorAll<HTMLDivElement>('.panel')) panel.hidden = panel.id !== `panel-${name}`;
+}
+for (const tab of document.querySelectorAll<HTMLButtonElement>('.tab')) tab.addEventListener('click', () => showTab(tab.dataset.tab ?? 'tickets'));
+showTab('tickets');
+
+mountTickets(document.getElementById('panel-tickets') as HTMLDivElement);
+mountConfig(document.getElementById('config') as HTMLElement, document.getElementById('overview') as HTMLSpanElement);
 
 const form = document.getElementById('auth') as HTMLFormElement;
 const loginStatusText = document.getElementById('loginStatus') as HTMLSpanElement;

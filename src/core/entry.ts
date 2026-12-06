@@ -7,6 +7,8 @@ import type { CoreEvent, CoreRequest } from '../shared/types';
 import { runChecks } from './checks';
 import { getLoginStatus, logout, startLogin, type LoginSession } from './claude-auth';
 import { buildAgentEnv } from './env';
+import { TwinHome } from './home';
+import { TwinService } from './service';
 
 const port = process.parentPort;
 
@@ -18,6 +20,12 @@ function send(event: CoreEvent): void {
 const loginEnv = () => buildAgentEnv({ mode: 'subscription' });
 
 let login: LoginSession | undefined;
+
+// TWIN_HOME は main が環境変数で渡す（Mac では ~/Library/Application Support/twin）
+const service = new TwinService(new TwinHome(process.env.TWIN_HOME ?? '.twin'), {
+  onRunEvent: (event) => send({ type: 'run', event }),
+  onRunState: (state) => send({ type: 'runState', state }),
+});
 
 function beginLogin(): void {
   login?.cancel();
@@ -59,6 +67,22 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
           send({ type: 'checksDone', requestId: request.requestId, results: [] });
         });
       break;
+    case 'rpc': {
+      const allowed = ['overview', 'saveConfig', 'listTickets', 'getTicket', 'createTicket', 'adoptTicket', 'runTicket', 'stopRun', 'runState'];
+      const fn = !allowed.includes(request.method) ? undefined : (service as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[request.method];
+      if (typeof fn !== 'function') {
+        send({ type: 'rpcResult', requestId: request.requestId, ok: false, error: `unknown method ${request.method}` });
+        break;
+      }
+      void Promise.resolve()
+        .then(() => fn.apply(service, request.params))
+        .then(
+          (value) => send({ type: 'rpcResult', requestId: request.requestId, ok: true, value }),
+          (error: unknown) =>
+            send({ type: 'rpcResult', requestId: request.requestId, ok: false, error: error instanceof Error ? error.message : String(error) }),
+        );
+      break;
+    }
     case 'loginStatus':
       void getLoginStatus(loginEnv()).then((status) => send({ type: 'loginStatus', requestId: request.requestId, status }));
       break;

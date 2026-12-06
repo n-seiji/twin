@@ -57,9 +57,94 @@ export interface CheckResult {
   details?: Record<string, unknown>;
 }
 
+// ---- チケット（仕様書 4 章） ----
+
+export type Stage = 'problem' | 'solutions' | 'selection' | 'implementation' | 'review' | 'report' | 'done';
+
+export interface Ticket {
+  /** owner/repo#number */
+  id: string;
+  repo: string;
+  number: number;
+  title: string;
+  body: string;
+  url: string;
+  state: 'open' | 'closed';
+  labels: string[];
+  stage: Stage;
+  needsHuman: boolean;
+  updatedAt: string;
+}
+
+export interface TicketComment {
+  id: number;
+  author: string;
+  body: string;
+  url: string;
+  createdAt: string;
+  /** 分身が書いたもの（`<!-- twin:... -->` の印がある） */
+  byTwin: boolean;
+  marker?: { kind: string; attrs: Record<string, string> };
+  thumbsUp: number;
+  thumbsDown: number;
+}
+
+export interface TicketDetail {
+  ticket: Ticket;
+  comments: TicketComment[];
+}
+
+/** config.yaml（仕様書 5.2） */
+export interface TwinConfig {
+  repos: string[];
+  defaults: { base_branch: string; branch_prefix: string };
+  claude: { model?: string; monthly_budget_usd: number; max_turns: number };
+  preview: { port_range: [number, number] };
+}
+
+export type RunStatus = 'done' | 'escalated' | 'waiting' | 'failed' | 'budget' | 'canceled' | 'paused';
+
+/** 実行の進み具合（core → main → renderer） */
+export interface RunEvent {
+  ticket: string;
+  stage?: Stage;
+  kind: 'info' | 'stage' | 'agent' | 'tool' | 'denied' | 'escalated' | 'error' | 'done';
+  text: string;
+  at: string;
+}
+
+export interface RunState {
+  /** 実行中のチケット（MVP は同時に 1 つ） */
+  running?: string;
+  lastStatus?: { ticket: string; status: RunStatus };
+}
+
+export interface Overview {
+  config: TwinConfig;
+  home: string;
+  spentThisMonthUsd: number;
+  viewer?: string;
+}
+
+/** core が受け付ける RPC（main だけが呼ぶ） */
+export interface CoreRpc {
+  overview(): Promise<Overview>;
+  saveConfig(config: TwinConfig): Promise<Overview>;
+  listTickets(): Promise<Ticket[]>;
+  getTicket(id: string): Promise<TicketDetail>;
+  createTicket(repo: string, title: string, body: string): Promise<Ticket>;
+  adoptTicket(id: string): Promise<Ticket>;
+  runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
+  stopRun(): Promise<RunState>;
+  runState(): Promise<RunState>;
+}
+
+export type CoreRpcMethod = keyof CoreRpc;
+
 /** main → core */
 export type CoreRequest =
   | RunChecksRequest
+  | { type: 'rpc'; requestId: string; method: CoreRpcMethod; params: unknown[] }
   | { type: 'loginStatus'; requestId: string }
   | { type: 'loginStart' }
   | { type: 'loginCode'; code: string }
@@ -84,6 +169,9 @@ export type CoreEvent =
   | { type: 'checksDone'; requestId: string; results: CheckResult[] }
   | { type: 'loginStatus'; requestId: string; status: ClaudeLoginStatus }
   | { type: 'login'; event: LoginEvent }
+  | { type: 'rpcResult'; requestId: string; ok: boolean; value?: unknown; error?: string }
+  | { type: 'run'; event: RunEvent }
+  | { type: 'runState'; state: RunState }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
 
 /** preload が renderer に公開する API */
@@ -103,6 +191,21 @@ export interface TwinApi {
   onLoginEvent(listener: (event: LoginEvent) => void): () => void;
   /** ログインの URL をブラウザで開く（自動で開かなかったとき） */
   openLoginUrl(url: string): Promise<void>;
+
+  // ---- チケット ----
+  overview(): Promise<Overview>;
+  saveConfig(config: TwinConfig): Promise<Overview>;
+  listTickets(): Promise<Ticket[]>;
+  getTicket(id: string): Promise<TicketDetail>;
+  createTicket(repo: string, title: string, body: string): Promise<Ticket>;
+  adoptTicket(id: string): Promise<Ticket>;
+  runTicket(id: string): Promise<RunState>;
+  stopRun(): Promise<RunState>;
+  runState(): Promise<RunState>;
+  onRunEvent(listener: (event: RunEvent) => void): () => void;
+  onRunState(listener: (state: RunState) => void): () => void;
+  /** GitHub の URL をブラウザで開く */
+  openGitHub(url: string): Promise<void>;
 }
 
 /** 左側（チケット・設定・確認結果）の幅。右側の残りがプレビュー欄 */

@@ -13,6 +13,9 @@ import {
   type ClaudeLoginStatus,
   type CoreEvent,
   type CoreRequest,
+  type CoreRpc,
+  type CoreRpcMethod,
+  type TwinConfig,
 } from './shared/types';
 
 const SPIKE_REPORT = process.argv.includes('--spike-report');
@@ -30,11 +33,13 @@ let core: UtilityProcess | undefined;
 let coreReady: Promise<void> | undefined;
 const pending = new Map<string, (results: CheckResult[]) => void>();
 const pendingStatus = new Map<string, (status: ClaudeLoginStatus) => void>();
+const pendingRpc = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
 function startCore(): void {
   core = utilityProcess.fork(path.join(__dirname, 'entry.cjs'), [], {
     serviceName: 'twin-core',
     stdio: 'inherit',
+    env: { ...process.env, TWIN_HOME: process.env.TWIN_HOME ?? app.getPath('userData') },
   });
   coreReady = new Promise((resolve) => {
     core?.on('message', (event: CoreEvent) => {
@@ -55,6 +60,19 @@ function startCore(): void {
           break;
         case 'login':
           mainWindow?.webContents.send('twin:loginEvent', event.event);
+          break;
+        case 'rpcResult': {
+          const p = pendingRpc.get(event.requestId);
+          pendingRpc.delete(event.requestId);
+          if (event.ok) p?.resolve(event.value);
+          else p?.reject(new Error(event.error ?? 'error'));
+          break;
+        }
+        case 'run':
+          mainWindow?.webContents.send('twin:runEvent', event.event);
+          break;
+        case 'runState':
+          mainWindow?.webContents.send('twin:runState', event.state);
           break;
         case 'log':
           console[event.level](`[core] ${event.message}`);
@@ -97,6 +115,16 @@ async function runChecks(only?: CheckId[]): Promise<CheckResult[]> {
     pending.set(requestId, resolve);
     core?.postMessage(request);
   });
+}
+
+async function rpc<M extends CoreRpcMethod>(method: M, ...params: Parameters<CoreRpc[M]>): Promise<Awaited<ReturnType<CoreRpc[M]>>> {
+  await coreReady;
+  const requestId = randomUUID();
+  const value = await new Promise<unknown>((resolve, reject) => {
+    pendingRpc.set(requestId, { resolve, reject });
+    core?.postMessage({ type: 'rpc', requestId, method, params } satisfies CoreRequest);
+  });
+  return value as Awaited<ReturnType<CoreRpc[M]>>;
 }
 
 async function sendToCore(request: CoreRequest): Promise<void> {
@@ -165,6 +193,21 @@ ipcMain.handle('twin:startLogin', () => sendToCore({ type: 'loginStart' }));
 ipcMain.handle('twin:submitLoginCode', (_event, code: string) => sendToCore({ type: 'loginCode', code: String(code) }));
 ipcMain.handle('twin:cancelLogin', () => sendToCore({ type: 'loginCancel' }));
 ipcMain.handle('twin:logout', () => requestLoginStatus('logout'));
+ipcMain.handle('twin:overview', () => rpc('overview'));
+ipcMain.handle('twin:saveConfig', (_e, config: TwinConfig) => rpc('saveConfig', config));
+ipcMain.handle('twin:listTickets', () => rpc('listTickets'));
+ipcMain.handle('twin:getTicket', (_e, id: string) => rpc('getTicket', String(id)));
+ipcMain.handle('twin:createTicket', (_e, repo: string, title: string, body: string) => rpc('createTicket', String(repo), String(title), String(body ?? '')));
+ipcMain.handle('twin:adoptTicket', (_e, id: string) => rpc('adoptTicket', String(id)));
+// 認証情報は main で付ける（renderer には渡さない）
+ipcMain.handle('twin:runTicket', async (_e, id: string) => rpc('runTicket', String(id), await getAuthCredentials()));
+ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
+ipcMain.handle('twin:runState', () => rpc('runState'));
+ipcMain.handle('twin:openGitHub', async (_e, url: string) => {
+  const u = new URL(String(url));
+  if (u.protocol !== 'https:' || u.hostname !== 'github.com') throw new Error('GitHub 以外の URL は開けません');
+  await shell.openExternal(u.toString());
+});
 ipcMain.handle('twin:openLoginUrl', async (_event, url: string) => {
   if (!isLoginUrl(url)) throw new Error('ログイン以外の URL は開けません');
   await shell.openExternal(url);

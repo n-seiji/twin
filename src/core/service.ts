@@ -1,0 +1,111 @@
+import type { AuthCredentials, CoreRpc, Overview, RunEvent, RunState, Ticket, TicketDetail, TwinConfig } from '../shared/types';
+import { parseTicketId } from './domain';
+import { normalizeConfig, type TwinHome } from './home';
+import { monthSpend, runTicket } from './orchestrator';
+import { Tracker, ghCli } from './tracker';
+import { Workspaces } from './workspace';
+
+/**
+ * コアの操作をまとめたもの。Electron に依存しない（将来 CLI からも使う）。
+ * クライアント（画面）はこれを経由してだけ操作する。
+ */
+export class TwinService implements CoreRpc {
+  private readonly tracker: Tracker;
+  private readonly workspaces: Workspaces;
+  private current?: { ticket: string; abort: AbortController };
+  private lastStatus?: RunState['lastStatus'];
+  private viewerLogin?: string;
+
+  constructor(
+    private readonly home: TwinHome,
+    private readonly hooks: { onRunEvent(e: RunEvent): void; onRunState(s: RunState): void },
+    deps?: { tracker?: Tracker; workspaces?: Workspaces },
+  ) {
+    home.ensure();
+    this.tracker = deps?.tracker ?? new Tracker(ghCli());
+    this.workspaces = deps?.workspaces ?? new Workspaces();
+  }
+
+  async overview(): Promise<Overview> {
+    if (!this.viewerLogin) this.viewerLogin = await this.tracker.viewer().catch(() => undefined);
+    return { config: this.home.loadConfig(), home: this.home.dir, spentThisMonthUsd: monthSpend(this.home), viewer: this.viewerLogin };
+  }
+
+  async saveConfig(config: TwinConfig): Promise<Overview> {
+    this.home.saveConfig(normalizeConfig(config));
+    return this.overview();
+  }
+
+  async listTickets(): Promise<Ticket[]> {
+    const { repos } = this.home.loadConfig();
+    return this.tracker.listTickets(repos);
+  }
+
+  async getTicket(id: string): Promise<TicketDetail> {
+    const ref = this.ref(id);
+    const [ticket, comments] = await Promise.all([this.tracker.getTicket(ref), this.tracker.getComments(ref)]);
+    return { ticket, comments };
+  }
+
+  async createTicket(repo: string, title: string, body: string): Promise<Ticket> {
+    this.assertRepo(repo);
+    if (!title.trim()) throw new Error('課題のタイトルを入力してください');
+    return this.tracker.createTicket(repo, title.trim(), body.trim());
+  }
+
+  async adoptTicket(id: string): Promise<Ticket> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    return this.tracker.adopt(ref);
+  }
+
+  async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
+    if (this.current) throw new Error(`${this.current.ticket} を実行中です（MVP は同時に 1 つ）`);
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    const abort = new AbortController();
+    this.current = { ticket: id, abort };
+    this.hooks.onRunState(this.state());
+    void runTicket(ref, {
+      tracker: this.tracker,
+      workspaces: this.workspaces,
+      home: this.home,
+      auth,
+      signal: abort.signal,
+      emit: (e) => this.hooks.onRunEvent(e),
+    })
+      .catch((error: unknown) => {
+        this.hooks.onRunEvent({ ticket: id, kind: 'error', text: error instanceof Error ? error.message : String(error), at: new Date().toISOString() });
+        return 'failed' as const;
+      })
+      .then((status) => {
+        this.current = undefined;
+        this.lastStatus = { ticket: id, status };
+        this.hooks.onRunState(this.state());
+      });
+    return this.state();
+  }
+
+  async stopRun(): Promise<RunState> {
+    this.current?.abort.abort();
+    return this.state();
+  }
+
+  async runState(): Promise<RunState> {
+    return this.state();
+  }
+
+  private state(): RunState {
+    return { running: this.current?.ticket, lastStatus: this.lastStatus };
+  }
+
+  private ref(id: string) {
+    const ref = parseTicketId(id);
+    if (!ref) throw new Error(`チケットの形式が違います: ${id}（owner/repo#123 か Issue の URL）`);
+    return ref;
+  }
+
+  private assertRepo(repo: string): void {
+    if (!this.home.loadConfig().repos.includes(repo)) throw new Error(`${repo} は設定の repos にありません`);
+  }
+}

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import type { CheckResult, LoginEvent, TwinApi } from './shared/types';
+import type { CheckResult, LoginEvent, RunEvent, RunState, TwinApi } from './shared/types';
 
 // renderer に公開するのはこの API だけ。秘密の値は renderer に戻さない。
 const api: TwinApi = {
@@ -22,6 +22,26 @@ const api: TwinApi = {
     return () => ipcRenderer.off('twin:loginEvent', handler);
   },
   openLoginUrl: (url) => ipcRenderer.invoke('twin:openLoginUrl', url),
+  overview: () => ipcRenderer.invoke('twin:overview'),
+  saveConfig: (config) => ipcRenderer.invoke('twin:saveConfig', config),
+  listTickets: () => ipcRenderer.invoke('twin:listTickets'),
+  getTicket: (id) => ipcRenderer.invoke('twin:getTicket', id),
+  createTicket: (repo, title, body) => ipcRenderer.invoke('twin:createTicket', repo, title, body),
+  adoptTicket: (id) => ipcRenderer.invoke('twin:adoptTicket', id),
+  runTicket: (id) => ipcRenderer.invoke('twin:runTicket', id),
+  stopRun: () => ipcRenderer.invoke('twin:stopRun'),
+  runState: () => ipcRenderer.invoke('twin:runState'),
+  onRunEvent: (listener) => {
+    const handler = (_event: IpcRendererEvent, e: RunEvent) => listener(e);
+    ipcRenderer.on('twin:runEvent', handler);
+    return () => ipcRenderer.off('twin:runEvent', handler);
+  },
+  onRunState: (listener) => {
+    const handler = (_event: IpcRendererEvent, s: RunState) => listener(s);
+    ipcRenderer.on('twin:runState', handler);
+    return () => ipcRenderer.off('twin:runState', handler);
+  },
+  openGitHub: (url) => ipcRenderer.invoke('twin:openGitHub', url),
 };
 
 contextBridge.exposeInMainWorld('twin', api);

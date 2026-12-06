@@ -40,7 +40,9 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.335",
-    "playwright-core": "^1.65.2"
+    "liquidjs": "^10.31.0",
+    "playwright-core": "^1.65.2",
+    "yaml": "^2.9.1"
   },
   "packageManager": "pnpm@12.26.0"
 }
