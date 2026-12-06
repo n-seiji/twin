@@ -207,6 +207,7 @@ ipcMain.handle('twin:createTicket', (_e, repo: string, title: string, body: stri
 ipcMain.handle('twin:adoptTicket', (_e, id: string) => rpc('adoptTicket', String(id)));
 // 認証情報は main で付ける（renderer には渡さない）
 ipcMain.handle('twin:runTicket', async (_e, id: string) => rpc('runTicket', String(id), await getAuthCredentials()));
+ipcMain.handle('twin:answerTicket', async (_e, id: string, text: string) => rpc('answerTicket', String(id), String(text ?? ''), await getAuthCredentials()));
 ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));

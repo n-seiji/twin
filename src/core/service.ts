@@ -90,6 +90,20 @@ export class TwinService implements CoreRpc {
     return this.state();
   }
 
+  /**
+   * 本人の返答を Issue のコメントとして書き、続けて実行する。
+   * 印（twin:...）を付けないのは、Issue に直接書いた返信と同じに見せて、既存の判定（humanRepliesAfterEscalation）をそのまま使うため
+   */
+  async answerTicket(id: string, text: string, auth: AuthCredentials): Promise<RunState> {
+    const answer = text.trim();
+    if (!answer) throw new Error('返答を入力してください');
+    if (this.current) throw new Error(`${this.current.ticket} を実行中です（MVP は同時に 1 つ）`);
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    await this.tracker.comment(ref, answer);
+    return this.runTicket(id, auth);
+  }
+
   async stopRun(): Promise<RunState> {
     this.current?.abort.abort();
     return this.state();

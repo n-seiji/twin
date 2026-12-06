@@ -367,6 +367,46 @@ button.danger {
   color: var(--warn);
 }
 
+/* ---- 本人への確認に答える ---- */
+.answer-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--warn);
+}
+
+.answer-title {
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.answer-question {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.answer-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.answer-options button {
+  white-space: normal;
+  text-align: left;
+}
+
+.answer-error {
+  margin: 0;
+  color: var(--fail);
+}
+
+.answer-error:empty {
+  display: none;
+}
+
 /* ---- 実行の記録 ---- */
 .now {
   margin-bottom: 10px;

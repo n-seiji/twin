@@ -1,5 +1,6 @@
 import type { RunEvent, RunState, Stage, Ticket, TicketComment, TicketDetail } from '../shared/types';
 import { clear, el, errorText } from './dom';
+import { parseEscalation } from './escalation-view';
 import { summarizeRun } from './run-view';
 
 /** チケット一覧と詳細（仕様書 15 章）。データは GitHub Issue からだけ得る */
@@ -227,15 +228,7 @@ export function mountTickets(root: HTMLElement): void {
           t.state === 'closed' ? ' ・ 閉じています' : '',
         ),
         stageBar(t.stage),
-        t.needsHuman
-          ? el(
-              'p',
-              { class: 'notice' },
-              '本人の判断待ちです。',
-              el('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); void window.twin.openGitHub(t.url); } }, 'Issue で返信'),
-              'してから、もう一度実行してください。',
-            )
-          : null,
+        t.needsHuman ? answerPanel(t, detail.comments) : null,
         el(
           'div',
           { class: 'row' },
@@ -307,5 +300,44 @@ function commentItem(c: TicketComment): HTMLElement {
     ),
     el('div', { class: 'body' }, text),
     kind === 'decision' ? el('div', { class: 'muted' }, `👍 ${c.thumbsUp}  👎 ${c.thumbsDown}`) : null,
+  );
+}
+
+/** 本人への確認に、アプリの中で答える。返答は Issue のコメントとして書かれ、続けて実行が始まる */
+function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
+  const escalation = comments.findLast((c) => c.marker?.kind === 'escalation');
+  const parsed = escalation ? parseEscalation(escalation.body) : undefined;
+  const text = el('textarea', { rows: '3', placeholder: '番号でなく、方針を自分の言葉で書いてもよい' });
+  const status = el('p', { class: 'answer-error' });
+  const controls: (HTMLButtonElement | HTMLTextAreaElement)[] = [text];
+
+  const send = (answer: string) => {
+    if (!answer.trim()) return;
+    status.textContent = '';
+    controls.forEach((c) => (c.disabled = true));
+    // 成功すると実行が始まり、onRunState が詳細を描き直す。失敗したときだけ操作を戻す
+    void window.twin.answerTicket(t.id, answer).catch((e: unknown) => {
+      status.textContent = `送れませんでした: ${errorText(e)}`;
+      controls.forEach((c) => (c.disabled = false));
+    });
+  };
+
+  const optionButtons = (parsed?.options ?? []).map((o) =>
+    el('button', { type: 'button', class: o.recommended ? '' : 'secondary', onclick: () => send(`${o.number}. ${o.text}`) }, o.recommended ? `${o.text}（推奨）` : o.text),
+  );
+  const submit = el('button', { type: 'button', onclick: () => send(text.value) }, '送信');
+  controls.push(...optionButtons, submit);
+  // 実行が始まった直後は、ラベルが外れるまで詳細がこのパネルのまま描き直される。二重に送らせない
+  if (runState.running) controls.forEach((c) => (c.disabled = true));
+
+  return el(
+    'div',
+    { class: 'answer-panel' },
+    el('div', { class: 'answer-title' }, '分身が判断を求めています'),
+    parsed?.question ? el('p', { class: 'answer-question' }, parsed.question) : null,
+    optionButtons.length ? el('div', { class: 'answer-options' }, ...optionButtons) : null,
+    text,
+    el('div', { class: 'row' }, submit, el('a', { href: '#', onclick: (e: Event) => { e.preventDefault(); void window.twin.openGitHub(escalation?.url ?? t.url); } }, 'Issue を開く')),
+    status,
   );
 }
