@@ -3,7 +3,11 @@ import { summarizeRun } from '../src/renderer/run-view';
 import type { RunEvent } from '../src/shared/types';
 
 let n = 0;
-const ev = (kind: RunEvent['kind'], text: string, stage?: RunEvent['stage']): RunEvent => ({
+const ev = (
+  kind: RunEvent['kind'],
+  text: string,
+  stage?: RunEvent['stage'],
+): RunEvent => ({
   ticket: 'o/r#1',
   kind,
   text,
@@ -17,18 +21,37 @@ describe('summarizeRun', () => {
   });
 
   it('いま考えていることは最新の agent の文、直後の tool が操作になる', () => {
-    const r = summarizeRun([ev('agent', '最初の考え', 'problem'), ev('tool', 'Read a.ts', 'problem'), ev('agent', '次の考え', 'problem'), ev('tool', 'Bash pnpm test', 'problem')]);
-    expect(r.current).toEqual({ stage: 'problem', thought: '次の考え', action: 'Bash pnpm test' });
+    const r = summarizeRun([
+      ev('agent', '最初の考え', 'problem'),
+      ev('tool', 'Read a.ts', 'problem'),
+      ev('agent', '次の考え', 'problem'),
+      ev('tool', 'Bash pnpm test', 'problem'),
+    ]);
+    expect(r.current).toEqual({
+      stage: 'problem',
+      thought: '次の考え',
+      action: 'Bash pnpm test',
+    });
   });
 
   it('考えの後に tool が無ければ操作は無い', () => {
-    const r = summarizeRun([ev('agent', '前の考え', 'problem'), ev('tool', 'Read a.ts', 'problem'), ev('agent', '今の考え', 'problem')]);
+    const r = summarizeRun([
+      ev('agent', '前の考え', 'problem'),
+      ev('tool', 'Read a.ts', 'problem'),
+      ev('agent', '今の考え', 'problem'),
+    ]);
     expect(r.current?.thought).toBe('今の考え');
     expect(r.current?.action).toBeUndefined();
   });
 
   it('stage が同じ連続したイベントを順にまとめる', () => {
-    const r = summarizeRun([ev('stage', 'problem を進めます', 'problem'), ev('agent', 'a', 'problem'), ev('stage', 'AI レビュー', 'selection'), ev('tool', 'Read x', 'selection'), ev('info', '再開', 'problem')]);
+    const r = summarizeRun([
+      ev('stage', 'problem を進めます', 'problem'),
+      ev('agent', 'a', 'problem'),
+      ev('stage', 'AI レビュー', 'selection'),
+      ev('tool', 'Read x', 'selection'),
+      ev('info', '再開', 'problem'),
+    ]);
     expect(r.stages.map((g) => [g.stage, g.entries.length])).toEqual([
       ['problem', 2],
       ['selection', 2],

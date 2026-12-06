@@ -2,7 +2,15 @@
 
 import type { Stage } from '../shared/types';
 
-export const STAGES: Stage[] = ['problem', 'solutions', 'selection', 'implementation', 'review', 'report', 'done'];
+export const STAGES: Stage[] = [
+  'problem',
+  'solutions',
+  'selection',
+  'implementation',
+  'review',
+  'report',
+  'done',
+];
 
 export const LABEL_PREFIX = 'twin:';
 export const BASE_LABEL = 'twin';
@@ -12,15 +20,43 @@ export const WONTDO_LABEL = 'twin:wontdo';
 export const stageLabel = (stage: Stage): string => `${LABEL_PREFIX}${stage}`;
 
 /** 分身が使うラベルと色・説明（無ければ作る） */
-export const LABEL_DEFS: { name: string; color: string; description: string }[] = [
-  { name: BASE_LABEL, color: '5b6ee1', description: '分身（twin）が扱うチケット' },
-  { name: stageLabel('problem'), color: 'c5def5', description: '① 課題の深掘り中' },
-  { name: stageLabel('solutions'), color: 'c5def5', description: '② 解決策の検討中' },
-  { name: stageLabel('selection'), color: 'c5def5', description: '③ 選択（AI レビュー）中' },
-  { name: stageLabel('implementation'), color: 'bfd4f2', description: '④ 実装中' },
+export const LABEL_DEFS: {
+  name: string;
+  color: string;
+  description: string;
+}[] = [
+  {
+    name: BASE_LABEL,
+    color: '5b6ee1',
+    description: '分身（twin）が扱うチケット',
+  },
+  {
+    name: stageLabel('problem'),
+    color: 'c5def5',
+    description: '① 課題の深掘り中',
+  },
+  {
+    name: stageLabel('solutions'),
+    color: 'c5def5',
+    description: '② 解決策の検討中',
+  },
+  {
+    name: stageLabel('selection'),
+    color: 'c5def5',
+    description: '③ 選択（AI レビュー）中',
+  },
+  {
+    name: stageLabel('implementation'),
+    color: 'bfd4f2',
+    description: '④ 実装中',
+  },
   { name: stageLabel('review'), color: 'bfd4f2', description: '⑤ レビュー中' },
   { name: stageLabel('report'), color: 'bfd4f2', description: '⑥ 結果共有中' },
-  { name: stageLabel('done'), color: '0e8a16', description: '完了。マージ待ち' },
+  {
+    name: stageLabel('done'),
+    color: '0e8a16',
+    description: '完了。マージ待ち',
+  },
   { name: NEEDS_HUMAN_LABEL, color: 'd93f0b', description: '本人の判断待ち' },
   { name: WONTDO_LABEL, color: 'cccccc', description: 'やらないと結論した' },
 ];
@@ -56,7 +92,9 @@ export function parseTicketId(text: string): TicketRef | undefined {
   const trimmed = text.trim();
   const short = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(trimmed);
   if (short) return { repo: short[1] as string, number: Number(short[2]) };
-  const url = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)/.exec(trimmed);
+  const url = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)/.exec(
+    trimmed,
+  );
   if (url) return { repo: url[1] as string, number: Number(url[2]) };
   return undefined;
 }
@@ -70,7 +108,10 @@ export function branchName(ref: TicketRef, prefix = 'twin/'): string {
 }
 
 /** 分身が書いたコメントの印（18 章） */
-export function marker(kind: string, attrs: Record<string, string | number | undefined>): string {
+export function marker(
+  kind: string,
+  attrs: Record<string, string | number | undefined>,
+): string {
   const parts = Object.entries(attrs)
     .filter(([, v]) => v !== undefined && v !== '')
     .map(([k, v]) => `${k}=${String(v).replace(/\s+/g, '_')}`);
@@ -78,7 +119,9 @@ export function marker(kind: string, attrs: Record<string, string | number | und
 }
 
 /** コメントから分身の印を読む */
-export function parseMarker(body: string): { kind: string; attrs: Record<string, string> } | undefined {
+export function parseMarker(
+  body: string,
+): { kind: string; attrs: Record<string, string> } | undefined {
   const m = /<!-- twin:([\w-]+)((?:\s+[\w-]+=\S+)*)\s*-->/.exec(body);
   if (!m) return undefined;
   const attrs: Record<string, string> = {};

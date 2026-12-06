@@ -25,12 +25,17 @@ something_new: true
     expect(wf.hooks.after_create).toBe('mise install');
     expect(wf.review.max_rounds).toBe(2);
     expect(wf.escalation.always).toEqual(['merge_to_base']);
-    expect(wf.preview).toEqual({ command: 'pnpm dev --port $PORT', ready_path: '/' });
+    expect(wf.preview).toEqual({
+      command: 'pnpm dev --port $PORT',
+      ready_path: '/',
+    });
     expect(wf.template).toBe('{{ ticket.title }} を進める');
   });
 
   it('テンプレートの未知の変数はエラー', async () => {
-    await expect(renderTemplate('{{ ticket.title }}', { ticket: { title: 'A' } })).resolves.toBe('A');
+    await expect(
+      renderTemplate('{{ ticket.title }}', { ticket: { title: 'A' } }),
+    ).resolves.toBe('A');
     await expect(renderTemplate('{{ nope }}', {})).rejects.toThrow();
   });
 });
@@ -48,7 +53,10 @@ describe('TWIN_HOME', () => {
   });
 
   it('壊れた設定は既定値で埋める', () => {
-    const c = normalizeConfig({ claude: { monthly_budget_usd: -1 }, defaults: { base_branch: 'develop' } });
+    const c = normalizeConfig({
+      claude: { monthly_budget_usd: -1 },
+      defaults: { base_branch: 'develop' },
+    });
     expect(c.claude.monthly_budget_usd).toBe(100);
     expect(c.defaults.base_branch).toBe('develop');
   });

@@ -49,8 +49,10 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 };
 
 const PR_RULE: Record<Autonomy, string> = {
-  assist: 'PR はまだ出さない（任せ方が assist なので、PR は本人が確認してから）。',
-  supervised: 'PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。',
+  assist:
+    'PR はまだ出さない（任せ方が assist なので、PR は本人が確認してから）。',
+  supervised:
+    'PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。',
   dark: 'PR が無ければ PR を作る（gh pr create）。マージは ⑤ のレビューで承認されてから。',
 };
 
@@ -71,7 +73,10 @@ ${profile.trim() || '（未記入）'}
 function formatComments(comments: TicketComment[], limit = 30): string {
   return comments
     .slice(-limit)
-    .map((c) => `--- ${c.byTwin ? '分身' : `@${c.author}`}（${c.createdAt}）${c.marker ? ` [${c.marker.kind}]` : ''}\n${c.body.trim()}`)
+    .map(
+      (c) =>
+        `--- ${c.byTwin ? '分身' : `@${c.author}`}（${c.createdAt}）${c.marker ? ` [${c.marker.kind}]` : ''}\n${c.body.trim()}`,
+    )
     .join('\n\n');
 }
 
@@ -105,7 +110,9 @@ ${STAGE_GUIDE[i.stage].replace('{{PR}}', PR_RULE[i.autonomy])}
 - ワークスペース: ${i.workspace}
 - 作業ブランチ: ${i.branch}（ベース: ${i.baseBranch}）
 ${i.repoInstructions ? `\n## このリポジトリの指示（WORKFLOW.md）\n${i.repoInstructions}\n` : ''}${
-    i.notes.length ? `\n## 今回特に踏まえること\n${i.notes.map((n) => `- ${n}`).join('\n')}\n` : ''
+    i.notes.length
+      ? `\n## 今回特に踏まえること\n${i.notes.map((n) => `- ${n}`).join('\n')}\n`
+      : ''
   }
 ## 最後に
 ステージの成果を JSON で返す。summary_markdown はそのまま Issue のコメントになる。`;
@@ -116,27 +123,40 @@ export const STAGE_SCHEMA = {
   additionalProperties: false,
   required: ['summary_markdown', 'outcome'],
   properties: {
-    summary_markdown: { type: 'string', description: 'このステージの成果。Issue にそのまま書く Markdown' },
+    summary_markdown: {
+      type: 'string',
+      description: 'このステージの成果。Issue にそのまま書く Markdown',
+    },
     outcome: {
       type: 'string',
       enum: ['advance', 'back', 'escalate', 'wontdo'],
-      description: 'advance: 次のステージへ / back: 前のステージへ戻る / escalate: 本人に聞く / wontdo: やらないと結論（本人に確認する）',
+      description:
+        'advance: 次のステージへ / back: 前のステージへ戻る / escalate: 本人に聞く / wontdo: やらないと結論（本人に確認する）',
     },
-    back_to: { type: 'string', enum: ['problem', 'solutions', 'implementation'] },
+    back_to: {
+      type: 'string',
+      enum: ['problem', 'solutions', 'implementation'],
+    },
     decision: {
       type: 'object',
       additionalProperties: false,
       required: ['chosen', 'rationale', 'alternatives', 'confidence'],
       properties: {
         chosen: { type: 'string' },
-        rationale: { type: 'string', description: 'profile のどの項目に基づくかを含める' },
+        rationale: {
+          type: 'string',
+          description: 'profile のどの項目に基づくかを含める',
+        },
         alternatives: {
           type: 'array',
           items: {
             type: 'object',
             additionalProperties: false,
             required: ['option', 'why_not'],
-            properties: { option: { type: 'string' }, why_not: { type: 'string' } },
+            properties: {
+              option: { type: 'string' },
+              why_not: { type: 'string' },
+            },
           },
         },
         confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
@@ -149,7 +169,10 @@ export const STAGE_SCHEMA = {
       properties: {
         question: { type: 'string' },
         options: { type: 'array', items: { type: 'string' } },
-        recommended: { type: 'integer', description: 'options の何番目（1 始まり）を勧めるか' },
+        recommended: {
+          type: 'integer',
+          description: 'options の何番目（1 始まり）を勧めるか',
+        },
       },
     },
     pr_url: { type: 'string' },
@@ -172,7 +195,11 @@ export interface StageOutput {
 
 export function isStageOutput(v: unknown): v is StageOutput {
   const o = v as StageOutput;
-  return Boolean(o && typeof o.summary_markdown === 'string' && ['advance', 'back', 'escalate', 'wontdo'].includes(o.outcome));
+  return Boolean(
+    o &&
+    typeof o.summary_markdown === 'string' &&
+    ['advance', 'back', 'escalate', 'wontdo'].includes(o.outcome),
+  );
 }
 
 // ---- レビュアー（10 章） ----
@@ -219,7 +246,10 @@ export const REVIEW_SCHEMA = {
   additionalProperties: false,
   required: ['verdict', 'findings_markdown'],
   properties: {
-    verdict: { type: 'string', enum: ['approve', 'revise', 'reselect', 'escalate'] },
+    verdict: {
+      type: 'string',
+      enum: ['approve', 'revise', 'reselect', 'escalate'],
+    },
     findings_markdown: { type: 'string' },
   },
 } as const;
@@ -231,22 +261,36 @@ export interface ReviewOutput {
 
 export function isReviewOutput(v: unknown): v is ReviewOutput {
   const o = v as ReviewOutput;
-  return Boolean(o && typeof o.findings_markdown === 'string' && ['approve', 'revise', 'reselect', 'escalate'].includes(o.verdict));
+  return Boolean(
+    o &&
+    typeof o.findings_markdown === 'string' &&
+    ['approve', 'revise', 'reselect', 'escalate'].includes(o.verdict),
+  );
 }
 
 // ---- Issue に書くコメント ----
 
 const FOOTER = '\n\n<sub>🤖 このコメントは分身（twin）が書きました</sub>';
 
-export function stageComment(stage: Stage, out: StageOutput, run: string): string {
+export function stageComment(
+  stage: Stage,
+  out: StageOutput,
+  run: string,
+): string {
   return `${marker('stage', { stage, run, outcome: out.outcome })}
 ### ${STAGE_TITLE[stage]}
 
 ${out.summary_markdown.trim()}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
 }
 
-export function decisionComment(id: string, stage: Stage, d: NonNullable<StageOutput['decision']>): string {
-  const alts = d.alternatives.map((a) => `${a.option}（${a.why_not}）`).join('、') || 'なし';
+export function decisionComment(
+  id: string,
+  stage: Stage,
+  d: NonNullable<StageOutput['decision']>,
+): string {
+  const alts =
+    d.alternatives.map((a) => `${a.option}（${a.why_not}）`).join('、') ||
+    'なし';
   return `${marker('decision', { id, stage, confidence: d.confidence })}
 ### 判断: ${d.chosen}
 - 理由: ${d.rationale}
@@ -256,8 +300,17 @@ export function decisionComment(id: string, stage: Stage, d: NonNullable<StageOu
 👍 / 👎 や返信でフィードバックをください。${FOOTER}`;
 }
 
-export function reviewComment(gate: 'selection' | 'review', r: ReviewOutput, round: number): string {
-  const label = { approve: '承認', revise: '要修正', reselect: '選び直し', escalate: '本人に確認' }[r.verdict];
+export function reviewComment(
+  gate: 'selection' | 'review',
+  r: ReviewOutput,
+  round: number,
+): string {
+  const label = {
+    approve: '承認',
+    revise: '要修正',
+    reselect: '選び直し',
+    escalate: '本人に確認',
+  }[r.verdict];
   return `${marker('review', { gate, verdict: r.verdict, round })}
 ### AI レビュー（${gate === 'selection' ? '③ 選択' : '⑤ 実装'}）: ${label}
 
@@ -270,7 +323,12 @@ export function escalationComment(
   e: { question: string; options: string[]; recommended?: number },
   summary?: string,
 ): string {
-  const opts = e.options.map((o, idx) => `${idx + 1}. ${o}${e.recommended === idx + 1 ? '（推奨）' : ''}`).join('\n');
+  const opts = e.options
+    .map(
+      (o, idx) =>
+        `${idx + 1}. ${o}${e.recommended === idx + 1 ? '（推奨）' : ''}`,
+    )
+    .join('\n');
   return `${marker('escalation', { id, reason })}
 ### 判断をお願いします
 ${summary ? `${summary.trim()}\n\n` : ''}${e.question.trim()}

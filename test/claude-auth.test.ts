@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { extractLoginUrl, parseAuthStatus, stripAnsi } from '../src/core/claude-auth';
+import {
+  extractLoginUrl,
+  parseAuthStatus,
+  stripAnsi,
+} from '../src/core/claude-auth';
 
-const URL_ = 'https://claude.ai/oauth/authorize?code=true&client_id=abc&state=xyz';
+const URL_ =
+  'https://claude.ai/oauth/authorize?code=true&client_id=abc&state=xyz';
 
 describe('extractLoginUrl', () => {
   it('パイプで受けた出力から URL を取り出す', () => {
@@ -22,14 +27,28 @@ describe('extractLoginUrl', () => {
 describe('parseAuthStatus', () => {
   it('ログイン済みの状態を読む', () => {
     const status = parseAuthStatus(
-      JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'me@example.com', subscriptionType: 'max', loginExpiresAt: null }),
+      JSON.stringify({
+        loggedIn: true,
+        authMethod: 'claude.ai',
+        email: 'me@example.com',
+        subscriptionType: 'max',
+        loginExpiresAt: null,
+      }),
     );
-    expect(status).toMatchObject({ loggedIn: true, method: 'claude.ai', email: 'me@example.com', subscription: 'max' });
+    expect(status).toMatchObject({
+      loggedIn: true,
+      method: 'claude.ai',
+      email: 'me@example.com',
+      subscription: 'max',
+    });
     expect(status.expiresAt).toBeUndefined();
   });
 
   it('JSON でなければ未ログイン扱いでエラーを付ける', () => {
-    expect(parseAuthStatus('oops')).toMatchObject({ loggedIn: false, error: expect.any(String) });
+    expect(parseAuthStatus('oops')).toMatchObject({
+      loggedIn: false,
+      error: expect.any(String),
+    });
   });
 });
 

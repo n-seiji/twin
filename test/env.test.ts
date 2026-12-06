@@ -20,7 +20,10 @@ describe('buildAgentEnv', () => {
   });
 
   it('サブスクリプションでは、API キーが保存されていても渡さない', () => {
-    const env = buildAgentEnv({ mode: 'subscription', apiKey: 'sk-saved' }, base);
+    const env = buildAgentEnv(
+      { mode: 'subscription', apiKey: 'sk-saved' },
+      base,
+    );
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
@@ -31,20 +34,27 @@ describe('buildAgentEnv', () => {
   });
 
   it('費用のかかるテストを起動する変数は渡さない（分身が自分のリポジトリでテストを走らせても、分身が入れ子で動かない）', () => {
-    const env = buildAgentEnv({ mode: 'subscription' }, { ...base, TWIN_E2E: 'me/app#1', TWIN_LIVE: '1' });
+    const env = buildAgentEnv(
+      { mode: 'subscription' },
+      { ...base, TWIN_E2E: 'me/app#1', TWIN_LIVE: '1' },
+    );
     expect(env.TWIN_E2E).toBeUndefined();
     expect(env.TWIN_LIVE).toBeUndefined();
   });
 
   it('mise の shims を PATH に足す', () => {
     const env = buildAgentEnv({ mode: 'subscription' }, base);
-    expect(env.PATH?.split(path.delimiter)).toContain(path.join(process.env.HOME ?? '', '.local/share/mise/shims'));
+    expect(env.PATH?.split(path.delimiter)).toContain(
+      path.join(process.env.HOME ?? '', '.local/share/mise/shims'),
+    );
   });
 });
 
 describe('augmentedPath', () => {
   it('元の PATH の順序を保ち、重複を足さない', () => {
-    const result = augmentedPath('/opt/homebrew/bin:/usr/bin').split(path.delimiter);
+    const result = augmentedPath('/opt/homebrew/bin:/usr/bin').split(
+      path.delimiter,
+    );
     expect(result.slice(0, 2)).toEqual(['/opt/homebrew/bin', '/usr/bin']);
     expect(result.filter((p) => p === '/usr/bin')).toHaveLength(1);
   });

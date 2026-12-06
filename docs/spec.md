@@ -8,18 +8,18 @@
 
 「しなければならない（MUST）」「するべき（SHOULD）」「してよい（MAY）」は RFC 2119 の意味で使う。
 
-| 用語 | 意味 |
-|---|---|
-| 本人 | 分身の持ち主。唯一の利用者 |
-| チケット | 作業の単位。GitHub Issue 1 件 |
-| ステージ | チケットの進み具合（課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有） |
-| 判断 | 分身が下した選択。理由と他の候補を伴う |
-| エスカレーション | 本人に判断を求めること |
-| フィードバック | 判断に対する本人の評価 |
-| profile | 本人の判断基準をまとめた文書 |
-| ワークスペース | チケットごとの作業場所。hop が作る git worktree |
-| コア | 分身の本体。画面を持たないプロセス |
-| クライアント | コアを操作・表示するもの（CLI、Web 画面、将来の Mac アプリ） |
+| 用語             | 意味                                                                    |
+| ---------------- | ----------------------------------------------------------------------- |
+| 本人             | 分身の持ち主。唯一の利用者                                              |
+| チケット         | 作業の単位。GitHub Issue 1 件                                           |
+| ステージ         | チケットの進み具合（課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有） |
+| 判断             | 分身が下した選択。理由と他の候補を伴う                                  |
+| エスカレーション | 本人に判断を求めること                                                  |
+| フィードバック   | 判断に対する本人の評価                                                  |
+| profile          | 本人の判断基準をまとめた文書                                            |
+| ワークスペース   | チケットごとの作業場所。hop が作る git worktree                         |
+| コア             | 分身の本体。画面を持たないプロセス                                      |
+| クライアント     | コアを操作・表示するもの（CLI、Web 画面、将来の Mac アプリ）            |
 
 ## 1. 問題設定
 
@@ -77,19 +77,19 @@
 
 ### 3.2 コンポーネント
 
-| コンポーネント | 役割 | Symphony との対応 |
-|---|---|---|
-| Config | 全体設定と各リポジトリの `WORKFLOW.md` を読む | Workflow Loader + Config Layer |
-| Tracker | `gh` で Issue の取得、コメント、ラベル操作を行う | Issue Tracker Adapter（GitHub を追加） |
-| Orchestrator | どのチケットを、どのステージから動かすかを決める。リトライと照合 | Orchestrator |
-| Workspace | ghq の clone と hop の worktree を用意する | Workspace Manager（置き換え） |
-| Agent Runner | Claude Agent SDK でエージェントを動かす | Agent Runner（Codex から置き換え） |
-| Review | 独立した AI レビュアーで判定する | なし（追加） |
-| Escalation | 本人に回す条件を判定し、記録する | なし（追加） |
-| Profile / Feedback | フィードバックの回収と profile の更新 | なし（追加） |
-| Preview | チケットごとの開発サーバーを起動・停止する | なし（追加） |
-| API | クライアント向けのローカル API | Status Surface（拡張） |
-| Logging | 構造化ログ | Logging |
+| コンポーネント     | 役割                                                             | Symphony との対応                      |
+| ------------------ | ---------------------------------------------------------------- | -------------------------------------- |
+| Config             | 全体設定と各リポジトリの `WORKFLOW.md` を読む                    | Workflow Loader + Config Layer         |
+| Tracker            | `gh` で Issue の取得、コメント、ラベル操作を行う                 | Issue Tracker Adapter（GitHub を追加） |
+| Orchestrator       | どのチケットを、どのステージから動かすかを決める。リトライと照合 | Orchestrator                           |
+| Workspace          | ghq の clone と hop の worktree を用意する                       | Workspace Manager（置き換え）          |
+| Agent Runner       | Claude Agent SDK でエージェントを動かす                          | Agent Runner（Codex から置き換え）     |
+| Review             | 独立した AI レビュアーで判定する                                 | なし（追加）                           |
+| Escalation         | 本人に回す条件を判定し、記録する                                 | なし（追加）                           |
+| Profile / Feedback | フィードバックの回収と profile の更新                            | なし（追加）                           |
+| Preview            | チケットごとの開発サーバーを起動・停止する                       | なし（追加）                           |
+| API                | クライアント向けのローカル API                                   | Status Surface（拡張）                 |
+| Logging            | 構造化ログ                                                       | Logging                                |
 
 ### 3.3 外部依存
 
@@ -107,18 +107,18 @@
 
 ### 4.1 Ticket
 
-| フィールド | 型 | 説明 |
-|---|---|---|
-| `id` | string | `owner/repo#number`。正規化した一意の識別子 |
-| `repo` | string | `owner/repo` |
-| `number` | int | Issue 番号 |
-| `title` / `body` | string | Issue の内容 |
-| `stage` | Stage | ラベルから求める（6 章） |
-| `needs_human` | bool | `twin:needs-human` ラベルの有無 |
-| `branch` | string? | 作業ブランチ。`twin/<repo>-<number>` |
-| `workspace_path` | string? | worktree の絶対パス |
-| `pr` | string? | PR の URL |
-| `updated_at` | time | |
+| フィールド       | 型      | 説明                                        |
+| ---------------- | ------- | ------------------------------------------- |
+| `id`             | string  | `owner/repo#number`。正規化した一意の識別子 |
+| `repo`           | string  | `owner/repo`                                |
+| `number`         | int     | Issue 番号                                  |
+| `title` / `body` | string  | Issue の内容                                |
+| `stage`          | Stage   | ラベルから求める（6 章）                    |
+| `needs_human`    | bool    | `twin:needs-human` ラベルの有無             |
+| `branch`         | string? | 作業ブランチ。`twin/<repo>-<number>`        |
+| `workspace_path` | string? | worktree の絶対パス                         |
+| `pr`             | string? | PR の URL                                   |
+| `updated_at`     | time    |                                             |
 
 ### 4.2 Stage
 
@@ -128,38 +128,38 @@
 
 ### 4.3 Decision（判断）
 
-| フィールド | 説明 |
-|---|---|
-| `id` | `d-<ticket>-<連番>` |
-| `ticket` | 対象チケット |
-| `stage` | どのステージの判断か |
-| `chosen` | 選んだもの |
-| `alternatives` | 他の候補と、選ばなかった理由 |
-| `rationale` | 理由。profile のどの項目に基づくかを含めるべき（SHOULD） |
-| `confidence` | `high` / `medium` / `low` |
-| `reviewed_by` | AI レビュアーの判定結果 |
-| `comment_url` | 判断コメントの URL |
+| フィールド     | 説明                                                     |
+| -------------- | -------------------------------------------------------- |
+| `id`           | `d-<ticket>-<連番>`                                      |
+| `ticket`       | 対象チケット                                             |
+| `stage`        | どのステージの判断か                                     |
+| `chosen`       | 選んだもの                                               |
+| `alternatives` | 他の候補と、選ばなかった理由                             |
+| `rationale`    | 理由。profile のどの項目に基づくかを含めるべき（SHOULD） |
+| `confidence`   | `high` / `medium` / `low`                                |
+| `reviewed_by`  | AI レビュアーの判定結果                                  |
+| `comment_url`  | 判断コメントの URL                                       |
 
 ### 4.4 Escalation
 
-| フィールド | 説明 |
-|---|---|
-| `id` / `ticket` / `decision?` | |
-| `reason` | 11.1 の条件のどれに当たったか |
-| `question` | 本人への問い。選択肢を付けるべき（SHOULD） |
-| `status` | `open` / `answered` |
-| `answer` | 本人の返答 |
+| フィールド                    | 説明                                       |
+| ----------------------------- | ------------------------------------------ |
+| `id` / `ticket` / `decision?` |                                            |
+| `reason`                      | 11.1 の条件のどれに当たったか              |
+| `question`                    | 本人への問い。選択肢を付けるべき（SHOULD） |
+| `status`                      | `open` / `answered`                        |
+| `answer`                      | 本人の返答                                 |
 
 ### 4.5 Feedback
 
-| フィールド | 説明 |
-|---|---|
-| `decision` | 対象の判断 |
-| `signal` | `positive` / `negative` / `comment` |
-| `text` | 本人の返信の本文 |
-| `source_url` | 返信またはリアクションの URL |
-| `harvested_at` | 回収した時刻 |
-| `applied` | profile に反映済みか |
+| フィールド     | 説明                                |
+| -------------- | ----------------------------------- |
+| `decision`     | 対象の判断                          |
+| `signal`       | `positive` / `negative` / `comment` |
+| `text`         | 本人の返信の本文                    |
+| `source_url`   | 返信またはリアクションの URL        |
+| `harvested_at` | 回収した時刻                        |
+| `applied`      | profile に反映済みか                |
 
 ### 4.6 Run（1 回の実行）
 
@@ -190,20 +190,20 @@ $TWIN_HOME/
 ### 5.2 config.yaml
 
 ```yaml
-repos:                       # 扱ってよいリポジトリ（R-25）。アプリの「設定」から書き換えられる
+repos: # 扱ってよいリポジトリ（R-25）。アプリの「設定」から書き換えられる
   - n-seiji/team
   - n-seiji/hop
-autonomy: supervised         # 任せ方（7.4）: assist / supervised / dark
+autonomy: supervised # 任せ方（7.4）: assist / supervised / dark
 defaults:
   base_branch: main
   branch_prefix: twin/
 claude:
   model: claude-opus-5-5
   effort: high
-  monthly_budget_usd: 100    # 超えそうなら止める
-  run_budget_usd: 10         # 1 回の実行の上限
+  monthly_budget_usd: 100 # 超えそうなら止める
+  run_budget_usd: 10 # 1 回の実行の上限
 api:
-  port: 4810                 # ローカル API（127.0.0.1 のみ）
+  port: 4810 # ローカル API（127.0.0.1 のみ）
 preview:
   port_range: [4900, 4999]
 ```
@@ -219,9 +219,9 @@ Symphony の `WORKFLOW.md` に準拠する。YAML の設定とプロンプト本
 ---
 tracker:
   kind: github
-  labels_prefix: "twin:"
+  labels_prefix: 'twin:'
 workspace:
-  manager: hop               # ghq + hop
+  manager: hop # ghq + hop
 hooks:
   after_create: |
     mise install
@@ -229,21 +229,22 @@ hooks:
     git fetch origin
 agent:
   max_turns: 40
-claude:                      # Symphony の codex の代わり
+claude: # Symphony の codex の代わり
   permission_mode: default
   allowed_tools: [Read, Write, Edit, Bash, Glob, Grep, WebSearch, WebFetch]
-review:                      # 拡張: AI レビュアー
-  max_rounds: 3              # 合意できなければエスカレーション
-escalation:                  # 拡張: 本人に回す操作
+review: # 拡張: AI レビュアー
+  max_rounds: 3 # 合意できなければエスカレーション
+escalation: # 拡張: 本人に回す操作
   always: [merge_to_base, deploy, payment, data_deletion, external_send]
-preview:                     # 拡張: 開発サーバー
-  command: "pnpm dev --port $PORT"
+preview: # 拡張: 開発サーバー
+  command: 'pnpm dev --port $PORT'
   ready_path: /
-feedback:                    # 拡張
+feedback: # 拡張
   enabled: true
 ---
+
 （プロンプト本文。①〜⑥ の進め方、深掘りのやり方、このリポジトリ固有のルールを書く。
- Liquid 互換のテンプレートで、ticket / stage / attempt / profile を参照できる）
+Liquid 互換のテンプレートで、ticket / stage / attempt / profile を参照できる）
 ```
 
 - 未知のキーは無視しなければならない（Symphony 5.3 に同じ）
@@ -255,18 +256,18 @@ feedback:                    # 拡張
 
 GitHub Issue には open / closed しかないので、ステージはラベルで表す。
 
-| ラベル | 意味 |
-|---|---|
-| `twin` | 分身が扱うチケット。これが無い Issue は扱わない |
-| `twin:problem` | ① 課題の深掘り中 |
-| `twin:solutions` | ② 解決策の検討中 |
-| `twin:selection` | ③ 選択（AI レビュー）中 |
-| `twin:implementation` | ④ 実装中 |
-| `twin:review` | ⑤ レビュー中 |
-| `twin:report` | ⑥ 結果共有中 |
-| `twin:done` | 完了。main へのマージ待ち（Symphony の `Human Review` に当たる） |
-| `twin:needs-human` | エスカレーション中。他のステージラベルと併用する |
-| `twin:wontdo` | 「やらない」と結論した（本人の確認後） |
+| ラベル                | 意味                                                             |
+| --------------------- | ---------------------------------------------------------------- |
+| `twin`                | 分身が扱うチケット。これが無い Issue は扱わない                  |
+| `twin:problem`        | ① 課題の深掘り中                                                 |
+| `twin:solutions`      | ② 解決策の検討中                                                 |
+| `twin:selection`      | ③ 選択（AI レビュー）中                                          |
+| `twin:implementation` | ④ 実装中                                                         |
+| `twin:review`         | ⑤ レビュー中                                                     |
+| `twin:report`         | ⑥ 結果共有中                                                     |
+| `twin:done`           | 完了。main へのマージ待ち（Symphony の `Human Review` に当たる） |
+| `twin:needs-human`    | エスカレーション中。他のステージラベルと併用する                 |
+| `twin:wontdo`         | 「やらない」と結論した（本人の確認後）                           |
 
 - ステージラベルは同時に 1 つだけ付けなければならない（MUST）
 - ラベルが無ければ、コアは初回に作成する
@@ -289,25 +290,25 @@ problem ← （どのステージからでも）本人が「課題がずれて�
 
 ### 6.3 各ステージの成果
 
-| ステージ | Issue に書くもの |
-|---|---|
-| problem | 調べたこと、想定した使う人と場面、課題の仮説（複数）と検証結果、特定した本当の課題 |
-| solutions | 解決策の候補（複数）、それぞれの調査・試作の結果、比較 |
-| selection | 選んだ解と理由（判断コメント）、AI レビュアーの判定 |
-| implementation | 作業ブランチ、主な変更、試作との差分、詰まった点 |
-| review | AI レビュアーの指摘と対応、テスト結果、動作確認の結果 |
-| report | 何をしたか、課題がどう解けたか、動作の見方、PR、残った課題 |
+| ステージ       | Issue に書くもの                                                                   |
+| -------------- | ---------------------------------------------------------------------------------- |
+| problem        | 調べたこと、想定した使う人と場面、課題の仮説（複数）と検証結果、特定した本当の課題 |
+| solutions      | 解決策の候補（複数）、それぞれの調査・試作の結果、比較                             |
+| selection      | 選んだ解と理由（判断コメント）、AI レビュアーの判定                                |
+| implementation | 作業ブランチ、主な変更、試作との差分、詰まった点                                   |
+| review         | AI レビュアーの指摘と対応、テスト結果、動作確認の結果                              |
+| report         | 何をしたか、課題がどう解けたか、動作の見方、PR、残った課題                         |
 
 ## 7. オーケストレーション
 
 ### 7.1 実行モード
 
-| モード | 動き | MVP |
-|---|---|---|
-| `twin run <ticket>` | 指定したチケットを、止まるところまで進める | ○ |
-| `twin new "<課題>" --repo <owner/repo>` | Issue を作って `twin run` する | ○ |
-| `twin run --all` | `twin` ラベルの付いた進行中のチケットを順に進める | ○ |
-| `twin daemon` | 常駐し、Symphony と同じく定期的にポーリングする | 後で |
+| モード                                  | 動き                                              | MVP  |
+| --------------------------------------- | ------------------------------------------------- | ---- |
+| `twin run <ticket>`                     | 指定したチケットを、止まるところまで進める        | ○    |
+| `twin new "<課題>" --repo <owner/repo>` | Issue を作って `twin run` する                    | ○    |
+| `twin run --all`                        | `twin` ラベルの付いた進行中のチケットを順に進める | ○    |
+| `twin daemon`                           | 常駐し、Symphony と同じく定期的にポーリングする   | 後で |
 
 「止まるところ」は次のどれか: `twin:done` に達した / エスカレーションした / 失敗してリトライ上限に達した / 予算の上限に達した。
 
@@ -331,11 +332,11 @@ problem ← （どのステージからでも）本人が「課題がずれて�
 
 どこまで本人を待たずに進めるかを `config.yaml` の `autonomy` で決める（[last-blackhole/factory](https://github.com/last-blackhole/factory) の ADR 0033 を参考にした）。
 
-| 任せ方 | 本人を待たずにやること | 本人に聞くこと |
-|---|---|---|
-| `assist` | ブランチの中の作業 | PR を出す、マージ |
-| `supervised`（既定） | draft の PR を出すまで | マージ |
-| `dark` | マージまで（⑤ の AI レビューで承認されたもの） | — |
+| 任せ方               | 本人を待たずにやること                         | 本人に聞くこと    |
+| -------------------- | ---------------------------------------------- | ----------------- |
+| `assist`             | ブランチの中の作業                             | PR を出す、マージ |
+| `supervised`（既定） | draft の PR を出すまで                         | マージ            |
+| `dark`               | マージまで（⑤ の AI レビューで承認されたもの） | —                 |
 
 - どの任せ方でも、ベースブランチへの直接の push、デプロイ、課金、データの削除、外部への送信は止めてエスカレーションしなければならない（MUST）
 
@@ -365,13 +366,13 @@ Symphony と同じく、専用のデータベースを持たない。状態は G
 
 Claude Agent SDK のサブエージェントとして定義する。
 
-| 役割 | 担当ステージ | 主な道具 |
-|---|---|---|
-| lead（実行役） | 全ステージの進行、判断の起案、Issue への記録 | すべて |
-| researcher | 仮説ごとの調査（並列に起動してよい） | Web 検索、Web 取得、MCP、コード読み |
-| prototyper | 試作と「触ってみる」 | 編集、Bash、Playwright |
-| implementer | ④ 実装 | 編集、Bash、テスト |
-| reviewer | ③ 選択と ⑤ レビューの判定 | 読み取り、テスト実行、Playwright。**書き込みは不可** |
+| 役割           | 担当ステージ                                 | 主な道具                                             |
+| -------------- | -------------------------------------------- | ---------------------------------------------------- |
+| lead（実行役） | 全ステージの進行、判断の起案、Issue への記録 | すべて                                               |
+| researcher     | 仮説ごとの調査（並列に起動してよい）         | Web 検索、Web 取得、MCP、コード読み                  |
+| prototyper     | 試作と「触ってみる」                         | 編集、Bash、Playwright                               |
+| implementer    | ④ 実装                                       | 編集、Bash、テスト                                   |
+| reviewer       | ③ 選択と ⑤ レビューの判定                    | 読み取り、テスト実行、Playwright。**書き込みは不可** |
 
 - reviewer は lead とは別のコンテキストで動かさなければならない（MUST）。lead の思考過程は渡さず、Issue に書かれた成果と差分だけを渡す
 - researcher と prototyper は軽いモデルを使ってよい（MAY）
@@ -398,10 +399,10 @@ Claude Agent SDK のサブエージェントとして定義する。
 
 ### 10.1 対象と入力
 
-| ゲート | 入力 | 判定 |
-|---|---|---|
-| ③ 選択 | 本当の課題、解決策の候補と比較、推奨する解、profile | `approve` / `revise`（② に戻す）/ `escalate` |
-| ⑤ レビュー | 差分、テスト結果、動作確認の結果、③ の判断 | `approve` / `revise`（④ に戻す）/ `reselect`（② に戻す）/ `escalate` |
+| ゲート     | 入力                                                | 判定                                                                 |
+| ---------- | --------------------------------------------------- | -------------------------------------------------------------------- |
+| ③ 選択     | 本当の課題、解決策の候補と比較、推奨する解、profile | `approve` / `revise`（② に戻す）/ `escalate`                         |
+| ⑤ レビュー | 差分、テスト結果、動作確認の結果、③ の判断          | `approve` / `revise`（④ に戻す）/ `reselect`（② に戻す）/ `escalate` |
 
 ### 10.2 検証の証拠
 
@@ -434,7 +435,9 @@ Issue に次の形式のコメントを書き、`twin:needs-human` を付ける�
 
 ```markdown
 <!-- twin:escalation id=e-xxx reason=disagreement -->
+
 ### 判断をお願いします
+
 （状況の要約）
 
 1. 案 A: …
@@ -454,7 +457,9 @@ Issue に次の形式のコメントを書き、`twin:needs-human` を付ける�
 
 ```markdown
 <!-- twin:decision id=d-xxx stage=selection confidence=medium -->
+
 ### 判断: 案 B を採用
+
 - 理由: …（profile の「まず簡単に作る」に基づく）
 - 他の候補: 案 A（…のため見送り）、案 C（…のため見送り）
 
@@ -490,19 +495,19 @@ Issue に次の形式のコメントを書き、`twin:needs-human` を付ける�
 
 コアは `127.0.0.1:<api.port>` で次の API を提供する。CLI、Web 画面、Mac アプリはすべてこれを使う。
 
-| メソッド | パス | 内容 |
-|---|---|---|
-| GET | `/api/tickets` | チケット一覧（ステージ、要判断かどうか） |
-| GET | `/api/tickets/:id` | チケットの詳細（ステージの成果、判断、エスカレーション） |
-| POST | `/api/tickets` | 課題から Issue を作る（`twin new`） |
-| POST | `/api/tickets/:id/run` | 実行を始める |
-| POST | `/api/tickets/:id/stop` | 実行を止める |
-| GET | `/api/tickets/:id/preview` | プレビューの状態と URL |
-| POST | `/api/tickets/:id/preview` | プレビューを起動する（他は止める） |
-| GET | `/api/escalations` | 本人の判断待ちの一覧 |
-| GET | `/api/profile` | profile.md |
-| GET | `/api/runs` | 実行の履歴、トークン数、費用 |
-| GET | `/api/events` | SSE。実行の進み具合、ステージの変化、エスカレーションを流す |
+| メソッド | パス                       | 内容                                                        |
+| -------- | -------------------------- | ----------------------------------------------------------- |
+| GET      | `/api/tickets`             | チケット一覧（ステージ、要判断かどうか）                    |
+| GET      | `/api/tickets/:id`         | チケットの詳細（ステージの成果、判断、エスカレーション）    |
+| POST     | `/api/tickets`             | 課題から Issue を作る（`twin new`）                         |
+| POST     | `/api/tickets/:id/run`     | 実行を始める                                                |
+| POST     | `/api/tickets/:id/stop`    | 実行を止める                                                |
+| GET      | `/api/tickets/:id/preview` | プレビューの状態と URL                                      |
+| POST     | `/api/tickets/:id/preview` | プレビューを起動する（他は止める）                          |
+| GET      | `/api/escalations`         | 本人の判断待ちの一覧                                        |
+| GET      | `/api/profile`             | profile.md                                                  |
+| GET      | `/api/runs`                | 実行の履歴、トークン数、費用                                |
+| GET      | `/api/events`              | SSE。実行の進み具合、ステージの変化、エスカレーションを流す |
 
 - 外部からの接続を受け付けてはならない（MUST NOT）
 - 返答や承認など、本人の操作は GitHub Issue のコメントで行う。API に専用の書き込み口を作らないことで、記録を Issue に一本化する（MVP）
@@ -532,12 +537,12 @@ Symphony SPEC 13 章に準じ、構造化ログ（JSON Lines）を `$TWIN_HOME/l
 
 ### 16.2 何をどこに残すか
 
-| 内容 | 場所 |
-|---|---|
-| ステージの成果、判断、エスカレーション、レビュー結果 | GitHub Issue |
-| フィードバックと profile | TWIN_HOME |
-| ツール呼び出し、トークン数、費用 | ログ |
-| 細かい作業の経緯（セッション） | Entire のチェックポイント（任意） |
+| 内容                                                 | 場所                              |
+| ---------------------------------------------------- | --------------------------------- |
+| ステージの成果、判断、エスカレーション、レビュー結果 | GitHub Issue                      |
+| フィードバックと profile                             | TWIN_HOME                         |
+| ツール呼び出し、トークン数、費用                     | ログ                              |
+| 細かい作業の経緯（セッション）                       | Entire のチェックポイント（任意） |
 
 ### 16.3 Entire（任意）
 
@@ -584,6 +589,7 @@ typecheck = "tsc --noEmit"
 3. **その先**: メニューバー常駐、エスカレーションの通知、`twin daemon` による常駐ポーリング、キーチェーンでの API キー管理
 
 前提として守ること:
+
 - コアは画面を持たず、ローカル API だけで操作できる（3.1）
 - データは GitHub と TWIN_HOME にあり、画面側に持たない
 - パスは設定と TWIN_HOME から求め、決め打ちしない

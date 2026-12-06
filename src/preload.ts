@@ -1,13 +1,21 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import type { CheckResult, LoginEvent, RunEvent, RunState, TwinApi } from './shared/types';
+import type {
+  CheckResult,
+  LoginEvent,
+  RunEvent,
+  RunState,
+  TwinApi,
+} from './shared/types';
 
 // renderer に公開するのはこの API だけ。秘密の値は renderer に戻さない。
 const api: TwinApi = {
   getAuthSettings: () => ipcRenderer.invoke('twin:getAuthSettings'),
-  updateAuthSettings: (update) => ipcRenderer.invoke('twin:updateAuthSettings', update),
+  updateAuthSettings: (update) =>
+    ipcRenderer.invoke('twin:updateAuthSettings', update),
   runChecks: (only) => ipcRenderer.invoke('twin:runChecks', only),
   onCheckUpdate: (listener) => {
-    const handler = (_event: IpcRendererEvent, result: CheckResult) => listener(result);
+    const handler = (_event: IpcRendererEvent, result: CheckResult) =>
+      listener(result);
     ipcRenderer.on('twin:checkUpdate', handler);
     return () => ipcRenderer.off('twin:checkUpdate', handler);
   },
@@ -17,7 +25,8 @@ const api: TwinApi = {
   cancelLogin: () => ipcRenderer.invoke('twin:cancelLogin'),
   logout: () => ipcRenderer.invoke('twin:logout'),
   onLoginEvent: (listener) => {
-    const handler = (_event: IpcRendererEvent, loginEvent: LoginEvent) => listener(loginEvent);
+    const handler = (_event: IpcRendererEvent, loginEvent: LoginEvent) =>
+      listener(loginEvent);
     ipcRenderer.on('twin:loginEvent', handler);
     return () => ipcRenderer.off('twin:loginEvent', handler);
   },
@@ -26,7 +35,8 @@ const api: TwinApi = {
   saveConfig: (config) => ipcRenderer.invoke('twin:saveConfig', config),
   listTickets: () => ipcRenderer.invoke('twin:listTickets'),
   getTicket: (id) => ipcRenderer.invoke('twin:getTicket', id),
-  createTicket: (repo, title, body) => ipcRenderer.invoke('twin:createTicket', repo, title, body),
+  createTicket: (repo, title, body) =>
+    ipcRenderer.invoke('twin:createTicket', repo, title, body),
   adoptTicket: (id) => ipcRenderer.invoke('twin:adoptTicket', id),
   runTicket: (id) => ipcRenderer.invoke('twin:runTicket', id),
   stopRun: () => ipcRenderer.invoke('twin:stopRun'),

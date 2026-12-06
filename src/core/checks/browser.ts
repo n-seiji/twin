@@ -9,15 +9,25 @@ const TITLE = '画面内のブラウザを Playwright で操作できるか';
  * Playwright が CDP で接続して操作できるか。
  * 分身が「触ってみる」ときに、本人もプレビュー欄で同じ画面を見られるかの確認。
  */
-export async function checkBrowser(cdpEndpoint: string | undefined, previewTitle: string): Promise<CheckResult> {
+export async function checkBrowser(
+  cdpEndpoint: string | undefined,
+  previewTitle: string,
+): Promise<CheckResult> {
   if (!cdpEndpoint) {
-    return { id: 'browser', title: TITLE, status: 'fail', summary: 'CDP のアドレスが分かりません（remote debugging が無効）' };
+    return {
+      id: 'browser',
+      title: TITLE,
+      status: 'fail',
+      summary: 'CDP のアドレスが分かりません（remote debugging が無効）',
+    };
   }
   let browser;
   try {
     browser = await chromium.connectOverCDP(cdpEndpoint, { timeout: 15_000 });
     const pages = browser.contexts().flatMap((context) => context.pages());
-    const titles = await Promise.all(pages.map((p) => p.title().catch(() => '')));
+    const titles = await Promise.all(
+      pages.map((p) => p.title().catch(() => '')),
+    );
     const page = pages[titles.indexOf(previewTitle)];
     if (!page) {
       return {
@@ -44,7 +54,12 @@ export async function checkBrowser(cdpEndpoint: string | undefined, previewTitle
       details: { pagesSeen: titles.length, before, after },
     };
   } catch (error) {
-    return { id: 'browser', title: TITLE, status: 'fail', summary: `接続または操作に失敗: ${errorMessage(error)}` };
+    return {
+      id: 'browser',
+      title: TITLE,
+      status: 'fail',
+      summary: `接続または操作に失敗: ${errorMessage(error)}`,
+    };
   } finally {
     // connectOverCDP の close は接続を切るだけで、アプリのウィンドウは閉じない
     await browser?.close().catch(() => undefined);

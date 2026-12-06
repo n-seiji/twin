@@ -17,31 +17,45 @@ import { Workspaces } from '../../src/core/workspace';
 const target = process.env.TWIN_E2E;
 
 describe.skipIf(!target)('本物の Issue を進める', () => {
-  it('止まるところまで進み、Issue に経緯が残る', async () => {
-    const ref = parseTicketId(target ?? '');
-    if (!ref) throw new Error(`TWIN_E2E の形式が違います: ${target}`);
-    const home = new TwinHome(fs.mkdtempSync(path.join(os.tmpdir(), 'twin-e2e-home-')));
-    home.ensure();
-    const config = home.loadConfig();
-    home.saveConfig({
-      ...config,
-      repos: [ref.repo],
-      claude: { ...config.claude, run_budget_usd: Number(process.env.TWIN_E2E_BUDGET ?? 5) },
-    });
-    const tracker = new Tracker(ghCli());
+  it(
+    '止まるところまで進み、Issue に経緯が残る',
+    async () => {
+      const ref = parseTicketId(target ?? '');
+      if (!ref) throw new Error(`TWIN_E2E の形式が違います: ${target}`);
+      const home = new TwinHome(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'twin-e2e-home-')),
+      );
+      home.ensure();
+      const config = home.loadConfig();
+      home.saveConfig({
+        ...config,
+        repos: [ref.repo],
+        claude: {
+          ...config.claude,
+          run_budget_usd: Number(process.env.TWIN_E2E_BUDGET ?? 5),
+        },
+      });
+      const tracker = new Tracker(ghCli());
 
-    const status = await runTicket(ref, {
-      tracker,
-      workspaces: new Workspaces(),
-      home,
-      auth: { mode: 'subscription' },
-      signal: new AbortController().signal,
-      emit: (e) => console.log(`[${e.kind}] ${e.text.slice(0, 200)}`),
-    });
+      const status = await runTicket(ref, {
+        tracker,
+        workspaces: new Workspaces(),
+        home,
+        auth: { mode: 'subscription' },
+        signal: new AbortController().signal,
+        emit: (e) => console.log(`[${e.kind}] ${e.text.slice(0, 200)}`),
+      });
 
-    console.log('status', status, 'runs', JSON.stringify(home.readJsonl('runs.jsonl')));
-    const comments = await tracker.getComments(ref);
-    expect(comments.some((c) => c.marker?.kind === 'stage')).toBe(true);
-    expect(['done', 'escalated', 'budget', 'paused']).toContain(status);
-  }, 90 * 60_000);
+      console.log(
+        'status',
+        status,
+        'runs',
+        JSON.stringify(home.readJsonl('runs.jsonl')),
+      );
+      const comments = await tracker.getComments(ref);
+      expect(comments.some((c) => c.marker?.kind === 'stage')).toBe(true);
+      expect(['done', 'escalated', 'budget', 'paused']).toContain(status);
+    },
+    90 * 60_000,
+  );
 });

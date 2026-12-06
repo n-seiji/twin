@@ -53,10 +53,14 @@ export async function checkTools(): Promise<CheckResult> {
     if (!which(tool.name, rawPath)) onlyViaAugmented.push(tool.name);
     let version = '';
     try {
-      const { stdout, stderr } = await execFileAsync(location, tool.versionArgs, {
-        timeout: 10_000,
-        env: { ...process.env, PATH: searchPath },
-      });
+      const { stdout, stderr } = await execFileAsync(
+        location,
+        tool.versionArgs,
+        {
+          timeout: 10_000,
+          env: { ...process.env, PATH: searchPath },
+        },
+      );
       version = (stdout || stderr).trim().split('\n')[0] ?? '';
     } catch {
       version = '（バージョン取得に失敗）';
@@ -64,12 +68,23 @@ export async function checkTools(): Promise<CheckResult> {
     found[tool.name] = { path: location, version };
   }
 
-  const status = missingRequired.length > 0 ? 'fail' : onlyViaAugmented.length > 0 ? 'warn' : 'ok';
+  const status =
+    missingRequired.length > 0
+      ? 'fail'
+      : onlyViaAugmented.length > 0
+        ? 'warn'
+        : 'ok';
   const summary =
     missingRequired.length > 0
       ? `見つからない: ${missingRequired.join(', ')}（mise install で入れてください）`
       : onlyViaAugmented.length > 0
         ? `見つかったが、起動時の PATH には無い: ${onlyViaAugmented.join(', ')}（補った PATH で動きます）`
         : '必要なツールはすべて見つかりました';
-  return { id: 'tools', title: TITLE, status, summary, details: { found, launchPath: rawPath } };
+  return {
+    id: 'tools',
+    title: TITLE,
+    status,
+    summary,
+    details: { found, launchPath: rawPath },
+  };
 }

@@ -5,7 +5,12 @@
 
 import type { CoreEvent, CoreRequest } from '../shared/types';
 import { runChecks } from './checks';
-import { getLoginStatus, logout, startLogin, type LoginSession } from './claude-auth';
+import {
+  getLoginStatus,
+  logout,
+  startLogin,
+  type LoginSession,
+} from './claude-auth';
 import { loginMcp } from './mcp';
 import { buildAgentEnv } from './env';
 import { TwinHome } from './home';
@@ -23,10 +28,13 @@ const loginEnv = () => buildAgentEnv({ mode: 'subscription' });
 let login: LoginSession | undefined;
 
 // TWIN_HOME は main が環境変数で渡す（Mac では ~/Library/Application Support/twin）
-const service = new TwinService(new TwinHome(process.env.TWIN_HOME ?? '.twin'), {
-  onRunEvent: (event) => send({ type: 'run', event }),
-  onRunState: (state) => send({ type: 'runState', state }),
-});
+const service = new TwinService(
+  new TwinHome(process.env.TWIN_HOME ?? '.twin'),
+  {
+    onRunEvent: (event) => send({ type: 'run', event }),
+    onRunState: (state) => send({ type: 'runState', state }),
+  },
+);
 
 /** ログインを始める。mcp を渡すと、その MCP サーバーへのログイン */
 function beginLogin(mcp?: string): void {
@@ -36,23 +44,56 @@ function beginLogin(mcp?: string): void {
   try {
     const handlers = {
       onUrl: (url: string) => {
-        send({ type: 'log', level: 'info', message: `login(${target}): url ready` });
+        send({
+          type: 'log',
+          level: 'info',
+          message: `login(${target}): url ready`,
+        });
         send({ type: 'login', event: { target, type: 'url', url } });
       },
     };
-    session = mcp ? loginMcp(loginEnv(), mcp, handlers) : startLogin(loginEnv(), handlers);
+    session = mcp
+      ? loginMcp(loginEnv(), mcp, handlers)
+      : startLogin(loginEnv(), handlers);
     send({ type: 'log', level: 'info', message: 'login: started' });
   } catch (error) {
-    send({ type: 'login', event: { target, type: 'failed', message: error instanceof Error ? error.message : String(error) } });
+    send({
+      type: 'login',
+      event: {
+        target,
+        type: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    });
     return;
   }
   login = session;
   session.done
-    .then(async () => send({ type: 'login', event: { target, type: 'done', status: mcp ? undefined : await getLoginStatus(loginEnv()) } }))
+    .then(async () =>
+      send({
+        type: 'login',
+        event: {
+          target,
+          type: 'done',
+          status: mcp ? undefined : await getLoginStatus(loginEnv()),
+        },
+      }),
+    )
     .catch((error: unknown) => {
-      send({ type: 'log', level: 'info', message: `login: ended (${error instanceof Error ? error.message : String(error)})` });
+      send({
+        type: 'log',
+        level: 'info',
+        message: `login: ended (${error instanceof Error ? error.message : String(error)})`,
+      });
       if (login === session) {
-        send({ type: 'login', event: { target, type: 'failed', message: error instanceof Error ? error.message : String(error) } });
+        send({
+          type: 'login',
+          event: {
+            target,
+            type: 'failed',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        });
       }
     })
     .finally(() => {
@@ -64,37 +105,91 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
   const request = messageEvent.data;
   switch (request.type) {
     case 'runChecks':
-      void runChecks(request, (result) => send({ type: 'checkUpdate', requestId: request.requestId, result }))
-        .then((results) => send({ type: 'checksDone', requestId: request.requestId, results }))
+      void runChecks(request, (result) =>
+        send({ type: 'checkUpdate', requestId: request.requestId, result }),
+      )
+        .then((results) =>
+          send({ type: 'checksDone', requestId: request.requestId, results }),
+        )
         .catch((error: unknown) => {
-          send({ type: 'log', level: 'error', message: `checks failed: ${String(error)}` });
-          send({ type: 'checksDone', requestId: request.requestId, results: [] });
+          send({
+            type: 'log',
+            level: 'error',
+            message: `checks failed: ${String(error)}`,
+          });
+          send({
+            type: 'checksDone',
+            requestId: request.requestId,
+            results: [],
+          });
         });
       break;
     case 'rpc': {
-      const allowed = ['overview', 'saveConfig', 'listTickets', 'getTicket', 'createTicket', 'adoptTicket', 'runTicket', 'stopRun', 'runState', 'listMcp', 'addMcp', 'removeMcp'];
-      const fn = !allowed.includes(request.method) ? undefined : (service as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[request.method];
+      const allowed = [
+        'overview',
+        'saveConfig',
+        'listTickets',
+        'getTicket',
+        'createTicket',
+        'adoptTicket',
+        'runTicket',
+        'stopRun',
+        'runState',
+        'listMcp',
+        'addMcp',
+        'removeMcp',
+      ];
+      const fn = !allowed.includes(request.method)
+        ? undefined
+        : (
+            service as unknown as Record<
+              string,
+              (...args: unknown[]) => Promise<unknown>
+            >
+          )[request.method];
       if (typeof fn !== 'function') {
-        send({ type: 'rpcResult', requestId: request.requestId, ok: false, error: `unknown method ${request.method}` });
+        send({
+          type: 'rpcResult',
+          requestId: request.requestId,
+          ok: false,
+          error: `unknown method ${request.method}`,
+        });
         break;
       }
       void Promise.resolve()
         .then(() => fn.apply(service, request.params))
         .then(
-          (value) => send({ type: 'rpcResult', requestId: request.requestId, ok: true, value }),
+          (value) =>
+            send({
+              type: 'rpcResult',
+              requestId: request.requestId,
+              ok: true,
+              value,
+            }),
           (error: unknown) =>
-            send({ type: 'rpcResult', requestId: request.requestId, ok: false, error: error instanceof Error ? error.message : String(error) }),
+            send({
+              type: 'rpcResult',
+              requestId: request.requestId,
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            }),
         );
       break;
     }
     case 'loginStatus':
-      void getLoginStatus(loginEnv()).then((status) => send({ type: 'loginStatus', requestId: request.requestId, status }));
+      void getLoginStatus(loginEnv()).then((status) =>
+        send({ type: 'loginStatus', requestId: request.requestId, status }),
+      );
       break;
     case 'loginStart':
       beginLogin(request.mcp);
       break;
     case 'loginCode':
-      send({ type: 'log', level: 'info', message: `login: code received (active=${Boolean(login)})` });
+      send({
+        type: 'log',
+        level: 'info',
+        message: `login: code received (active=${Boolean(login)})`,
+      });
       login?.submitCode(request.code);
       break;
     case 'loginCancel':
@@ -102,9 +197,17 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
       break;
     case 'logout':
       void logout(loginEnv())
-        .catch((error: unknown) => send({ type: 'log', level: 'error', message: `logout failed: ${String(error)}` }))
+        .catch((error: unknown) =>
+          send({
+            type: 'log',
+            level: 'error',
+            message: `logout failed: ${String(error)}`,
+          }),
+        )
         .then(() => getLoginStatus(loginEnv()))
-        .then((status) => send({ type: 'loginStatus', requestId: request.requestId, status }));
+        .then((status) =>
+          send({ type: 'loginStatus', requestId: request.requestId, status }),
+        );
       break;
   }
 });
