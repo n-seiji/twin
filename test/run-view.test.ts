@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import { summarizeRun } from '../src/renderer/run-view';
+import type { RunEvent } from '../src/shared/types';
+
+let n = 0;
+const ev = (kind: RunEvent['kind'], text: string, stage?: RunEvent['stage']): RunEvent => ({
+  ticket: 'o/r#1',
+  kind,
+  text,
+  stage,
+  at: new Date(2026, 0, 1, 0, 0, n++).toISOString(),
+});
+
+describe('summarizeRun', () => {
+  it('イベントが無ければ何も返さない', () => {
+    expect(summarizeRun([])).toEqual({ current: undefined, stages: [] });
+  });
+
+  it('いま考えていることは最新の agent の文、直後の tool が操作になる', () => {
+    const r = summarizeRun([ev('agent', '最初の考え', 'problem'), ev('tool', 'Read a.ts', 'problem'), ev('agent', '次の考え', 'problem'), ev('tool', 'Bash pnpm test', 'problem')]);
+    expect(r.current).toEqual({ stage: 'problem', thought: '次の考え', action: 'Bash pnpm test' });
+  });
+
+  it('考えの後に tool が無ければ操作は無い', () => {
+    const r = summarizeRun([ev('agent', '前の考え', 'problem'), ev('tool', 'Read a.ts', 'problem'), ev('agent', '今の考え', 'problem')]);
+    expect(r.current?.thought).toBe('今の考え');
+    expect(r.current?.action).toBeUndefined();
+  });
+
+  it('stage が同じ連続したイベントを順にまとめる', () => {
+    const r = summarizeRun([ev('stage', 'problem を進めます', 'problem'), ev('agent', 'a', 'problem'), ev('stage', 'AI レビュー', 'selection'), ev('tool', 'Read x', 'selection'), ev('info', '再開', 'problem')]);
+    expect(r.stages.map((g) => [g.stage, g.entries.length])).toEqual([
+      ['problem', 2],
+      ['selection', 2],
+      ['problem', 1],
+    ]);
+  });
+
+  it('stage が無いイベントも 1 つのまとまりになる', () => {
+    const r = summarizeRun([ev('info', 'はじめ'), ev('info', '続き')]);
+    expect(r.stages).toHaveLength(1);
+    expect(r.stages[0]?.stage).toBeUndefined();
+  });
+
+  it('入力の配列を書き換えない', () => {
+    const input = [ev('agent', 'a', 'problem')];
+    const copy = [...input];
+    summarizeRun(input);
+    expect(input).toEqual(copy);
+  });
+});
