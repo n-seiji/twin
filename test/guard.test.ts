@@ -194,11 +194,29 @@ describe('任せ方（autonomy）', () => {
         .behavior,
     ).toBe('allow');
   });
-  it('dark ではマージを任せるが、main への直接の push とデプロイは止める', () => {
+  it('マージと ready にするのは分身の本体だけ。dark でも、escalateOn が空でも、エージェントには出させない', () => {
+    for (const extra of [
+      { autonomy: 'dark' as const },
+      { autonomy: 'dark' as const, escalateOn: [] },
+      { autonomy: 'supervised' as const, escalateOn: [] },
+    ])
+      for (const command of [
+        'gh pr merge 3 --squash',
+        'gh pr ready 3',
+        'gh api repos/me/app/pulls/3/merge -X PUT -f merge_method=squash',
+        'bash -c "gh pr merge 3"',
+      ])
+        expect(bash(command, { ...ctx, ...extra }).behavior).toBe('deny');
+  });
+  it('dark でも、main への直接の push とデプロイは止める', () => {
     const dark = { ...ctx, autonomy: 'dark' as const };
-    expect(bash('gh pr merge 3 --squash', dark).behavior).toBe('allow');
     expect(bash('git push origin main', dark).behavior).toBe('deny');
     expect(bash('vercel --prod', dark).behavior).toBe('deny');
+  });
+  it('マージの試みは、本人への確認にはせず、断るだけにする（escalateOn が空のとき）', () => {
+    const d = bash('gh pr merge 3', { ...ctx, escalateOn: [] });
+    expect(d).toMatchObject({ behavior: 'deny' });
+    expect('escalation' in d).toBe(false);
   });
 });
 

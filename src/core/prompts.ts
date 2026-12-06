@@ -78,7 +78,8 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - 直すべき点があれば直してコミット・push してよい。テストや確認の基準を、通すために変えない
 - 成果: 実行したコマンドとその結果（証拠）、動作確認の結果、気になった点。このあと独立した AI レビュアーが判定する`,
   report: `結果を本人に共有する。
-- 何をしたか、課題がどう解けたか、動作の見方（ブランチ、PR、起動方法）、残った課題を、短く分かりやすく書く`,
+- 何をしたか、課題がどう解けたか、動作の見方（ブランチ、PR、起動方法）、残った課題を、短く分かりやすく書く
+- コードは変更しない。ここで書くのは要約だけ（コミットと push は止められる）`,
 };
 
 /** 調査（investigation）の ① と ⑥。変更せず、確かめたことと未確認を分けて報告する */
@@ -113,7 +114,7 @@ const PR_RULE: Record<Autonomy, string> = {
   assist:
     'PR はまだ出さない（任せ方が assist なので、PR は本人が確認してから）。',
   supervised: `PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。${PR_FORMAT}`,
-  dark: `PR が無ければ PR を作る（gh pr create）。マージは ⑤ のレビューで承認されてから。${PR_FORMAT}`,
+  dark: `PR が無ければ draft の PR を作る（gh pr create --draft）。ready にするのもマージするのも分身の本体の仕事なので、あなたはしない（止められる）。${PR_FORMAT}`,
 };
 
 export function systemAppend(profile: string): string {
@@ -543,7 +544,13 @@ export function reviewerPrompt(i: {
 - approve: 結果共有に進んでよい
 - revise: 実装を直す必要がある（④ に戻す）
 - reselect: そもそも選んだ解が違う（② に戻す）
-- escalate: AI では決められない（本人に聞く）`;
+- escalate: AI では決められない（本人に聞く）
+
+あわせて、マージの前に人が見るべきかを human_review に書く。これは実装役ではなくあなたの判断。
+- needed: 利用者が頼っている振る舞いを、テストでは確かめきれない形で変えるとき。セキュリティ・認証・権限・お金・データの削除・migration に触れるとき。分身自身の決まり（ガードや WORKFLOW.md など）を変えるとき。大事なことを自分では確かめられなかったとき
+- not_needed: ドキュメント、テスト、テストで十分に確かめられている小さな変更
+- human_review_reason に理由を 1 文で書く
+- needed のときは look_at に、人が見るべき場所（file、あれば lines、why）を 1 件以上書く。not_needed なら空の配列`;
   return `あなたは独立した AI レビュアー。実装役の考えは知らされていない。Issue に書かれた成果とリポジトリの中身だけで判定する。
 ファイルは書き換えられない。
 
@@ -561,6 +568,17 @@ ${what}
 指摘は具体的に（どこが、なぜ、どうすればよいか）。`;
 }
 
+const LOOK_AT_PLACE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['file', 'why'],
+  properties: {
+    file: { type: 'string' },
+    lines: { type: 'string', description: '例: 10-24' },
+    why: { type: 'string', description: 'なぜここを見てほしいか' },
+  },
+} as const;
+
 export const REVIEW_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -571,26 +589,87 @@ export const REVIEW_SCHEMA = {
       enum: ['approve', 'revise', 'reselect', 'escalate'],
     },
     findings_markdown: { type: 'string' },
+    human_review: {
+      type: 'string',
+      enum: ['not_needed', 'needed'],
+      description: 'マージの前に人が見るべきか（⑤ レビューだけ）',
+    },
+    human_review_reason: { type: 'string', description: '理由を 1 文で' },
+    look_at: {
+      type: 'array',
+      description: 'needed のとき、人が見るべき場所。1 件以上',
+      items: LOOK_AT_PLACE_SCHEMA,
+    },
   },
 } as const;
+
+/** ⑤ レビューだけ、人が見るべきかの 3 項目が必須 */
+export function reviewSchema(gate: 'selection' | 'review') {
+  return gate === 'review'
+    ? {
+        ...REVIEW_SCHEMA,
+        required: [
+          ...REVIEW_SCHEMA.required,
+          'human_review',
+          'human_review_reason',
+          'look_at',
+        ],
+      }
+    : REVIEW_SCHEMA;
+}
+
+export interface LookAtPlace {
+  file: string;
+  lines?: string;
+  why: string;
+}
 
 export interface ReviewOutput {
   verdict: 'approve' | 'revise' | 'reselect' | 'escalate';
   findings_markdown: string;
+  human_review?: 'not_needed' | 'needed';
+  human_review_reason?: string;
+  look_at?: LookAtPlace[];
 }
 
-export function isReviewOutput(v: unknown): v is ReviewOutput {
-  const o = v as ReviewOutput;
+const isLookAtPlace = (p: unknown): p is LookAtPlace => {
+  const o = p as LookAtPlace | undefined;
   return Boolean(
+    o &&
+    isText(o.file) &&
+    isText(o.why) &&
+    (o.lines === undefined || typeof o.lines === 'string'),
+  );
+};
+
+/**
+ * ⑤ レビューで承認するときは、人が見るべきかの 3 項目が要る（外から来るデータなので、境界で確かめる）。
+ * 承認しない判定は、実装に戻るだけなので、この項目を求めない
+ */
+export function isReviewOutput(
+  v: unknown,
+  gate: 'selection' | 'review' = 'selection',
+): v is ReviewOutput {
+  const o = v as ReviewOutput;
+  const base = Boolean(
     o &&
     typeof o.findings_markdown === 'string' &&
     ['approve', 'revise', 'reselect', 'escalate'].includes(o.verdict),
+  );
+  if (!base || gate !== 'review' || o.verdict !== 'approve') return base;
+  return (
+    (o.human_review === 'needed' || o.human_review === 'not_needed') &&
+    isText(o.human_review_reason) &&
+    Array.isArray(o.look_at) &&
+    o.look_at.every(isLookAtPlace) &&
+    (o.human_review === 'not_needed' || o.look_at.length > 0)
   );
 }
 
 // ---- Issue に書くコメント ----
 
-const FOOTER = '\n\n<sub>🤖 このコメントは分身（twin）が書きました</sub>';
+export const FOOTER =
+  '\n\n<sub>🤖 このコメントは分身（twin）が書きました</sub>';
 
 const GOAL_HEADING = '#### ゴール';
 const CHANGE_HEADING = '#### 最小の変更（やらないことを含む）';
@@ -673,6 +752,8 @@ export function reviewComment(
   gate: 'selection' | 'review',
   r: ReviewOutput,
   round: number,
+  /** 承認の対象にしたコミット。あとで増えたら、承認は無効（マージの前に確かめる） */
+  head?: string,
 ): string {
   const label = {
     approve: '承認',
@@ -680,10 +761,44 @@ export function reviewComment(
     reselect: '選び直し',
     escalate: '本人に確認',
   }[r.verdict];
-  return `${marker('review', { gate, verdict: r.verdict, round })}
+  const needed = r.human_review === 'needed';
+  const places = (r.look_at ?? [])
+    .map(
+      (p) =>
+        `- \`${p.file}${p.lines ? `:${p.lines}` : ''}\`: ${oneLine(p.why)}`,
+    )
+    .join('\n');
+  // 分身が読み戻す正本は印の隣の 1 行（URL エンコードして、--> などで切れないようにする）。下の節は人が読む用
+  const detail = r.human_review
+    ? `\n<!-- twin:review-detail ${encodeURIComponent(JSON.stringify({ reason: r.human_review_reason ?? '', look_at: r.look_at ?? [] }))} -->`
+    : '';
+  const human = r.human_review
+    ? `\n\n#### 人が見るべきか\n${needed ? '要' : '不要'}: ${oneLine(r.human_review_reason ?? '')}${places ? `\n${places}` : ''}`
+    : '';
+  return `${marker('review', { gate, verdict: r.verdict, round, head, human_review: r.human_review })}${detail}
 ### AI レビュー（${gate === 'selection' ? STAGE_LABEL.selection : STAGE_LABEL.implementation}）: ${label}
 
-${r.findings_markdown.trim()}${FOOTER}`;
+${r.findings_markdown.trim()}${human}${FOOTER}`;
+}
+
+/** reviewComment が書いた、人が見るべきかの理由と場所を読み戻す */
+export function parseReviewDetail(
+  body: string,
+): { reason: string; look_at: LookAtPlace[] } | undefined {
+  const m = /^<!-- twin:review-detail (\S+) -->$/m.exec(body);
+  if (!m) return undefined;
+  try {
+    const d = JSON.parse(decodeURIComponent(m[1] as string)) as {
+      reason?: unknown;
+      look_at?: unknown;
+    };
+    return {
+      reason: typeof d.reason === 'string' ? d.reason : '',
+      look_at: Array.isArray(d.look_at) ? d.look_at.filter(isLookAtPlace) : [],
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -721,6 +836,8 @@ export function escalationComment(
   reason: string,
   e: Escalation,
   details?: { summary: string; body: string },
+  /** 印に足す値（マージの確認が見せたコミットなど） */
+  attrs?: Record<string, string>,
 ): string {
   const opts = e.options
     .map(
@@ -732,7 +849,7 @@ export function escalationComment(
     e.look_at
       .map((l) => `- [${l.title.replace(/[[\]]/g, '')}](${l.url})`)
       .join('\n') || '開いて確認するものは特にありません。';
-  return `${marker('escalation', { id, reason })}
+  return `${marker('escalation', { id, reason, ...attrs })}
 ### 判断をお願いします
 
 **${clipHeadline(e.headline)}**

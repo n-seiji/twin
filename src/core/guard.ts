@@ -62,7 +62,12 @@ const ALL_ESCALATIONS: EscalationKind[] = [
 ];
 
 interface Rule {
-  kind: EscalationKind | 'issue_write' | 'history_rewrite' | 'delivery';
+  kind:
+    | EscalationKind
+    | 'issue_write'
+    | 'history_rewrite'
+    | 'delivery'
+    | 'landing';
   test: (cmd: string, ctx: GuardContext) => boolean;
   reason: string;
 }
@@ -123,11 +128,8 @@ const RULES: Rule[] = [
     reason: 'ベースブランチへのマージ・push は本人の確認が必要です',
     test: (cmd, ctx) => {
       const base = esc(ctx.baseBranch);
-      // dark ならマージ（gh pr merge）は任せる。直接の push は止める
       const merge =
-        ctx.autonomy !== 'dark' &&
-        (/\bgh\s+pr\s+merge\b/.test(cmd) ||
-          /\bgh\s+api\b.*\/merge\b/.test(cmd));
+        /\bgh\s+pr\s+merge\b/.test(cmd) || /\bgh\s+api\b.*\/merge\b/.test(cmd);
       return (
         merge ||
         new RegExp(
@@ -135,6 +137,15 @@ const RULES: Rule[] = [
         ).test(cmd)
       );
     },
+  },
+  {
+    // マージと ready にするのは分身の本体だけ（任せ方に関わらず）。escalateOn から外されていても止める
+    kind: 'landing',
+    reason:
+      'マージと「レビューできる状態」にする操作は分身の本体が行います。PR を出すところまでが仕事です',
+    test: (cmd) =>
+      /\bgh\s+pr\s+(?:merge|ready)\b/.test(cmd) ||
+      /\bgh\s+api\b.*\/merge\b/.test(cmd),
   },
   {
     kind: 'deploy',
@@ -311,7 +322,8 @@ export function decide(
       const plain =
         rule.kind === 'issue_write' ||
         rule.kind === 'history_rewrite' ||
-        rule.kind === 'delivery';
+        rule.kind === 'delivery' ||
+        rule.kind === 'landing';
       if (
         !plain &&
         rule.kind !== 'open_pr' &&

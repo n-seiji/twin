@@ -104,3 +104,34 @@ describe('TWIN_HOME', () => {
     expect(c.defaults.base_branch).toBe('develop');
   });
 });
+
+describe('WORKFLOW.md の merge', () => {
+  it('何も書かなければ、既定の上限と、触れたら人が見るパスの一覧になる', () => {
+    const { merge } = parseWorkflow('本文', 'x');
+    expect(merge.max_lines).toBe(200);
+    expect(merge.max_files).toBe(10);
+    expect(merge.verify).toBeUndefined();
+    expect(merge.sensitive_paths).toContain('src/core/guard.ts');
+    expect(merge.sensitive_paths).toContain('**/migrations/**');
+  });
+
+  it('上限、パスの一覧、確かめるコマンドを上書きできる。型が違うものは既定のまま', () => {
+    const wf = parseWorkflow(
+      `---
+merge:
+  max_lines: 50
+  max_files: oops
+  sensitive_paths: [infra/**]
+  verify: mise run check
+---
+`,
+      'x',
+    );
+    expect(wf.merge).toEqual({
+      max_lines: 50,
+      max_files: 10,
+      sensitive_paths: ['infra/**'],
+      verify: 'mise run check',
+    });
+  });
+});

@@ -78,9 +78,15 @@ describe('PR の書き方', () => {
     },
   );
 
-  it('supervised は draft のまま', () => {
+  it('supervised も dark も draft で出す。dark でも、ready とマージはエージェントがしない', () => {
     expect(prompt('supervised')).toContain('--draft');
-    expect(prompt('dark')).not.toContain('--draft');
+    expect(prompt('dark')).toContain('--draft');
+    expect(prompt('dark')).toContain(
+      'ready にするのもマージするのも分身の本体',
+    );
+    expect(prompt('dark')).not.toContain(
+      'マージは ⑤ のレビューで承認されてから',
+    );
   });
 });
 

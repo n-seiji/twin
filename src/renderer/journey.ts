@@ -101,15 +101,17 @@ export function summarizeJourney(
   if (verdicts.length) lines.push(`AI レビュー: ${verdicts.join(' → ')}`);
 
   const escalated = markers('escalation').at(-1);
-  if (t.needsHuman && escalated) {
+  const merged = markers('merged').at(-1);
+  if (t.needsHuman && escalated?.marker?.attrs.reason?.startsWith('merge'))
+    lines.push('マージ待ち: あなたの判断待ち');
+  else if (t.needsHuman && escalated) {
     const headline = escalationHeadline([escalated]);
     lines.push(
       `${STAGE_LABEL[t.stage]}で止まっています${headline ? `: ${headline}` : ''}（${clock(escalated.createdAt)} から待っています）`,
     );
-  } else if (t.stage === 'done')
-    lines.push(
-      t.kind === 'investigation' ? '完了' : '完了: マージはあなたが行います',
-    );
+  } else if (merged)
+    lines.push(`マージ: PR #${merged.marker?.attrs.pr} をマージしました`);
+  else if (t.stage === 'done') lines.push('完了');
 
   return lines.slice(0, MAX_LINES);
 }

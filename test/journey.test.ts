@@ -99,7 +99,7 @@ describe('summarizeJourney', () => {
     ).toEqual([]);
   });
 
-  it('手順を広げたときは 1 行足し、レビューの指摘と承認を数える。完了ならマージ待ちを書く', () => {
+  it('手順を広げたときは 1 行足し、レビューの指摘と承認を数える。完了を書く', () => {
     const lines = summarizeJourney(
       ticket({
         kind: 'feature',
@@ -131,7 +131,7 @@ describe('summarizeJourney', () => {
       '種類を「機能」に広げた',
       '実装: PR #7（レビュー待ち、+1 −0）、PR #8（マージ済み、+10 −2）',
       'AI レビュー: 要修正 → 承認 → 要修正',
-      '完了: マージはあなたが行います',
+      '完了',
     ]);
   });
 
@@ -199,6 +199,23 @@ describe('summarizeJourney の言い方', () => {
       '調査の報告を Issue にコメントした',
       '完了',
     ]);
+  });
+  it('マージの確認で止まっているときは「マージ待ち」と言う。マージしたら、どの PR かを言う', () => {
+    const route = ['implementation', 'review', 'report', 'done'] as const;
+    const waiting = summarizeJourney(
+      ticket({ route: [...route], stage: 'report', needsHuman: true }),
+      [comment('escalation', { id: 'e', reason: 'merge', head: 'abc' })],
+      [],
+    );
+    expect(waiting.at(-1)).toBe('マージ待ち: あなたの判断待ち');
+    expect(waiting.join('\n')).not.toContain('共有で止まっています');
+    const merged = summarizeJourney(
+      ticket({ route: [...route], stage: 'done', needsHuman: false }),
+      [comment('merged', { pr: '7', sha: 'abc' })],
+      [pr({ number: 7, state: 'merged' })],
+    );
+    expect(merged.at(-1)).toBe('マージ: PR #7 をマージしました');
+    expect(merged.join('\n')).not.toContain('マージはあなたが行います');
   });
   it('どの行にも円数字と内部の用語を出さない', () => {
     const lines = summarizeJourney(

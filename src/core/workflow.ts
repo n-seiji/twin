@@ -18,6 +18,14 @@ export interface Workflow {
   escalation: { always: EscalationKind[] };
   preview?: { command: string; ready_path: string };
   feedback: { enabled: boolean };
+  /** マージの判断（仕様書 7.7）。人が見る条件の下限と、マージの前に動かす確認コマンド */
+  merge: {
+    max_lines: number;
+    max_files: number;
+    /** これに当たるパスを変えたら、人が見る。glob（`**`、`*`） */
+    sensitive_paths: string[];
+    verify?: string;
+  };
   /** 種類ごとの手順。WORKFLOW.md の routes で上書きできる */
   routes: Routes;
   /** 読み込み時の警告（無視した routes など） */
@@ -37,6 +45,24 @@ const ESCALATIONS: EscalationKind[] = [
   'external_send',
 ];
 
+export const DEFAULT_SENSITIVE_PATHS = [
+  'src/core/guard.ts',
+  '**/*secret*',
+  '.github/**',
+  '**/*.lock',
+  'pnpm-lock.yaml',
+  'package.json',
+  'WORKFLOW.md',
+  'mise.toml',
+  '**/migrations/**',
+];
+
+const DEFAULT_MERGE: Workflow['merge'] = {
+  max_lines: 200,
+  max_files: 10,
+  sensitive_paths: DEFAULT_SENSITIVE_PATHS,
+};
+
 export const DEFAULT_WORKFLOW: Workflow = {
   hooks: {},
   agent: {},
@@ -44,6 +70,7 @@ export const DEFAULT_WORKFLOW: Workflow = {
   review: { max_rounds: 3 },
   escalation: { always: ESCALATIONS },
   feedback: { enabled: true },
+  merge: DEFAULT_MERGE,
   routes: DEFAULT_ROUTES,
   warnings: [],
   template: '',
@@ -121,6 +148,23 @@ export function parseWorkflow(text: string, source: string): Workflow {
     escalation: { always },
     preview,
     feedback: { enabled: f.feedback?.enabled !== false },
+    merge: {
+      max_lines:
+        typeof f.merge?.max_lines === 'number'
+          ? f.merge.max_lines
+          : DEFAULT_MERGE.max_lines,
+      max_files:
+        typeof f.merge?.max_files === 'number'
+          ? f.merge.max_files
+          : DEFAULT_MERGE.max_files,
+      sensitive_paths: Array.isArray(f.merge?.sensitive_paths)
+        ? f.merge.sensitive_paths.map(String)
+        : DEFAULT_MERGE.sensitive_paths,
+      verify:
+        typeof f.merge?.verify === 'string' && f.merge.verify.trim()
+          ? f.merge.verify
+          : undefined,
+    },
     routes,
     warnings,
     template: body.trim(),

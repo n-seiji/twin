@@ -7,8 +7,52 @@ import type {
 import type { GhApi } from '../src/core/tracker';
 import type { Exec } from '../src/core/workspace';
 
-/** GitHub の Issue 1 件を真似る */
+/** 作業用のコピーの HEAD、レビューが承認したコミット、PR の先頭（既定は全部同じ） */
+export const HEAD_SHA = '1111111111111111111111111111111111111111';
+
+export interface FakePull {
+  number: number;
+  title: string;
+  body: string;
+  html_url: string;
+  state: 'open' | 'closed';
+  draft: boolean;
+  merged: boolean;
+  mergeable: boolean | null;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  updated_at: string;
+  head: { sha: string };
+}
+
+/** GitHub の Issue 1 件（と、その作業ブランチの PR）を真似る */
 export function fakeGitHub() {
+  const pulls: FakePull[] = [];
+  const merges: { number: number; body: unknown }[] = [];
+  const checkRuns: { status: string; conclusion: string | null }[] = [
+    { status: 'completed', conclusion: 'success' },
+  ];
+  const openPull = (o: Partial<FakePull> = {}): FakePull => {
+    const pull: FakePull = {
+      number: 7,
+      title: 'feat: ログインを楽にする',
+      body: 'Closes #1',
+      html_url: 'https://github.com/me/app/pull/7',
+      state: 'open',
+      draft: true,
+      merged: false,
+      mergeable: true,
+      additions: 10,
+      deletions: 2,
+      changed_files: 3,
+      updated_at: '2026-12-01T00:00:00Z',
+      head: { sha: HEAD_SHA },
+      ...o,
+    };
+    pulls.push(pull);
+    return pull;
+  };
   const issue = {
     number: 1,
     title: 'ログインが面倒',
@@ -56,6 +100,28 @@ export function fakeGitHub() {
       return issue.labels;
     }
     if (method === 'GET' && p === 'user') return { login: 'me' };
+    if (method === 'GET' && p.startsWith('repos/me/app/pulls?head='))
+      return pulls.map((x) => ({ number: x.number }));
+    const pull = pulls.find((x) =>
+      p.startsWith(`repos/me/app/pulls/${x.number}`),
+    );
+    if (method === 'GET' && pull && p === `repos/me/app/pulls/${pull.number}`)
+      return pull;
+    if (method === 'GET' && p.includes('/check-runs'))
+      return { check_runs: checkRuns };
+    if (
+      method === 'PUT' &&
+      pull &&
+      p === `repos/me/app/pulls/${pull.number}/merge`
+    ) {
+      // GitHub と同じく、承認した sha と先頭がずれていたら断る
+      if (b?.sha !== pull.head.sha)
+        throw new Error('gh api PUT merge: 409 Head branch was modified');
+      merges.push({ number: pull.number, body });
+      pull.merged = true;
+      pull.state = 'closed';
+      return { merged: true, sha: 'merge-commit' };
+    }
     throw new Error(`unexpected ${method} ${p}`);
   };
   const reply = (text: string, login = 'me') =>
@@ -66,7 +132,17 @@ export function fakeGitHub() {
       created_at: now(),
       user: { login },
     });
-  return { gh, issue, comments, labelHistory, reply };
+  return {
+    gh,
+    issue,
+    comments,
+    labelHistory,
+    reply,
+    pulls,
+    openPull,
+    merges,
+    checkRuns,
+  };
 }
 
 export type Script =
@@ -101,6 +177,16 @@ export const advance = (
 export const approve: ReviewOutput = {
   verdict: 'approve',
   findings_markdown: '問題なし',
+  human_review: 'not_needed',
+  human_review_reason: 'テストで確かめられた小さな変更',
+  look_at: [],
+};
+export const approveNeedsHuman: ReviewOutput = {
+  verdict: 'approve',
+  findings_markdown: '動くが、権限の扱いが変わる',
+  human_review: 'needed',
+  human_review_reason: '権限のチェックが変わる',
+  look_at: [{ file: 'src/auth.ts', lines: '10-24', why: '権限の判定' }],
 };
 
 /**
@@ -108,7 +194,14 @@ export const approve: ReviewOutput = {
  * 呼ばれたコマンドは calls に残る
  */
 export function fakeExec(
-  state: { workflow?: string; ahead?: number; pushed?: string } = {},
+  state: {
+    workflow?: string;
+    ahead?: number;
+    pushed?: string;
+    head?: string;
+    /** git diff --numstat の出力 */
+    numstat?: string;
+  } = {},
 ) {
   const calls: string[] = [];
   const exec: Exec = async (cmd, args) => {
@@ -123,6 +216,10 @@ export function fakeExec(
     }
     if (line.startsWith('git rev-list --count')) return `${state.ahead ?? 0}\n`;
     if (line.startsWith('git ls-remote --heads')) return state.pushed ?? '';
+    if (line === 'git rev-parse HEAD') return `${state.head ?? HEAD_SHA}\n`;
+    if (line.startsWith('git diff --numstat')) return state.numstat ?? '';
+    if (line.startsWith('gh pr ready ') || line.startsWith('hop rm '))
+      return '';
     throw new Error(`unexpected ${line}`);
   };
   return { exec, calls, state };

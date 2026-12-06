@@ -94,7 +94,7 @@ export const LABEL_DEFS: {
   {
     name: stageLabel('done'),
     color: '0e8a16',
-    description: '完了。マージ待ち',
+    description: '完了',
   },
   ...TICKET_KINDS.map((kind) => ({
     name: kindLabel(kind),

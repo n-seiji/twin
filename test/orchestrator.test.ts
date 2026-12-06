@@ -154,7 +154,7 @@ describe('runTicket', () => {
       'レビューを進めています',
       '実装を AI がレビューしています',
       '共有を進めています',
-      '完了しました（マージは本人が行います）',
+      '完了しました（PR が無いので、マージはしていません）',
     ]);
     const all = texts.join('\n');
     expect(all).not.toContain(workspace);

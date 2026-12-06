@@ -9,9 +9,12 @@ export const AUTONOMY_OPTIONS: { value: Autonomy; label: string }[] = [
   },
   {
     value: 'supervised',
-    label: '下書きの PR まで任せる（マージは自分でする）',
+    label: 'PR を出すまで任せる（マージの前に聞く）',
   },
-  { value: 'dark', label: 'マージまで任せる（デプロイは自分でする）' },
+  {
+    value: 'dark',
+    label: 'マージまで任せる（人が見るべきと判断したときだけ聞く）',
+  },
 ];
 
 const INVESTIGATION_NOTE = '調査なら、報告を Issue にコメントします。';
@@ -22,8 +25,8 @@ export function afterCreateNote(autonomy: Autonomy): string {
     case 'assist':
       return `分身がすぐ着手し、ブランチの中の作業まで進めて、PR を出す前にあなたに聞きます。${INVESTIGATION_NOTE}`;
     case 'supervised':
-      return `分身がすぐ着手し、PR は下書きで止まり、マージはあなたがします。${INVESTIGATION_NOTE}`;
+      return `分身がすぐ着手し、PR を出し、マージの前にあなたに聞きます。${INVESTIGATION_NOTE}`;
     case 'dark':
-      return `分身がすぐ着手し、マージまで進めます。デプロイはあなたがします。${INVESTIGATION_NOTE}`;
+      return `分身がすぐ着手し、マージまで進めます。人が見るべきと判断したときだけ、あなたに聞きます。${INVESTIGATION_NOTE}`;
   }
 }

@@ -37,7 +37,6 @@ import {
 } from './escalation-fallbacks';
 import type { TwinHome } from './home';
 import {
-  REVIEW_SCHEMA,
   TRIAGE_SCHEMA,
   decisionComment,
   escalationComment,
@@ -47,6 +46,7 @@ import {
   isTriageOutput,
   parseScope,
   reviewComment,
+  reviewSchema,
   reviewerPrompt,
   routeComment,
   stageComment,
@@ -59,6 +59,7 @@ import {
   type Scope,
   type StageOutput,
 } from './prompts';
+import { landPullRequest, landingAnswer, type LandingResult } from './landing';
 import type { Tracker } from './tracker';
 import { redact } from './redact';
 import {
@@ -126,7 +127,14 @@ function runHook(script: string, cwd: string): Promise<string> {
       },
       (error, stdout, stderr) =>
         error
-          ? reject(new Error((stderr || error.message).trim()))
+          ? reject(
+              // merge.verify の失敗は、テストの結果が stdout に出るので、両方を残す
+              new Error(
+                [stdout.trim(), (stderr || error.message).trim()]
+                  .filter(Boolean)
+                  .join('\n'),
+              ),
+            )
           : resolve(stdout),
     );
   });
@@ -295,7 +303,7 @@ export async function runTicket(
     return 'done';
   }
   if (ticket.stage === 'done') {
-    log('info', '完了しています（マージ待ち）');
+    log('info', '完了しています');
     return 'done';
   }
 
@@ -460,6 +468,7 @@ export async function runTicket(
     reason: string,
     e: Escalation,
     details?: Parameters<typeof escalationComment>[3],
+    attrs?: Record<string, string>,
   ) => {
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
@@ -470,6 +479,7 @@ export async function runTicket(
         reason,
         e,
         details,
+        attrs,
       ),
     );
     ticket = await tracker.setNeedsHuman(ticket as Ticket, true);
@@ -531,6 +541,9 @@ export async function runTicket(
     }
   };
 
+  /** 完了のログに添える、マージについて実際に起きたこと */
+  let landedNote: string | undefined;
+
   for (let step = 0; step < MAX_STEPS; step++) {
     if (signal.aborted) {
       log('info', '中止しました');
@@ -539,7 +552,10 @@ export async function runTicket(
     const stage = ticket.stage;
     const scope = scopeFrom(comments, owner);
     if (stage === 'done') {
-      log('done', '完了しました（マージは本人が行います）');
+      log(
+        'done',
+        landedNote ? `完了しました（${landedNote}）` : '完了しました',
+      );
       return 'done';
     }
     // 種類を変えたあとなどで手順に無いステージにいるときは、手順の次のステージへ移す
@@ -605,9 +621,14 @@ export async function runTicket(
       profile: home.profile(),
     });
 
+    // マージの確認に本人が答えたあとは、結果共有をやり直さず、答えに従って着地する
+    const landingReply =
+      stage === 'report' ? landingAnswer(comments, owner) : undefined;
     // 前回、ステージのコメントを書いたあとで落ちていたら、リードはやり直さない（7.5）
-    const resumed = resumableStage(comments, stage, owner);
-    if (resumed)
+    const resumed = landingReply
+      ? { approved: true }
+      : resumableStage(comments, stage, owner);
+    if (resumed && !landingReply)
       log(
         'info',
         `${STAGE_LABEL[stage]}は成果のコメントが済んでいるので、続きから進めます`,
@@ -634,8 +655,9 @@ export async function runTicket(
         auth: deps.auth,
         // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
         // 届ける操作（コミット、push、PR）だけを止める
+        // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
         guard:
-          ticket.kind === 'investigation'
+          ticket.kind === 'investigation' || stage === 'report'
             ? { ...guardBase, noDelivery: true }
             : guardBase,
         schema: stageSchema(stage) as unknown as Record<string, unknown>,
@@ -741,6 +763,21 @@ export async function runTicket(
     // AI レビュー（10 章）
     if ((stage === 'selection' || stage === 'review') && !resumed?.approved) {
       comments = await tracker.getComments(ref);
+      // 承認は、レビュアーが見たコミットに対するもの。マージの前に、PR の先頭と突き合わせる
+      let reviewedHead: string | undefined;
+      if (stage === 'review') {
+        try {
+          reviewedHead = (
+            await exec('git', ['rev-parse', 'HEAD'], { cwd: workspace })
+          ).trim();
+        } catch (error) {
+          log(
+            'error',
+            `レビューするコミットを記録できませんでした: ${String(error)}`,
+          );
+          return 'failed';
+        }
+      }
       // 本人の返信のあとの指摘だけを数える。返信のたびに上限をやり直さないと、返信で再開しても同じ確認がすぐ出る
       const lastReply = comments.findLastIndex((c) => isOwnerReply(c, owner));
       const pastRounds = comments.filter(
@@ -782,7 +819,7 @@ export async function runTicket(
         cwd: workspace,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
-        schema: REVIEW_SCHEMA as unknown as Record<string, unknown>,
+        schema: reviewSchema(stage) as unknown as Record<string, unknown>,
         maxTurns: 30,
         model: config.claude.model,
         maxBudgetUsd: allowance,
@@ -790,7 +827,7 @@ export async function runTicket(
         onEvent: onAgentEvent,
       });
       record(stage, 'reviewer', reviewer);
-      if (!reviewer.ok || !isReviewOutput(reviewer.output)) {
+      if (!reviewer.ok || !isReviewOutput(reviewer.output, stage)) {
         if (signal.aborted) return 'canceled';
         log(
           'error',
@@ -799,7 +836,10 @@ export async function runTicket(
         return 'failed';
       }
       const r = reviewer.output;
-      await tracker.comment(ref, reviewComment(stage, r, pastRounds + 1));
+      await tracker.comment(
+        ref,
+        reviewComment(stage, r, pastRounds + 1, reviewedHead),
+      );
       if (r.verdict === 'escalate') {
         return escalate(
           'reviewer',
@@ -822,6 +862,52 @@ export async function runTicket(
     }
 
     const next = nextStage(stage, route);
+    if (
+      stage === 'report' &&
+      next === 'done' &&
+      route.includes('implementation')
+    ) {
+      let landing: LandingResult;
+      try {
+        landing = await landPullRequest({
+          ref,
+          branch,
+          baseBranch: config.defaults.base_branch,
+          autonomy: config.autonomy,
+          workflow,
+          workspace,
+          owner,
+          comments,
+          tracker,
+          workspaces,
+          exec,
+          runScript: runHook,
+          log: (kind, text) => log(kind, text),
+          reply: landingReply,
+        });
+      } catch (error) {
+        log('error', `マージの判断に失敗しました: ${String(error)}`);
+        return 'failed';
+      }
+      if (landing.kind === 'consult')
+        return escalate(
+          landing.reason,
+          landing.escalation,
+          undefined,
+          landing.head ? { head: landing.head } : undefined,
+        );
+      if (landing.kind === 'fix' || landing.kind === 'review') {
+        const to: Stage = landing.kind === 'fix' ? 'implementation' : 'review';
+        notes = [landing.note];
+        log('stage', `${STAGE_LABEL[to]}に戻ります`);
+        const moved = await goTo(to);
+        if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
+        ticket = moved;
+        comments = await tracker.getComments(ref);
+        continue;
+      }
+      landedNote = landing.note;
+    }
     ticket = await tracker.setStage(ticket, next);
     comments = await tracker.getComments(ref);
   }

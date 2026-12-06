@@ -132,6 +132,16 @@ interface RawPull {
   changed_files: number;
   updated_at: string;
   head: { sha: string };
+  mergeable?: boolean | null;
+}
+
+/** マージの判断に要る、PR の今の状態 */
+export interface PullStatus {
+  head: string;
+  draft: boolean;
+  merged: boolean;
+  /** GitHub がまだ判定していなければ null */
+  mergeable: boolean | null;
 }
 
 interface RawCheckRun {
@@ -298,6 +308,27 @@ export class Tracker {
       pullRequests: results.flatMap((r) => r.pulls),
       errors: results.flatMap((r) => (r.error ? [r.error] : [])),
     };
+  }
+
+  async getPull(repo: string, number: number): Promise<PullStatus> {
+    const pr = (await this.gh(
+      'GET',
+      `repos/${repo}/pulls/${number}`,
+    )) as RawPull;
+    return {
+      head: pr.head.sha,
+      draft: Boolean(pr.draft),
+      merged: Boolean(pr.merged),
+      mergeable: pr.mergeable ?? null,
+    };
+  }
+
+  /** sha を付けるので、承認したあとに head が動いていれば GitHub が断る */
+  async mergePull(repo: string, number: number, sha: string): Promise<void> {
+    await this.gh('PUT', `repos/${repo}/pulls/${number}/merge`, {
+      merge_method: 'squash',
+      sha,
+    });
   }
 
   async getTicket(ref: TicketRef): Promise<Ticket> {
