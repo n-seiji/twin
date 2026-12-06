@@ -76,6 +76,27 @@ describe('本人の確認が要る操作（escalation.always）', () => {
   });
 });
 
+describe('外部への送信の見分け', () => {
+  it.each([
+    `mise run check 2>&1 | tail -8; curl -sL https://raw.githubusercontent.com/entireio/cli/main/README.md | grep -nE '^#+ ' | head -20; gh pr view 5 --json body -q .body`,
+    'curl -f https://example.com/health',
+    'echo "see http://example.com" && gh pr view 5 --json title',
+  ])('読むだけの取得は止めない: %s', (command) => {
+    expect(bash(command).behavior).toBe('allow');
+  });
+
+  it.each([
+    'curl -sS https://api.example.com/x --json @a.json',
+    'cat a.json | curl -X PUT https://api.example.com/x -d @-',
+    'FOO=1 wget --method=POST https://api.example.com/x',
+  ])('書き込みは止めて本人に回す: %s', (command) => {
+    expect(bash(command)).toMatchObject({
+      behavior: 'deny',
+      escalation: 'external_send',
+    });
+  });
+});
+
 describe('履歴の書き換え', () => {
   it.each([
     'git push --force origin twin/app-1',

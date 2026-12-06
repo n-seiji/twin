@@ -137,10 +137,17 @@ const RULES: Rule[] = [
     reason:
       '外部への送信（メール、チャット、外部 API への書き込み）は本人の確認が必要です',
     test: (cmd) => {
-      const sends =
-        /\b(?:curl|wget|http|xh)\b/.test(cmd) &&
-        /(?:\s-X\s*(?:POST|PUT|PATCH|DELETE)\b|\s--data\b|\s-d\s|\s--form\b|\s-F\s|\s--json\b|--method=(?:POST|PUT|PATCH|DELETE))/i.test(
-          cmd,
+      // 送信の印（-d、--json など）は、同じコマンドの中にあるときだけ数える。
+      // 全体で見ると `curl -sL <url> | grep …; gh pr view --json …` のような読み取りまで止めてしまう
+      const sends = cmd
+        .replace(/'[^']*'|"[^"]*"/g, '""')
+        .split(/&&|\|\||;|\|/)
+        .some(
+          (part) =>
+            /^\s*(?:\w+=\S*\s+)*(?:curl|wget|http|xh)\s/.test(part) &&
+            /(?:\s-X\s*(?:POST|PUT|PATCH|DELETE)\b|\s--data\b|\s-d\s|\s--form\b|\s-F\s|\s--json\b|--method=(?:POST|PUT|PATCH|DELETE))/.test(
+              part,
+            ),
         );
       const local = /\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\b/.test(
         cmd,
