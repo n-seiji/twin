@@ -59,6 +59,24 @@ describe('buildAgentEnv', () => {
   });
 });
 
+describe('gh の認証', () => {
+  it('渡されたトークンを GH_TOKEN に入れる（サンドボックスの中では gh がキーチェーンを読めない）', () => {
+    const env = buildAgentEnv({ mode: 'subscription' }, base, {
+      ghToken: 'gho_abc',
+    });
+    expect(env.GH_TOKEN).toBe('gho_abc');
+  });
+  it('渡されなければ、シェルに残っていた GH_TOKEN もそのまま（変えない）', () => {
+    expect(
+      buildAgentEnv({ mode: 'subscription' }, { ...base, GH_TOKEN: 'x' })
+        .GH_TOKEN,
+    ).toBe('x');
+    expect(
+      buildAgentEnv({ mode: 'subscription' }, base).GH_TOKEN,
+    ).toBeUndefined();
+  });
+});
+
 describe('augmentedPath', () => {
   it('元の PATH の順序を保ち、重複を足さない', () => {
     const result = augmentedPath('/opt/homebrew/bin:/usr/bin').split(

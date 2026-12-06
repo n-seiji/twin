@@ -52,6 +52,7 @@ const TWIN_APP_ENV_KEYS = ['TWIN_HOME', 'TWIN_CDP_PORT'];
 export function buildAgentEnv(
   auth: AuthCredentials,
   base: NodeJS.ProcessEnv = process.env,
+  extra: { ghToken?: string } = {},
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...base };
   for (const key of AUTH_ENV_KEYS) delete env[key];
@@ -61,5 +62,7 @@ export function buildAgentEnv(
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'twin/0.0.1';
   if (auth.mode === 'apiKey' && auth.apiKey)
     env.ANTHROPIC_API_KEY = auth.apiKey;
+  // サンドボックスの中の gh は macOS のキーチェーンを読めず、認証できない。本体が取ったトークンを渡す
+  if (extra.ghToken) env.GH_TOKEN = extra.ghToken;
   return env;
 }

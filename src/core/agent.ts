@@ -38,6 +38,8 @@ export interface AgentRunOptions {
   cwd: string;
   /** TWIN_HOME。エージェントの env には無いが、シェルから書けないよう、サンドボックスで明示して止める */
   twinHome: string;
+  /** gh の認証トークン（本体が `gh auth token` で取る）。サンドボックスの中で gh を使うために渡す */
+  ghToken?: string;
   auth: AuthCredentials;
   guard: GuardContext;
   schema: Record<string, unknown>;
@@ -199,7 +201,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
       options: {
         abortController,
         cwd: o.cwd,
-        env: buildAgentEnv(o.auth),
+        env: buildAgentEnv(o.auth, process.env, { ghToken: o.ghToken }),
         model: o.model,
         maxTurns: o.maxTurns,
         maxBudgetUsd: o.maxBudgetUsd,

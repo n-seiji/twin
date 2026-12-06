@@ -260,6 +260,10 @@ export async function runTicket(
   const { tracker, workspaces, home, signal } = deps;
   const agent = deps.agent ?? runAgent;
   const exec = deps.exec ?? execTool;
+  // 取れなければ渡さない（gh にログインしていない環境では、もともと gh は使えない）
+  const ghToken = await exec('gh', ['auth', 'token'], {})
+    .then((out) => out.trim() || undefined)
+    .catch(() => undefined);
   const id = ticketId(ref);
   let ticket: Ticket | undefined;
   const emit = (kind: RunEvent['kind'], text: string) =>
@@ -472,6 +476,7 @@ export async function runTicket(
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
+        ghToken,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
         schema: TRIAGE_SCHEMA as unknown as Record<string, unknown>,
@@ -722,6 +727,7 @@ export async function runTicket(
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
+        ghToken,
         auth: deps.auth,
         // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
         // 届ける操作（コミット、push、PR）だけを止める
@@ -954,6 +960,7 @@ export async function runTicket(
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
+        ghToken,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
         schema: reviewSchema(stage) as unknown as Record<string, unknown>,
