@@ -118,11 +118,13 @@ export function marker(
   return `<!-- twin:${kind}${parts.length ? ' ' + parts.join(' ') : ''} -->`;
 }
 
-/** コメントから分身の印を読む */
+/** コメントから分身の印を読む。印は 1 行目だけ（引用や本文中に書かれたものは印にしない） */
 export function parseMarker(
   body: string,
 ): { kind: string; attrs: Record<string, string> } | undefined {
-  const m = /<!-- twin:([\w-]+)((?:\s+[\w-]+=\S+)*)\s*-->/.exec(body);
+  const m = /^<!-- twin:([\w-]+)((?:[ \t]+[\w-]+=\S+)*)[ \t]*-->/.exec(
+    body.split('\n', 1)[0] ?? '',
+  );
   if (!m) return undefined;
   const attrs: Record<string, string> = {};
   for (const pair of (m[2] ?? '').trim().split(/\s+/).filter(Boolean)) {
@@ -130,4 +132,19 @@ export function parseMarker(
     attrs[pair.slice(0, eq)] = pair.slice(eq + 1);
   }
   return { kind: m[1] as string, attrs };
+}
+
+/**
+ * ブランチ名は repo 名と番号だけなので、同名の別 repo（acme/app#1 と me/app#1）の PR も引っかかる。
+ * チケットと同じ repo の PR は対象、別の repo の PR は本文かタイトルが `owner/repo#N` でこのチケットを参照しているときだけ対象。
+ * 別 repo の `#N` はその repo 自身の Issue を指すので数えない
+ */
+export function belongsToTicket(
+  pr: { repo: string; title: string; body: string },
+  ref: TicketRef,
+): boolean {
+  if (pr.repo === ref.repo) return true;
+  const escaped = ref.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reference = new RegExp(`(?<![\\w./-])${escaped}#${ref.number}(?!\\d)`);
+  return reference.test(`${pr.title}\n${pr.body}`);
 }

@@ -456,6 +456,7 @@ export async function runTicket(
         return escalate(
           blocked?.kind ?? (out.outcome === 'wontdo' ? 'wontdo' : 'agent'),
           written,
+          blocked && blockedDetails(blocked),
         );
       if (blocked)
         return escalate(

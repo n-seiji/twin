@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   branchName,
+  belongsToTicket,
   labelsForStage,
   marker,
   parseMarker,
@@ -62,5 +63,34 @@ describe('コメントの印', () => {
       attrs: { id: 'd-1', stage: 'selection', confidence: 'medium' },
     });
     expect(parseMarker('ふつうのコメント')).toBeUndefined();
+  });
+});
+
+describe('belongsToTicket（PR がそのチケットのものか）', () => {
+  const ref = { repo: 'me/app', number: 1 };
+  const pr = (repo: string, title = 't', body = '') => ({ repo, title, body });
+
+  it('チケットと同じ repo の PR は、ブランチ名で引いたものなので常に対象', () => {
+    expect(belongsToTicket(pr('me/app'), ref)).toBe(true);
+  });
+
+  it('別の repo の PR は、owner/repo#N で参照しているときだけ対象。同名の別 repo の Issue 1 番は対象にしない', () => {
+    expect(belongsToTicket(pr('acme/app'), ref)).toBe(false);
+    expect(belongsToTicket(pr('acme/app', 't', 'Closes #1'), ref)).toBe(false);
+    expect(belongsToTicket(pr('acme/app', 't', 'Closes me/app#1'), ref)).toBe(
+      true,
+    );
+    expect(belongsToTicket(pr('acme/app', 'fix me/app#1'), ref)).toBe(true);
+    expect(belongsToTicket(pr('acme/app', 't', 'me/app#12'), ref)).toBe(false);
+  });
+});
+
+describe('parseMarker の位置', () => {
+  it('1 行目の印だけを読む', () => {
+    expect(parseMarker('<!-- twin:stage stage=problem -->\n本文')?.kind).toBe(
+      'stage',
+    );
+    expect(parseMarker('引用\n<!-- twin:stage -->')).toBeUndefined();
+    expect(parseMarker('> <!-- twin:stage -->')).toBeUndefined();
   });
 });

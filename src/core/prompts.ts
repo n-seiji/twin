@@ -495,6 +495,22 @@ export function reviewComment(
 ${r.findings_markdown.trim()}${FOOTER}`;
 }
 
+/**
+ * 折りたたみの中身は他人が決められる文字列（コマンドなど）。
+ * </details> や <!-- でアプリの読み戻し（コメントや details の除去）を途中で切らせず、フェンスも閉じさせない
+ */
+function detailsBlock(d: { summary: string; body: string }): string {
+  const safe = d.body
+    .replace(/<(\/?)details/gi, '<\\$1details')
+    .replace(/<!--/g, '<\\!--');
+  const longest = Math.max(
+    0,
+    ...(safe.match(/~+/g) ?? []).map((m) => m.length),
+  );
+  const fence = '~'.repeat(Math.max(4, longest + 1));
+  return `\n<details><summary>${d.summary}</summary>\n\n${fence}\n${safe}\n${fence}\n\n</details>\n`;
+}
+
 const oneLine = (t: string) => t.replace(/\s*\n\s*/g, ' ').trim();
 
 /**
@@ -531,6 +547,6 @@ ${opts}
 ${e.recommended && e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}
 #### 見てほしいもの
 ${links}
-${details ? `\n<details><summary>${details.summary}</summary>\n\n~~~~\n${details.body}\n~~~~\n\n</details>\n` : ''}
+${details ? detailsBlock(details) : ''}
 返信で番号か方針を書いてください。返信したら、分身をもう一度実行すると続きから進めます。${FOOTER}`;
 }

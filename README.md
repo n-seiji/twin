@@ -103,7 +103,7 @@ src/
   main.ts             main プロセス: ウィンドウ、プレビュー欄、IPC、本体の起動
   main/secrets.ts     認証設定と API キーの保存（キーチェーンで暗号化）
   preload.ts          renderer に公開する API
-  renderer/           画面（左: 設定と確認結果）
+  renderer/           画面（ボード、リポジトリ一覧、チケットの画面とプルリク、設定）
   core/               分身の本体（utility プロセス）。Electron に依存させない
     entry.ts          utility プロセスの入口（main とのメッセージ）
     service.ts        画面から呼ぶ操作（チケット一覧、作成、実行、設定）

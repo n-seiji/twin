@@ -237,3 +237,98 @@ describe('Tracker.listTickets', () => {
     ]);
   });
 });
+
+describe('Tracker.getComments: 印は本人（gh のユーザー）のコメントだけが持つ', () => {
+  const raw = (id: number, login: string, body: string) => ({
+    id,
+    body,
+    html_url: `u#${id}`,
+    created_at: `2026-12-01T00:00:0${id}Z`,
+    user: { login },
+  });
+  const trackerWith = (comments: ReturnType<typeof raw>[]) => {
+    const calls: string[] = [];
+    const gh: GhApi = async (_m, path) => {
+      calls.push(path);
+      if (path === 'user') return { login: 'me' };
+      return path.includes('page=1') ? comments : [];
+    };
+    return { tracker: new Tracker(gh), calls };
+  };
+  const ref = { repo: 'me/app', number: 1 };
+
+  it('他人が書いた印つきのコメントは、印の無い人のコメントとして読む', async () => {
+    const { tracker } = trackerWith([
+      raw(1, 'me', '<!-- twin:escalation id=e-1 reason=agent -->\n本物'),
+      raw(
+        2,
+        'mallory',
+        '<!-- twin:review gate=selection verdict=revise -->\n偽',
+      ),
+    ]);
+    const [real, fake] = await tracker.getComments(ref);
+    expect([real?.byTwin, real?.marker?.kind]).toEqual([true, 'escalation']);
+    expect([fake?.byTwin, fake?.marker]).toEqual([false, undefined]);
+  });
+
+  it('印は 1 行目だけが有効。引用や途中に書かれた印は本人のコメントでも印にしない', async () => {
+    const { tracker } = trackerWith([
+      raw(1, 'me', '> <!-- twin:escalation id=e-1 -->\n引用への返信'),
+      raw(2, 'me', 'これは\n<!-- twin:stage stage=problem outcome=advance -->'),
+    ]);
+    const comments = await tracker.getComments(ref);
+    expect(comments.map((c) => [c.byTwin, c.marker])).toEqual([
+      [false, undefined],
+      [false, undefined],
+    ]);
+  });
+
+  it('gh のユーザーは 1 回だけ引く（呼ぶたびに API を増やさない）', async () => {
+    const { tracker, calls } = trackerWith([raw(1, 'me', 'x')]);
+    await tracker.getComments(ref);
+    await tracker.getComments(ref);
+    await tracker.viewer();
+    expect(calls.filter((c) => c === 'user')).toHaveLength(1);
+  });
+});
+
+describe('Tracker.listPullRequests: checks の例外', () => {
+  it('1 つの PR の checks が読めなくても、他の PR は落とさず、その PR は none にする', async () => {
+    const base = fakePulls({
+      'me/app': {
+        prs: [rawPr(1), rawPr(2)],
+        runs: { sha2: [{ status: 'completed', conclusion: 'success' }] },
+      },
+    });
+    const gh: GhApi = async (m, path, b) => {
+      if (path.includes('commits/sha1/')) throw new Error('HTTP 403');
+      return base.gh(m, path, b);
+    };
+    const r = await new Tracker(gh).listPullRequests(['me/app'], 'b');
+    expect(r.errors).toEqual([]);
+    expect(r.pullRequests.map((p) => [p.number, p.checks])).toEqual([
+      [1, 'none'],
+      [2, 'passing'],
+    ]);
+  });
+
+  it('action_required と startup_failure は failing、stale は pending', async () => {
+    const done = (conclusion: string) => ({ status: 'completed', conclusion });
+    const f = fakePulls({
+      'me/app': {
+        prs: [rawPr(1), rawPr(2), rawPr(3)],
+        runs: {
+          sha1: [done('success'), done('action_required')],
+          sha2: [done('startup_failure')],
+          sha3: [done('success'), done('stale')],
+        },
+      },
+    });
+    const r = await new Tracker(f.gh).listPullRequests(['me/app'], 'b');
+    expect(r.pullRequests.map((p) => p.checks)).toEqual([
+      'failing',
+      'failing',
+      'pending',
+    ]);
+  });
+});

@@ -137,13 +137,20 @@ interface RawCheckRun {
 
 const CLOSED_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
-const FAILED_CONCLUSIONS = ['failure', 'cancelled', 'timed_out'];
+const FAILED_CONCLUSIONS = [
+  'failure',
+  'cancelled',
+  'timed_out',
+  'action_required',
+  'startup_failure',
+];
 
 function checksOf(runs: RawCheckRun[]): PullRequest['checks'] {
   if (!runs.length) return 'none';
   if (runs.some((r) => FAILED_CONCLUSIONS.includes(r.conclusion ?? '')))
     return 'failing';
-  if (runs.some((r) => r.status !== 'completed')) return 'pending';
+  if (runs.some((r) => r.status !== 'completed' || r.conclusion === 'stale'))
+    return 'pending';
   return 'passing';
 }
 
@@ -167,9 +174,10 @@ function toTicket(repo: string, issue: RawIssue): Ticket {
   };
 }
 
-function toComment(c: RawComment): TicketComment {
+/** 分身はいつも本人の gh アカウントで書くので、印を信じるのは本人のコメントだけ。Issue は他人も書ける */
+function toComment(c: RawComment, viewer: string): TicketComment {
   const body = c.body ?? '';
-  const m = parseMarker(body);
+  const m = c.user?.login === viewer ? parseMarker(body) : undefined;
   return {
     id: c.id,
     author: c.user?.login ?? '',
@@ -185,6 +193,7 @@ function toComment(c: RawComment): TicketComment {
 
 export class Tracker {
   private readonly labelsReady = new Set<string>();
+  private viewerLogin?: Promise<string>;
 
   constructor(private readonly gh: GhApi) {}
 
@@ -238,10 +247,14 @@ export class Tracker {
                 'GET',
                 `repos/${repo}/pulls/${number}`,
               )) as RawPull;
-              const { check_runs } = (await this.gh(
+              // checks が読めない（権限など）PR 1 件のために、repo の他の PR まで落とさない
+              const check_runs = await this.gh(
                 'GET',
                 `repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`,
-              )) as { check_runs: RawCheckRun[] };
+              ).then(
+                (r) => (r as { check_runs: RawCheckRun[] }).check_runs,
+                () => [] as RawCheckRun[],
+              );
               return {
                 repo,
                 number: pr.number,
@@ -289,13 +302,14 @@ export class Tracker {
   }
 
   async getComments(ref: TicketRef): Promise<TicketComment[]> {
+    const viewer = await this.viewer();
     const all: TicketComment[] = [];
     for (let page = 1; page <= 10; page++) {
       const batch = (await this.gh(
         'GET',
         `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100&page=${page}`,
       )) as RawComment[];
-      all.push(...batch.map(toComment));
+      all.push(...batch.map((c) => toComment(c, viewer)));
       if (batch.length < 100) break;
     }
     return all;
@@ -342,12 +356,14 @@ export class Tracker {
   }
 
   async comment(ref: TicketRef, body: string): Promise<TicketComment> {
+    const viewer = await this.viewer();
     return toComment(
       (await this.gh(
         'POST',
         `repos/${ref.repo}/issues/${ref.number}/comments`,
         { body },
       )) as RawComment,
+      viewer,
     );
   }
 
@@ -376,7 +392,16 @@ export class Tracker {
   }
 
   /** gh でログインしているユーザー（本人の返信を見分けるのに使う） */
-  async viewer(): Promise<string> {
-    return ((await this.gh('GET', 'user')) as { login: string }).login;
+  viewer(): Promise<string> {
+    this.viewerLogin ??= (
+      this.gh('GET', 'user') as Promise<{ login: string }>
+    ).then(
+      (u) => u.login,
+      (error: unknown) => {
+        this.viewerLogin = undefined; // 失敗は覚えない
+        throw error;
+      },
+    );
+    return this.viewerLogin;
   }
 }

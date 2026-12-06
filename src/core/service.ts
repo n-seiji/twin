@@ -10,7 +10,12 @@ import type {
   TicketDetail,
   TwinConfig,
 } from '../shared/types';
-import { branchName, parseTicketId } from './domain';
+import {
+  belongsToTicket,
+  branchName,
+  parseTicketId,
+  type TicketRef,
+} from './domain';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
@@ -65,6 +70,7 @@ export class TwinService implements CoreRpc {
 
   async getTicket(id: string): Promise<TicketDetail> {
     const ref = this.ref(id);
+    this.assertRepo(ref.repo);
     const { repos, defaults } = this.home.loadConfig();
     const [ticket, comments, prs] = await Promise.all([
       this.tracker.getTicket(ref),
@@ -77,7 +83,7 @@ export class TwinService implements CoreRpc {
     return {
       ticket,
       comments,
-      pullRequests: prs.pullRequests,
+      pullRequests: prs.pullRequests.filter((pr) => belongsToTicket(pr, ref)),
       pullRequestErrors: prs.errors,
     };
   }
@@ -107,6 +113,16 @@ export class TwinService implements CoreRpc {
     this.assertRepo(ref.repo);
     const abort = new AbortController();
     this.current = { ticket: id, abort };
+    return this.launch(ref, id, auth, abort);
+  }
+
+  /** 枠（this.current）を取った後の実行。終わったら枠を空ける */
+  private launch(
+    ref: TicketRef,
+    id: string,
+    auth: AuthCredentials,
+    abort: AbortController,
+  ): RunState {
     this.hooks.onRunState(this.state());
     void runTicket(ref, {
       tracker: this.tracker,
@@ -157,8 +173,16 @@ export class TwinService implements CoreRpc {
       );
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    await this.tracker.comment(ref, answer);
-    return this.runTicket(id, auth);
+    // 投稿の待ち中に別の実行が始まると、コメントだけ書かれて実行が断られ、再送で二重になる。先に枠を取る
+    const abort = new AbortController();
+    this.current = { ticket: id, abort };
+    try {
+      await this.tracker.comment(ref, answer);
+    } catch (error) {
+      this.current = undefined;
+      throw error;
+    }
+    return this.launch(ref, id, auth, abort);
   }
 
   async stopRun(): Promise<RunState> {

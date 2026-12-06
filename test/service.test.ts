@@ -1,0 +1,118 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { TwinHome } from '../src/core/home';
+import { TwinService } from '../src/core/service';
+import type { Tracker } from '../src/core/tracker';
+import type { Workspaces } from '../src/core/workspace';
+import type { RunState } from '../src/shared/types';
+
+const never = () => new Promise<never>(() => {});
+
+/** answerTicket が触る分だけの Tracker。getTicket に着いたら実行が始まった印 */
+function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
+  const log = { comments: [] as string[], started: 0 };
+  const tracker = {
+    viewer: async () => 'me',
+    comment: async (_ref: unknown, body: string) => {
+      log.comments.push(body);
+      return over.comment ? over.comment() : {};
+    },
+    getTicket: async () => {
+      log.started++;
+      return never();
+    },
+    getComments: async () => [],
+    listPullRequests: async () => ({ pullRequests: [], errors: [] }),
+  } as unknown as Tracker;
+  return { tracker, log };
+}
+
+let states: RunState[];
+const make = (tracker: Tracker) => {
+  const home = new TwinHome(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-')),
+  );
+  home.ensure();
+  home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+  return new TwinService(
+    home,
+    { onRunEvent: () => {}, onRunState: (s) => states.push(s) },
+    { tracker, workspaces: {} as Workspaces },
+  );
+};
+const auth = { mode: 'subscription' } as const;
+
+beforeEach(() => {
+  states = [];
+});
+
+describe('TwinService.answerTicket', () => {
+  it('空の返答は断り、何も書かない', async () => {
+    const { tracker, log } = fakeTracker();
+    await expect(
+      make(tracker).answerTicket('me/app#1', '  ', auth),
+    ).rejects.toThrow('返答');
+    expect(log.comments).toEqual([]);
+  });
+
+  it('別のチケットを実行中なら、コメントを書く前に断る', async () => {
+    const { tracker, log } = fakeTracker();
+    const service = make(tracker);
+    await service.runTicket('me/app#2', auth);
+    await expect(
+      service.answerTicket('me/app#1', '2 で', auth),
+    ).rejects.toThrow('実行中');
+    expect(log.comments).toEqual([]);
+  });
+
+  it('コメントの投稿に失敗したら、実行は始めず、実行中の枠も空ける', async () => {
+    const { tracker, log } = fakeTracker({
+      comment: async () => {
+        throw new Error('HTTP 500');
+      },
+    });
+    const service = make(tracker);
+    await expect(
+      service.answerTicket('me/app#1', '2 で', auth),
+    ).rejects.toThrow('500');
+    expect(log.started).toBe(0);
+    expect((await service.runState()).running).toBeUndefined();
+    // 枠が空いているので、そのまま再送できる
+    await expect(
+      service.answerTicket('me/app#1', '2 で', auth),
+    ).rejects.toThrow('500');
+  });
+
+  it('投稿の待ち中に別の実行が割り込めない（コメントだけ書かれて実行が断られることがない）', async () => {
+    let release!: () => void;
+    const { tracker, log } = fakeTracker({
+      comment: () => new Promise((r) => (release = () => r({}))),
+    });
+    const service = make(tracker);
+    const answering = service.answerTicket('me/app#1', '2 で', auth);
+    await expect(service.runTicket('me/app#2', auth)).rejects.toThrow('実行中');
+    release();
+    expect((await answering).running).toBe('me/app#1');
+    expect(log.comments).toEqual(['2 で']);
+  });
+
+  it('成功したらコメントを 1 回書き、実行が始まる', async () => {
+    const { tracker, log } = fakeTracker();
+    const service = make(tracker);
+    const state = await service.answerTicket('me/app#1', ' 2 で ', auth);
+    expect(log.comments).toEqual(['2 で']);
+    expect(state.running).toBe('me/app#1');
+    expect(states.at(-1)?.running).toBe('me/app#1');
+  });
+});
+
+describe('TwinService.getTicket', () => {
+  it('設定に無い repo のチケットは読まない', async () => {
+    const { tracker } = fakeTracker();
+    await expect(make(tracker).getTicket('other/repo#1')).rejects.toThrow(
+      '設定の repos にありません',
+    );
+  });
+});
