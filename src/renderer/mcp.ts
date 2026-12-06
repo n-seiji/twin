@@ -2,7 +2,7 @@ import type { LoginEvent, McpServer } from '../shared/types';
 import { clear, el, errorText } from './dom';
 
 /**
- * MCP サーバー（設定タブ）。Claude Code の設定（~/.claude.json）を同梱の `claude mcp` で読み書きする。
+ * MCP サーバー（設定の画面）。Claude Code の設定（~/.claude.json）を同梱の `claude mcp` で読み書きする。
  * ここでつないだものは、普段の Claude Code と分身のエージェントの両方で使える。
  */
 

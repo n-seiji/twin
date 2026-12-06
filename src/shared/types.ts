@@ -256,7 +256,4 @@ export interface TwinApi {
   loginMcp(name: string): Promise<void>;
 }
 
-/** 左側（チケット・設定・確認結果）の幅。右側の残りがプレビュー欄 */
-export const SIDEBAR_WIDTH = 440;
-
 export const PREVIEW_TITLE = 'twin-preview-fixture';

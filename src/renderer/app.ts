@@ -4,7 +4,7 @@ import { mountMcp } from './mcp';
 import { mountTickets } from './tickets';
 import type { AuthMode, AuthSettingsView, CheckId, CheckResult, ClaudeLoginStatus, LoginEvent } from '../shared/types';
 
-// 画面の枠: 左にタブ（チケット / 設定 / 確認）、右（main が配置する）にプレビュー欄。
+// 画面の枠: 上に名前と「設定」、左にチケットの一覧、右に選んだチケット（または設定の画面）。
 
 const CHECKS: { id: CheckId; title: string }[] = [
   { id: 'tools', title: 'mise で入れたツールを見つけられるか' },
@@ -24,19 +24,21 @@ const STATUS_LABEL: Record<CheckResult['status'], string> = {
 
 const app = document.getElementById('app') as HTMLDivElement;
 app.innerHTML = `
-  <header>
+  <header class="topbar">
     <h1>twin</h1>
     <span id="overview" class="muted"></span>
+    <button type="button" id="settingsButton" class="secondary">⚙ 設定</button>
   </header>
-  <nav class="tabs">
-    <button type="button" class="tab" data-tab="tickets">チケット</button>
-    <button type="button" class="tab" data-tab="settings">設定</button>
-    <button type="button" class="tab" data-tab="checks">確認</button>
-  </nav>
+  <div class="layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <main class="main" id="main">
+  <div class="detail" id="detail"></div>
 
-  <div class="panel" id="panel-tickets"></div>
-
-  <div class="panel" id="panel-settings">
+  <div class="settings" id="settings" hidden>
+  <div class="row settings-head">
+    <button type="button" id="settingsBack" class="link">← 戻る</button>
+    <h2>設定</h2>
+  </div>
   <section id="config"></section>
   <section id="mcp"></section>
   <section>
@@ -81,28 +83,33 @@ app.innerHTML = `
       </div>
     </form>
   </section>
-  </div>
-
-  <div class="panel" id="panel-checks">
   <section>
     <div class="row between">
-      <h2>確かめること</h2>
+      <h2>確認</h2>
       <button id="run" type="button">確認を実行</button>
     </div>
     <ul id="checks"></ul>
   </section>
   </div>
+  </main>
+  </div>
 `;
 
-// ---- タブ ----
-function showTab(name: string): void {
-  for (const tab of document.querySelectorAll<HTMLButtonElement>('.tab')) tab.classList.toggle('active', tab.dataset.tab === name);
-  for (const panel of document.querySelectorAll<HTMLDivElement>('.panel')) panel.hidden = panel.id !== `panel-${name}`;
+// ---- 設定の画面（メインの領域を差し替える） ----
+const detail = document.getElementById('detail') as HTMLDivElement;
+const settings = document.getElementById('settings') as HTMLDivElement;
+const settingsButton = document.getElementById('settingsButton') as HTMLButtonElement;
+function showSettings(on: boolean): void {
+  settings.hidden = !on;
+  detail.hidden = on;
+  settingsButton.classList.toggle('active', on);
+  (document.getElementById('main') as HTMLElement).scrollTop = 0;
 }
-for (const tab of document.querySelectorAll<HTMLButtonElement>('.tab')) tab.addEventListener('click', () => showTab(tab.dataset.tab ?? 'tickets'));
-showTab('tickets');
+settingsButton.addEventListener('click', () => showSettings(Boolean(settings.hidden)));
+(document.getElementById('settingsBack') as HTMLButtonElement).addEventListener('click', () => showSettings(false));
+window.addEventListener('twin:ticket-selected', () => showSettings(false));
 
-mountTickets(document.getElementById('panel-tickets') as HTMLDivElement);
+mountTickets(document.getElementById('sidebar') as HTMLElement, detail);
 mountConfig(document.getElementById('config') as HTMLElement, document.getElementById('overview') as HTMLSpanElement);
 mountMcp(document.getElementById('mcp') as HTMLElement);
 

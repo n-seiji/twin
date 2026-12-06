@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { summarizeRun } from '../src/renderer/run-view';
+import { describeAction, parseCommentBody, summarizeRun } from '../src/renderer/run-view';
 import type { RunEvent } from '../src/shared/types';
 
 let n = 0;
@@ -47,5 +47,55 @@ describe('summarizeRun', () => {
     const copy = [...input];
     summarizeRun(input);
     expect(input).toEqual(copy);
+  });
+});
+
+describe('describeAction', () => {
+  it.each([
+    ['Bash pnpm test', 'コマンドを実行しています'],
+    ['Read src/a.ts', 'ファイルを調べています'],
+    ['Glob **/*.ts', 'ファイルを調べています'],
+    ['Grep foo', 'ファイルを調べています'],
+    ['LS', 'ファイルを調べています'],
+    ['Edit src/a.ts', 'ファイルを書き換えています'],
+    ['Write a.md', 'ファイルを書き換えています'],
+    ['MultiEdit a.ts', 'ファイルを書き換えています'],
+    ['WebSearch twin', 'Web で調べています'],
+    ['WebFetch https://example.com', 'Web で調べています'],
+    ['StructuredOutput {}', '結果をまとめています'],
+    ['TodoWrite {}', '作業しています'],
+    ['', '作業しています'],
+  ])('%s -> %s', (text, phrase) => {
+    expect(describeAction(text)).toBe(phrase);
+  });
+
+  it('MCP の道具はサーバー名を出す', () => {
+    expect(describeAction('mcp__sentry__search_issues {"q":"x"}')).toBe('外部のサービス（sentry）を使っています');
+    expect(describeAction('mcp__claude_ai_Slack__slack_send_message {}')).toBe('外部のサービス（claude_ai_Slack）を使っています');
+  });
+});
+
+describe('parseCommentBody', () => {
+  it('空行で段落に分ける', () => {
+    expect(parseCommentBody('一つ目\n続き\n\n二つ目')).toEqual([[{ kind: 'text', text: '一つ目\n続き' }], [{ kind: 'text', text: '二つ目' }]]);
+  });
+
+  it('### は見出し、- と N. は箇条書きの行にする', () => {
+    expect(parseCommentBody('### 要約\n- a\n2. b\n本文')).toEqual([
+      [
+        { kind: 'heading', text: '要約' },
+        { kind: 'item', marker: '•', text: 'a' },
+        { kind: 'item', marker: '2.', text: 'b' },
+        { kind: 'text', text: '本文' },
+      ],
+    ]);
+  });
+
+  it('HTML も Markdown もそのまま文字として残す', () => {
+    expect(parseCommentBody('<b>x</b> **y**')).toEqual([[{ kind: 'text', text: '<b>x</b> **y**' }]]);
+  });
+
+  it('空なら段落は無い', () => {
+    expect(parseCommentBody('  \n\n ')).toEqual([]);
   });
 });

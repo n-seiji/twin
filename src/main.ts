@@ -6,7 +6,6 @@ import { getAuthCredentials, getAuthView, updateAuth } from './main/secrets';
 import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
 import {
   PREVIEW_TITLE,
-  SIDEBAR_WIDTH,
   type AuthSettingsUpdate,
   type CheckId,
   type CheckResult,
@@ -21,7 +20,7 @@ import {
 
 const SPIKE_REPORT = process.argv.includes('--spike-report');
 
-// 画面内のブラウザ（プレビュー欄）に Playwright が CDP で接続できるようにする。
+// 画面に出さないブラウザ（WebContentsView）に Playwright が CDP で接続できるようにする。
 // ポート 0 で空いている番号を割り当て、Chromium が書く DevToolsActivePort から読む。
 // 待ち受けは 127.0.0.1 のみ（Chromium の既定）。
 app.commandLine.appendSwitch('remote-debugging-port', process.env.TWIN_CDP_PORT ?? '0');
@@ -157,12 +156,6 @@ function isLoginUrl(url: string): boolean {
   }
 }
 
-function layoutPreview(): void {
-  if (!mainWindow || !previewView) return;
-  const [width, height] = mainWindow.getContentSize();
-  previewView.setBounds({ x: SIDEBAR_WIDTH, y: 0, width: Math.max(0, width - SIDEBAR_WIDTH), height });
-}
-
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -177,11 +170,12 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  // プレビュー欄。本番ではチケットごとの開発サーバーの URL を読み込む
-  previewView = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true } });
+  // 画面には出さない。「browser」の確認が CDP でこのページを操作するために、読み込んだままにしておく。
+  // 大きさ 0 で window に付けておくのは、付けない WebContents が非表示扱いで描画を止められるのを避けるため
+  previewView = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } });
   win.contentView.addChildView(previewView);
+  previewView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
   void previewView.webContents.loadURL(PREVIEW_FIXTURE_URL);
-  win.on('resize', layoutPreview);
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     void win.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
@@ -249,14 +243,12 @@ async function spikeReport(): Promise<void> {
 app.whenReady().then(() => {
   startCore();
   mainWindow = createWindow();
-  layoutPreview();
   if (SPIKE_REPORT) void spikeReport();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       mainWindow = createWindow();
-      layoutPreview();
-    }
+        }
   });
 });
 
