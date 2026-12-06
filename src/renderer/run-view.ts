@@ -65,7 +65,7 @@ export interface CommentBlock {
 }
 
 const ITEM = /^(?:(-)|(\d+\.))\s+(.*)$/;
-const HEADING = /^#{2,3}\s+/;
+const HEADING = /^#{1,4}\s+/;
 // コードを先に取るので、`**x**` のようにコードの中の ** は太字にならない
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
 
@@ -88,7 +88,7 @@ function parseInline(text: string): Span[] {
 }
 
 /**
- * Issue のコメントや PR の説明を、読みやすい最小限の形に分ける。空行で段落、`## ` と `### ` は見出し、`- ` と `1. ` は箇条書き、行の中は `コード` と **太字** だけ。
+ * Issue のコメントや PR の説明を、読みやすい最小限の形に分ける。空行で段落、`#` から `####` は見出し、`- ` と `1. ` は箇条書き、行の中は `コード` と **太字** だけ。
  * Markdown としては解釈しない（出力は呼び出し側が textContent で入れる）
  */
 export function parseCommentBody(text: string): CommentBlock[][] {

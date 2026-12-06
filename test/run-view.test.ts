@@ -128,6 +128,16 @@ describe('parseCommentBody', () => {
     ]);
   });
 
+  it('# から #### までを見出しにする', () => {
+    expect(parseCommentBody('# a\n#### 背景\n##### x')).toEqual([
+      [
+        { kind: 'heading', spans: plain('a') },
+        { kind: 'heading', spans: plain('背景') },
+        { kind: 'text', spans: plain('##### x') },
+      ],
+    ]);
+  });
+
   it('**太字** と `コード` を分け、印は外す', () => {
     expect(parseCommentBody('a **b** c `d` e')).toEqual([
       [
