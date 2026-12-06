@@ -3,12 +3,22 @@ import type { AuthCredentials, RunEvent, RunStatus, Stage, Ticket, TicketComment
 import { runAgent, type AgentEvent, type AgentRunResult } from './agent';
 import { branchName, nextStage, ticketId, type TicketRef } from './domain';
 import { augmentedPath } from './env';
+import {
+  blockedDetails,
+  blockedEscalation,
+  disagreementEscalation,
+  maxTurnsEscalation,
+  reviewerEscalation,
+  uncertainEscalation,
+  wontdoEscalation,
+} from './escalation-fallbacks';
 import type { TwinHome } from './home';
 import {
   REVIEW_SCHEMA,
   STAGE_SCHEMA,
   decisionComment,
   escalationComment,
+  isEscalation,
   isReviewOutput,
   isStageOutput,
   reviewComment,
@@ -16,6 +26,7 @@ import {
   stageComment,
   stagePrompt,
   systemAppend,
+  type Escalation,
   type StageOutput,
 } from './prompts';
 import type { Tracker } from './tracker';
@@ -156,9 +167,9 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
   const runStartSpend = monthSpend(home);
   const onAgentEvent = (e: AgentEvent) => emit(e.kind === 'denied' ? 'denied' : e.kind === 'tool' ? 'tool' : 'agent', e.text);
 
-  const escalate = async (reason: string, e: { question: string; options: string[]; recommended?: number }, summary?: string) => {
+  const escalate = async (reason: string, e: Escalation, details?: Parameters<typeof escalationComment>[3]) => {
     const n = comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
-    await tracker.comment(ref, escalationComment(`e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`, reason, e, summary));
+    await tracker.comment(ref, escalationComment(`e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`, reason, e, details));
     ticket = await tracker.setNeedsHuman(ticket as Ticket, true);
     log('escalated', `本人に確認: ${e.question}`);
     return 'escalated' as const;
@@ -214,10 +225,7 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
     if (!lead.ok || !isStageOutput(lead.output)) {
       if (signal.aborted) return 'canceled';
       if (lead.error === 'error_max_turns') {
-        return escalate('max_turns', {
-          question: `${stage} のステージがターン数の上限に達しました。どう進めますか？`,
-          options: ['上限を上げて続ける', 'ここまでの内容で次に進める', '方針を指示する（返信に書く）'],
-        });
+        return escalate('max_turns', maxTurnsEscalation(stage, lead.turns));
       }
       log('error', `エージェントが失敗しました: ${lead.error ?? '出力の形が違います'}`);
       return 'failed';
@@ -231,28 +239,15 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
       await tracker.comment(ref, decisionComment(`d-${ref.repo.replace('/', '-')}-${ref.number}-${n}`, stage, out.decision));
     }
 
-    // 止めた操作があれば本人に回す（9.3）
-    if (lead.blocked.length && out.outcome !== 'escalate') {
-      const b = lead.blocked[0]!;
-      return escalate(b.kind, {
-        question: `次の操作は本人の確認が必要なため止めました: \`${b.command}\`（${b.reason}）。実行してよいですか？`,
-        options: ['実行してよい（本人が実行する）', '実行しないで進める', '方針を指示する（返信に書く）'],
-      });
-    }
+    // 止めた操作があれば本人に回す（9.3）。AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
+    const blocked = lead.blocked[0];
+    const written = isEscalation(out.escalation) ? out.escalation : undefined;
+    if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo')) return escalate(blocked?.kind ?? (out.outcome === 'wontdo' ? 'wontdo' : 'agent'), written);
+    if (blocked) return escalate(blocked.kind, blockedEscalation(stage, blocked, out), blockedDetails(blocked));
     if (out.outcome === 'escalate' || (out.decision?.confidence === 'low' && out.outcome === 'advance')) {
-      return escalate(out.outcome === 'escalate' ? 'agent' : 'low_confidence', out.escalation ?? {
-        question: '判断に自信が持てません。どの方針で進めますか？',
-        options: out.decision ? [out.decision.chosen, ...out.decision.alternatives.map((a) => a.option)] : ['このまま進める', '方針を指示する（返信に書く）'],
-        recommended: 1,
-      });
+      return escalate(out.outcome === 'escalate' ? 'agent' : 'low_confidence', uncertainEscalation(stage, out));
     }
-    if (out.outcome === 'wontdo') {
-      return escalate('wontdo', out.escalation ?? {
-        question: '「やらない（今はやらない）」と結論しました。この結論でよいですか？',
-        options: ['やらない（Issue を閉じる。本人が閉じる）', 'やる。課題を見直して進める', '方針を指示する（返信に書く）'],
-        recommended: 1,
-      });
-    }
+    if (out.outcome === 'wontdo') return escalate('wontdo', wontdoEscalation(stage, out));
     if (out.outcome === 'back') {
       const to: Stage = out.back_to ?? (stage === 'review' ? 'implementation' : 'solutions');
       log('stage', `${to} に戻ります`);
@@ -266,10 +261,9 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
       comments = await tracker.getComments(ref);
       const pastRounds = comments.filter((c) => c.marker?.kind === 'review' && c.marker.attrs.gate === stage && c.marker.attrs.verdict !== 'approve').length;
       if (pastRounds >= workflow.review.max_rounds) {
-        return escalate('disagreement', {
-          question: `AI レビューで ${pastRounds} 回合意できませんでした。どう進めますか？`,
-          options: ['実装役の案で進める', 'レビュアーの指摘に従う', '方針を指示する（返信に書く）'],
-        });
+        const last = comments.findLast((c) => c.marker?.kind === 'review' && c.marker.attrs.gate === stage);
+        const findings = (last?.body ?? '').replace(/<!--[\s\S]*?-->|<sub>[\s\S]*?<\/sub>/g, '').replace(/^###\s*/m, '').trim();
+        return escalate('disagreement', disagreementEscalation(stage, pastRounds, findings));
       }
       log('stage', `AI レビュー（${stage}）`);
       const reviewer = await agent({
@@ -294,7 +288,7 @@ export async function runTicket(ref: TicketRef, deps: OrchestratorDeps): Promise
       const r = reviewer.output;
       await tracker.comment(ref, reviewComment(stage, r, pastRounds + 1));
       if (r.verdict === 'escalate') {
-        return escalate('reviewer', { question: 'AI レビュアーが本人の判断を求めています。どう進めますか？', options: ['このまま進める', '方針を指示する（返信に書く）'] }, r.findings_markdown);
+        return escalate('reviewer', reviewerEscalation(stage, r.findings_markdown));
       }
       if (r.verdict !== 'approve') {
         const to: Stage = r.verdict === 'reselect' || stage === 'selection' ? 'solutions' : 'implementation';

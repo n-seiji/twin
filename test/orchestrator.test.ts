@@ -139,22 +139,67 @@ describe('runTicket', () => {
     expect(resumed.calls).toHaveLength(1);
   });
 
-  it('止めた操作（main への push など）があれば本人に回す', async () => {
+  it('AI が書いた確認はそのまま Issue に書く', async () => {
     const g = fakeGitHub();
     g.issue.labels = [{ name: 'twin' }, { name: 'twin:implementation' }];
-    const { agent } = scriptedAgent([
-      () => ({ output: advance('実装した'), blocked: [{ kind: 'merge_to_base' as const, reason: '本人の確認が必要', command: 'Bash git push origin main' }] }),
-    ]);
+    const escalation = {
+      background: 'ログイン画面を実装し終え、PR を出す段階です。出す前に確認が欲しくなりました。',
+      question: 'PR を出してよいですか？',
+      options: [
+        { label: '出してよい', consequence: '分身が draft の PR を作ります' },
+        { label: 'まだ出さない', consequence: '本人が見るまで待ちます' },
+      ],
+      recommended: 2,
+      recommended_reason: '画面の確認がまだのため',
+      look_at: [{ title: '作業ブランチ', url: 'https://github.com/me/app/tree/twin/twin-1' }],
+    };
+    const { agent } = scriptedAgent([{ summary_markdown: '実装した', outcome: 'escalate', escalation }]);
     expect(await run(g.gh, agent)).toBe('escalated');
-    expect(g.comments.at(-1)?.body).toContain('reason=merge_to_base');
+    const body = g.comments.at(-1)!.body;
+    for (const t of [escalation.background, escalation.question, '1. 出してよい', '分身が draft の PR を作ります', '2. まだ出さない（推奨）', escalation.recommended_reason, '[作業ブランチ](https://github.com/me/app/tree/twin/twin-1)']) {
+      expect(body).toContain(t);
+    }
   });
 
-  it('確信度が low の判断は本人に聞く', async () => {
+  it('形の崩れた確認は使わず、分かることから組み立てる', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }, { name: 'twin:implementation' }];
+    const { agent } = scriptedAgent([{ summary_markdown: '実装した', outcome: 'escalate', escalation: { question: '?', options: [] } as never }]);
+    expect(await run(g.gh, agent)).toBe('escalated');
+    expect(g.comments.at(-1)?.body).toContain('#### 背景');
+  });
+
+  it('止めた操作があり AI が確認を書かなかったら、平易な言葉で本人に回し、コマンドは折りたたむ', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }, { name: 'twin:implementation' }];
+    const command = 'Bash git fetch -q origin && git push --force-with-lease origin twin/twin-1';
+    const { agent } = scriptedAgent([
+      () => ({ output: advance('実装した', { pr_url: 'https://github.com/me/app/pull/2' }), blocked: [{ kind: 'merge_to_base' as const, reason: 'ベースブランチへのマージ・push は本人の確認が必要です', command }] }),
+    ]);
+    expect(await run(g.gh, agent)).toBe('escalated');
+    const body = g.comments.at(-1)!.body;
+    expect(body).toContain('reason=merge_to_base');
+    const text = body.slice(body.indexOf('### 判断をお願いします'));
+    expect(text.startsWith('### 判断をお願いします\n\n#### 背景\n④ 実装')).toBe(true);
+    expect(text).toContain('ベースブランチへのマージ・push');
+    expect(text).toContain('https://github.com/me/app/pull/2');
+    // 生のコマンドは折りたたみの中にだけある
+    expect(text.slice(0, text.indexOf('<details>'))).not.toContain('git push');
+    expect(text.slice(text.indexOf('<details>'))).toContain(command);
+  });
+
+  it('確信度が low の判断は、選んだ案と他の候補を挙げて本人に聞く', async () => {
     const g = fakeGitHub();
     g.issue.labels = [{ name: 'twin' }, { name: 'twin:selection' }];
     const { agent } = scriptedAgent([advance('迷う', { decision: { ...decision, confidence: 'low' } })]);
     expect(await run(g.gh, agent)).toBe('escalated');
-    expect(g.comments.at(-1)?.body).toContain('reason=low_confidence');
+    const body = g.comments.at(-1)!.body;
+    expect(body).toContain('reason=low_confidence');
+    expect(body).toContain('③ 選択で「案 B: パスキー」を選びました');
+    expect(body).toContain('案 A（見送った理由: 手間）');
+    expect(body).toContain('1. 案 B: パスキー（推奨）');
+    expect(body).toContain('2. 案 A');
+    expect(body).toContain('開いて確認するものは特にありません');
   });
 
   it('1 回の実行の予算に達したら止める', async () => {

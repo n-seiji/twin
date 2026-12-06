@@ -60,7 +60,7 @@ export function systemAppend(profile: string): string {
 本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
 - 本人に聞くのは AI では判断できないときだけ。それ以外は自分で決めて進める
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
-- ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。必要なら outcome を "escalate" にして理由を書く
+- ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められたら同じ操作を繰り返さず、できる作業を終えて outcome を "escalate" にし、何をしたかったか・なぜかを escalation に書く
 - 書くものは日本語で、本人が後から読んで分かるように
 
 # 本人の判断基準（profile）
@@ -88,6 +88,13 @@ export interface StagePromptInput {
   notes: string[];
 }
 
+const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは、escalation を必ず埋める。読むのは、この作業を追っていない本人。escalation だけ読めば答えられるように書く。
+- background: 何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない
+- question: 本人に決めてほしいことを 1 つ
+- options: 選択肢ごとに label と、選んだら何が起きるか（consequence）
+- recommended（1 始まり）と recommended_reason: 勧める案と、その理由
+- look_at: 本人が開くとよいもの（PR など）の title と url。無ければ空の配列`;
+
 export function stagePrompt(i: StagePromptInput): string {
   return `# チケット ${i.ticket.id}: ${i.ticket.title}
 ${i.ticket.url}
@@ -108,7 +115,8 @@ ${i.repoInstructions ? `\n## このリポジトリの指示（WORKFLOW.md）\n${
     i.notes.length ? `\n## 今回特に踏まえること\n${i.notes.map((n) => `- ${n}`).join('\n')}\n` : ''
   }
 ## 最後に
-ステージの成果を JSON で返す。summary_markdown はそのまま Issue のコメントになる。`;
+ステージの成果を JSON で返す。summary_markdown はそのまま Issue のコメントになる。
+${ESCALATION_GUIDE}`;
 }
 
 export const STAGE_SCHEMA = {
@@ -145,16 +153,63 @@ export const STAGE_SCHEMA = {
     escalation: {
       type: 'object',
       additionalProperties: false,
-      required: ['question', 'options'],
+      required: ['background', 'question', 'options', 'look_at'],
       properties: {
+        background: { type: 'string', description: '何をしていて、なぜこの判断が出てきたか。この作業を追っていない人に分かる平易な日本語。生のコマンドは書かない' },
         question: { type: 'string' },
-        options: { type: 'array', items: { type: 'string' } },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['label', 'consequence'],
+            properties: { label: { type: 'string' }, consequence: { type: 'string', description: 'この案を選ぶと何が起きるか' } },
+          },
+        },
         recommended: { type: 'integer', description: 'options の何番目（1 始まり）を勧めるか' },
+        recommended_reason: { type: 'string' },
+        look_at: {
+          type: 'array',
+          description: '本人が開くとよいもの（PR など）。無ければ空',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['title', 'url'],
+            properties: { title: { type: 'string' }, url: { type: 'string' } },
+          },
+        },
       },
     },
     pr_url: { type: 'string' },
   },
 } as const;
+
+export interface Escalation {
+  background: string;
+  question: string;
+  options: { label: string; consequence: string }[];
+  /** options の何番目（1 始まり）を勧めるか */
+  recommended?: number;
+  recommended_reason?: string;
+  look_at: { title: string; url: string }[];
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+
+/** AI の出力は外から来るデータ。形が崩れていたら使わず、オーケストレーターが自前で組み立てる */
+export function isEscalation(v: unknown): v is Escalation {
+  const e = v as Escalation | undefined;
+  return Boolean(
+    e &&
+      isText(e.background) &&
+      isText(e.question) &&
+      Array.isArray(e.options) &&
+      e.options.every((o) => o && isText(o.label) && typeof o.consequence === 'string') &&
+      Array.isArray(e.look_at) &&
+      e.look_at.every((l) => l && isText(l.title) && typeof l.url === 'string' && /^https?:\/\//.test(l.url)) &&
+      (e.recommended === undefined || (Number.isInteger(e.recommended) && e.recommended >= 1 && e.recommended <= e.options.length)),
+  );
+}
 
 export interface StageOutput {
   summary_markdown: string;
@@ -166,7 +221,7 @@ export interface StageOutput {
     alternatives: { option: string; why_not: string }[];
     confidence: 'high' | 'medium' | 'low';
   };
-  escalation?: { question: string; options: string[]; recommended?: number };
+  escalation?: Escalation;
   pr_url?: string;
 }
 
@@ -264,18 +319,31 @@ export function reviewComment(gate: 'selection' | 'review', r: ReviewOutput, rou
 ${r.findings_markdown.trim()}${FOOTER}`;
 }
 
-export function escalationComment(
-  id: string,
-  reason: string,
-  e: { question: string; options: string[]; recommended?: number },
-  summary?: string,
-): string {
-  const opts = e.options.map((o, idx) => `${idx + 1}. ${o}${e.recommended === idx + 1 ? '（推奨）' : ''}`).join('\n');
+const oneLine = (t: string) => t.replace(/\s*\n\s*/g, ' ').trim();
+
+/**
+ * 本人への確認。アプリが見出しと「N. 選択肢（推奨）」の行を読み戻す（renderer/escalation-view.ts）ので、形を変えるときは両方を直す。
+ * details は生のコマンドなど、読まなくても答えられるが後で確かめたいもの。折りたたんで末尾に置く
+ */
+export function escalationComment(id: string, reason: string, e: Escalation, details?: { summary: string; body: string }): string {
+  const opts = e.options
+    .map((o, idx) => `${idx + 1}. ${oneLine(o.label)}${e.recommended === idx + 1 ? '（推奨）' : ''}${o.consequence.trim() ? `\n   - 選ぶと: ${oneLine(o.consequence)}` : ''}`)
+    .join('\n');
+  const links = e.look_at.map((l) => `- [${l.title.replace(/[[\]]/g, '')}](${l.url})`).join('\n') || '開いて確認するものは特にありません。';
   return `${marker('escalation', { id, reason })}
 ### 判断をお願いします
-${summary ? `${summary.trim()}\n\n` : ''}${e.question.trim()}
 
+#### 背景
+${e.background.trim()}
+
+#### 質問
+${e.question.trim()}
+
+#### 選択肢
 ${opts}
-
+${e.recommended && e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}
+#### 見てほしいもの
+${links}
+${details ? `\n<details><summary>${details.summary}</summary>\n\n~~~~\n${details.body}\n~~~~\n\n</details>\n` : ''}
 返信で番号か方針を書いてください。返信したら、分身をもう一度実行すると続きから進めます。${FOOTER}`;
 }

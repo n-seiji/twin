@@ -1,29 +1,53 @@
 import { describe, expect, it } from 'vitest';
-import { escalationComment } from '../src/core/prompts';
+import { escalationComment, type Escalation } from '../src/core/prompts';
 import { parseEscalation } from '../src/renderer/escalation-view';
 
+const full: Escalation = {
+  background: 'ログイン画面の実装中です。\nパスキー対応には既存の認証ライブラリの更新が要ります。\n1. これは背景の中の番号付きの行',
+  question: 'どちらで進めますか？',
+  options: [
+    { label: 'A 案', consequence: '既存のまま対応する' },
+    { label: 'B 案', consequence: 'ライブラリを更新する' },
+    { label: '方針を指示する', consequence: '返信の方針でやり直す' },
+  ],
+  recommended: 2,
+  recommended_reason: '更新しないと将来困るため',
+  look_at: [{ title: 'PR #2', url: 'https://github.com/me/app/pull/2' }],
+};
+
 describe('parseEscalation', () => {
-  it('escalationComment の出力から質問と選択肢を読み戻す（推奨の印は外れる）', () => {
-    const body = escalationComment('e-1', 'agent', { question: 'どちらで進めますか？', options: ['A 案', 'B 案', '方針を指示する'], recommended: 2 });
-    expect(parseEscalation(body)).toEqual({
+  it('escalationComment の出力から全ての項目を読み戻す', () => {
+    expect(parseEscalation(escalationComment('e-1', 'agent', full))).toEqual({
+      background: full.background,
       question: 'どちらで進めますか？',
       options: [
-        { number: 1, text: 'A 案', recommended: false },
-        { number: 2, text: 'B 案', recommended: true },
-        { number: 3, text: '方針を指示する', recommended: false },
+        { number: 1, text: 'A 案', consequence: '既存のまま対応する', recommended: false },
+        { number: 2, text: 'B 案', consequence: 'ライブラリを更新する', recommended: true },
+        { number: 3, text: '方針を指示する', consequence: '返信の方針でやり直す', recommended: false },
       ],
+      recommendedReason: '更新しないと将来困るため',
+      lookAt: [{ title: 'PR #2', url: 'https://github.com/me/app/pull/2' }],
     });
   });
 
-  it('要約の段落は質問の一部として残り、その中の番号付きの行は選択肢にしない', () => {
-    const body = escalationComment('e-2', 'reviewer', { question: '続けますか？', options: ['続ける', 'やめる'] }, '指摘:\n1. 型が違う\n2. 名前が違う');
+  it('見てほしいものが無ければ、コメントにその旨が書かれ、読み戻しは空になる', () => {
+    const body = escalationComment('e-2', 'agent', { ...full, look_at: [], recommended: undefined, recommended_reason: undefined });
+    expect(body).toContain('開いて確認するものは特にありません');
     const r = parseEscalation(body);
-    expect(r.question).toBe('指摘:\n1. 型が違う\n2. 名前が違う\n\n続けますか？');
-    expect(r.options.map((o) => o.text)).toEqual(['続ける', 'やめる']);
+    expect(r.lookAt).toEqual([]);
+    expect(r.recommendedReason).toBe('');
+    expect(r.options.some((o) => o.recommended)).toBe(false);
+  });
+
+  it('折りたたんだ詳細は読み戻しに混ざらない', () => {
+    const body = escalationComment('e-3', 'merge_to_base', full, { summary: '詳細', body: 'git push origin main' });
+    expect(body).toContain('<details>');
+    expect(JSON.stringify(parseEscalation(body))).not.toContain('git push');
   });
 
   it('選択肢が無ければ質問だけを返す', () => {
-    const r = parseEscalation(escalationComment('e-3', 'agent', { question: 'どうしますか？', options: [] }));
-    expect(r).toEqual({ question: 'どうしますか？', options: [] });
+    const r = parseEscalation(escalationComment('e-4', 'agent', { ...full, options: [], recommended: undefined }));
+    expect(r.question).toBe('どちらで進めますか？');
+    expect(r.options).toEqual([]);
   });
 });
