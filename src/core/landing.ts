@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { Autonomy, PullRequest, TicketComment } from '../shared/types';
-import { marker, type TicketRef } from './domain';
+import { marker, ticketId, type TicketRef } from './domain';
 import {
   FOOTER,
   parseReviewDetail,
@@ -8,6 +11,7 @@ import {
 } from './prompts';
 import type { PullStatus, Tracker } from './tracker';
 import type { Workflow } from './workflow';
+import { uncommittedPaths } from './workspace-checks';
 import type { Exec, Workspaces } from './workspace';
 
 /**
@@ -20,27 +24,6 @@ import type { Exec, Workspaces } from './workspace';
 export interface DiffStat {
   lines: number;
   files: number;
-}
-
-/** `git diff --numstat` の出力。バイナリ（`-`）は行数に数えない */
-export function parseNumstat(text: string): {
-  stat: DiffStat;
-  paths: string[];
-} {
-  const rows = text
-    .split('\n')
-    .filter(Boolean)
-    .map((l) => l.split('\t'));
-  return {
-    stat: {
-      lines: rows.reduce(
-        (sum, [a, d]) => sum + (Number(a) || 0) + (Number(d) || 0),
-        0,
-      ),
-      files: rows.length,
-    },
-    paths: rows.map((r) => r.slice(2).join('\t')),
-  };
 }
 
 const escapeRegex = (s: string) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
@@ -56,7 +39,7 @@ export function matchesGlob(file: string, pattern: string): boolean {
         .join('.*'),
     )
     .join('(?:.*/)?');
-  return new RegExp(`^${body}$`).test(file);
+  return new RegExp(`^${body}$`, 'i').test(file);
 }
 
 export function humanReviewFloor(
@@ -115,34 +98,33 @@ const FALLBACK: Record<LandingReason, Choice> = {
 export const isLandingReason = (r: string | undefined): r is LandingReason =>
   r === 'merge' || r === 'merge_head' || r === 'merge_blocked';
 
-/** 返答の先頭の番号か選択肢の名前が、何番目の選択肢か。当てはまらなければ undefined */
-function matchOption(reason: LandingReason, text: string): number | undefined {
-  const options = OPTIONS[reason];
-  const t = text.trim();
-  const n = /^(\d+)[.．、)）]?(?:\s|$)/.exec(t)?.[1];
-  if (n && Number(n) >= 1 && Number(n) <= options.length) return Number(n) - 1;
-  const stripped = t.replace(/^\d+[.．、)）]?\s*/, '');
-  const at = options.findIndex((o) => stripped.startsWith(o.label));
-  return at >= 0 ? at : undefined;
-}
-
-export function parseLandingReply(reason: LandingReason, text: string): Choice {
-  const at = matchOption(reason, text);
-  return at === undefined
-    ? FALLBACK[reason]
-    : (OPTIONS[reason][at] as { choice: Choice }).choice;
-}
-
-/** 返答から、選んだ選択肢の行とコードの囲みを除いた、本人が書いた文 */
-function replyNote(reason: LandingReason, text: string): string {
-  const lines = text.trim().split('\n');
-  const body = (
-    matchOption(reason, text) === undefined ? lines : lines.slice(1)
-  )
+/**
+ * 返答の 1 行目が、アプリが送る「番号. 選択肢の名前」か、番号だけのときに、その選択肢。
+ * 先頭が合うだけの文（「1 は不安なので…」「マージするのは来週まで」）は、取り消しや保留かもしれないので読まない。
+ * rest は 1 行目より後の、本人が書いた文（アプリが補足として足す分。コードの囲みは除く）
+ */
+function readReply(
+  reason: LandingReason,
+  text: string,
+): { at?: number; rest: string } {
+  const [first = '', ...others] = text.trim().split('\n');
+  const head = first.trim().replace(/（推奨）$/, '');
+  const at = OPTIONS[reason].findIndex(
+    (o, i) => head === String(i + 1) || head === `${i + 1}. ${o.label}`,
+  );
+  const rest = others
     .filter((l) => !/^`{3,}\s*$/.test(l))
     .join('\n')
     .trim();
-  return body || text.trim();
+  return at < 0 ? { rest: text.trim() } : { at, rest };
+}
+
+export function parseLandingReply(reason: LandingReason, text: string): Choice {
+  const { at, rest } = readReply(reason, text);
+  if (at === undefined) return FALLBACK[reason];
+  const choice = (OPTIONS[reason][at] as { choice: Choice }).choice;
+  // マージは取り返せない。補足が付いているなら、補足に従って直す側に倒す
+  return choice === 'merge' && rest ? 'fix' : choice;
 }
 
 // ---- 着地 ----
@@ -158,7 +140,9 @@ export type LandingResult =
       head?: string;
     }
   | { kind: 'fix'; note: string }
-  | { kind: 'review'; note: string };
+  | { kind: 'review'; note: string }
+  /** CI が終わっていない。聞かずに、次の実行で続きから評価する */
+  | { kind: 'wait'; note: string };
 
 export interface LandingContext {
   ref: TicketRef;
@@ -172,11 +156,25 @@ export interface LandingContext {
   tracker: Tracker;
   workspaces: Pick<Workspaces, 'rootClone'>;
   exec: Exec;
-  /** WORKFLOW.md の merge.verify を動かす（作業用のコピーの中で） */
+  /** WORKFLOW.md の merge.verify を動かす（承認した sha をチェックアウトした、きれいな場所で） */
   runScript: (script: string, cwd: string) => Promise<string>;
+  /** 分身の本体が、レビューのコメントと一緒に残した承認の記録（TWIN_HOME の state/approvals.jsonl） */
+  approvals: ApprovalRecord[];
+  /** テスト用に差し替えられる待ち */
+  sleep?: (ms: number) => Promise<void>;
   log: (kind: 'info' | 'error', text: string) => void;
   /** 本人の、直近のマージの確認への返答（あれば） */
   reply?: { reason: LandingReason; text: string; head?: string };
+}
+
+/** 分身の本体がレビューのコメントを書くたびに残す記録。コメントの印は本人のアカウントで誰でも（エージェントも）書けるので、承認はこちらと突き合わせる */
+export interface ApprovalRecord {
+  ticket: string;
+  commentId: number;
+  gate: string;
+  verdict: string;
+  head?: string;
+  human_review?: string;
 }
 
 interface ReviewInfo {
@@ -209,33 +207,64 @@ export function landingAnswer(
     )
   )
     return undefined;
-  const replies = after.filter((c) => !c.byTwin && c.author === owner);
-  if (!replies.length) return undefined;
+  // 取り消す返答が後から来ることがある。読むのは最後の 1 件だけ
+  const last = after.findLast((c) => !c.byTwin && c.author === owner);
+  if (!last) return undefined;
   return {
     reason,
-    text: replies.map((r) => r.body.trim()).join('\n\n'),
+    text: last.body.trim(),
     head: escalation.marker?.attrs.head,
   };
 }
 
-/** 最新の AI レビュー（⑤）が承認なら、その情報。承認でなければ undefined */
+/** 印が、分身の本体が残した記録のとおりか。コメントを書き換えて印を変えても、記録とは食い違う */
+const recordMatches = (
+  r: ApprovalRecord,
+  c: TicketComment,
+  ticket: string,
+): boolean =>
+  r.ticket === ticket &&
+  r.commentId === c.id &&
+  r.gate === c.marker?.attrs.gate &&
+  r.verdict === c.marker?.attrs.verdict &&
+  (r.head ?? '') === (c.marker?.attrs.head ?? '') &&
+  (r.human_review ?? '') === (c.marker?.attrs.human_review ?? '');
+
+/**
+ * 最新の AI レビュー（⑤）が承認なら、その情報。承認でなければ undefined。
+ * 記録に無い、または記録と食い違う印は、無いものとして扱う（ログに残す）
+ */
 function approvedReview(
   comments: TicketComment[],
   owner: string,
-): ReviewInfo | undefined {
-  const c = comments.findLast(
+  approvals: ApprovalRecord[],
+  ticket: string,
+  log: LandingContext['log'],
+): { review?: ReviewInfo; unrecorded: number } {
+  const marked = comments.filter(
     (x) =>
       x.author === owner &&
       x.marker?.kind === 'review' &&
       x.marker.attrs.gate === 'review',
   );
-  if (!c || c.marker?.attrs.verdict !== 'approve') return undefined;
+  const recorded = marked.filter((x) =>
+    approvals.some((r) => recordMatches(r, x, ticket)),
+  );
+  const unrecorded = marked.length - recorded.length;
+  for (const x of marked)
+    if (!recorded.includes(x))
+      log('info', `記録に無い承認の印を無視しました（コメント ${x.id}）`);
+  const c = recorded.at(-1);
+  if (!c || c.marker?.attrs.verdict !== 'approve') return { unrecorded };
   const detail = parseReviewDetail(c.body);
   return {
-    head: c.marker.attrs.head,
-    humanReview: c.marker.attrs.human_review,
-    reason: detail?.reason ?? '',
-    lookAt: detail?.look_at ?? [],
+    unrecorded,
+    review: {
+      head: c.marker.attrs.head,
+      humanReview: c.marker.attrs.human_review,
+      reason: detail?.reason ?? '',
+      lookAt: detail?.look_at ?? [],
+    },
   };
 }
 
@@ -279,6 +308,40 @@ function blockedConsult(
   };
 }
 
+/** `gh pr ready` のあと、CI が走り出すまでの間。すぐ読むと、まだ 1 件も無い */
+const READY_SETTLE_MS = 5000;
+
+/**
+ * 承認した sha をチェックアウトした、きれいな場所で確認コマンドを動かす。
+ * 作業用のコピーには、エージェントが置いたファイルや書き換えた設定が残っているかもしれない
+ */
+async function verifyInCleanCheckout(
+  c: LandingContext,
+  sha: string,
+  verify: string,
+): Promise<string> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-verify-'));
+  try {
+    await c.exec('git', ['worktree', 'add', '--detach', dir, sha], {
+      cwd: c.workspace,
+    });
+    // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）
+    if (c.workflow.hooks.after_create)
+      await c.runScript(c.workflow.hooks.after_create, dir);
+    return await c.runScript(verify, dir);
+  } finally {
+    await c
+      .exec('git', ['worktree', 'remove', '--force', dir], { cwd: c.workspace })
+      .catch((error: unknown) =>
+        c.log(
+          'error',
+          `確認用のコピーを片付けられませんでした: ${String(error)}`,
+        ),
+      );
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export async function landPullRequest(
   c: LandingContext,
 ): Promise<LandingResult> {
@@ -289,7 +352,7 @@ export async function landPullRequest(
   if (c.reply) {
     const { reason, text } = c.reply;
     const choice = parseLandingReply(reason, text);
-    if (matchOption(reason, text) === undefined)
+    if (readReply(reason, text).at === undefined)
       log(
         'info',
         '返答が選択肢に当てはまらないので、安全な読み方（直す、または再レビュー）にします',
@@ -299,7 +362,7 @@ export async function landPullRequest(
     if (choice === 'fix')
       return {
         kind: 'fix',
-        note: `本人の指摘（マージの前）: ${replyNote(reason, text)}`,
+        note: `本人の指摘（マージの前）: ${readReply(reason, text).rest || text.trim()}`,
       };
     if (choice === 'review')
       return {
@@ -342,11 +405,26 @@ export async function landPullRequest(
   // 作ったばかりの PR は、GitHub がマージできるかをまだ判定していないことがある
   for (const wait of [1000, 3000]) {
     if (status.mergeable !== null) break;
-    await sleep(wait);
+    await (c.sleep ?? sleep)(wait);
     status = await tracker.getPull(ref.repo, pr.number);
   }
 
-  const review = approvedReview(c.comments, c.owner);
+  // 向き先が違う PR は、承認も確認も別のブランチに対するもの。エージェントは PR の base を付け替えられるかもしれない
+  if (status.base !== c.baseBranch)
+    return blockedConsult(
+      ref.repo,
+      pr,
+      'マージ先が違う',
+      `PR #${pr.number} のマージ先は ${status.base} で、設定のベースブランチ（${c.baseBranch}）ではありません。そのままはマージしません。`,
+    );
+
+  const { review, unrecorded } = approvedReview(
+    c.comments,
+    c.owner,
+    c.approvals,
+    ticketId(ref),
+    log,
+  );
   // 承認は、あのコミットに対するもの。確認で本人が「マージする」と答えたときは、確認が見せたコミットに対するもの
   const approved =
     c.reply?.head ?? (forceReasons.length ? status.head : review?.head);
@@ -358,7 +436,9 @@ export async function landPullRequest(
         headline: '承認のあとにコミットが増えています',
         background: approved
           ? `AI レビュアーが承認したのは ${short(approved)} ですが、PR の先頭は ${short(status.head)} に進んでいます。承認していない変更が入っているので、そのままはマージしません。`
-          : `AI レビュアーが承認したコミットが記録されていないので、PR の先頭（${short(status.head)}）が承認済みか確かめられません。`,
+          : unrecorded
+            ? `承認の印はありますが、この端末の承認の記録に無いので、本物か確かめられません。PR の先頭（${short(status.head)}）は承認済みと言えないので、マージしません。`
+            : `AI レビュアーが承認したコミットが記録されていないので、PR の先頭（${short(status.head)}）が承認済みか確かめられません。`,
         question: 'どうしますか？',
         options: [
           {
@@ -392,6 +472,14 @@ export async function landPullRequest(
       '作業用のコピーが PR と違う',
       `作業用のコピーのコミット（${short(local)}）が PR の先頭（${short(approved)}）と違うので、確認コマンドを正しく動かせません。`,
     );
+  const dirty = await uncommittedPaths(exec, c.workspace);
+  if (dirty.length)
+    return blockedConsult(
+      ref.repo,
+      pr,
+      'コミットしていない変更がある',
+      `作業用のコピーに、コミットしていない変更があります（${dirty.slice(0, 10).join('、')}${dirty.length > 10 ? ' など' : ''}）。承認した内容と違うものが混ざっているかもしれないので、マージしません。`,
+    );
   if (status.mergeable !== true)
     return blockedConsult(
       ref.repo,
@@ -408,7 +496,7 @@ export async function landPullRequest(
       log('info', `マージの前の確認を動かしています（${verify}）`);
       log(
         'info',
-        `確認が成功しました: ${tail((await c.runScript(verify, c.workspace)).trim(), 600)}`,
+        `確認が成功しました: ${tail((await verifyInCleanCheckout(c, approved, verify)).trim(), 600)}`,
       );
     } catch (error) {
       const output = tail(
@@ -423,28 +511,49 @@ export async function landPullRequest(
       );
     }
   }
-  if (pr.checks === 'failing' || pr.checks === 'pending')
+
+  // 変更の大きさと触れたパスは、GitHub が数えたもの。ローカルの git の参照は、エージェントが書き換えられる
+  const floor = humanReviewFloor(
+    {
+      lines: status.additions + status.deletions,
+      files: status.changedFiles,
+    },
+    await tracker.getPullFiles(ref.repo, pr.number),
+    workflow,
+  );
+
+  // 聞くときも、マージするときも ready にする（assist は PR を出す前に聞く決まりなので、本人が決めるまで ready にしない）。
+  // draft の間は CI が飛ばされがちなので、チェックは ready にしたあとに読む
+  let draft = status.draft;
+  if (draft && (confirmed || c.autonomy !== 'assist')) {
+    try {
+      await exec('gh', ['pr', 'ready', String(pr.number), '--repo', ref.repo], {
+        cwd: c.workspace,
+      });
+      draft = false;
+      await (c.sleep ?? sleep)(READY_SETTLE_MS);
+    } catch (error) {
+      log('error', `PR を ready にできませんでした: ${String(error)}`);
+    }
+  }
+  const checks = await tracker.getChecks(ref.repo, approved);
+  if (checks === 'failing')
     return blockedConsult(
       ref.repo,
       pr,
-      pr.checks === 'failing'
-        ? 'チェックが失敗している'
-        : 'チェックが終わっていない',
-      pr.checks === 'failing'
-        ? `PR #${pr.number} の GitHub のチェックが失敗しています。`
-        : `PR #${pr.number} の GitHub のチェックがまだ終わっていません。終わってからもう一度実行してください。`,
+      'チェックが失敗している',
+      `PR #${pr.number} の GitHub のチェックが失敗しています。`,
     );
+  if (checks === 'pending') {
+    log(
+      'info',
+      'CI の結果を待っています。終わってから、もう一度実行してください',
+    );
+    return { kind: 'wait', note: 'CI の結果を待っています' };
+  }
 
-  const { stat, paths } = parseNumstat(
-    await exec(
-      'git',
-      ['diff', '--numstat', '--no-renames', `origin/${c.baseBranch}...HEAD`],
-      { cwd: c.workspace },
-    ),
-  );
-  const floor = humanReviewFloor(stat, paths, workflow);
   const soft = [
-    ...(!verify && pr.checks === 'none'
+    ...(!verify && checks === 'none'
       ? [
           '確かめる手段が設定されていません（確認コマンドも GitHub のチェックもありません）',
         ]
@@ -455,10 +564,13 @@ export async function landPullRequest(
   const humanNeeded = reviewerNeeds || floor.needed || soft.length > 0;
 
   if (confirmed || (c.autonomy === 'dark' && !humanNeeded)) {
-    if (status.draft)
-      await exec('gh', ['pr', 'ready', String(pr.number), '--repo', ref.repo], {
-        cwd: c.workspace,
-      });
+    if (draft)
+      return blockedConsult(
+        ref.repo,
+        pr,
+        'PR を ready にできなかった',
+        `PR #${pr.number} がまだ draft のままで、マージできません。`,
+      );
     await tracker.mergePull(ref.repo, pr.number, approved);
     if (!(await tracker.getPull(ref.repo, pr.number)).merged)
       throw new Error(
@@ -469,7 +581,10 @@ export async function landPullRequest(
       mergedComment(pr, approved, {
         byOwner: confirmed,
         reviewReason: review?.reason ?? '',
-        stat,
+        stat: {
+          lines: status.additions + status.deletions,
+          files: status.changedFiles,
+        },
         verified: verify ? `${verify} が成功` : 'GitHub のチェックが成功',
       }),
     );
@@ -477,13 +592,7 @@ export async function landPullRequest(
     return { kind: 'done', note: `PR #${pr.number} をマージしました` };
   }
 
-  // 本人に聞く。assist は PR を出す前に聞く決まりなので、ready にはしない
-  if (c.autonomy !== 'assist' && status.draft)
-    await exec('gh', ['pr', 'ready', String(pr.number), '--repo', ref.repo], {
-      cwd: c.workspace,
-    }).catch((error: unknown) =>
-      log('error', `PR を ready にできませんでした: ${String(error)}`),
-    );
+  // 本人に聞く
   const url = filesUrl(ref.repo, pr.number);
   const reviewerReason = review
     ? review.reason || 'AI レビュアーが人の確認を求めました'
@@ -557,7 +666,9 @@ PR #${pr.number}（${pr.url}）を ${short(sha)} で squash マージしまし�
 }
 
 /** マージ後に作業用のコピーを片付ける。失敗してもマージは済んでいるので、記録だけして続ける */
-async function cleanup(c: LandingContext): Promise<void> {
+async function cleanup(
+  c: Pick<LandingContext, 'ref' | 'branch' | 'workspaces' | 'exec' | 'log'>,
+): Promise<void> {
   try {
     const root = await c.workspaces.rootClone(c.ref.repo);
     await c.exec('hop', ['rm', c.branch], { cwd: root });
@@ -565,4 +676,45 @@ async function cleanup(c: LandingContext): Promise<void> {
   } catch (error) {
     c.log('error', `作業用のコピーを片付けられませんでした: ${String(error)}`);
   }
+}
+
+/**
+ * 前の実行が、マージのあとで（印を書く前に）落ちていたか。PR がマージ済みで、マージの印が無ければ、印を書き、
+ * 作業用のコピーを片付ける。印があれば何もしない（くり返しても同じ）。書いたときだけ true
+ */
+export async function recordMergeIfMissed(
+  c: Pick<
+    LandingContext,
+    | 'ref'
+    | 'branch'
+    | 'owner'
+    | 'comments'
+    | 'tracker'
+    | 'workspaces'
+    | 'exec'
+    | 'log'
+  >,
+): Promise<boolean> {
+  if (
+    c.comments.some((x) => x.author === c.owner && x.marker?.kind === 'merged')
+  )
+    return false;
+  const { pullRequests, errors } = await c.tracker.listPullRequests(
+    [c.ref.repo],
+    c.branch,
+  );
+  if (errors.length)
+    throw new Error(`PR を読めませんでした: ${errors.join(' / ')}`);
+  const pr = pullRequests.find((p) => p.state === 'merged');
+  if (!pr) return false;
+  const { head } = await c.tracker.getPull(c.ref.repo, pr.number);
+  await c.tracker.comment(
+    c.ref,
+    `${marker('merged', { pr: pr.number, sha: head })}
+### マージしました
+
+PR #${pr.number}（${pr.url}）は ${short(head)} でマージ済みです。分身の記録（マージの印）が無かったので、あとから書きました。マージのあとで実行が止まったときは、このようになります。${FOOTER}`,
+  );
+  await cleanup(c);
+  return true;
 }

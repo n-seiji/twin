@@ -4,7 +4,11 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TwinHome, normalizeConfig } from '../src/core/home';
 import { DEFAULT_ROUTES } from '../src/core/domain';
-import { parseWorkflow, renderTemplate } from '../src/core/workflow';
+import {
+  DEFAULT_SENSITIVE_PATHS,
+  parseWorkflow,
+  renderTemplate,
+} from '../src/core/workflow';
 
 describe('WORKFLOW.md', () => {
   it('設定と本文を読み、未知のキーは無視する', () => {
@@ -130,8 +134,34 @@ merge:
     expect(wf.merge).toEqual({
       max_lines: 50,
       max_files: 10,
-      sensitive_paths: ['infra/**'],
+      sensitive_paths: [...DEFAULT_SENSITIVE_PATHS, 'infra/**'],
       verify: 'mise run check',
     });
   });
+
+  it('sensitive_paths は既定に足すだけで、置き換えない（空にしても既定は残る）', () => {
+    const add = parseWorkflow(
+      '---\nmerge:\n  sensitive_paths: [infra/**]\n---\n',
+      'x',
+    );
+    expect(add.merge.sensitive_paths).toContain('src/core/guard.ts');
+    expect(add.merge.sensitive_paths).toContain('infra/**');
+    const empty = parseWorkflow(
+      '---\nmerge:\n  sensitive_paths: []\n---\n',
+      'x',
+    );
+    expect(empty.merge.sensitive_paths).toEqual(DEFAULT_SENSITIVE_PATHS);
+  });
+
+  it.each(['.nan', '.inf', '-.inf', '0', '-5', '"200"'])(
+    'max_lines と max_files は有限の正の数だけ。%s は既定にする',
+    (v) => {
+      const wf = parseWorkflow(
+        `---\nmerge:\n  max_lines: ${v}\n  max_files: ${v}\n---\n`,
+        'x',
+      );
+      expect(wf.merge.max_lines).toBe(200);
+      expect(wf.merge.max_files).toBe(10);
+    },
+  );
 });

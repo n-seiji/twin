@@ -1,0 +1,136 @@
+import type { Tracker } from './tracker';
+import type { Escalation } from './prompts';
+import type { Exec } from './workspace';
+
+/**
+ * 作業用のコピーが、レビューとマージの前提を満たしているかの確認。
+ * エージェントは作業用のコピーの git を書き換えられるので、判断の材料は GitHub から読み、
+ * ローカルは「GitHub と同じか」を突き合わせるだけにする。
+ */
+
+/** コミットしていない変更（無視する設定のファイルは出ない。出たものを除外はしない） */
+export async function uncommittedPaths(
+  exec: Exec,
+  cwd: string,
+): Promise<string[]> {
+  const out = await exec(
+    'git',
+    ['status', '--porcelain', '--untracked-files=all'],
+    {
+      cwd,
+    },
+  );
+  return out
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => l.slice(3));
+}
+
+export type ReviewBaseCheck =
+  | { kind: 'ok' }
+  | { kind: 'dirty'; paths: string[] }
+  | { kind: 'unpushed'; local: string; remote: string; escalation: Escalation }
+  | { kind: 'consult'; escalation: Escalation };
+
+const short = (sha: string) => sha.slice(0, 7);
+
+function mismatch(headline: string, background: string): ReviewBaseCheck {
+  return {
+    kind: 'consult',
+    escalation: {
+      headline,
+      background,
+      question: 'どうしますか？',
+      options: [
+        {
+          label: '確かめたので、もう一度実行する',
+          consequence: '同じ段階から、レビューをやり直します。',
+        },
+        {
+          label: '直してほしい点を書く',
+          consequence: '書いた内容を持って、同じ段階をやり直します。',
+          needs_input: true,
+          input_hint: '直してほしい点',
+        },
+      ],
+      recommended_reason:
+        '原因によって対応が変わるので、勧める案はありません。作業用のコピーを確かめてください。',
+      look_at: [],
+    },
+  };
+}
+
+/**
+ * レビュアーを動かす前の確認。レビュアーは `origin/<base>...HEAD` の差分を見るので、
+ * (1) 未コミットの変更が無い、(2) HEAD が PR の先頭と同じ、(3) origin/<base> が GitHub のベースと同じ、を確かめる。
+ * (3) が違えば 1 回だけ fetch して確かめ直し、まだ違えば、偽の差分をレビューしないよう本人に聞く
+ */
+export async function checkReviewBase(c: {
+  tracker: Tracker;
+  exec: Exec;
+  workspace: string;
+  repo: string;
+  branch: string;
+  baseBranch: string;
+  localHead: string;
+  log: (kind: 'info' | 'error', text: string) => void;
+}): Promise<ReviewBaseCheck> {
+  const dirty = await uncommittedPaths(c.exec, c.workspace);
+  if (dirty.length) return { kind: 'dirty', paths: dirty };
+
+  const { pullRequests, errors } = await c.tracker.listPullRequests(
+    [c.repo],
+    c.branch,
+  );
+  if (errors.length)
+    throw new Error(`PR を読めませんでした: ${errors.join(' / ')}`);
+  const open = pullRequests.find(
+    (p) => p.state === 'open' || p.state === 'draft',
+  );
+  if (open) {
+    const { head } = await c.tracker.getPull(c.repo, open.number);
+    if (head !== c.localHead) {
+      const asked = mismatch(
+        '作業用のコピーが PR と違う',
+        `作業用のコピーのコミット（${short(c.localHead)}）が PR #${open.number} の先頭（${short(head)}）と違います。レビューする内容と PR が食い違うので、レビューを止めました。push していない、または PR の先頭が別のコミットに進んでいる可能性があります。`,
+      );
+      // push し忘れがいちばん多い原因。まず実装に戻して push させ、続けて起きたら本人に聞く
+      if (asked.kind !== 'consult') return asked;
+      return {
+        kind: 'unpushed',
+        local: c.localHead,
+        remote: head,
+        escalation: asked.escalation,
+      };
+    }
+  }
+
+  const remote = await c.tracker.getBranchSha(c.repo, c.baseBranch);
+  const local = async () =>
+    (
+      await c.exec('git', ['rev-parse', `origin/${c.baseBranch}`], {
+        cwd: c.workspace,
+      })
+    ).trim();
+  let have = await local();
+  if (have !== remote) {
+    c.log(
+      'info',
+      `origin/${c.baseBranch}（${short(have)}）が GitHub（${short(remote)}）と違うので、fetch して確かめ直します`,
+    );
+    await c
+      .exec('git', ['fetch', 'origin', c.baseBranch], {
+        cwd: c.workspace,
+      })
+      .catch((error: unknown) =>
+        c.log('error', `fetch できませんでした: ${String(error)}`),
+      );
+    have = await local();
+  }
+  if (have !== remote)
+    return mismatch(
+      'レビューの基準が GitHub と違う',
+      `作業用のコピーの origin/${c.baseBranch}（${short(have)}）が、GitHub の ${c.baseBranch}（${short(remote)}）と違います。fetch しても揃わないので、違う差分をレビューしないよう止めました。`,
+    );
+  return { kind: 'ok' };
+}

@@ -59,7 +59,14 @@ import {
   type Scope,
   type StageOutput,
 } from './prompts';
-import { landPullRequest, landingAnswer, type LandingResult } from './landing';
+import {
+  landPullRequest,
+  landingAnswer,
+  recordMergeIfMissed,
+  type ApprovalRecord,
+  type LandingResult,
+} from './landing';
+import { checkReviewBase } from './workspace-checks';
 import type { Tracker } from './tracker';
 import { redact } from './redact';
 import {
@@ -88,6 +95,8 @@ export interface OrchestratorDeps {
   agent?: typeof runAgent;
   /** git を呼ぶ（ベースブランチの WORKFLOW.md、調査の後の確認）。テスト用に差し替えられる */
   exec?: Exec;
+  /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 interface RunRecord {
@@ -298,6 +307,29 @@ export async function runTicket(
   }
 
   ticket = await tracker.getTicket(ref);
+  const branch = branchName(ref, config.defaults.branch_prefix);
+  // マージのあとで落ちたとき（印を書く前、done にする前）に、記録を直す。Issue は PR のマージ（Closes #N）で閉じる
+  if (
+    (ticket.state === 'closed' || ticket.stage === 'report') &&
+    routeFor(ticket.kind).includes('implementation')
+  ) {
+    const owner = await tracker.viewer();
+    const recovered = await recordMergeIfMissed({
+      ref,
+      branch,
+      owner,
+      comments: await tracker.getComments(ref),
+      tracker,
+      workspaces,
+      exec,
+      log: (kind, text) => log(kind, text),
+    });
+    if (recovered) {
+      await tracker.setStage(ticket, 'done');
+      log('done', '完了しました（マージ済みの PR の記録を書きました）');
+      return 'done';
+    }
+  }
   if (ticket.state === 'closed') {
     log('info', 'Issue は閉じています');
     return 'done';
@@ -339,7 +371,6 @@ export async function runTicket(
   }
 
   // ワークスペース（8 章）
-  const branch = branchName(ref, config.defaults.branch_prefix);
   const known = home.readJsonl<{ branch: string; path: string }>(
     'state/workspaces.jsonl',
   );
@@ -544,6 +575,7 @@ export async function runTicket(
   /** 完了のログに添える、マージについて実際に起きたこと */
   let landedNote: string | undefined;
 
+  let unpushedSeen = false;
   for (let step = 0; step < MAX_STEPS; step++) {
     if (signal.aborted) {
       log('info', '中止しました');
@@ -777,6 +809,63 @@ export async function runTicket(
           );
           return 'failed';
         }
+        // レビュアーの差分の基準を、エージェントが書き換えられるローカルの git だけに任せない
+        try {
+          const base = await checkReviewBase({
+            tracker,
+            exec,
+            workspace,
+            repo: ref.repo,
+            branch,
+            baseBranch: config.defaults.base_branch,
+            localHead: reviewedHead as string,
+            log: (kind, text) => log(kind, text),
+          });
+          if (base.kind === 'consult')
+            return escalate('review_blocked', base.escalation);
+          if (base.kind === 'unpushed') {
+            if (unpushedSeen)
+              return escalate('review_blocked', base.escalation);
+            unpushedSeen = true;
+            notes = [
+              `作業用のコピーのコミット（${base.local.slice(0, 7)}）が PR の先頭（${base.remote.slice(0, 7)}）と違います。push していないコミットがあれば push してください（force push はしない）。PR の方が進んでいるなら、取り込んでから push してください。`,
+            ];
+            log(
+              'stage',
+              `PR と作業用のコピーが違うので${STAGE_LABEL.implementation}に戻ります`,
+            );
+            const moved = await goTo('implementation');
+            if (!moved)
+              return escalate(
+                'no_route',
+                noRouteEscalation(stage, 'implementation'),
+              );
+            ticket = moved;
+            comments = await tracker.getComments(ref);
+            continue;
+          }
+          if (base.kind === 'dirty') {
+            notes = [
+              `作業用のコピーに、コミットしていない変更があります。コミットするか、消してください（レビューはコミットしたものを見ます）: ${base.paths.join('、')}`,
+            ];
+            log(
+              'stage',
+              `コミットしていない変更があるので${STAGE_LABEL.implementation}に戻ります`,
+            );
+            const moved = await goTo('implementation');
+            if (!moved)
+              return escalate(
+                'no_route',
+                noRouteEscalation(stage, 'implementation'),
+              );
+            ticket = moved;
+            comments = await tracker.getComments(ref);
+            continue;
+          }
+        } catch (error) {
+          log('error', `レビューの前の確認に失敗しました: ${String(error)}`);
+          return 'failed';
+        }
       }
       // 本人の返信のあとの指摘だけを数える。返信のたびに上限をやり直さないと、返信で再開しても同じ確認がすぐ出る
       const lastReply = comments.findLastIndex((c) => isOwnerReply(c, owner));
@@ -836,10 +925,19 @@ export async function runTicket(
         return 'failed';
       }
       const r = reviewer.output;
-      await tracker.comment(
+      const posted = await tracker.comment(
         ref,
         reviewComment(stage, r, pastRounds + 1, reviewedHead),
       );
+      // コメントの印は本人のアカウントで書けるので、承認は、分身の本体が書いたことの記録と突き合わせて読む
+      home.appendJsonl('state/approvals.jsonl', {
+        ticket: id,
+        commentId: posted.id,
+        gate: stage,
+        verdict: r.verdict,
+        head: reviewedHead,
+        human_review: r.human_review,
+      } satisfies ApprovalRecord);
       if (r.verdict === 'escalate') {
         return escalate(
           'reviewer',
@@ -882,6 +980,8 @@ export async function runTicket(
           workspaces,
           exec,
           runScript: runHook,
+          approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
+          sleep: deps.sleep,
           log: (kind, text) => log(kind, text),
           reply: landingReply,
         });
@@ -896,6 +996,8 @@ export async function runTicket(
           undefined,
           landing.head ? { head: landing.head } : undefined,
         );
+      // CI の結果待ち。聞かずに止まり、次の実行が同じ着地を最初から評価する
+      if (landing.kind === 'wait') return 'waiting';
       if (landing.kind === 'fix' || landing.kind === 'review') {
         const to: Stage = landing.kind === 'fix' ? 'implementation' : 'review';
         notes = [landing.note];

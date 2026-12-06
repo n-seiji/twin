@@ -131,17 +131,24 @@ interface RawPull {
   deletions: number;
   changed_files: number;
   updated_at: string;
-  head: { sha: string };
+  head: { sha: string; ref: string; repo: { full_name: string } | null };
+  base: { ref: string };
   mergeable?: boolean | null;
 }
 
 /** マージの判断に要る、PR の今の状態 */
 export interface PullStatus {
   head: string;
+  /** PR の向き先のブランチ */
+  base: string;
   draft: boolean;
   merged: boolean;
   /** GitHub がまだ判定していなければ null */
   mergeable: boolean | null;
+  /** 人が見る下限は、ローカルの git ではなく GitHub が数えたこの値と changed files から決める */
+  additions: number;
+  deletions: number;
+  changedFiles: number;
 }
 
 interface RawCheckRun {
@@ -159,13 +166,29 @@ const FAILED_CONCLUSIONS = [
   'startup_failure',
 ];
 
-function checksOf(runs: RawCheckRun[]): PullRequest['checks'] {
+// 動かなかっただけのチェック（skipped、neutral）は、確かめた証拠にならない。draft の PR は CI が飛ばされがち
+const NOT_EVIDENCE = ['skipped', 'neutral'];
+
+function checksOf(allRuns: RawCheckRun[]): PullRequest['checks'] {
+  const runs = allRuns.filter(
+    (r) =>
+      !(r.status === 'completed' && NOT_EVIDENCE.includes(r.conclusion ?? '')),
+  );
   if (!runs.length) return 'none';
   if (runs.some((r) => FAILED_CONCLUSIONS.includes(r.conclusion ?? '')))
     return 'failing';
   if (runs.some((r) => r.status !== 'completed' || r.conclusion === 'stale'))
     return 'pending';
   return 'passing';
+}
+
+/** check-runs と従来の commit status をあわせる。失敗が 1 つでもあれば failing、次に pending */
+function combineChecks(
+  ...parts: PullRequest['checks'][]
+): PullRequest['checks'] {
+  for (const state of ['failing', 'pending', 'passing'] as const)
+    if (parts.includes(state)) return state;
+  return 'none';
 }
 
 const labelNames = (issue: RawIssue): string[] =>
@@ -260,19 +283,24 @@ export class Tracker {
             'GET',
             `repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=100`,
           )) as { number: number }[];
+          const details = await Promise.all(
+            listed.map(
+              async ({ number }) =>
+                (await this.gh(
+                  'GET',
+                  `repos/${repo}/pulls/${number}`,
+                )) as RawPull,
+            ),
+          );
+          // head で絞れていない応答でも、別のブランチ・別の repo（fork）の PR を自分の PR にしない
+          const own = details.filter(
+            (pr) => pr.head.ref === branch && pr.head.repo?.full_name === repo,
+          );
           const pulls = await Promise.all(
-            listed.map(async ({ number }): Promise<PullRequest> => {
-              const pr = (await this.gh(
-                'GET',
-                `repos/${repo}/pulls/${number}`,
-              )) as RawPull;
+            own.map(async (pr): Promise<PullRequest> => {
               // checks が読めない（権限など）PR 1 件のために、repo の他の PR まで落とさない
-              const check_runs = await this.gh(
-                'GET',
-                `repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`,
-              ).then(
-                (r) => (r as { check_runs: RawCheckRun[] }).check_runs,
-                () => [] as RawCheckRun[],
+              const checks = await this.getChecks(repo, pr.head.sha).catch(
+                () => 'none' as const,
               );
               return {
                 repo,
@@ -290,7 +318,7 @@ export class Tracker {
                 additions: pr.additions,
                 deletions: pr.deletions,
                 changedFiles: pr.changed_files,
-                checks: checksOf(check_runs),
+                checks,
                 updatedAt: pr.updated_at,
               };
             }),
@@ -317,10 +345,72 @@ export class Tracker {
     )) as RawPull;
     return {
       head: pr.head.sha,
+      base: pr.base.ref,
       draft: Boolean(pr.draft),
       merged: Boolean(pr.merged),
       mergeable: pr.mergeable ?? null,
+      additions: pr.additions,
+      deletions: pr.deletions,
+      changedFiles: pr.changed_files,
     };
+  }
+
+  /** PR が触れたパス（改名は元のパスも）。GitHub が数えたもので、ローカルの git の参照には頼らない */
+  async getPullFiles(repo: string, number: number): Promise<string[]> {
+    const paths: string[] = [];
+    for (let page = 1; page <= 30; page++) {
+      const batch = (await this.gh(
+        'GET',
+        `repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`,
+      )) as { filename: string; previous_filename?: string }[];
+      for (const f of batch)
+        paths.push(
+          f.filename,
+          ...(f.previous_filename ? [f.previous_filename] : []),
+        );
+      if (batch.length < 100) break;
+    }
+    return paths;
+  }
+
+  /** GitHub にあるブランチの先頭 */
+  async getBranchSha(repo: string, branch: string): Promise<string> {
+    return (
+      (await this.gh('GET', `repos/${repo}/branches/${branch}`)) as {
+        commit: { sha: string };
+      }
+    ).commit.sha;
+  }
+
+  /**
+   * コミットのチェックの状態。check-runs（GitHub Actions など）と、従来の commit status をあわせる。
+   * 読めなければ投げる（none にすると、確かめていないのに確かめた扱いになる）
+   */
+  async getChecks(repo: string, sha: string): Promise<PullRequest['checks']> {
+    const runs = (await this.gh(
+      'GET',
+      `repos/${repo}/commits/${sha}/check-runs?per_page=100`,
+    )) as { total_count?: number; check_runs: RawCheckRun[] };
+    const status = (await this.gh(
+      'GET',
+      `repos/${repo}/commits/${sha}/status`,
+    )) as {
+      state: string;
+      statuses: { state: string }[];
+    };
+    return combineChecks(
+      checksOf(runs.check_runs),
+      // 100 件に収まらないときは、見ていない分があるので終わっていない扱い
+      (runs.total_count ?? 0) > runs.check_runs.length ? 'pending' : 'none',
+      // 状態が 1 件も無いと、GitHub は state を pending で返す。それは未完了ではない
+      !status.statuses.length
+        ? 'none'
+        : status.statuses.some((x) => ['failure', 'error'].includes(x.state))
+          ? 'failing'
+          : status.statuses.some((x) => x.state === 'pending')
+            ? 'pending'
+            : 'passing',
+    );
   }
 
   /** sha を付けるので、承認したあとに head が動いていれば GitHub が断る */

@@ -66,6 +66,7 @@ interface Rule {
     | EscalationKind
     | 'issue_write'
     | 'history_rewrite'
+    | 'ref_rewrite'
     | 'delivery'
     | 'landing';
   test: (cmd: string, ctx: GuardContext) => boolean;
@@ -99,12 +100,54 @@ const DELIVERY = new RegExp(
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// 引用符とバックスラッシュを落とし（`gh 'pr' merge`、`gh pr mer\ge`）、gh の全体の指定（-R、--repo、--hostname）を取り除く。
+// マージ・コメント・参照の書き換えを見分ける規則は、この形に直してから当てる
+const unquote = (cmd: string): string =>
+  cmd
+    .replace(/\\\n/g, ' ')
+    .replace(/["'`\\]/g, '')
+    .replace(/[ \t]+/g, ' ');
+const GIT_GLOBALS = new RegExp(`\\bgit${GIT_GLOBAL}(?=\\s)`, 'g');
+// git の全体の指定は、引用符つきの値（-C "/a b"）を読めるうちに先に落とす
+const normalize = (cmd: string): string =>
+  unquote(cmd.replace(GIT_GLOBALS, 'git')).replace(
+    /\s(?:-R|--repo|--hostname)(?:=|\s+)\S+/g,
+    '',
+  );
+
+// `GH=gh; $GH pr merge` のように gh を変数に入れた書き方。中身が見えないので、gh の作業の形で止める
+const GH_VIA_VARIABLE =
+  /(?:^|[\s;&|(])\w+=(?:gh|hub)(?:\s|;|&|\||$)|\$\{?\w+\}?\s+(?:pr|issue|api)\s/;
+const API = `\\b(?:gh|hub)\\s+api\\b`;
+// gh api が、PR のマージ・base の付け替え・ブランチの参照の書き換えに届く形
+const LANDING_API = new RegExp(
+  [
+    `${API}[^;&|\\n]*\\/merges?\\b`,
+    `${API}(?=[^;&|\\n]*\\/(?:pulls\\/[^/\\s]+(?:\\s|$)|git\\/refs\\b))${GH_API_WRITE}`,
+    `${API}[\\s\\S]*\\b(?:mergePullRequest|markPullRequestReadyForReview|enablePullRequestAutoMerge|updatePullRequest|convertPullRequestToDraft)\\b`,
+    `\\bhub\\s+api\\b${GH_API_WRITE}`,
+  ].join('|'),
+);
+// twin の印のコメントを書く・書き換える・消す形（Issue と PR のコメントは同じ Issue コメント）
+const FORGE = new RegExp(
+  [
+    `\\b(?:gh|hub)\\s+issue\\s+(?:comment|edit|close|reopen|create|lock|unlock|transfer|delete|pin|unpin|develop)\\b`,
+    `\\bgh\\s+pr\\s+(?:comment|review)\\b`,
+    `${API}[^;&|\\n]*\\/issues\\/[^\\s/]+\\/(?:comments|labels)\\b`,
+    `${API}(?=[^;&|\\n]*\\/(?:issues\\/comments\\/|pulls\\/comments\\/|pulls\\/[^\\s/]+\\/(?:comments|reviews)\\b))${GH_API_WRITE}`,
+    // GraphQL は何でも書ける。読む問い合わせ（query）だけを通す。ファイルから渡す形は中身が見えないので止める
+    `${API}[^;&|\\n]*graphql[\\s\\S]*\\bmutation\\b`,
+    `${API}[^;&|\\n]*graphql[^;&|\\n]*(?:--input\\b|=@)`,
+  ].join('|'),
+);
+
 const RULES: Rule[] = [
   {
     kind: 'delivery',
     reason:
       '調査のチケットではコミット、push、PR を出しません。分かったことは最後の出力に書いてください',
-    test: (cmd, ctx) => Boolean(ctx.noDelivery) && DELIVERY.test(cmd),
+    test: (cmd, ctx) =>
+      Boolean(ctx.noDelivery) && DELIVERY.test(normalize(cmd)),
   },
   {
     kind: 'history_rewrite',
@@ -120,21 +163,22 @@ const RULES: Rule[] = [
     reason: 'PR を出す前に本人の確認が必要です（任せ方: assist）',
     test: (cmd, ctx) =>
       ctx.autonomy === 'assist' &&
-      (/\bgh\s+pr\s+create\b/.test(cmd) ||
-        /\bgh\s+api\b[^;&|]*\/pulls\b[^;&|]*-X\s*POST/i.test(cmd)),
+      (/\bgh\s+pr\s+create\b/.test(normalize(cmd)) ||
+        /\bgh\s+api\b[^;&|]*\/pulls\b[^;&|]*-X\s*POST/i.test(normalize(cmd))),
   },
   {
     kind: 'merge_to_base',
     reason: 'ベースブランチへのマージ・push は本人の確認が必要です',
     test: (cmd, ctx) => {
       const base = esc(ctx.baseBranch);
+      const n = normalize(cmd);
       const merge =
-        /\bgh\s+pr\s+merge\b/.test(cmd) || /\bgh\s+api\b.*\/merge\b/.test(cmd);
+        /\bgh\s+pr\s+merge\b/.test(n) || /\bgh\s+api\b.*\/merge\b/.test(n);
       return (
         merge ||
         new RegExp(
           `\\bgit\\s+push\\b[^;&|]*(?:\\s|:)(?:refs/heads/)?(?:${base}|main|master)(?:\\s|$|;|&|\\|)`,
-        ).test(cmd)
+        ).test(n)
       );
     },
   },
@@ -143,9 +187,32 @@ const RULES: Rule[] = [
     kind: 'landing',
     reason:
       'マージと「レビューできる状態」にする操作は分身の本体が行います。PR を出すところまでが仕事です',
-    test: (cmd) =>
-      /\bgh\s+pr\s+(?:merge|ready)\b/.test(cmd) ||
-      /\bgh\s+api\b.*\/merge\b/.test(cmd),
+    test: (cmd) => {
+      const n = normalize(cmd);
+      return (
+        /\b(?:gh|hub)\s+pr\s+(?:merge|ready)\b/.test(n) ||
+        /\bgh\s+pr\s+edit\b[^;&|\n]*\s(?:--base\b|-B)/.test(n) ||
+        /\bhub\s+(?:merge|pull-request)\b/.test(n) ||
+        LANDING_API.test(n) ||
+        GH_VIA_VARIABLE.test(n)
+      );
+    },
+  },
+  {
+    // レビュアーの差分の基準（origin/<base>）と、取得元を、エージェントに書き換えさせない
+    kind: 'ref_rewrite',
+    reason:
+      '参照の書き換えと、取得元（remote）の付け替えはしません。レビューとマージの判断が、この参照を前提にしています',
+    test: (cmd) => {
+      const q = unquote(cmd);
+      const n = normalize(cmd);
+      return (
+        /\bgit\s+update-ref\b/.test(n) ||
+        /\bgit\s+config\b[^;&|\n]*\bremote\./.test(n) ||
+        /\bgit\s+remote\s+(?:add|set-url|rename|remove|rm)\b/.test(n) ||
+        /\bgit\b[^;&|\n]*\s-c\s*remote\./.test(q)
+      );
+    },
   },
   {
     kind: 'deploy',
@@ -207,10 +274,7 @@ const RULES: Rule[] = [
     kind: 'issue_write',
     reason:
       'Issue への書き込みは分身の本体が行います。結果は最後の出力（JSON）に書いてください',
-    test: (cmd) =>
-      /\bgh\s+issue\s+(?:comment|edit|close|reopen|create|lock|transfer)\b/.test(
-        cmd,
-      ) || /\bgh\s+api\b[^;&|]*\/issues\/\d+\/(?:comments|labels)\b/.test(cmd),
+    test: (cmd) => FORGE.test(normalize(cmd)),
   },
 ];
 
@@ -322,6 +386,7 @@ export function decide(
       const plain =
         rule.kind === 'issue_write' ||
         rule.kind === 'history_rewrite' ||
+        rule.kind === 'ref_rewrite' ||
         rule.kind === 'delivery' ||
         rule.kind === 'landing';
       if (

@@ -197,7 +197,7 @@ $TWIN_HOME/
   config.yaml        全体設定（5.2）
   profile.md         判断基準（12 章）
   feedback.jsonl     回収したフィードバック
-  state/             実行中の状態（再起動時に消えてよい）
+  state/             実行中の状態（再起動時に消えてよい。approvals.jsonl は 7.7 の承認の記録で、消えるとマージ前に本人に聞く）
   logs/              構造化ログ
 ```
 
@@ -263,13 +263,8 @@ feedback: # 拡張
 merge: # 拡張: 着地（7.7）。省略した値は既定
   max_lines: 200 # 変更の行数（追加＋削除）がこれを超えたら人が見る
   max_files: 10 # 変更したファイル数がこれを超えたら人が見る
-  sensitive_paths: [
-      'src/core/guard.ts',
-      '**/*secret*',
-      '.github/**',
-      '**/*.lock',
-    ] # 変えたら人が見るパス（glob）。既定は 7.7 の一覧
-  verify: mise run check # マージの前に作業用コピーで動かす確認コマンド（任意）
+  sensitive_paths: ['infra/**'] # 変えたら人が見るパス（glob、大文字小文字は区別しない）。既定の一覧（7.7）に足される（置き換えない）
+  verify: mise run check # マージの前に、承認した sha をチェックアウトしたきれいな場所で動かす確認コマンド（任意）
 routes: # 拡張: 種類ごとの手順。省略した種類は既定（4.2）。done は自動で付く
   docs: [implementation, review, report]
 ---
@@ -411,17 +406,27 @@ route が implementation を含む種類は、結果共有（report）のあと�
 **人が見るべきか。** 実装役ではなく、次の 2 つで決める。どちらかが「要る」なら、人が見る。
 
 1. AI レビュアーの判定（10.1）: ⑤ の `approve` は `human_review`（`not_needed` / `needed`）、`human_review_reason`（1 文）、`look_at`（`{file, lines?, why}` の配列。`needed` なら 1 件以上）を必須とする（MUST）。`needed` にするのは、利用者が頼る振る舞いをテストで確かめきれない形で変えるとき、セキュリティ・認証・権限・お金・データの削除・migration に触れるとき、分身自身の決まりを変えるとき、大事なことを確かめられなかったとき。ドキュメント、テスト、テストで十分に確かめられた小さな変更は `not_needed`。形が崩れていれば、レビュアーの失敗として扱う
-2. コードの下限 `humanReviewFloor(diffStat, paths, workflow)`: `git diff --numstat origin/<base>...HEAD` の、変更の行数が `merge.max_lines`（既定 200）、ファイル数が `merge.max_files`（既定 10）を超える、または変えたパスが `merge.sensitive_paths`（既定: `src/core/guard.ts`、`**/*secret*`、`.github/**`、`**/*.lock`、`pnpm-lock.yaml`、`package.json`、`WORKFLOW.md`、`mise.toml`、`**/migrations/**`）に当たる。レビュアーが `not_needed` でも、これが当たれば人が見る。設定は、ほかの設定と同じくベースブランチの WORKFLOW.md から読む
+2. コードの下限 `humanReviewFloor(diffStat, paths, workflow)`: **GitHub が数えた値**から決める。ローカルの git の参照は、エージェントが書き換えられるので使わない。大きさは `GET pulls/{n}` の `additions + deletions`（行数）と `changed_files`（ファイル数）、パスは `GET pulls/{n}/files`（`per_page=100` で最後まで。改名は `previous_filename` も）。行数が `merge.max_lines`（既定 200）、ファイル数が `merge.max_files`（既定 10）を超える、または変えたパスが `merge.sensitive_paths` に当たる。パスは大文字小文字を区別せずに当てる。`max_lines` と `max_files` は有限の正の数だけ（`.nan`、0、負の数は既定に戻す）。レビュアーが `not_needed` でも、これが当たれば人が見る。設定は、ほかの設定と同じくベースブランチの WORKFLOW.md から読む
 
-**確かめる。** `merge.verify` があれば、作業用コピー（承認した sha）で動かし、終了コード 0 を要る（出力の終わりをログに残す）。無ければ GitHub のチェックに頼る。チェックが失敗または実行中ならマージしない。チェックが 1 件も無く `merge.verify` も無いときは確かめる手段が無いので、人が見る。
+`merge.sensitive_paths` の既定: `src/core/guard.ts`、`src/core/landing.ts`、`src/core/orchestrator.ts`、`src/core/prompts.ts`、`src/core/workflow.ts`、`src/core/agent.ts`、`CLAUDE.md`、`AGENTS.md`、`.claude/**`、`WORKFLOW.md`、`mise.toml`、`package.json`、`**/package.json`、`pnpm-lock.yaml`、`package-lock.json`、`yarn.lock`、`bun.lock*`、`**/*.lock`、`pnpm-workspace.yaml`、`.npmrc`、`.env*`、`**/.env*`、`.github/**`、`.husky/**`、`lefthook.yml`、`**/*secret*`、`**/migrations/**`。WORKFLOW.md の `merge.sensitive_paths` は、これに**足す**（置き換えて既定の守りを外すことはできない）。
 
-**前提。** どれかが崩れていれば、マージせず本人に聞く。(a) PR の head（`GET pulls/{n}`）が承認した sha と同じ（違えば理由 `merge_head`: 「もう一度レビューさせる（推奨）」「そのまま確認する」）。作業用コピーの HEAD も同じ。(b) `mergeable` が true。(c) 確認コマンドの成功とチェックの状態。(b)(c) と、作業用コピーのずれ、PR が複数のときは理由 `merge_blocked`（「直してほしい点を書く」「マージしないで終える」）。
+**承認を、記録と突き合わせる。** コメントの印は本人の gh アカウントで書かれるので、エージェントが偽造できるかもしれない（ガードは Issue・PR へのコメントの書き込みを止めるが、それに頼らない）。分身の本体は、レビューのコメントを書くたびに、`state/approvals.jsonl`（TWIN_HOME、0600）へ `{ticket, commentId, gate, verdict, head, human_review}` を 1 行足す。着地は、承認のコメントの id が記録にあり、印（gate、verdict、head、human_review）が記録と一致するものだけを承認として読む。記録に無い、または食い違う印は無いものとして扱い、ログに残す。記録のファイルが無い（別の端末、状態の消去）ときは、承認を確かめられないので、マージせず本人に聞く（理由 `merge_head`）。
+
+**レビュアーを動かす前の確認。** ⑤ のレビュアーは `git diff origin/<base>...HEAD` を見る。動かす前に、(a) `git status --porcelain --untracked-files=all` が空であること（何も無視しない。空でなければ、未コミットのパスを書いて実装に戻す）、(b) 開いている PR があれば、作業用コピーの HEAD が PR の head と同じ、(c) `git rev-parse origin/<base>` が GitHub の `GET branches/<base>` の sha と同じ、を確かめる。(c) が違えば `git fetch origin <base>` を 1 回して確かめ直し、まだ違えば、レビューせず本人に聞く（理由 `review_blocked`）。(b) が違っても同じ。
+
+**確かめる。** `merge.verify` があれば、承認した sha を `git worktree add --detach <一時の場所> <sha>` でチェックアウトしたきれいな場所で動かし（作業用コピーでは動かさない。`hooks.after_create` があれば先にその場所で動かす）、終わったら `git worktree remove` で片付ける。終了コード 0 を要る（出力の終わりをログに残す）。チェックは、`gh pr ready` の**あと**に読む（draft の PR は CI が飛ばされがちなので）: check-runs と従来の commit status（`GET commits/{sha}/status`。状態が 1 件も無いときの `pending` は未完了と読まない）をあわせ、失敗が 1 つでもあれば failing、未完了があれば pending。check-runs の `skipped` と `neutral` は確かめた証拠に数えない。failing ならマージせず本人に聞く（`merge_blocked`）。pending なら、この実行ではマージせず、聞かずに「CI の結果を待っています」と記録して止まる（`waiting`）。次の実行が同じ着地を最初から評価する。チェックが 1 件も無く `merge.verify` も無いときは確かめる手段が無いので、人が見る。
+
+**前提。** どれかが崩れていれば、マージせず本人に聞く。(a) PR の base（`GET pulls/{n}` の `base.ref`）が設定のベースブランチと同じ（違えば `merge_blocked`: 「マージ先が違う」）。(b) PR の head が承認した sha と同じ（違えば理由 `merge_head`: 「もう一度レビューさせる（推奨）」「そのまま確認する」）。作業用コピーの HEAD も同じで、`git status --porcelain --untracked-files=all` が空。(c) `mergeable` が true。(d) 確認コマンドの成功とチェックの状態。(a)(c)(d) と、作業用コピーのずれ・未コミットの変更、PR が複数のときは理由 `merge_blocked`（「直してほしい点を書く」「マージしないで終える」）。PR は、作業ブランチを head にし、head のリポジトリが同じものだけを数える（`listPullRequests` は応答を head で絞り直す）。
 
 **着地。** `dark` で、レビュアーが `not_needed`、下限も通り、前提が揃い、確かめる手段があるときは、分身の本体が (1) draft なら `gh pr ready <n> --repo <repo>`、(2) `PUT repos/{repo}/pulls/{n}/merge`（`merge_method: squash`、`sha: <承認した sha>`。head が動いていれば GitHub が断る）、(3) `GET pulls/{n}` で `merged=true` を確かめる、(4) 印 `twin:merged pr=<n> sha=<sha>` のコメントに、何をマージしたか・なぜ人が要らなかったかを書く、(5) `done` にする、(6) `hop rm <branch>` で作業用コピーを片付ける（失敗してもマージは済んでいるので、ログに残して続ける）。
 
+マージのあとで実行が落ちても、次の実行の最初に、Issue が閉じている（または report で止まっている）チケットの PR がマージ済みで、`twin:merged` が無ければ、印を書き、`done` にし、作業用コピーを片付ける。印があれば何もしない（べき等）。
+
 それ以外（`assist` と `supervised`、人が見るべきとき）は、`assist` 以外なら PR を ready にして、本人に聞く（理由 `merge`）。見出しは「PR #n をマージしてよいか」、背景に人が見るべき理由、見てほしいもの（`look_at` の file・lines・why と下限の理由。リンクは PR の files 画面）、選択肢は「マージする」「直してほしい点を書く」「マージしないで終える」。「マージする」を勧めるのは、レビュアーが `not_needed` で、下限も通り、確かめる手段があるときだけ。確認の印には、見せた head を `head=<sha>` で残す。
 
-**答えを受けたとき。** 本人の返答は、先頭の番号か選択肢の名前で読む。「マージする」は、同じ着地の手順をもう一度通し（head と確認を確かめ直し）、確認が見せた sha にマージする。「直してほしい点を書く」は、書かれた文を持って実装に戻る。「マージしないで終える」は、マージせず done にする（PR は開いたまま）。どれにも当たらない文は「直してほしい点」として扱い、ログに残す（安全な読み方）。`merge_head` では「もう一度レビューさせる」は ⑤ に戻り、「そのまま確認する」は、今の head を見せて `merge` の確認を出す。当たらない文は再レビュー。結果共有はやり直さない。
+**答えを受けたとき。** 読むのは、確認より後の本人の**最後の返答 1 件だけ**（あとから取り消せる）。1 行目が、アプリが送る「`<番号>. <選択肢の名前>`」と完全に同じか、番号だけのときに限り、その選択肢と読む。「1 は不安なので…」「マージするのは来週まで」のように、先頭が合うだけの文は選択肢と読まない。「マージする」は、この読み方に当たり、かつ 1 行目のほかに何も書かれていないときだけ（補足が付いていたら、取り返せないので、補足を持って「直してほしい点を書く」として扱う）。そのうえで、同じ着地の手順をもう一度通し（head と確認を確かめ直し）、確認が見せた sha にマージする。「直してほしい点を書く」は、書かれた文を持って実装に戻る。「マージしないで終える」は、マージせず done にする（PR は開いたまま）。どれにも当たらない文は「直してほしい点」として扱い、ログに残す（安全な読み方）。`merge_head` では「もう一度レビューさせる」は ⑤ に戻り、「そのまま確認する」は、今の head を見せて `merge` の確認を出す。当たらない文は再レビュー。結果共有はやり直さない。
+
+**ガード（8.2）。** マージ、`ready`、PR の base の付け替え（`gh pr edit --base`）、`gh api` の `merge` / `merges`、ブランチの参照の書き込み、GraphQL の `mergePullRequest` / `markPullRequestReadyForReview` / `enablePullRequestAutoMerge` / `updatePullRequest`、`hub` のマージ・PR の作成・書き込みの API は、どの任せ方でも、`escalation.always` を外しても、エージェントには止める。Issue と PR のコメントの書き込み・編集・削除（`gh issue comment`、`gh pr comment`、`gh pr review`、`gh api` の書き込み、GraphQL の mutation）も止める（分身の印の偽造を防ぐ）。`git update-ref`、`git config remote.*`、`git remote add|set-url` も止める（レビュアーの差分の基準を書き換えさせない）。判定の前に、引用符・バックスラッシュと、gh の全体の指定（`-R`、`--repo`、`--hostname`）、git の全体の指定を取り除く。
 
 PR へのレビューコメントへの対応は、この手順に含まない（次の課題）。
 
@@ -518,7 +523,7 @@ PR を出すとき（`supervised` と `dark`）は、タイトルを `type: 説�
 3. lead が自分の判断の確信度を `low` とし、かつ元に戻せない（`decision.reversible` が `true` でない）。元に戻せて試せる選択は、確信度が `low` でも聞かずに決め、理由を残す
 4. 前提が崩れた。とくに「やらない」と結論する場合
 5. 予算の上限、`max_turns` の上限
-6. マージの前の確認（7.7）。理由は `merge`（マージしてよいか）、`merge_head`（承認のあとにコミットが増えた）、`merge_blocked`（コンフリクト、確認コマンドやチェックの失敗、PR が複数など）。印に、見せた head を `head=<sha>` で付けることがある
+6. マージの前の確認（7.7）。理由は `merge`（マージしてよいか）、`merge_head`（承認のあとにコミットが増えた、承認の記録が無い）、`merge_blocked`（マージ先が違う、コンフリクト、未コミットの変更、確認コマンドやチェックの失敗、PR が複数など）、`review_blocked`（レビューの前に、作業用コピーが PR や GitHub のベースと違った）。印に、見せた head を `head=<sha>` で付けることがある
 
 好みで決まる分岐は、理由を残したうえで lead が決める（エスカレーションしない）。
 

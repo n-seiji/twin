@@ -131,6 +131,8 @@ describe('調査（noDelivery）は、書き方を変えても届けられない
 
   it('調査でなければ、これらはこれまでどおり（delivery の規則は掛からない）', () => {
     expect(bash('git -C . commit -m x').behavior).toBe('allow');
-    expect(bash('gh pr comment 3 -b hi').behavior).toBe('allow');
+    expect(bash('gh pr edit 3 --title hi').behavior).toBe('allow');
+    // PR のコメントは Issue のコメントと同じで、分身の印を偽造できる。調査でなくても止める
+    expect(bash('gh pr comment 3 -b hi').behavior).toBe('deny');
   });
 });

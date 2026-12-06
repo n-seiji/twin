@@ -47,13 +47,31 @@ const ESCALATIONS: EscalationKind[] = [
 
 export const DEFAULT_SENSITIVE_PATHS = [
   'src/core/guard.ts',
-  '**/*secret*',
-  '.github/**',
-  '**/*.lock',
-  'pnpm-lock.yaml',
-  'package.json',
+  'src/core/landing.ts',
+  'src/core/orchestrator.ts',
+  'src/core/prompts.ts',
+  'src/core/workflow.ts',
+  'src/core/agent.ts',
+  'CLAUDE.md',
+  'AGENTS.md',
+  '.claude/**',
   'WORKFLOW.md',
   'mise.toml',
+  'package.json',
+  '**/package.json',
+  'pnpm-lock.yaml',
+  'package-lock.json',
+  'yarn.lock',
+  'bun.lock*',
+  '**/*.lock',
+  'pnpm-workspace.yaml',
+  '.npmrc',
+  '.env*',
+  '**/.env*',
+  '.github/**',
+  '.husky/**',
+  'lefthook.yml',
+  '**/*secret*',
   '**/migrations/**',
 ];
 
@@ -97,6 +115,10 @@ function parseRoutes(raw: unknown): { routes: Routes; warnings: string[] } {
   }
   return { routes, warnings };
 }
+
+/** .nan や .inf、0、負の数は、上限として意味が無い（NaN との比較は常に偽で、下限をすり抜ける） */
+const positive = (v: unknown, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
 
 export function parseWorkflow(text: string, source: string): Workflow {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
@@ -149,17 +171,17 @@ export function parseWorkflow(text: string, source: string): Workflow {
     preview,
     feedback: { enabled: f.feedback?.enabled !== false },
     merge: {
-      max_lines:
-        typeof f.merge?.max_lines === 'number'
-          ? f.merge.max_lines
-          : DEFAULT_MERGE.max_lines,
-      max_files:
-        typeof f.merge?.max_files === 'number'
-          ? f.merge.max_files
-          : DEFAULT_MERGE.max_files,
-      sensitive_paths: Array.isArray(f.merge?.sensitive_paths)
-        ? f.merge.sensitive_paths.map(String)
-        : DEFAULT_MERGE.sensitive_paths,
+      max_lines: positive(f.merge?.max_lines, DEFAULT_MERGE.max_lines),
+      max_files: positive(f.merge?.max_files, DEFAULT_MERGE.max_files),
+      // 足すだけ。リポジトリ側（実装役が変えられる場所ではないが）の設定で、既定の守りを外せないようにする
+      sensitive_paths: [
+        ...new Set([
+          ...DEFAULT_SENSITIVE_PATHS,
+          ...(Array.isArray(f.merge?.sensitive_paths)
+            ? f.merge.sensitive_paths.map(String)
+            : []),
+        ]),
+      ],
       verify:
         typeof f.merge?.verify === 'string' && f.merge.verify.trim()
           ? f.merge.verify

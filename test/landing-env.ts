@@ -1,0 +1,119 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { beforeEach } from 'vitest';
+import { TwinHome } from '../src/core/home';
+import { runTicket } from '../src/core/orchestrator';
+import {
+  reviewComment,
+  stageComment,
+  type ReviewOutput,
+} from '../src/core/prompts';
+import { Tracker, type GhApi } from '../src/core/tracker';
+import type { Workspaces } from '../src/core/workspace';
+import type { Autonomy, RunEvent } from '../src/shared/types';
+import {
+  HEAD_SHA,
+  advance,
+  approve,
+  fakeExec,
+  fakeGitHub,
+  scriptedAgent,
+} from './helpers';
+
+/** 着地のテストの共通の準備。テストごとに TWIN_HOME と作業用のコピーを作り直す */
+export function landingEnv() {
+  const env = {
+    home: undefined as unknown as TwinHome,
+    workspace: '',
+    github: undefined as unknown as ReturnType<typeof fakeGitHub>,
+    /** 本物と同じく `gh pr ready` で draft が外れる exec */
+    exec: (state: Parameters<typeof fakeExec>[0] = {}) =>
+      fakeExec({ github: env.github, ...state }),
+    gitHub() {
+      env.github = fakeGitHub();
+      return env.github;
+    },
+    setAutonomy(autonomy: Autonomy) {
+      env.home.saveConfig({
+        ...env.home.loadConfig(),
+        repos: ['me/app'],
+        autonomy,
+      });
+    },
+    run(
+      gh: GhApi,
+      agent = scriptedAgent([]).agent,
+      exec = env.exec().exec,
+      events: RunEvent[] = [],
+    ) {
+      const workspaces = {
+        ensure: async () => env.workspace,
+        rootClone: async () => '/root/app',
+      } as unknown as Workspaces;
+      return runTicket(
+        { repo: 'me/app', number: 1 },
+        {
+          tracker: new Tracker(gh),
+          workspaces,
+          home: env.home,
+          auth: { mode: 'subscription' },
+          signal: new AbortController().signal,
+          emit: (e) => events.push(e),
+          agent,
+          exec,
+          sleep: async () => {},
+        },
+      );
+    },
+    /** 分身が書いたレビューのコメントに対応する、承認の記録（分身の本体がコメントと一緒に残す） */
+    record(commentId: number, over: Record<string, unknown> = {}) {
+      env.home.appendJsonl('state/approvals.jsonl', {
+        ticket: 'me/app#1',
+        commentId,
+        gate: 'review',
+        verdict: 'approve',
+        head: HEAD_SHA,
+        human_review: 'not_needed',
+        ...over,
+      });
+    },
+    /** 実装のレビューが承認され、結果共有まで済んだところ（あとは着地だけ）の Issue。承認の記録も付ける */
+    atLanding(
+      review: ReviewOutput = approve,
+      head: string | null = HEAD_SHA,
+      recorded = true,
+    ) {
+      const g = env.gitHub();
+      g.issue.labels = [
+        { name: 'twin' },
+        { name: 'twin:kind/bug' },
+        { name: 'twin:report' },
+      ];
+      g.reply(stageComment('implementation', advance('実装した'), 'r1'));
+      g.reply(reviewComment('review', review, 1, head ?? undefined));
+      if (recorded)
+        env.record(g.comments.length, {
+          verdict: review.verdict,
+          head: head ?? undefined,
+          human_review: review.human_review,
+        });
+      g.reply(stageComment('report', advance('まとめ'), 'r2'));
+      return g;
+    },
+  };
+  beforeEach(() => {
+    env.home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-land-')),
+    );
+    env.home.ensure();
+    env.workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-land-ws-'));
+    env.github = fakeGitHub();
+  });
+  return env;
+}
+
+export const labelsOf = (g: ReturnType<typeof fakeGitHub>) =>
+  g.issue.labels.map((l) => l.name);
+export const lastBody = (g: ReturnType<typeof fakeGitHub>) =>
+  g.comments.at(-1)!.body;

@@ -1,29 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   humanReviewFloor,
+  landingAnswer,
   matchesGlob,
   parseLandingReply,
-  parseNumstat,
 } from '../src/core/landing';
+import type { TicketComment } from '../src/shared/types';
 import { DEFAULT_WORKFLOW } from '../src/core/workflow';
 
 const floor = (lines: number, files: number, paths: string[]) =>
   humanReviewFloor({ lines, files }, paths, DEFAULT_WORKFLOW);
-
-describe('git diff --numstat の読み取り', () => {
-  it('追加と削除の行数を足し、バイナリ（-）は 0 行として数え、パスを返す', () => {
-    expect(
-      parseNumstat('10\t2\tsrc/a.ts\n-\t-\timg/x.png\n3\t0\tREADME.md\n'),
-    ).toEqual({
-      stat: { lines: 15, files: 3 },
-      paths: ['src/a.ts', 'img/x.png', 'README.md'],
-    });
-    expect(parseNumstat('')).toEqual({
-      stat: { lines: 0, files: 0 },
-      paths: [],
-    });
-  });
-});
 
 describe('パスの glob', () => {
   it.each([
@@ -79,6 +65,47 @@ describe('人が見る下限（レビュアーの判断とは別に、コード�
     }
   });
 
+  it('人が見る決まりのパスは、レビューで挙がった分も含めて既定に入っている', () => {
+    for (const p of [
+      'src/core/landing.ts',
+      'src/core/orchestrator.ts',
+      'src/core/prompts.ts',
+      'src/core/workflow.ts',
+      'src/core/agent.ts',
+      'CLAUDE.md',
+      'AGENTS.md',
+      '.claude/settings.json',
+      'pnpm-workspace.yaml',
+      'package-lock.json',
+      'yarn.lock',
+      'bun.lockb',
+      'bun.lock',
+      '.npmrc',
+      'packages/a/package.json',
+      '.env',
+      '.env.production',
+      'apps/web/.env.local',
+      '.husky/pre-commit',
+      'lefthook.yml',
+      'src/api-secrets.ts',
+    ]) {
+      expect(floor(1, 1, [p]).needed, p).toBe(true);
+    }
+  });
+
+  it('パスは大文字小文字を区別せずに当てる', () => {
+    for (const p of [
+      'Src/Core/Guard.ts',
+      'claude.md',
+      '.GitHub/workflows/ci.yml',
+      'Package.JSON',
+      'SRC/Secrets.ts',
+      'db/Migrations/1.sql',
+    ])
+      expect(floor(1, 1, [p]).needed, p).toBe(true);
+    expect(matchesGlob('SRC/A.TS', 'src/a.ts')).toBe(true);
+  });
+
   it('WORKFLOW.md の merge の設定で上書きできる', () => {
     const wf = {
       merge: {
@@ -103,12 +130,10 @@ describe('本人の返答の読み取り', () => {
   it('マージの確認: 番号か選択肢の名前で決める。それ以外の文は、直してほしい', () => {
     expect(parseLandingReply('merge', '1')).toBe('merge');
     expect(parseLandingReply('merge', '1. マージする')).toBe('merge');
-    expect(parseLandingReply('merge', 'マージする')).toBe('merge');
     expect(
       parseLandingReply('merge', '2. 直してほしい点を書く\nxを直して'),
     ).toBe('fix');
     expect(parseLandingReply('merge', '3. マージしないで終える')).toBe('close');
-    expect(parseLandingReply('merge', 'マージしないで終える')).toBe('close');
     expect(parseLandingReply('merge', 'ここの名前を変えて')).toBe('fix');
   });
 
@@ -125,5 +150,86 @@ describe('本人の返答の読み取り', () => {
     expect(parseLandingReply('merge_blocked', '2. マージしないで終える')).toBe(
       'close',
     );
+  });
+});
+
+describe('本人の返答は厳密に読む（マージしないという返答を、マージと読まない）', () => {
+  it.each(['1', ' 1 \n', '1. マージする', '1. マージする（推奨）\n'])(
+    '「%s」だけがマージ',
+    (text) => {
+      expect(parseLandingReply('merge', text)).toBe('merge');
+    },
+  );
+
+  it.each([
+    '1 は不安なので、テストを足してから',
+    'マージするのは来週まで待ってください',
+    'マージする',
+    '1.マージする',
+    '1. マージするのは待って',
+    'すみません、やっぱりマージしないでください。3 で',
+    '3は嫌、1は不安、2で',
+    '10',
+  ])('「%s」はマージと読まない（直してほしい点にする）', (text) => {
+    expect(parseLandingReply('merge', text)).toBe('fix');
+  });
+
+  it('マージの選択肢に補足が続いていたら、マージせず、補足を直してほしい点にする', () => {
+    expect(
+      parseLandingReply('merge', '1. マージする\n念のためテストを足して'),
+    ).toBe('fix');
+    expect(parseLandingReply('merge', '1\n```\nlog\n```')).toBe('fix');
+  });
+
+  it('マージの前の確認とやり直しの確認も、同じく番号か「番号. 名前」だけを読む', () => {
+    expect(parseLandingReply('merge_head', '2. そのまま確認する')).toBe(
+      'confirm',
+    );
+    expect(parseLandingReply('merge_head', '2 そのまま確認は不安')).toBe(
+      'review',
+    );
+    expect(parseLandingReply('merge_head', 'そのまま確認する')).toBe('review');
+    expect(parseLandingReply('merge_blocked', '2 は待って')).toBe('fix');
+    expect(parseLandingReply('merge_blocked', 'マージしないで終える')).toBe(
+      'fix',
+    );
+    expect(parseLandingReply('merge_blocked', '2. マージしないで終える')).toBe(
+      'close',
+    );
+  });
+});
+
+describe('landingAnswer は最後の返答だけを読む', () => {
+  const c = (
+    id: number,
+    body: string,
+    marker?: { kind: string; attrs: Record<string, string> },
+  ): TicketComment => ({
+    id,
+    author: 'me',
+    body,
+    url: '',
+    createdAt: `2026-12-01T00:00:0${id}Z`,
+    byTwin: Boolean(marker),
+    marker,
+    thumbsUp: 0,
+    thumbsDown: 0,
+  });
+  const ask = c(1, 'ask', {
+    kind: 'escalation',
+    attrs: { reason: 'merge', head: 'abc' },
+  });
+
+  it('先の「マージする」の後に撤回があれば、撤回を読む', () => {
+    const r = landingAnswer(
+      [
+        ask,
+        c(2, '1. マージする'),
+        c(3, 'やっぱりマージしないでください。3 で'),
+      ],
+      'me',
+    );
+    expect(r?.text).toBe('やっぱりマージしないでください。3 で');
+    expect(parseLandingReply('merge', r?.text ?? '')).toBe('fix');
   });
 });
