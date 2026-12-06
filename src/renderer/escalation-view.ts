@@ -3,7 +3,12 @@
 export interface Escalation {
   background: string;
   question: string;
-  options: { number: number; text: string; consequence: string; recommended: boolean }[];
+  options: {
+    number: number;
+    text: string;
+    consequence: string;
+    recommended: boolean;
+  }[];
   recommendedReason: string;
   lookAt: { title: string; url: string }[];
 }
@@ -36,7 +41,12 @@ export function parseEscalation(body: string): Escalation {
     const o = OPTION.exec(line);
     if (o) {
       const label = o[2]!.trim();
-      options.push({ number: Number(o[1]), text: label.replace(RECOMMENDED, '').trim(), consequence: '', recommended: label.includes(RECOMMENDED) });
+      options.push({
+        number: Number(o[1]),
+        text: label.replace(RECOMMENDED, '').trim(),
+        consequence: '',
+        recommended: label.includes(RECOMMENDED),
+      });
       continue;
     }
     const c = CONSEQUENCE.exec(line);
@@ -48,5 +58,11 @@ export function parseEscalation(body: string): Escalation {
     return m ? [{ title: m[1]!, url: m[2]! }] : [];
   });
 
-  return { background: text('背景'), question: text('質問'), options, recommendedReason: text('推奨の理由'), lookAt };
+  return {
+    background: text('背景'),
+    question: text('質問'),
+    options,
+    recommendedReason: text('推奨の理由'),
+    lookAt,
+  };
 }

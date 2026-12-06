@@ -39,7 +39,10 @@ body {
   margin: 0;
   height: 100vh;
   overflow: hidden;
-  font: 13px/1.6 -apple-system, system-ui, sans-serif;
+  font:
+    13px/1.6 -apple-system,
+    system-ui,
+    sans-serif;
   background: var(--bg);
   color: var(--text);
 }

@@ -175,7 +175,11 @@ export const STAGE_SCHEMA = {
       additionalProperties: false,
       required: ['background', 'question', 'options', 'look_at'],
       properties: {
-        background: { type: 'string', description: '何をしていて、なぜこの判断が出てきたか。この作業を追っていない人に分かる平易な日本語。生のコマンドは書かない' },
+        background: {
+          type: 'string',
+          description:
+            '何をしていて、なぜこの判断が出てきたか。この作業を追っていない人に分かる平易な日本語。生のコマンドは書かない',
+        },
         question: { type: 'string' },
         options: {
           type: 'array',
@@ -183,10 +187,19 @@ export const STAGE_SCHEMA = {
             type: 'object',
             additionalProperties: false,
             required: ['label', 'consequence'],
-            properties: { label: { type: 'string' }, consequence: { type: 'string', description: 'この案を選ぶと何が起きるか' } },
+            properties: {
+              label: { type: 'string' },
+              consequence: {
+                type: 'string',
+                description: 'この案を選ぶと何が起きるか',
+              },
+            },
           },
         },
-        recommended: { type: 'integer', description: 'options の何番目（1 始まり）を勧めるか' },
+        recommended: {
+          type: 'integer',
+          description: 'options の何番目（1 始まり）を勧めるか',
+        },
         recommended_reason: { type: 'string' },
         look_at: {
           type: 'array',
@@ -214,20 +227,32 @@ export interface Escalation {
   look_at: { title: string; url: string }[];
 }
 
-const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+const isText = (v: unknown): v is string =>
+  typeof v === 'string' && v.trim() !== '';
 
 /** AI の出力は外から来るデータ。形が崩れていたら使わず、オーケストレーターが自前で組み立てる */
 export function isEscalation(v: unknown): v is Escalation {
   const e = v as Escalation | undefined;
   return Boolean(
     e &&
-      isText(e.background) &&
-      isText(e.question) &&
-      Array.isArray(e.options) &&
-      e.options.every((o) => o && isText(o.label) && typeof o.consequence === 'string') &&
-      Array.isArray(e.look_at) &&
-      e.look_at.every((l) => l && isText(l.title) && typeof l.url === 'string' && /^https?:\/\//.test(l.url)) &&
-      (e.recommended === undefined || (Number.isInteger(e.recommended) && e.recommended >= 1 && e.recommended <= e.options.length)),
+    isText(e.background) &&
+    isText(e.question) &&
+    Array.isArray(e.options) &&
+    e.options.every(
+      (o) => o && isText(o.label) && typeof o.consequence === 'string',
+    ) &&
+    Array.isArray(e.look_at) &&
+    e.look_at.every(
+      (l) =>
+        l &&
+        isText(l.title) &&
+        typeof l.url === 'string' &&
+        /^https?:\/\//.test(l.url),
+    ) &&
+    (e.recommended === undefined ||
+      (Number.isInteger(e.recommended) &&
+        e.recommended >= 1 &&
+        e.recommended <= e.options.length)),
   );
 }
 
@@ -375,11 +400,22 @@ const oneLine = (t: string) => t.replace(/\s*\n\s*/g, ' ').trim();
  * 本人への確認。アプリが見出しと「N. 選択肢（推奨）」の行を読み戻す（renderer/escalation-view.ts）ので、形を変えるときは両方を直す。
  * details は生のコマンドなど、読まなくても答えられるが後で確かめたいもの。折りたたんで末尾に置く
  */
-export function escalationComment(id: string, reason: string, e: Escalation, details?: { summary: string; body: string }): string {
+export function escalationComment(
+  id: string,
+  reason: string,
+  e: Escalation,
+  details?: { summary: string; body: string },
+): string {
   const opts = e.options
-    .map((o, idx) => `${idx + 1}. ${oneLine(o.label)}${e.recommended === idx + 1 ? '（推奨）' : ''}${o.consequence.trim() ? `\n   - 選ぶと: ${oneLine(o.consequence)}` : ''}`)
+    .map(
+      (o, idx) =>
+        `${idx + 1}. ${oneLine(o.label)}${e.recommended === idx + 1 ? '（推奨）' : ''}${o.consequence.trim() ? `\n   - 選ぶと: ${oneLine(o.consequence)}` : ''}`,
+    )
     .join('\n');
-  const links = e.look_at.map((l) => `- [${l.title.replace(/[[\]]/g, '')}](${l.url})`).join('\n') || '開いて確認するものは特にありません。';
+  const links =
+    e.look_at
+      .map((l) => `- [${l.title.replace(/[[\]]/g, '')}](${l.url})`)
+      .join('\n') || '開いて確認するものは特にありません。';
   return `${marker('escalation', { id, reason })}
 ### 判断をお願いします
 

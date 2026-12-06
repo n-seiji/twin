@@ -248,9 +248,22 @@ export async function runTicket(
       e.text,
     );
 
-  const escalate = async (reason: string, e: Escalation, details?: Parameters<typeof escalationComment>[3]) => {
-    const n = comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
-    await tracker.comment(ref, escalationComment(`e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`, reason, e, details));
+  const escalate = async (
+    reason: string,
+    e: Escalation,
+    details?: Parameters<typeof escalationComment>[3],
+  ) => {
+    const n =
+      comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
+    await tracker.comment(
+      ref,
+      escalationComment(
+        `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
+        reason,
+        e,
+        details,
+      ),
+    );
     ticket = await tracker.setNeedsHuman(ticket as Ticket, true);
     log('escalated', `本人に確認: ${e.question}`);
     return 'escalated' as const;
@@ -360,12 +373,28 @@ export async function runTicket(
     // 止めた操作があれば本人に回す（9.3）。AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
     const blocked = lead.blocked[0];
     const written = isEscalation(out.escalation) ? out.escalation : undefined;
-    if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo')) return escalate(blocked?.kind ?? (out.outcome === 'wontdo' ? 'wontdo' : 'agent'), written);
-    if (blocked) return escalate(blocked.kind, blockedEscalation(stage, blocked, out), blockedDetails(blocked));
-    if (out.outcome === 'escalate' || (out.decision?.confidence === 'low' && out.outcome === 'advance')) {
-      return escalate(out.outcome === 'escalate' ? 'agent' : 'low_confidence', uncertainEscalation(stage, out));
+    if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo'))
+      return escalate(
+        blocked?.kind ?? (out.outcome === 'wontdo' ? 'wontdo' : 'agent'),
+        written,
+      );
+    if (blocked)
+      return escalate(
+        blocked.kind,
+        blockedEscalation(stage, blocked, out),
+        blockedDetails(blocked),
+      );
+    if (
+      out.outcome === 'escalate' ||
+      (out.decision?.confidence === 'low' && out.outcome === 'advance')
+    ) {
+      return escalate(
+        out.outcome === 'escalate' ? 'agent' : 'low_confidence',
+        uncertainEscalation(stage, out),
+      );
     }
-    if (out.outcome === 'wontdo') return escalate('wontdo', wontdoEscalation(stage, out));
+    if (out.outcome === 'wontdo')
+      return escalate('wontdo', wontdoEscalation(stage, out));
     if (out.outcome === 'back') {
       const to: Stage =
         out.back_to ?? (stage === 'review' ? 'implementation' : 'solutions');
@@ -385,9 +414,17 @@ export async function runTicket(
           c.marker.attrs.verdict !== 'approve',
       ).length;
       if (pastRounds >= workflow.review.max_rounds) {
-        const last = comments.findLast((c) => c.marker?.kind === 'review' && c.marker.attrs.gate === stage);
-        const findings = (last?.body ?? '').replace(/<!--[\s\S]*?-->|<sub>[\s\S]*?<\/sub>/g, '').replace(/^###\s*/m, '').trim();
-        return escalate('disagreement', disagreementEscalation(stage, pastRounds, findings));
+        const last = comments.findLast(
+          (c) => c.marker?.kind === 'review' && c.marker.attrs.gate === stage,
+        );
+        const findings = (last?.body ?? '')
+          .replace(/<!--[\s\S]*?-->|<sub>[\s\S]*?<\/sub>/g, '')
+          .replace(/^###\s*/m, '')
+          .trim();
+        return escalate(
+          'disagreement',
+          disagreementEscalation(stage, pastRounds, findings),
+        );
       }
       log('stage', `AI レビュー（${stage}）`);
       const reviewer = await agent({
@@ -421,7 +458,10 @@ export async function runTicket(
       const r = reviewer.output;
       await tracker.comment(ref, reviewComment(stage, r, pastRounds + 1));
       if (r.verdict === 'escalate') {
-        return escalate('reviewer', reviewerEscalation(stage, r.findings_markdown));
+        return escalate(
+          'reviewer',
+          reviewerEscalation(stage, r.findings_markdown),
+        );
       }
       if (r.verdict !== 'approve') {
         const to: Stage =

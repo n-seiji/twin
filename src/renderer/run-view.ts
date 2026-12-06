@@ -28,7 +28,8 @@ export function summarizeRun(events: RunEvent[]): RunSummary {
 /** tool の要約（"Bash pnpm test" のように先頭が道具の名前）を、操作の短い言い方にする */
 export function describeAction(toolText: string): string {
   const name = toolText.trim().split(/\s+/)[0] ?? '';
-  if (name.startsWith('mcp__')) return `外部のサービス（${name.split('__')[1] ?? ''}）を使っています`;
+  if (name.startsWith('mcp__'))
+    return `外部のサービス（${name.split('__')[1] ?? ''}）を使っています`;
   switch (name) {
     case 'Bash':
       return 'コマンドを実行しています';
@@ -73,11 +74,21 @@ export function parseCommentBody(text: string): CommentBlock[][] {
       for (const line of paragraph.split('\n')) {
         if (!line.trim()) continue;
         const item = ITEM.exec(line.trim());
-        if (line.startsWith('### ')) blocks.push({ kind: 'heading', text: line.slice(4).trim() });
-        else if (item) blocks.push({ kind: 'item', marker: item[1] ? '•' : item[2], text: item[3]! });
+        if (line.startsWith('### '))
+          blocks.push({ kind: 'heading', text: line.slice(4).trim() });
+        else if (item)
+          blocks.push({
+            kind: 'item',
+            marker: item[1] ? '•' : item[2],
+            text: item[3]!,
+          });
         else {
           const last = blocks.at(-1);
-          if (last?.kind === 'text') blocks[blocks.length - 1] = { kind: 'text', text: `${last.text}\n${line}` };
+          if (last?.kind === 'text')
+            blocks[blocks.length - 1] = {
+              kind: 'text',
+              text: `${last.text}\n${line}`,
+            };
           else blocks.push({ kind: 'text', text: line });
         }
       }

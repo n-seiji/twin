@@ -209,7 +209,11 @@ export interface CoreRpc {
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
-  answerTicket(id: string, text: string, auth: AuthCredentials): Promise<RunState>;
+  answerTicket(
+    id: string,
+    text: string,
+    auth: AuthCredentials,
+  ): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;
   listMcp(): Promise<McpServer[]>;

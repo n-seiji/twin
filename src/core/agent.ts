@@ -5,7 +5,13 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import type { AuthCredentials } from '../shared/types';
 import { buildAgentEnv } from './env';
-import { createDenialRecorder, summarizeInput, type BlockedOperation, type GuardContext, type GuardDecision } from './guard';
+import {
+  createDenialRecorder,
+  summarizeInput,
+  type BlockedOperation,
+  type GuardContext,
+  type GuardDecision,
+} from './guard';
 
 /**
  * Agent Runner（仕様書 9 章）。Claude Agent SDK で 1 回分のエージェントを動かす。
@@ -48,7 +54,9 @@ export interface AgentRunResult {
 }
 
 /** 本人の確認が要る操作で止めたとき、AI が繰り返し試さず、本人に伝わる説明を残すように促す */
-export function denialMessage(d: Extract<GuardDecision, { behavior: 'deny' }>): string {
+export function denialMessage(
+  d: Extract<GuardDecision, { behavior: 'deny' }>,
+): string {
   if (!d.escalation) return d.reason;
   return `${d.reason}
 
@@ -69,7 +77,9 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
 
   const canUseTool: CanUseTool = async (tool, input, options) => {
     const d = check(tool, input, options.toolUseID);
-    return d.behavior === 'allow' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: denialMessage(d) };
+    return d.behavior === 'allow'
+      ? { behavior: 'allow', updatedInput: input }
+      : { behavior: 'deny', message: denialMessage(d) };
   };
 
   const preToolUse: HookCallback = async (input) => {
@@ -80,7 +90,13 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
       input.tool_use_id,
     );
     if (d.behavior === 'allow') return {};
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: denialMessage(d) } };
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: denialMessage(d),
+      },
+    };
   };
 
   const abortController = new AbortController();

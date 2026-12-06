@@ -105,19 +105,29 @@ app.innerHTML = `
 // ---- 設定の画面（メインの領域を差し替える） ----
 const detail = document.getElementById('detail') as HTMLDivElement;
 const settings = document.getElementById('settings') as HTMLDivElement;
-const settingsButton = document.getElementById('settingsButton') as HTMLButtonElement;
+const settingsButton = document.getElementById(
+  'settingsButton',
+) as HTMLButtonElement;
 function showSettings(on: boolean): void {
   settings.hidden = !on;
   detail.hidden = on;
   settingsButton.classList.toggle('active', on);
   (document.getElementById('main') as HTMLElement).scrollTop = 0;
 }
-settingsButton.addEventListener('click', () => showSettings(Boolean(settings.hidden)));
-(document.getElementById('settingsBack') as HTMLButtonElement).addEventListener('click', () => showSettings(false));
+settingsButton.addEventListener('click', () =>
+  showSettings(Boolean(settings.hidden)),
+);
+(document.getElementById('settingsBack') as HTMLButtonElement).addEventListener(
+  'click',
+  () => showSettings(false),
+);
 window.addEventListener('twin:ticket-selected', () => showSettings(false));
 
 mountTickets(document.getElementById('sidebar') as HTMLElement, detail);
-mountConfig(document.getElementById('config') as HTMLElement, document.getElementById('overview') as HTMLSpanElement);
+mountConfig(
+  document.getElementById('config') as HTMLElement,
+  document.getElementById('overview') as HTMLSpanElement,
+);
 mountMcp(document.getElementById('mcp') as HTMLElement);
 
 const form = document.getElementById('auth') as HTMLFormElement;

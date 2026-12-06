@@ -204,7 +204,13 @@ function createWindow(): BrowserWindow {
 
   // 画面には出さない。「browser」の確認が CDP でこのページを操作するために、読み込んだままにしておく。
   // 大きさ 0 で window に付けておくのは、付けない WebContents が非表示扱いで描画を止められるのを避けるため
-  previewView = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } });
+  previewView = new WebContentsView({
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      backgroundThrottling: false,
+    },
+  });
   win.contentView.addChildView(previewView);
   previewView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
   void previewView.webContents.loadURL(PREVIEW_FIXTURE_URL);
@@ -249,8 +255,17 @@ ipcMain.handle('twin:adoptTicket', (_e, id: string) =>
   rpc('adoptTicket', String(id)),
 );
 // 認証情報は main で付ける（renderer には渡さない）
-ipcMain.handle('twin:runTicket', async (_e, id: string) => rpc('runTicket', String(id), await getAuthCredentials()));
-ipcMain.handle('twin:answerTicket', async (_e, id: string, text: string) => rpc('answerTicket', String(id), String(text ?? ''), await getAuthCredentials()));
+ipcMain.handle('twin:runTicket', async (_e, id: string) =>
+  rpc('runTicket', String(id), await getAuthCredentials()),
+);
+ipcMain.handle('twin:answerTicket', async (_e, id: string, text: string) =>
+  rpc(
+    'answerTicket',
+    String(id),
+    String(text ?? ''),
+    await getAuthCredentials(),
+  ),
+);
 ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));
@@ -318,7 +333,7 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       mainWindow = createWindow();
-        }
+    }
   });
 });
 

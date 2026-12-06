@@ -125,8 +125,29 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         });
       break;
     case 'rpc': {
-      const allowed = ['overview', 'saveConfig', 'listTickets', 'getTicket', 'createTicket', 'adoptTicket', 'runTicket', 'answerTicket', 'stopRun', 'runState', 'listMcp', 'addMcp', 'removeMcp'];
-      const fn = !allowed.includes(request.method) ? undefined : (service as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[request.method];
+      const allowed = [
+        'overview',
+        'saveConfig',
+        'listTickets',
+        'getTicket',
+        'createTicket',
+        'adoptTicket',
+        'runTicket',
+        'answerTicket',
+        'stopRun',
+        'runState',
+        'listMcp',
+        'addMcp',
+        'removeMcp',
+      ];
+      const fn = !allowed.includes(request.method)
+        ? undefined
+        : (
+            service as unknown as Record<
+              string,
+              (...args: unknown[]) => Promise<unknown>
+            >
+          )[request.method];
       if (typeof fn !== 'function') {
         send({
           type: 'rpcResult',

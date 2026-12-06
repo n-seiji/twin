@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { describeAction, parseCommentBody, summarizeRun } from '../src/renderer/run-view';
+import {
+  describeAction,
+  parseCommentBody,
+  summarizeRun,
+} from '../src/renderer/run-view';
 import type { RunEvent } from '../src/shared/types';
 
 let n = 0;
@@ -93,14 +97,21 @@ describe('describeAction', () => {
   });
 
   it('MCP の道具はサーバー名を出す', () => {
-    expect(describeAction('mcp__sentry__search_issues {"q":"x"}')).toBe('外部のサービス（sentry）を使っています');
-    expect(describeAction('mcp__claude_ai_Slack__slack_send_message {}')).toBe('外部のサービス（claude_ai_Slack）を使っています');
+    expect(describeAction('mcp__sentry__search_issues {"q":"x"}')).toBe(
+      '外部のサービス（sentry）を使っています',
+    );
+    expect(describeAction('mcp__claude_ai_Slack__slack_send_message {}')).toBe(
+      '外部のサービス（claude_ai_Slack）を使っています',
+    );
   });
 });
 
 describe('parseCommentBody', () => {
   it('空行で段落に分ける', () => {
-    expect(parseCommentBody('一つ目\n続き\n\n二つ目')).toEqual([[{ kind: 'text', text: '一つ目\n続き' }], [{ kind: 'text', text: '二つ目' }]]);
+    expect(parseCommentBody('一つ目\n続き\n\n二つ目')).toEqual([
+      [{ kind: 'text', text: '一つ目\n続き' }],
+      [{ kind: 'text', text: '二つ目' }],
+    ]);
   });
 
   it('### は見出し、- と N. は箇条書きの行にする', () => {
@@ -115,7 +126,9 @@ describe('parseCommentBody', () => {
   });
 
   it('HTML も Markdown もそのまま文字として残す', () => {
-    expect(parseCommentBody('<b>x</b> **y**')).toEqual([[{ kind: 'text', text: '<b>x</b> **y**' }]]);
+    expect(parseCommentBody('<b>x</b> **y**')).toEqual([
+      [{ kind: 'text', text: '<b>x</b> **y**' }],
+    ]);
   });
 
   it('空なら段落は無い', () => {

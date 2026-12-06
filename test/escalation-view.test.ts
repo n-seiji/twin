@@ -3,7 +3,8 @@ import { escalationComment, type Escalation } from '../src/core/prompts';
 import { parseEscalation } from '../src/renderer/escalation-view';
 
 const full: Escalation = {
-  background: 'ログイン画面の実装中です。\nパスキー対応には既存の認証ライブラリの更新が要ります。\n1. これは背景の中の番号付きの行',
+  background:
+    'ログイン画面の実装中です。\nパスキー対応には既存の認証ライブラリの更新が要ります。\n1. これは背景の中の番号付きの行',
   question: 'どちらで進めますか？',
   options: [
     { label: 'A 案', consequence: '既存のまま対応する' },
@@ -21,9 +22,24 @@ describe('parseEscalation', () => {
       background: full.background,
       question: 'どちらで進めますか？',
       options: [
-        { number: 1, text: 'A 案', consequence: '既存のまま対応する', recommended: false },
-        { number: 2, text: 'B 案', consequence: 'ライブラリを更新する', recommended: true },
-        { number: 3, text: '方針を指示する', consequence: '返信の方針でやり直す', recommended: false },
+        {
+          number: 1,
+          text: 'A 案',
+          consequence: '既存のまま対応する',
+          recommended: false,
+        },
+        {
+          number: 2,
+          text: 'B 案',
+          consequence: 'ライブラリを更新する',
+          recommended: true,
+        },
+        {
+          number: 3,
+          text: '方針を指示する',
+          consequence: '返信の方針でやり直す',
+          recommended: false,
+        },
       ],
       recommendedReason: '更新しないと将来困るため',
       lookAt: [{ title: 'PR #2', url: 'https://github.com/me/app/pull/2' }],
@@ -31,7 +47,12 @@ describe('parseEscalation', () => {
   });
 
   it('見てほしいものが無ければ、コメントにその旨が書かれ、読み戻しは空になる', () => {
-    const body = escalationComment('e-2', 'agent', { ...full, look_at: [], recommended: undefined, recommended_reason: undefined });
+    const body = escalationComment('e-2', 'agent', {
+      ...full,
+      look_at: [],
+      recommended: undefined,
+      recommended_reason: undefined,
+    });
     expect(body).toContain('開いて確認するものは特にありません');
     const r = parseEscalation(body);
     expect(r.lookAt).toEqual([]);
@@ -40,13 +61,22 @@ describe('parseEscalation', () => {
   });
 
   it('折りたたんだ詳細は読み戻しに混ざらない', () => {
-    const body = escalationComment('e-3', 'merge_to_base', full, { summary: '詳細', body: 'git push origin main' });
+    const body = escalationComment('e-3', 'merge_to_base', full, {
+      summary: '詳細',
+      body: 'git push origin main',
+    });
     expect(body).toContain('<details>');
     expect(JSON.stringify(parseEscalation(body))).not.toContain('git push');
   });
 
   it('選択肢が無ければ質問だけを返す', () => {
-    const r = parseEscalation(escalationComment('e-4', 'agent', { ...full, options: [], recommended: undefined }));
+    const r = parseEscalation(
+      escalationComment('e-4', 'agent', {
+        ...full,
+        options: [],
+        recommended: undefined,
+      }),
+    );
     expect(r.question).toBe('どちらで進めますか？');
     expect(r.options).toEqual([]);
   });
