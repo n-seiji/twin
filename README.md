@@ -100,6 +100,8 @@ mise run check        # 型チェック、lint（oxlint と oxfmt の整形チ�
 TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で ① を 1 回動かす（費用がかかる）
 ```
 
+`TWIN_LIVE=1` のテストの費用は API 料金換算で 1 回 1〜3 ドル程度が目安（振り分けと ① の 2 回エージェントを呼ぶ。上限は振り分け 1 ドル + ① は 1 回の実行の予算の 10 ドル。実測ではなく見積もり）。
+
 ### 依存パッケージの安全
 
 `pnpm-workspace.yaml` で次を設定している。
