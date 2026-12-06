@@ -21,6 +21,7 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - まず「ほんとにいまやる？」を考える。やらない・後回しが最善なら outcome を "wontdo" にする（本人に確認する）
 - 誰がどんな場面で使うのかを想定し、どこで困っているのかを考える
 - 解けたら「誰のどんな行動がどう変わるか」と、それをどう確かめるか（測り方）を書く。書けないなら作らない方向で考える
+- goal に「本人が望む状態」を 1 文で、smallest_change に「それを満たす最小の変更」と「やらないこと」を書く。以降のステージとレビュアーはこの 2 つを基準にする。頼まれた大きさに合わせる（1 行の依頼なら 1 行の変更）
 - 課題の仮説を最低 2 つ立てる。コードや資料、Web、MCP など使えるものはすべて使って調べ、実際に触って確かめる
 - 仮説ごとに「強まった / 弱まった / 捨てた」と根拠を書く。納得できるまで調査と検証を繰り返してよい
 - 成果: 調べたこと、想定した使う人と場面、仮説と検証結果、特定した本当の課題`,
@@ -31,7 +32,7 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - 成果: 候補、それぞれの調査・試作の結果、比較（効き目、本人の手間、シンプルさ、試しやすさ）`,
   selection: `② の候補から 1 つ選ぶ。
 - 判断基準（profile）に沿って選び、理由と、選ばなかった候補の理由を書く。decision を必ず埋める
-- 確信が持てない（confidence: low）なら outcome を "escalate" にして本人に聞く
+- 確信が持てなくても、元に戻せて試せる選択なら（reversible: true）聞かずに決める。聞くのは、元に戻せない（reversible: false）ときだけ
 - 好みで決まる分岐は自分で決めてよい`,
   implementation: `③ で選んだ解を実装する。
 - 作業はワークスペース（このディレクトリ）の中だけで行う。ブランチは既に切ってある
@@ -39,7 +40,8 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - 意味のある単位でコミットし、このブランチを origin に push する。{{PR}}ベースブランチへの push はしない
 - テストや確認の基準を、通すために変えない
 - 前提が崩れたら outcome を "back"（back_to: "solutions"）にする
-- 成果: 作業ブランチ、PR、主な変更、試作との差分、詰まった点`,
+- smallest_change を超える変更は入れない。超える必要が出たら、理由を成果に書く
+- 成果: 作業ブランチ、PR、主な変更、試作との差分、詰まった点、別件として気づいたこと`,
   review: `実装を確かめる。
 - テストを実行し、実際に動かして（Web なら Playwright などで触って）動作を確かめる
 - 直すべき点があれば直してコミット・push してよい。テストや確認の基準を、通すために変えない
@@ -48,22 +50,37 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - 何をしたか、課題がどう解けたか、動作の見方（ブランチ、PR、起動方法）、残った課題を、短く分かりやすく書く`,
 };
 
+const PR_FORMAT = `PR のタイトルは \`type: 説明\`（type は feat / fix / refactor / docs / test / chore / perf / ci）。本文は次の見出しをこの順に使い、各節は 40 行まで、書くことが無い節は省く。
+  - ## 理由
+  - ## 何を変えたか
+  - ## スコープ（やらなかったこと）
+  - ## トレードオフ
+  - ## 確認したこと（実行したコマンドと結果を付ける）
+  本文の末尾に {{CLOSES}} を書く。`;
+
 const PR_RULE: Record<Autonomy, string> = {
   assist:
     'PR はまだ出さない（任せ方が assist なので、PR は本人が確認してから）。',
-  supervised:
-    'PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。PR の本文に {{CLOSES}} を書く。',
-  dark: 'PR が無ければ PR を作る（gh pr create）。マージは ⑤ のレビューで承認されてから。PR の本文に {{CLOSES}} を書く。',
+  supervised: `PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。${PR_FORMAT}`,
+  dark: `PR が無ければ PR を作る（gh pr create）。マージは ⑤ のレビューで承認されてから。${PR_FORMAT}`,
 };
 
 export function systemAppend(profile: string): string {
   return `
 # あなたは「分身（twin）」
 本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
-- 本人に聞くのは AI では判断できないときだけ。それ以外は自分で決めて進める
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
 - ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められたら同じ操作を繰り返さず、できる作業を終えて outcome を "escalate" にし、何をしたかったか・なぜかを escalation に書く
 - 書くものは日本語で、本人が後から読んで分かるように
+
+# 作業の進め方（いつも守る）
+- 着手の前に、ゴールを自分の言葉で言い直す。そのゴールを満たす最小の変更だけを行う。頼まれていない改善（整形、リファクタ、ついでの修正）は入れない。気づいたことは、成果の「別件として気づいたこと」に 1 行で書く
+- 書き始める前に、要らなくなるコードが無いか、もっと小さくできないかを考える
+- 変えたあとは、実物（実際のコマンド、画面、出力）で動くことを確かめる。「型が通った」「たぶん動く」は確認にならない。確かめられなかったことは「未確認」と書く
+- バグは、症状が出た場所ではなく、原因のある場所で直す
+- 元に戻せる選択は、聞かずに決める。何を選んだか、なぜかを書く。試せば決まる分かれ道は、試して決める。本人に聞くのは、元に戻せない操作、好みや事業の判断で試しても決まらないこと、本当に行き詰まったときだけ
+- テストは、あるべき振る舞いを確かめる。実装の細部はテストしない。通すためにテストを変えない
+- コメントは最小限にする。検討の経緯や選んだ理由は、コードではなく PR に書く
 
 # 本人の判断基準（profile）
 ${profile.trim() || '（未記入）'}
@@ -91,7 +108,23 @@ export interface StagePromptInput {
   repoInstructions: string;
   /** レビュアーの指摘や本人の返答など、今回特に踏まえること */
   notes: string[];
+  /** ① で決めたゴールと最小の変更 */
+  scope?: Scope;
 }
+
+export interface Scope {
+  goal: string;
+  smallest_change: string;
+}
+
+const scopeSection = (scope?: Scope) =>
+  scope
+    ? `## ゴールと最小の変更（① で決めた。ここから外れない）
+- ゴール: ${scope.goal.trim()}
+- 最小の変更とやらないこと: ${scope.smallest_change.trim()}
+
+`
+    : '';
 
 const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは、escalation を必ず埋める。読むのは、この作業を追っていない本人。escalation だけ読めば答えられるように書く。
 - background: 何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない
@@ -104,7 +137,7 @@ export function stagePrompt(i: StagePromptInput): string {
   return `# チケット ${i.ticket.id}: ${i.ticket.title}
 ${i.ticket.url}
 
-## Issue の本文
+${scopeSection(i.scope)}## Issue の本文
 ${i.ticket.body.trim() || '（本文なし）'}
 
 ## これまでの経緯（Issue のコメント）
@@ -128,10 +161,11 @@ ${i.repoInstructions ? `\n## このリポジトリの指示（WORKFLOW.md）\n${
   }
 ## 最後に
 ステージの成果を JSON で返す。summary_markdown はそのまま Issue のコメントになる。
+decision は、複数の候補から本当に選んだときだけ埋める。選ぶ余地の無かった作業では書かない。後から見返す価値のある選択だけ notable: true にする。確信度が low でも、元に戻せて試せるなら reversible: true にして自分で決める。
 ${ESCALATION_GUIDE}`;
 }
 
-export const STAGE_SCHEMA = {
+const STAGE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['summary_markdown', 'outcome'],
@@ -153,7 +187,13 @@ export const STAGE_SCHEMA = {
     decision: {
       type: 'object',
       additionalProperties: false,
-      required: ['chosen', 'rationale', 'alternatives', 'confidence'],
+      required: [
+        'chosen',
+        'rationale',
+        'alternatives',
+        'confidence',
+        'reversible',
+      ],
       properties: {
         chosen: { type: 'string' },
         rationale: {
@@ -173,6 +213,16 @@ export const STAGE_SCHEMA = {
           },
         },
         confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+        reversible: {
+          type: 'boolean',
+          description:
+            'この選択を後から元に戻せるか。元に戻せて試せるなら true（確信度が low でも聞かずに進める）',
+        },
+        notable: {
+          type: 'boolean',
+          description:
+            '③ 以外のステージで、後から見返す価値のある選択のときだけ true',
+        },
       },
     },
     escalation: {
@@ -222,6 +272,27 @@ export const STAGE_SCHEMA = {
   },
 } as const;
 
+/** ① の出力だけ、ゴールと最小の変更が必須 */
+export function stageSchema(stage: Stage) {
+  if (stage !== 'problem') return STAGE_SCHEMA;
+  return {
+    ...STAGE_SCHEMA,
+    required: [...STAGE_SCHEMA.required, 'goal', 'smallest_change'],
+    properties: {
+      ...STAGE_SCHEMA.properties,
+      goal: {
+        type: 'string',
+        description: '本人が望む状態を 1 文で',
+      },
+      smallest_change: {
+        type: 'string',
+        description:
+          'goal を満たす最小の変更。やらないこと（スコープ外）も明記する',
+      },
+    },
+  };
+}
+
 export interface Escalation {
   background: string;
   question: string;
@@ -270,7 +341,11 @@ export interface StageOutput {
     rationale: string;
     alternatives: { option: string; why_not: string }[];
     confidence: 'high' | 'medium' | 'low';
+    reversible: boolean;
+    notable?: boolean;
   };
+  goal?: string;
+  smallest_change?: string;
   escalation?: Escalation;
   pr_url?: string;
 }
@@ -292,6 +367,7 @@ export function reviewerPrompt(i: {
   comments: TicketComment[];
   workspace: string;
   baseBranch: string;
+  scope?: Scope;
 }): string {
   const what =
     i.gate === 'selection'
@@ -302,6 +378,7 @@ export function reviewerPrompt(i: {
       : `⑤ レビューの判定。差分（git diff origin/${i.baseBranch}...HEAD）、テスト、動作確認の結果を見る。
 - テストは自分でも実行して確かめる。実行した証拠（コマンドと結果）が Issue に無く、自分でも確かめられなければ「未検証」と明記する
 - テストや確認の基準を、通すために変えていないかを見る（変えていれば revise）
+- 差分が「最小の変更」（上の節）を超えていないかを見る。超えていて、その理由が成果に書かれていなければ revise
 - approve: 結果共有に進んでよい
 - revise: 実装を直す必要がある（④ に戻す）
 - reselect: そもそも選んだ解が違う（② に戻す）
@@ -310,7 +387,7 @@ export function reviewerPrompt(i: {
 ファイルは書き換えられない。
 
 # チケット ${i.ticket.id}: ${i.ticket.title}
-## Issue の本文
+${scopeSection(i.scope)}## Issue の本文
 ${i.ticket.body.trim() || '（本文なし）'}
 
 ## これまでの経緯
@@ -354,15 +431,34 @@ export function isReviewOutput(v: unknown): v is ReviewOutput {
 
 const FOOTER = '\n\n<sub>🤖 このコメントは分身（twin）が書きました</sub>';
 
+const GOAL_HEADING = '#### ゴール';
+const CHANGE_HEADING = '#### 最小の変更（やらないことを含む）';
+const RESULT_HEADING = '#### 成果';
+
+/** Issue のコメントから ① のゴールと最小の変更を読み戻す。見出しは stageComment が書く形に合わせる */
+export function parseScope(body: string): Scope | undefined {
+  const g = body.indexOf(`\n${GOAL_HEADING}\n`);
+  const c = body.indexOf(`\n${CHANGE_HEADING}\n`);
+  const r = body.indexOf(`\n${RESULT_HEADING}\n`);
+  if (g < 0 || c < g || r < c) return undefined;
+  const goal = body.slice(g + GOAL_HEADING.length + 2, c).trim();
+  const smallest = body.slice(c + CHANGE_HEADING.length + 2, r).trim();
+  return goal && smallest ? { goal, smallest_change: smallest } : undefined;
+}
+
 export function stageComment(
   stage: Stage,
   out: StageOutput,
   run: string,
 ): string {
+  const scope =
+    isText(out.goal) && isText(out.smallest_change)
+      ? `${GOAL_HEADING}\n${out.goal.trim()}\n\n${CHANGE_HEADING}\n${out.smallest_change.trim()}\n\n${RESULT_HEADING}\n`
+      : '';
   return `${marker('stage', { stage, run, outcome: out.outcome })}
 ### ${STAGE_TITLE[stage]}
 
-${out.summary_markdown.trim()}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
+${scope}${out.summary_markdown.trim()}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
 }
 
 export function decisionComment(

@@ -135,6 +135,8 @@ interface RawCheckRun {
   conclusion: string | null;
 }
 
+const CLOSED_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
 const FAILED_CONCLUSIONS = ['failure', 'cancelled', 'timed_out'];
 
 function checksOf(runs: RawCheckRun[]): PullRequest['checks'] {
@@ -186,17 +188,28 @@ export class Tracker {
 
   constructor(private readonly gh: GhApi) {}
 
-  /** `twin` ラベルの付いた open の Issue（PR は除く） */
-  async listTickets(repos: string[]): Promise<Ticket[]> {
+  /**
+   * `twin` ラベルの付いた open の Issue（PR は除く）に加えて、直近 14 日に更新された closed の Issue。
+   * PR のマージ（Closes #N）で閉じた Issue もボードに残すため。closed はラベルが途中のまま残るので、ステージは done にする
+   */
+  async listTickets(
+    repos: string[],
+    now: Date = new Date(),
+  ): Promise<Ticket[]> {
+    const since = new Date(now.getTime() - CLOSED_WINDOW_MS).toISOString();
     const lists = await Promise.all(
       repos.map(async (repo) => {
-        const issues = (await this.gh(
-          'GET',
-          `repos/${repo}/issues?labels=${BASE_LABEL}&state=open&per_page=100`,
-        )) as RawIssue[];
-        return issues
-          .filter((i) => !i.pull_request)
-          .map((i) => toTicket(repo, i));
+        const base = `repos/${repo}/issues?labels=${BASE_LABEL}&per_page=100`;
+        const [open, closed] = (await Promise.all([
+          this.gh('GET', `${base}&state=open`),
+          this.gh('GET', `${base}&state=closed&since=${since}`),
+        ])) as [RawIssue[], RawIssue[]];
+        return [
+          ...open.filter((i) => !i.pull_request).map((i) => toTicket(repo, i)),
+          ...closed
+            .filter((i) => !i.pull_request)
+            .map((i): Ticket => ({ ...toTicket(repo, i), stage: 'done' })),
+        ];
       }),
     );
     return lists.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

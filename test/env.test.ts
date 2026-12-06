@@ -42,6 +42,15 @@ describe('buildAgentEnv', () => {
     expect(env.TWIN_LIVE).toBeUndefined();
   });
 
+  it('twin 自身のデータの場所とデバッグポートは渡さない（エージェントが twin の開発用アプリを起動しても、本物のデータを触らない）', () => {
+    const env = buildAgentEnv(
+      { mode: 'subscription' },
+      { ...base, TWIN_HOME: '/Users/me/.twin', TWIN_CDP_PORT: '9222' },
+    );
+    expect(env.TWIN_HOME).toBeUndefined();
+    expect(env.TWIN_CDP_PORT).toBeUndefined();
+  });
+
   it('mise の shims を PATH に足す', () => {
     const env = buildAgentEnv({ mode: 'subscription' }, base);
     expect(env.PATH?.split(path.delimiter)).toContain(
