@@ -506,10 +506,11 @@ export async function runTicket(
         systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         auth: deps.auth,
-        // 調査は変更しない。書き込みの道具を止めるので、コードも PR も作れない
+        // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
+        // 届ける操作（コミット、push、PR）だけを止める
         guard:
           ticket.kind === 'investigation'
-            ? { ...guardBase, readOnly: true }
+            ? { ...guardBase, noDelivery: true }
             : guardBase,
         schema: stageSchema(stage) as unknown as Record<string, unknown>,
         maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,

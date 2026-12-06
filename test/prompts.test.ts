@@ -127,13 +127,19 @@ describe('種類ごとの案内', () => {
     notes: [],
   };
 
-  it('調査の ① は、変更せず仮説を 2 つ以上立てて確かめたことと未確認を分ける。⑥ は PR ではなく所見と次の候補', () => {
+  it('調査の ① は、コードを直さず仮説を 2 つ以上立てて確かめたことと未確認を分ける。⑥ は PR ではなく所見と次の候補', () => {
     const problem = stagePrompt({
       ...base,
       stage: 'problem',
       kind: 'investigation',
     });
-    for (const t of ['2 つ', '未確認', 'ファイルを変更しない', 'PR は出さない'])
+    for (const t of [
+      '2 つ',
+      '未確認',
+      'コードを直すこともしない',
+      '動かして確かめ',
+      'PR は出さない',
+    ])
       expect(problem).toContain(t);
     expect(problem).not.toContain('ほんとにいまやる');
     const report = stagePrompt({
