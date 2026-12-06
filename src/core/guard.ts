@@ -295,10 +295,10 @@ const RULES: Rule[] = [
 /** 書き換えをしないコマンド（reviewer 用）。先頭のコマンドで判定する */
 // 読み取りのコマンドでも、書き換えになる使い方（find -delete、sort -o、awk の system、git branch -D など）
 const READ_ONLY_WRITES =
-  /^(?:find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|sort\b.*\s(?:-o\b|--output\b)|awk\b|git\s+branch\b.*\s(?:-[dDmMcCf]\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--edit-description\b))/;
+  /^(?:find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|sort\b.*\s(?:-o\b|--output\b)|awk\b|git\s+fetch\b.*(?::|--upload-pack|--exec\b|--update-head-ok|\s-u\b)|git\s+branch\b.*\s(?:-[dDmMcCf]\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--edit-description\b))/;
 
 const READ_ONLY_COMMANDS =
-  /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|pnpm\s+exec\s+(?:oxlint|tsc|vitest|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
+  /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame|fetch)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|pnpm\s+exec\s+(?:oxlint|tsc|vitest|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
 
 const MCP_READ_WORDS = new Set([
   'get',
@@ -434,6 +434,12 @@ export function decide(
       const parts = bare
         .split(/&&|\|\||[;|&\n]/)
         .map((p) => p.trim())
+        // レビュアーは `git -C <作業用のコピー> diff` と書くことがある。作業用のコピーを指すときだけ外して読む
+        .map((p) =>
+          p.replace(/^git\s+-C\s+(\S+)\s+/, (all, dir: string) =>
+            path.resolve(dir) === path.resolve(ctx.workspace) ? 'git ' : all,
+          ),
+        )
         .filter(Boolean);
       const writes = parts.some((p) => READ_ONLY_WRITES.test(p));
       if (

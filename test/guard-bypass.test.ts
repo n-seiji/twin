@@ -136,3 +136,27 @@ describe('調査（noDelivery）は、書き方を変えても届けられない
     expect(bash('gh pr comment 3 -b hi').behavior).toBe('deny');
   });
 });
+
+describe('レビュアーが実際に使った読み取りの git', () => {
+  const ro: GuardContext = {
+    workspace: '/w/app',
+    baseBranch: 'main',
+    readOnly: true,
+  };
+  it.each([
+    'git fetch -q origin 2>&1 | tail -2; git log --oneline origin/main..HEAD; git diff origin/main...HEAD',
+    'git -C /w/app diff origin/main...HEAD',
+    'git fetch origin main',
+  ])('通す: %s', (command) => {
+    expect(decide('Bash', { command }, ro).behavior).toBe('allow');
+  });
+  it.each([
+    'git -C /w/app commit -am x',
+    'git fetch origin main:main',
+    'git fetch origin +refs/heads/x:refs/remotes/origin/main',
+    'git -C /elsewhere diff',
+    'git fetch --upload-pack=./x origin',
+  ])('断る: %s', (command) => {
+    expect(decide('Bash', { command }, ro).behavior).toBe('deny');
+  });
+});
