@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   describeAction,
+  firstLines,
   parseCommentBody,
   summarizeRun,
 } from '../src/renderer/run-view';
@@ -175,5 +176,14 @@ describe('parseCommentBody', () => {
 
   it('空なら段落は無い', () => {
     expect(parseCommentBody('  \n\n ')).toEqual([]);
+  });
+});
+
+describe('firstLines', () => {
+  it('先頭の n 行だけ返し、切ったかどうかを伝える。空行は数えない', () => {
+    const text = ['a', '', 'b', 'c', 'd'].join('\n');
+    expect(firstLines(text, 3)).toEqual({ text: 'a\n\nb\nc', cut: true });
+    expect(firstLines(text, 10)).toEqual({ text, cut: false });
+    expect(firstLines('', 3)).toEqual({ text: '', cut: false });
   });
 });

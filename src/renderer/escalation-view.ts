@@ -1,9 +1,15 @@
 import { describeBlocked } from '../shared/blocked';
-import type { TicketComment } from '../shared/types';
+import {
+  HEADLINE_MAX,
+  type PullRequest,
+  type TicketComment,
+} from '../shared/types';
 
 /** 分身が出した確認コメント（prompts.ts の escalationComment）を、画面で出せる形に読み戻す。Node に依存しない */
 
 export interface Escalation {
+  /** 何を聞かれているか（1 行）。古いコメントは質問の最初の 1 文から作る */
+  headline: string;
   background: string;
   question: string;
   options: {
@@ -11,6 +17,9 @@ export interface Escalation {
     text: string;
     consequence: string;
     recommended: boolean;
+    /** 本人に手を動かしてもらい、結果を貼ってもらう案。inputHint は何を貼るか */
+    needsInput: boolean;
+    inputHint?: string;
   }[];
   recommendedReason: string;
   lookAt: { title: string; url: string }[];
@@ -21,6 +30,8 @@ export interface Escalation {
 const SECTION = /^#### (背景|質問|選択肢|推奨の理由|見てほしいもの)\s*$/;
 const OPTION = /^(\d+)\.\s+(.*)$/;
 const CONSEQUENCE = /^\s+-\s+選ぶと:\s*(.*)$/;
+const INPUT_NEEDED = /^\s+-\s+入力が必要:\s*(.*)$/;
+const HEADLINE = /^\*\*(.+)\*\*$/;
 const LINK = /^- \[(.*)\]\((\S+)\)$/;
 const RECOMMENDED = '（推奨）';
 
@@ -52,11 +63,12 @@ export function parseEscalation(body: string): Escalation {
     .filter((l) => !l.startsWith('返信で番号か方針を'));
 
   const sections: Record<string, string[]> = {};
+  const preamble: string[] = [];
   let current: string[] | undefined;
   for (const line of lines) {
     const m = SECTION.exec(line);
     if (m) current = sections[m[1]!] = [];
-    else current?.push(line);
+    else (current ?? preamble).push(line);
   }
   const text = (name: string) => (sections[name] ?? []).join('\n').trim();
 
@@ -72,11 +84,17 @@ export function parseEscalation(body: string): Escalation {
         text: label.replace(RECOMMENDED, '').trim(),
         consequence: '',
         recommended: label.includes(RECOMMENDED),
+        needsInput: false,
       });
       continue;
     }
     const c = CONSEQUENCE.exec(line);
     if (c && options.length) options.at(-1)!.consequence = c[1]!.trim();
+    const input = INPUT_NEEDED.exec(line);
+    if (input && options.length) {
+      options.at(-1)!.needsInput = true;
+      options.at(-1)!.inputHint = input[1]!.trim();
+    }
   }
 
   const lookAt = (sections['見てほしいもの'] ?? []).flatMap((l) => {
@@ -86,9 +104,14 @@ export function parseEscalation(body: string): Escalation {
 
   if (legacy) options.push(...legacy.options);
 
+  const question = legacy ? legacy.question : text('質問');
+  const written = preamble
+    .map((l) => HEADLINE.exec(l.trim())?.[1])
+    .find((h) => h !== undefined);
   return {
+    headline: written?.trim() || headlineFromQuestion(question),
     background: text('背景'),
-    question: legacy ? legacy.question : text('質問'),
+    question,
     options,
     recommendedReason: text('推奨の理由'),
     lookAt,
@@ -99,6 +122,32 @@ export function parseEscalation(body: string): Escalation {
         }
       : undefined,
   };
+}
+
+/** 見出しの無い古いコメント: 質問の最初の 1 文を、30 文字で切る */
+function headlineFromQuestion(question: string): string {
+  const first = /^[^。？?！!\n]*[。？?！!]?/.exec(question.trim())?.[0] ?? '';
+  const chars = [...first.replace(/[`*]/g, '').trim()];
+  return chars.length > HEADLINE_MAX
+    ? `${chars.slice(0, HEADLINE_MAX).join('')}…`
+    : chars.join('');
+}
+
+/** いま答えるべき相談の見出し。ボードのカードに出す */
+export function escalationHeadline(
+  comments: TicketComment[],
+): string | undefined {
+  const c = currentEscalation(comments);
+  return c ? parseEscalation(c.body).headline || undefined : undefined;
+}
+
+/** 見てほしいものの表示名。PR の URL なら「#番号 タイトル」にして、何を開くかが分かるようにする */
+export function lookAtTitle(
+  l: { title: string; url: string },
+  prs: Pick<PullRequest, 'number' | 'title' | 'url'>[],
+): string {
+  const pr = prs.find((p) => p.url === l.url);
+  return pr ? `#${pr.number} ${pr.title}` : l.title;
 }
 
 const LEGACY_HEADING = /^#{1,4}\s*判断をお願いします\s*$/;
@@ -120,6 +169,7 @@ function parseLegacy(
       text: label.replace(RECOMMENDED, '').trim(),
       consequence: '',
       recommended: label.includes(RECOMMENDED),
+      needsInput: false,
     };
   });
   return { question: rows.slice(0, start).join('\n').trim(), options };
@@ -156,15 +206,43 @@ export function sendFailure(error: string): {
 
 type Option = Escalation['options'][number];
 
-/** 送る返答。選んだ選択肢の行に、補足を続ける。選んでいなければ、書いた方針だけ */
+/** 貼った文字を囲むコードの囲み。貼った文字の中の ``` より長くして、囲みを閉じさせない */
+function fenced(text: string): string {
+  const longest = Math.max(
+    0,
+    ...(text.match(/`+/g) ?? []).map((m) => m.length),
+  );
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  return `${fence}\n${text}\n${fence}`;
+}
+
+/** 送る返答。選んだ選択肢の行に、補足と、貼った文字（コードの囲み）を続ける。選んでいなければ、書いた方針だけ */
 export function answerText(
   selected: Option | undefined,
   extra: string,
+  pasted = '',
 ): string {
   const note = extra.trim();
   if (!selected) return note;
-  const line = `${selected.number}. ${selected.text}`;
-  return note ? `${line}\n${note}` : line;
+  const input = selected.needsInput ? pasted.trim() : '';
+  const head = `${selected.number}. ${selected.text}`;
+  return [note ? `${head}\n${note}` : head, input ? fenced(input) : '']
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** 送れない理由。送れるなら undefined。押せない理由が、ボタンの横で分かるようにする */
+export function sendBlocker(
+  selected: Option | undefined,
+  extra: string,
+  pasted: string,
+): string | undefined {
+  if (!selected)
+    return extra.trim() ? undefined : '選択肢を選ぶか、方針を書くと送れます';
+  if (needsFreeText(selected) && !extra.trim()) return '方針を書くと送れます';
+  if (selected.needsInput && !pasted.trim())
+    return `「${selected.inputHint}」を貼ると送れます`;
+  return undefined;
 }
 
 /** 送るボタンの名前。何を送るかが、押す前に分かるようにする */

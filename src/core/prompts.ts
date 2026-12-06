@@ -1,5 +1,7 @@
 import {
+  HEADLINE_MAX,
   KIND_NAME,
+  STAGE_LABEL,
   TICKET_KINDS,
   type Autonomy,
   type Stage,
@@ -14,6 +16,7 @@ import { marker } from './domain';
  * エージェントは Issue に直接書かない。最後の JSON を分身の本体が Issue に書く。
  */
 
+/** AI に渡すプロンプトの中の呼び名（円数字つき）。Issue と画面には STAGE_LABEL の呼び名を使う */
 export const STAGE_TITLE: Record<Stage, string> = {
   problem: '① 課題の深掘り',
   solutions: '② 解決策の検討',
@@ -120,6 +123,7 @@ export function systemAppend(profile: string): string {
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
 - ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められたら同じ操作を繰り返さず、できる作業を終えて outcome を "escalate" にし、何をしたかったか・なぜかを escalation に書く
 - 書くものは日本語で、本人が後から読んで分かるように
+- ステージの呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・実装・レビュー・共有で書く（①〜⑥ の円数字は使わない）
 
 # 作業の進め方（いつも守る）
 - 着手の前に、ゴールを自分の言葉で言い直す。そのゴールを満たす最小の変更だけを行う。頼まれていない改善（整形、リファクタ、ついでの修正）は入れない。気づいたことは、成果の「別件として気づいたこと」に 1 行で書く
@@ -177,10 +181,11 @@ const scopeSection = (scope?: Scope) =>
 `
     : '';
 
-const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは、escalation を必ず埋める。読むのは、この作業を追っていない本人。escalation だけ読めば答えられるように書く。
-- background: 何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない
+const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは、escalation を必ず埋める。読むのは、この作業を追っていない本人。朝、ボードを開いて 30 秒で答えられるように書く。
+- headline: 何を聞かれているかを 1 行で（30 文字まで）。例: 「package のエラーをどう取るか」。ボードのカードにそのまま出る
+- background: 3 文まで。何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない。説明していない略語や、「仮説 A」のような呼び名を使わない。候補を指すときは、背景の中で (A) …、(B) … と先に説明する。「このステージ」とは書かず、ステージの名前で書く
 - question: 本人に決めてほしいことを 1 つ
-- options: 選択肢ごとに label と、選んだら何が起きるか（consequence）
+- options: 選択肢ごとに label と、選んだら何が起きるか（consequence）。選択肢だけ読んで意味が通るように書く（背景や他の選択肢を読まないと分からない書き方にしない）。本人に手を動かしてもらい、結果を持ち帰ってもらう選択肢は needs_input を true にして、input_hint に「何を貼ってほしいか」を書く（本人が答えるときに貼る欄が出る）
 - recommended（1 始まり）と recommended_reason: 勧める案と、その理由。勧める案が無いときは recommended を付けず、recommended_reason に勧めない理由を書く
 - look_at: 本人が開くとよいもの（PR など）の title と url。無ければ空の配列`;
 
@@ -293,12 +298,17 @@ const STAGE_SCHEMA = {
     escalation: {
       type: 'object',
       additionalProperties: false,
-      required: ['background', 'question', 'options', 'look_at'],
+      required: ['headline', 'background', 'question', 'options', 'look_at'],
       properties: {
+        headline: {
+          type: 'string',
+          description:
+            '何を聞かれているかを 1 行で、30 文字まで。例: package のエラーをどう取るか',
+        },
         background: {
           type: 'string',
           description:
-            '何をしていて、なぜこの判断が出てきたか。この作業を追っていない人に分かる平易な日本語。生のコマンドは書かない',
+            '3 文まで。何をしていて、なぜこの判断が出てきたか。この作業を追っていない人に分かる平易な日本語。生のコマンドや、説明の無い略語・「仮説 A」のような呼び名は書かない',
         },
         question: { type: 'string' },
         options: {
@@ -312,6 +322,15 @@ const STAGE_SCHEMA = {
               consequence: {
                 type: 'string',
                 description: 'この案を選ぶと何が起きるか',
+              },
+              needs_input: {
+                type: 'boolean',
+                description:
+                  '本人に手を動かしてもらい、結果を貼ってもらう案なら true',
+              },
+              input_hint: {
+                type: 'string',
+                description: 'needs_input が true のとき、何を貼ってほしいか',
               },
             },
           },
@@ -420,9 +439,18 @@ export function isTriageOutput(v: unknown): v is TriageOutput {
 }
 
 export interface Escalation {
+  /** 何を聞かれているかを 1 行で。ボードのカードに出る */
+  headline: string;
   background: string;
   question: string;
-  options: { label: string; consequence: string }[];
+  options: {
+    label: string;
+    consequence: string;
+    /** 本人に手を動かしてもらい、結果を貼ってもらう案 */
+    needs_input?: boolean;
+    /** needs_input のとき、何を貼ってほしいか */
+    input_hint?: string;
+  }[];
   /** options の何番目（1 始まり）を勧めるか */
   recommended?: number;
   recommended_reason?: string;
@@ -437,11 +465,18 @@ export function isEscalation(v: unknown): v is Escalation {
   const e = v as Escalation | undefined;
   return Boolean(
     e &&
+    isText(e.headline) &&
+    !/\n/.test(e.headline.trim()) &&
     isText(e.background) &&
     isText(e.question) &&
     Array.isArray(e.options) &&
     e.options.every(
-      (o) => o && isText(o.label) && typeof o.consequence === 'string',
+      (o) =>
+        o &&
+        isText(o.label) &&
+        typeof o.consequence === 'string' &&
+        (o.needs_input === undefined || typeof o.needs_input === 'boolean') &&
+        (o.needs_input !== true || isText(o.input_hint)),
     ) &&
     Array.isArray(e.look_at) &&
     e.look_at.every(
@@ -582,7 +617,7 @@ export function stageComment(
       ? `${GOAL_HEADING}\n${out.goal.trim()}\n\n${CHANGE_HEADING}\n${out.smallest_change.trim()}\n\n${RESULT_HEADING}\n`
       : '';
   return `${marker('stage', { stage, run, outcome: out.outcome })}
-### ${STAGE_TITLE[stage]}
+### ${STAGE_LABEL[stage]}
 
 ${scope}${out.summary_markdown.trim()}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
 }
@@ -592,7 +627,7 @@ ${scope}${out.summary_markdown.trim()}${out.pr_url ? `\n\nPR: ${out.pr_url}` : '
  */
 export function triageComment(out: TriageOutput, skipped: Stage[]): string {
   const skips = skipped.length
-    ? `\n${skipped.map((s) => `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}`).join('と ')}は省きます。`
+    ? `\n${skipped.map((s) => STAGE_LABEL[s]).join('と')}は省きます。`
     : '';
   return `${marker('triage', { kind: out.kind })}
 ### 振り分け: ${KIND_NAME[out.kind]}
@@ -614,7 +649,7 @@ export function routeComment(
   stage: Stage,
 ): string {
   return `${marker('route', { kind: to })}
-${STAGE_NUMBER[stage]} ${STAGE_SHORT[stage]}が要るので、種類を「${KIND_NAME[from ?? 'feature']}」から「${KIND_NAME[to]}」に広げました。${FOOTER}`;
+${STAGE_LABEL[stage]}が要るので、種類を「${KIND_NAME[from ?? 'feature']}」から「${KIND_NAME[to]}」に広げました。${FOOTER}`;
 }
 
 export function decisionComment(
@@ -646,7 +681,7 @@ export function reviewComment(
     escalate: '本人に確認',
   }[r.verdict];
   return `${marker('review', { gate, verdict: r.verdict, round })}
-### AI レビュー（${gate === 'selection' ? '③ 選択' : '⑤ 実装'}）: ${label}
+### AI レビュー（${gate === 'selection' ? STAGE_LABEL.selection : STAGE_LABEL.implementation}）: ${label}
 
 ${r.findings_markdown.trim()}${FOOTER}`;
 }
@@ -669,6 +704,14 @@ function detailsBlock(d: { summary: string; body: string }): string {
 
 const oneLine = (t: string) => t.replace(/\s*\n\s*/g, ' ').trim();
 
+/** 見出しは 1 行、30 文字まで。長いときは切る。「**」は見出しの目印と紛れるので除く */
+const clipHeadline = (t: string) => {
+  const chars = [...oneLine(t).replace(/\*/g, '')];
+  return chars.length > HEADLINE_MAX
+    ? `${chars.slice(0, HEADLINE_MAX - 1).join('')}…`
+    : chars.join('');
+};
+
 /**
  * 本人への確認。アプリが見出しと「N. 選択肢（推奨）」の行を読み戻す（renderer/escalation-view.ts）ので、形を変えるときは両方を直す。
  * details は生のコマンドなど、読まなくても答えられるが後で確かめたいもの。折りたたんで末尾に置く
@@ -682,7 +725,7 @@ export function escalationComment(
   const opts = e.options
     .map(
       (o, idx) =>
-        `${idx + 1}. ${oneLine(o.label)}${e.recommended === idx + 1 ? '（推奨）' : ''}${o.consequence.trim() ? `\n   - 選ぶと: ${oneLine(o.consequence)}` : ''}`,
+        `${idx + 1}. ${oneLine(o.label)}${e.recommended === idx + 1 ? '（推奨）' : ''}${o.consequence.trim() ? `\n   - 選ぶと: ${oneLine(o.consequence)}` : ''}${o.needs_input && o.input_hint?.trim() ? `\n   - 入力が必要: ${oneLine(o.input_hint)}` : ''}`,
     )
     .join('\n');
   const links =
@@ -691,6 +734,8 @@ export function escalationComment(
       .join('\n') || '開いて確認するものは特にありません。';
   return `${marker('escalation', { id, reason })}
 ### 判断をお願いします
+
+**${clipHeadline(e.headline)}**
 
 #### 背景
 ${e.background.trim()}

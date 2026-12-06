@@ -1,4 +1,10 @@
-import { STAGE_LABEL, type Stage, type Ticket } from '../shared/types';
+import {
+  KIND_NAME,
+  STAGE_LABEL,
+  type Stage,
+  type Ticket,
+  type TicketKind,
+} from '../shared/types';
 
 // ボード（ホーム画面）の列分けと、表示用の小さな純粋関数。
 
@@ -8,15 +14,23 @@ export const STAGES: { id: Stage; label: string }[] = (
 export const stageLabel = (s: Stage): string =>
   STAGES.find((x) => x.id === s)?.label ?? s;
 
+/** 調査は変更せず調べて報告するだけなので、ステージバーでは何をする段階かを動詞で言う（id は変えない） */
+const INVESTIGATION_LABEL: Partial<Record<Stage, string>> = {
+  problem: '調べる',
+  report: '報告する',
+};
+
 /** ステージバーに出す手順。手順に無いステージにいるときは、順序で前のものだけを済みにする */
 export function routeSteps(
   route: Stage[],
   current: Stage,
+  kind?: TicketKind,
 ): { id: Stage; label: string; state: 'past' | 'current' | '' }[] {
   const order = (s: Stage) => STAGES.findIndex((x) => x.id === s);
   return route.map((id) => ({
     id,
-    label: stageLabel(id),
+    label:
+      (kind === 'investigation' && INVESTIGATION_LABEL[id]) || stageLabel(id),
     state:
       id === current ? 'current' : order(id) < order(current) ? 'past' : '',
   }));
@@ -65,10 +79,20 @@ export function boardColumns(
   return COLUMNS.map((c) => ({
     id: c.id,
     title: c.title,
-    tickets: tickets.filter((t) =>
-      c.id === 'yours' ? waiting(t) : !waiting(t) && c.stages.includes(t.stage),
-    ),
+    tickets:
+      c.id === 'yours'
+        ? // 待たせている時間が長い（更新が古い）順。一覧の並びは更新が新しい順なので、ここで並べ直す
+          tickets
+            .filter(waiting)
+            .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
+        : tickets.filter((t) => !waiting(t) && c.stages.includes(t.stage)),
   }));
+}
+
+/** カードの最後の行。判断待ちは止まっている段階を言う。種類が未判定なら種類は省く */
+export function cardStatusLine(t: Ticket, waiting: boolean): string {
+  const stage = `${stageLabel(t.stage)}${waiting ? 'で停止' : ''}`;
+  return t.kind ? `${KIND_NAME[t.kind]} · ${stage}` : stage;
 }
 
 /** 「12 分前」のような言い方。時計のずれで未来になっても「たった今」 */

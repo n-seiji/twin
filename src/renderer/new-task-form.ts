@@ -93,8 +93,12 @@ export function newTaskForm(deps: {
 
   return {
     root,
-    setRepos: (repos: string[]) =>
-      clear(repoSelect, ...repos.map((r) => el('option', { value: r }, r))),
+    /** 読み直しのたびに呼ばれる。選んでいるリポジトリは、まだ一覧にあれば保つ */
+    setRepos: (repos: string[]) => {
+      const chosen = repoSelect.value;
+      clear(repoSelect, ...repos.map((r) => el('option', { value: r }, r)));
+      if (repos.includes(chosen)) repoSelect.value = chosen;
+    },
     setAutonomy: (a: Autonomy) => (note.textContent = afterCreateNote(a)),
   };
 }

@@ -4,6 +4,7 @@ import {
   shortTime,
   summarizeJourney,
 } from '../src/renderer/journey';
+import { escalationComment } from '../src/core/prompts';
 import type { PullRequest, Ticket, TicketComment } from '../src/shared/types';
 
 const at = (h: number, m: number) => new Date(2026, 11, 7, h, m).toISOString();
@@ -55,7 +56,7 @@ const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
 });
 
 describe('summarizeJourney', () => {
-  it('種類と省いたステージ、PR、止まっている理由と時刻を短い行にする', () => {
+  it('分身がしたことを、内部のステージ名でなく言葉で短い行にする', () => {
     const lines = summarizeJourney(
       ticket(),
       [
@@ -66,17 +67,25 @@ describe('summarizeJourney', () => {
         comment(
           'escalation',
           { id: 'e-1', reason: 'external_send' },
-          { createdAt: at(0, 18) },
+          {
+            createdAt: at(0, 18),
+            body: escalationComment('e-1', 'external_send', {
+              headline: 'package のエラーをどう取るか',
+              background: 'b',
+              question: 'q',
+              options: [],
+              look_at: [],
+            }),
+          },
         ),
       ],
       [pr()],
     );
     expect(lines).toEqual([
-      '種類: 記載の修正（解決策と選択は省略）',
-      '済んだ: 課題 → 実装',
+      '記載の修正として受けた',
       '実装: PR #5（下書き、+1 −0）を作成',
-      'AI レビュー: 承認 1 回',
-      'レビュー中に停止: あなたの判断待ち（0:18）',
+      'AI レビュー: 承認',
+      'レビューで止まっています: package のエラーをどう取るか（0:18 から待っています）',
     ]);
   });
 
@@ -110,6 +119,7 @@ describe('summarizeJourney', () => {
         comment('route', { kind: 'feature' }),
         comment('review', { gate: 'review', verdict: 'revise', round: '1' }),
         comment('review', { gate: 'review', verdict: 'approve', round: '2' }),
+        comment('review', { gate: 'review', verdict: 'revise', round: '1' }),
       ],
       [
         pr({ state: 'open', number: 7 }),
@@ -117,10 +127,10 @@ describe('summarizeJourney', () => {
       ],
     );
     expect(lines).toEqual([
-      '種類: 機能',
-      '手順を「機能」に広げた',
+      '機能として受けた',
+      '種類を「機能」に広げた',
       '実装: PR #7（レビュー待ち、+1 −0）、PR #8（マージ済み、+10 −2）',
-      'AI レビュー: 承認 1 回、要修正 1 回',
+      'AI レビュー: 要修正 → 承認 → 要修正',
       '完了: マージはあなたが行います',
     ]);
   });
@@ -155,5 +165,47 @@ describe('shortTime', () => {
   it('月/日 時:分', () => {
     expect(shortTime(at(0, 16))).toBe('12/7 0:16');
     expect(shortTime(at(13, 5))).toBe('12/7 13:05');
+  });
+});
+
+describe('summarizeJourney の言い方', () => {
+  const invest = ticket({
+    kind: 'investigation',
+    route: ['problem', 'report', 'done'],
+    needsHuman: false,
+    stage: 'problem',
+  });
+  it('調査は、コードを変えず報告だけすると言う', () => {
+    expect(summarizeJourney(invest, [], [])).toEqual([
+      '調査として受けた（コードは変えず、報告だけする）',
+    ]);
+  });
+  it('調査の完了にマージは出さない。報告を書いたら 1 行足す', () => {
+    const esc = comment(
+      'escalation',
+      { id: 'e' },
+      { createdAt: at(1, 5), body: 'headline なし' },
+    );
+    expect(
+      summarizeJourney({ ...invest, needsHuman: true }, [esc], []).at(-1),
+    ).toBe('課題で止まっています（1:05 から待っています）');
+    const done = summarizeJourney(
+      { ...invest, stage: 'done' },
+      [comment('stage', { stage: 'report', outcome: 'advance' })],
+      [],
+    );
+    expect(done).toEqual([
+      '調査として受けた（コードは変えず、報告だけする）',
+      '調査の報告を Issue にコメントした',
+      '完了',
+    ]);
+  });
+  it('どの行にも円数字と内部の用語を出さない', () => {
+    const lines = summarizeJourney(
+      ticket(),
+      [comment('triage', { kind: 'docs' })],
+      [pr()],
+    );
+    expect(lines.join('\n')).not.toMatch(/[①-⑥]|省略|済んだ|中に停止/);
   });
 });

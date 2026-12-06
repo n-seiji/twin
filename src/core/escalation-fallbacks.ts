@@ -14,7 +14,7 @@ const name = (stage: Stage) => STAGE_LABEL[stage];
 
 const INSTRUCT: Escalation['options'][number] = {
   label: '方針を指示する（返信に書く）',
-  consequence: '返信に書いた方針で、分身が同じステージをやり直します。',
+  consequence: '返信に書いた方針で、分身が同じ段階をやり直します。',
 };
 
 const clip = (t: string, n = 600) =>
@@ -35,6 +35,7 @@ export function blockedEscalation(
 ): Escalation {
   const finished = out.outcome === 'advance';
   return {
+    headline: `${name(stage)}: この操作なしで続けてよいか`,
     background: `${name(stage)}の作業中に、分身が${describeBlocked(b.command, b.kind)}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました。${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}`,
     question:
       'この操作なしで続けますか、それともあなたが実行してから続けますか？',
@@ -50,7 +51,7 @@ export function blockedEscalation(
       },
       {
         label: '方針を書いて指示する',
-        consequence: '下の欄に書いた方針で、分身が同じステージをやり直します。',
+        consequence: '下の欄に書いた方針で、分身が同じ段階をやり直します。',
       },
     ],
     ...(finished
@@ -74,12 +75,13 @@ export function uncertainEscalation(
   const d = out.decision;
   if (!d) {
     return {
+      headline: `${name(stage)}: どの方針で進めるか`,
       background: `${name(stage)}の作業で、分身が本人の判断を求めて止まりました。直前のコメントの内容: ${clip(out.summary_markdown)}`,
       question: 'どの方針で進めますか？',
       options: [
         {
           label: 'このまま進める',
-          consequence: '直前のコメントの内容で、次のステージに進みます。',
+          consequence: '直前のコメントの内容で、次の段階に進みます。',
         },
         INSTRUCT,
       ],
@@ -93,6 +95,7 @@ export function uncertainEscalation(
       .map((a) => `${a.option}（見送った理由: ${a.why_not}）`)
       .join('、') || 'なし';
   return {
+    headline: `${name(stage)}: どの案で進めるか`,
     background: `${name(stage)}で「${d.chosen}」を選びましたが、確信度が低いため止めました。選んだ理由: ${d.rationale}。他の候補: ${alts}。`,
     question: 'どの案で進めますか？',
     options: [
@@ -114,6 +117,7 @@ export function uncertainEscalation(
 
 export function wontdoEscalation(stage: Stage, out: StageOutput): Escalation {
   return {
+    headline: `${name(stage)}: 「やらない」でよいか`,
     background: `${name(stage)}の検討で、分身は「いまはやらない」が最善と判断しました。直前のコメントの内容: ${clip(out.summary_markdown)}`,
     question: '「やらない」という結論でよいですか？',
     options: [
@@ -123,7 +127,7 @@ export function wontdoEscalation(stage: Stage, out: StageOutput): Escalation {
       },
       {
         label: 'やる。課題を見直して進める',
-        consequence: '返信を踏まえて、分身が同じステージをやり直します。',
+        consequence: '返信を踏まえて、分身が同じ段階をやり直します。',
       },
       INSTRUCT,
     ],
@@ -135,6 +139,7 @@ export function wontdoEscalation(stage: Stage, out: StageOutput): Escalation {
 
 export function maxTurnsEscalation(stage: Stage, turns: number): Escalation {
   return {
+    headline: `${name(stage)}: 上限に達した。どう進めるか`,
     background: `${name(stage)}の作業が、決められたターン数（${turns} ターン）を使っても終わりませんでした。途中の内容は Issue に出ていません。`,
     question: 'どう進めますか？',
     options: [
@@ -146,7 +151,7 @@ export function maxTurnsEscalation(stage: Stage, turns: number): Escalation {
       {
         label: 'ここまでの内容で次に進める',
         consequence:
-          '作業ブランチにあるものを前提に、返信を踏まえて同じステージを続けます。',
+          '作業ブランチにあるものを前提に、返信を踏まえて同じ段階を続けます。',
       },
       INSTRUCT,
     ],
@@ -163,6 +168,7 @@ export function disagreementEscalation(
   findings: string,
 ): Escalation {
   return {
+    headline: `${name(stage)}: レビューが承認しない`,
     background: `${name(stage)}の AI レビューが ${rounds} 回続けて承認にならず、やり取りの上限に達しました。直近のレビューの内容: ${clip(findings) || '（取得できませんでした）'}`,
     question: 'どう進めますか？',
     options: [
@@ -184,13 +190,14 @@ export function disagreementEscalation(
 
 export function reviewerEscalation(stage: Stage, findings: string): Escalation {
   return {
+    headline: `${name(stage)}: AI だけでは決められない`,
     background: `${name(stage)}の AI レビュアーが、AI だけでは決められないと判断しました。レビュアーの指摘: ${clip(findings)}`,
     question: 'どう進めますか？',
     options: [
       {
         label: 'このまま進める',
         consequence:
-          '指摘を踏まえたうえで、いまの内容のまま次のステージに進みます。',
+          '指摘を踏まえたうえで、いまの内容のまま次の段階に進みます。',
       },
       INSTRUCT,
     ],

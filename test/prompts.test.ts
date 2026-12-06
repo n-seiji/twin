@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  escalationComment,
+  isEscalation,
   parseScope,
+  reviewComment,
+  routeComment,
+  stageComment,
   stagePrompt,
+  stageSchema,
   systemAppend,
   triageComment,
   triagePrompt,
@@ -175,10 +181,130 @@ describe('種類ごとの案内', () => {
     );
     expect(body.startsWith('<!-- twin:triage kind=docs -->')).toBe(true);
     expect(body).toContain('記載の修正');
-    expect(body).toContain('① 課題と ② 解決策と ③ 選択は省きます');
+    expect(body).toContain('課題と解決策と選択は省きます');
     expect(parseScope(body)).toEqual({
       goal: 'README に 1 行足す',
       smallest_change: 'README.md に 1 行。他は触らない',
     });
+  });
+});
+
+const valid = {
+  headline: 'package のエラーをどう取るか',
+  background: '実装中です。',
+  question: 'どれで進めますか？',
+  options: [
+    {
+      label: '自分で実行する',
+      consequence: '結果を貼る',
+      needs_input: true,
+      input_hint: '実行結果',
+    },
+    { label: '見送る', consequence: '何もしない' },
+  ],
+  look_at: [],
+};
+
+describe('相談の書き方の決まり', () => {
+  const guide = stagePrompt({
+    ticket,
+    stage: 'implementation',
+    comments: [],
+    workspace: '/w',
+    branch: 'b',
+    baseBranch: 'main',
+    autonomy: 'supervised',
+    repoInstructions: '',
+    notes: [],
+  });
+
+  it('見出し・3 文・略語・選択肢だけで通じること・貼る欄を AI に求める', () => {
+    for (const t of [
+      'headline',
+      '30 文字',
+      '3 文まで',
+      '仮説 A',
+      'このステージ',
+      'needs_input',
+      'input_hint',
+    ])
+      expect(guide).toContain(t);
+  });
+
+  it('スキーマは headline を必須にし、選択肢に needs_input と input_hint を持たせる', () => {
+    const esc = stageSchema('implementation').properties.escalation;
+    expect(esc.required).toContain('headline');
+    expect(Object.keys(esc.properties.options.items.properties)).toEqual(
+      expect.arrayContaining(['needs_input', 'input_hint']),
+    );
+    expect(esc.properties.options.items.required).not.toContain('needs_input');
+  });
+
+  it('isEscalation は headline と、貼る欄の指定を確かめる', () => {
+    expect(isEscalation(valid)).toBe(true);
+    expect(isEscalation({ ...valid, headline: undefined })).toBe(false);
+    expect(isEscalation({ ...valid, headline: ' ' })).toBe(false);
+    expect(isEscalation({ ...valid, headline: 'a\nb' })).toBe(false);
+    expect(
+      isEscalation({
+        ...valid,
+        options: [{ label: 'x', consequence: '', needs_input: true }],
+      }),
+    ).toBe(false);
+    expect(
+      isEscalation({
+        ...valid,
+        options: [{ label: 'x', consequence: '', needs_input: 'yes' }],
+      }),
+    ).toBe(false);
+  });
+
+  it('見出しは 1 行目に太字で、貼る欄のある選択肢には「入力が必要」の行が付く。長い見出しは 30 文字で切る', () => {
+    const body = escalationComment('e-1', 'agent', valid);
+    expect(body).toContain(
+      '### 判断をお願いします\n\n**package のエラーをどう取るか**\n\n#### 背景',
+    );
+    expect(body).toContain(
+      '1. 自分で実行する\n   - 選ぶと: 結果を貼る\n   - 入力が必要: 実行結果',
+    );
+    expect(body).not.toContain(
+      '2. 見送る\n   - 選ぶと: 何もしない\n   - 入力が必要',
+    );
+    const long = escalationComment('e-1', 'agent', {
+      ...valid,
+      headline: 'あ'.repeat(40),
+    });
+    expect(long).toContain(`**${'あ'.repeat(29)}…**`);
+  });
+});
+
+describe('Issue に書く見出しは、画面と同じステージの呼び名', () => {
+  it('成果・AI レビュー・手順の変更に円数字を使わない', () => {
+    const stage = stageComment(
+      'problem',
+      { summary_markdown: '本文', outcome: 'advance' },
+      'r1',
+    );
+    expect(stage).toContain('### 課題\n');
+    expect(
+      stageComment(
+        'report',
+        { summary_markdown: 'x', outcome: 'advance' },
+        'r1',
+      ),
+    ).toContain('### 共有\n');
+    expect(
+      reviewComment(
+        'selection',
+        { verdict: 'approve', findings_markdown: 'x' },
+        1,
+      ),
+    ).toContain('### AI レビュー（選択）: 承認');
+    expect(
+      reviewComment('review', { verdict: 'revise', findings_markdown: 'x' }, 1),
+    ).toContain('### AI レビュー（実装）: 要修正');
+    const route = routeComment('docs', 'feature', 'solutions');
+    expect(route).toContain('解決策が要るので');
+    for (const t of [stage, route]) expect(t).not.toMatch(/[①-⑥]/);
   });
 });

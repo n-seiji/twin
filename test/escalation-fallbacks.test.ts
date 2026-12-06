@@ -127,6 +127,9 @@ describe('どのフォールバックも、勧める案とその理由か、勧�
   for (const [name, e] of Object.entries(all))
     it(name, () => {
       expect(e.recommended_reason?.trim()).toBeTruthy();
+      expect(e.headline.trim()).toBeTruthy();
+      expect([...e.headline].length).toBeLessThanOrEqual(30);
+      expect(e.headline).not.toContain('\n');
       expect(JSON.stringify(e)).not.toMatch(/[①-⑥]/);
       expect(JSON.stringify(e)).not.toContain('理由の説明は返っていない');
     });

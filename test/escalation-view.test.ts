@@ -3,6 +3,9 @@ import { escalationComment, type Escalation } from '../src/core/prompts';
 import {
   answerText,
   blockedSentence,
+  escalationHeadline,
+  lookAtTitle,
+  sendBlocker,
   needsFreeText,
   submitLabel,
   currentEscalation,
@@ -13,6 +16,7 @@ import {
 import type { TicketComment } from '../src/shared/types';
 
 const full: Escalation = {
+  headline: 'どちらの案で進めるか',
   background:
     'ログイン画面の実装中です。\nパスキー対応には既存の認証ライブラリの更新が要ります。\n1. これは背景の中の番号付きの行',
   question: 'どちらで進めますか？',
@@ -29,6 +33,7 @@ const full: Escalation = {
 describe('parseEscalation', () => {
   it('escalationComment の出力から全ての項目を読み戻す', () => {
     expect(parseEscalation(escalationComment('e-1', 'agent', full))).toEqual({
+      headline: 'どちらの案で進めるか',
       background: full.background,
       question: 'どちらで進めますか？',
       options: [
@@ -37,18 +42,21 @@ describe('parseEscalation', () => {
           text: 'A 案',
           consequence: '既存のまま対応する',
           recommended: false,
+          needsInput: false,
         },
         {
           number: 2,
           text: 'B 案',
           consequence: 'ライブラリを更新する',
           recommended: true,
+          needsInput: false,
         },
         {
           number: 3,
           text: '方針を指示する',
           consequence: '返信の方針でやり直す',
           recommended: false,
+          needsInput: false,
         },
       ],
       recommendedReason: '更新しないと将来困るため',
@@ -135,8 +143,20 @@ describe('parseEscalation の古い形式', () => {
     const r = parseEscalation(old);
     expect(r.question).toBe('どちらで進めますか？');
     expect(r.options).toEqual([
-      { number: 1, text: 'A 案', consequence: '', recommended: false },
-      { number: 2, text: 'B 案', consequence: '', recommended: true },
+      {
+        number: 1,
+        text: 'A 案',
+        consequence: '',
+        recommended: false,
+        needsInput: false,
+      },
+      {
+        number: 2,
+        text: 'B 案',
+        consequence: '',
+        recommended: true,
+        needsInput: false,
+      },
     ]);
   });
 
@@ -241,11 +261,13 @@ describe('blockedSentence', () => {
 });
 
 describe('答え方', () => {
-  const opt = (number: number, text: string) => ({
+  const opt = (number: number, text: string, hint?: string) => ({
     number,
     text,
     consequence: '',
     recommended: false,
+    needsInput: hint !== undefined,
+    inputHint: hint,
   });
 
   it('選んだ選択肢の行に、補足を続けて 1 つの返答にする', () => {
@@ -269,5 +291,164 @@ describe('答え方', () => {
     expect(needsFreeText(opt(3, '方針を書いて指示する'))).toBe(true);
     expect(needsFreeText(opt(3, '方針を指示する（返信に書く）'))).toBe(true);
     expect(needsFreeText(opt(1, 'この操作なしで続けさせる'))).toBe(false);
+  });
+});
+
+describe('貼る欄のある選択肢', () => {
+  const withInput: Escalation = {
+    ...full,
+    options: [
+      {
+        label: '自分で実行して結果を貼る',
+        consequence: '分身が結果を読む',
+        needs_input: true,
+        input_hint: 'pnpm package の出力',
+      },
+      { label: '見送る', consequence: '' },
+    ],
+    recommended: undefined,
+  };
+
+  it('「入力が必要」の行を読み戻して needsInput と inputHint にする', () => {
+    const r = parseEscalation(escalationComment('e-1', 'agent', withInput));
+    expect(r.options[0]).toMatchObject({
+      text: '自分で実行して結果を貼る',
+      consequence: '分身が結果を読む',
+      needsInput: true,
+      inputHint: 'pnpm package の出力',
+    });
+    expect(r.options[1]).toMatchObject({ needsInput: false });
+    expect(r.options[1]?.inputHint).toBeUndefined();
+  });
+
+  it('返答は選択肢の行に、貼った文字をコードの囲みで続ける。囲みは貼った文字の中の ``` より長い', () => {
+    const o = {
+      number: 1,
+      text: '自分で実行して結果を貼る',
+      consequence: '',
+      recommended: false,
+      needsInput: true,
+      inputHint: 'pnpm package の出力',
+    };
+    expect(answerText(o, '', 'Error: x\nat y')).toBe(
+      '1. 自分で実行して結果を貼る\n\n```\nError: x\nat y\n```',
+    );
+    expect(answerText(o, '今夜やりました', ' 出力 ')).toBe(
+      '1. 自分で実行して結果を貼る\n今夜やりました\n\n```\n出力\n```',
+    );
+    expect(answerText(o, '', '```\nnested\n```')).toBe(
+      '1. 自分で実行して結果を貼る\n\n````\n```\nnested\n```\n````',
+    );
+  });
+});
+
+describe('送れない理由（sendBlocker）', () => {
+  const plain = {
+    number: 1,
+    text: 'A',
+    consequence: '',
+    recommended: false,
+    needsInput: false,
+  };
+  it('何も選ばず何も書いていなければ、選ぶか書くよう言う', () => {
+    expect(sendBlocker(undefined, '', '')).toBe(
+      '選択肢を選ぶか、方針を書くと送れます',
+    );
+    expect(sendBlocker(undefined, ' ', '')).toBe(
+      '選択肢を選ぶか、方針を書くと送れます',
+    );
+  });
+  it('選んであれば、選び直せと言わない。必要な入力を言う', () => {
+    expect(sendBlocker(plain, '', '')).toBeUndefined();
+    expect(
+      sendBlocker({ ...plain, text: '方針を書いて指示する' }, '', ''),
+    ).toBe('方針を書くと送れます');
+    expect(
+      sendBlocker(
+        { ...plain, needsInput: true, inputHint: '実行結果' },
+        '',
+        '',
+      ),
+    ).toBe('「実行結果」を貼ると送れます');
+    expect(
+      sendBlocker(
+        { ...plain, needsInput: true, inputHint: '実行結果' },
+        '',
+        'x',
+      ),
+    ).toBeUndefined();
+  });
+  it('方針だけ書いても送れる', () => {
+    expect(sendBlocker(undefined, '方針', '')).toBeUndefined();
+  });
+});
+
+describe('相談の見出し（headline）', () => {
+  it('古いコメントは質問の最初の 1 文を 30 文字で切って見出しにする', () => {
+    const body = escalationComment('e-1', 'agent', {
+      ...full,
+      headline: 'x',
+    }).replace('**x**\n\n', '');
+    expect(parseEscalation(body).headline).toBe('どちらで進めますか？');
+    const long = body.replace(
+      'どちらで進めますか？',
+      `${'あ'.repeat(40)}。次の文`,
+    );
+    expect(parseEscalation(long).headline).toBe(`${'あ'.repeat(30)}…`);
+  });
+  it('見出しも質問も無ければ空', () => {
+    expect(parseEscalation('ただの文章').headline).toBe('');
+  });
+  it('背景の中の太字の行は見出しと取り違えない', () => {
+    const body = escalationComment('e-1', 'agent', {
+      ...full,
+      headline: '本物の見出し',
+      background: '**背景の太字**\n続き',
+    });
+    expect(parseEscalation(body).headline).toBe('本物の見出し');
+  });
+  it('escalationHeadline は最後の相談の見出し。相談が無ければ undefined', () => {
+    const c = (id: number, body: string, kind?: string) =>
+      ({
+        id,
+        body,
+        marker: kind ? { kind, attrs: {} } : undefined,
+      }) as unknown as TicketComment;
+    expect(
+      escalationHeadline([
+        c(
+          1,
+          escalationComment('e-1', 'agent', { ...full, headline: '古い' }),
+          'escalation',
+        ),
+        c(
+          2,
+          escalationComment('e-2', 'agent', { ...full, headline: '新しい' }),
+          'escalation',
+        ),
+        c(3, 'ok'),
+      ]),
+    ).toBe('新しい');
+    expect(escalationHeadline([c(1, 'x')])).toBeUndefined();
+  });
+});
+
+describe('lookAtTitle', () => {
+  const prs = [
+    { number: 5, title: 'fix: x', url: 'https://github.com/me/app/pull/5' },
+  ];
+  it('PR の URL なら #番号 とタイトル。それ以外は書かれた題', () => {
+    expect(
+      lookAtTitle(
+        { title: 'PR', url: 'https://github.com/me/app/pull/5' },
+        prs,
+      ),
+    ).toBe('#5 fix: x');
+    expect(
+      lookAtTitle(
+        { title: 'ブランチ', url: 'https://github.com/me/app/tree/x' },
+        prs,
+      ),
+    ).toBe('ブランチ');
   });
 });

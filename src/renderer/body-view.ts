@@ -1,7 +1,7 @@
 import type { PullRequest } from '../shared/types';
 import { agoLabel } from './board';
 import { el } from './dom';
-import { parseCommentBody, type Span } from './run-view';
+import { firstLines, parseCommentBody, type Span } from './run-view';
 
 /** コメントや PR の説明の表示。値は必ず textContent で入れる */
 
@@ -51,7 +51,18 @@ const PR_CHECKS: Record<PullRequest['checks'], string> = {
   none: '',
 };
 
-function pullRequestCard(pr: PullRequest): HTMLElement {
+/** 相談の中に出すときの、PR の説明を最初から開いて見せる行数 */
+export const PR_EXCERPT_LINES = 12;
+
+/** excerptLines があれば、説明を開いたまま先頭のその行数だけ見せる（相談の中の PR 用）。無ければ畳んで全文 */
+export function pullRequestCard(
+  pr: PullRequest,
+  excerptLines?: number,
+): HTMLElement {
+  const excerpt =
+    excerptLines && pr.body.trim()
+      ? firstLines(pr.body, excerptLines)
+      : undefined;
   return el(
     'li',
     { class: 'pr' },
@@ -94,11 +105,14 @@ function pullRequestCard(pr: PullRequest): HTMLElement {
     ),
     el(
       'details',
-      { class: 'pr-body' },
-      el('summary', {}, '説明を読む'),
+      { class: 'pr-body', open: Boolean(excerpt) },
+      el('summary', {}, excerpt ? '説明' : '説明を読む'),
       pr.body.trim()
-        ? commentBody(pr.body)
+        ? commentBody(excerpt ? excerpt.text : pr.body)
         : el('p', { class: 'muted' }, '説明はありません'),
+      excerpt?.cut
+        ? el('p', { class: 'muted' }, `…（続きは PR #${pr.number} で読めます）`)
+        : null,
     ),
   );
 }

@@ -14,6 +14,7 @@ import { localizeStages, routeSteps, stageLabel } from './board';
 import { chevronLeft, clear, el, errorText } from './dom';
 import { answerPanel } from './answer-panel';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
+import { escalationHeadline } from './escalation-view';
 import { latestWins, shouldRedrawDetail } from './latest';
 import { newTaskForm } from './new-task-form';
 import { ticketGroups } from './ticket-list';
@@ -37,6 +38,7 @@ const STATUS_TEXT: Record<string, string> = {
   paused: '一区切りで止まりました。もう一度実行すると続きから進めます',
 };
 
+const AUTO_REFRESH_MS = 60_000;
 const events = new Map<string, RunEvent[]>();
 let runState: RunState = {};
 
@@ -53,6 +55,43 @@ export function mountTickets(
   let tab: Tab = 'log';
   const detailReq = latestWins();
   const listReq = latestWins();
+  // 判断待ちの相談の見出し。ボードのカードと左の一覧に出す。詳細を読まないと分からないので、判断待ちのものだけ、一覧のあとで読む。
+  // 課題ごとに、更新日時が同じあいだは読み直さない（更新日時が変われば別の相談として扱う）
+  const headlines = new Map<string, { updatedAt: string; headline: string }>();
+  const headlinesLoading = new Set<string>();
+  const headlineOf = (t: Ticket): string | undefined => {
+    const h = headlines.get(t.id);
+    return h && h.updatedAt === t.updatedAt && h.headline
+      ? h.headline
+      : undefined;
+  };
+  const loadHeadlines = () => {
+    for (const t of tickets) {
+      const key = `${t.id}@${t.updatedAt}`;
+      if (
+        !t.needsHuman ||
+        headlines.get(t.id)?.updatedAt === t.updatedAt ||
+        headlinesLoading.has(key)
+      )
+        continue;
+      headlinesLoading.add(key);
+      void window.twin
+        .getTicket(t.id)
+        .then(
+          (d) => {
+            headlines.set(t.id, {
+              updatedAt: t.updatedAt,
+              headline: escalationHeadline(d.comments) ?? '',
+            });
+            drawList();
+          },
+          // 見出しが無くても、カードは題だけで使える。次に読み直したときにもう一度試す
+          () => undefined,
+        )
+        .finally(() => headlinesLoading.delete(key));
+    }
+  };
+
   // 分身がもう動いた課題か（「始める」と「続きを進める」の出し分けと、空の案内に使う）
   let started = false;
 
@@ -76,7 +115,26 @@ export function mountTickets(
     open: (id) => show(id),
   });
 
-  const renderList = async () => {
+  // 読み直しが飛んでいる数。自動の読み直しは、飛んでいるあいだは重ねない
+  let listLoading = 0;
+  const refreshButton = el(
+    'button',
+    {
+      type: 'button',
+      class: 'secondary small',
+      onclick: () => void renderList(),
+    },
+    'GitHub から読み直す',
+  );
+  const renderList = async (background = false) => {
+    listLoading++;
+    try {
+      await loadList(background);
+    } finally {
+      listLoading--;
+    }
+  };
+  const loadList = async (background: boolean) => {
     const seq = listReq.begin();
     const o = await window.twin.overview().catch(() => undefined);
     if (!listReq.isLatest(seq)) return;
@@ -89,12 +147,14 @@ export function mountTickets(
       listStatus.textContent = '「設定」で扱うリポジトリを追加してください';
       return;
     }
-    listStatus.textContent = '読み込み中…';
+    if (!background) listStatus.textContent = '読み込み中…';
     try {
       const fetched = await window.twin.listTickets();
       if (!listReq.isLatest(seq)) return;
       tickets = fetched;
       drawList();
+      loadHeadlines();
+      refreshButton.title = `最後に読み直した時刻: ${new Date().toLocaleTimeString()}`;
       listStatus.textContent = tickets.length
         ? ''
         : '分身に任せた Issue（twin ラベル付き）はまだありません';
@@ -112,6 +172,7 @@ export function mountTickets(
         tickets,
         selected,
         runningId: runState.running,
+        headlineOf,
         openDone,
         select: show,
       }),
@@ -122,22 +183,17 @@ export function mountTickets(
   clear(
     sidebar,
     newTask.root,
-    el(
-      'div',
-      { class: 'row between list-tools' },
-      listStatus,
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'secondary small',
-          onclick: () => void renderList(),
-        },
-        '更新',
-      ),
-    ),
+    el('div', { class: 'row between list-tools' }, listStatus, refreshButton),
     groupsBox,
   );
+
+  // ウィンドウに戻ってきたときと、見えているあいだの 60 秒ごとに、GitHub から読み直す
+  const autoRefresh = () => {
+    if (listLoading === 0 && document.visibilityState === 'visible')
+      void renderList(true);
+  };
+  window.addEventListener('focus', autoRefresh);
+  setInterval(autoRefresh, AUTO_REFRESH_MS);
 
   // ---- 詳細 ----
   const nowBox = el('section', { class: 'now' });
@@ -269,7 +325,10 @@ export function mountTickets(
   const renderBoard = () => {
     renderedId = undefined;
     detailRoot.classList.add('board-mode');
-    clear(detailRoot, boardView(tickets, runState.running, events, show));
+    clear(
+      detailRoot,
+      boardView(tickets, runState.running, events, headlineOf, show),
+    );
   };
 
   const renderDetail = async () => {
@@ -421,9 +480,13 @@ export function mountTickets(
         ),
       ),
       journeySection(summarizeJourney(t, detail.comments, detail.pullRequests)),
-      answering ? answerPanel(t, detail.comments) : null,
+      answering ? answerPanel(t, detail.comments, detail.pullRequests) : null,
       requestSection(t.body),
-      pullRequestSection(detail.pullRequests, detail.pullRequestErrors),
+      // 相談に答えるときは、PR は相談の中に出している
+      pullRequestSection(
+        answering ? [] : detail.pullRequests,
+        detail.pullRequestErrors,
+      ),
       nowBox,
       el('div', { class: 'tabs', role: 'tablist' }, ...tabs),
       panes.log,
@@ -452,7 +515,7 @@ export function mountTickets(
     if (
       selected === e.ticket &&
       (e.kind === 'stage' || e.kind === 'escalated') &&
-      /進みました|戻ります|本人に確認/.test(e.text)
+      /進めています|戻ります|広げます|本人に確認/.test(e.text)
     )
       void renderDetail();
   };
@@ -462,7 +525,7 @@ export function mountTickets(
   window.twin.onRunState((s) => {
     const prev = runState;
     runState = s;
-    void renderList();
+    void renderList(true);
     // 選んでいる課題の動き始め・止まりだけが詳細を変える。他の課題の実行で書きかけの返答を消さない
     if (shouldRedrawDetail(selected, prev, s)) void renderDetail();
     else refreshRunRow();
@@ -478,7 +541,7 @@ export function mountTickets(
 }
 
 function stageBar(t: Ticket, waiting: boolean): HTMLElement {
-  const steps = routeSteps(t.route, t.stage);
+  const steps = routeSteps(t.route, t.stage, t.kind);
   return el(
     'ol',
     { class: `stagebar${waiting ? ' has-note' : ''}` },
@@ -510,19 +573,26 @@ function journeySection(lines: string[]): HTMLElement | null {
   );
 }
 
-/** 種類の小さな文字の札。選び直すと手順（ステージバー）が変わる。実行中は変えられない */
+const KIND_CHANGE_CONFIRM =
+  '種類を変えると、段階を組み直して進め直します。変えますか？';
+
+/** 種類の選択。選び直すと手順（ステージバー）が変わるので、確かめてから変える。実行中は変えられない。種類が無い（仕分け前の）チケットには出さない */
 function kindSelect(
   t: Ticket,
   running: boolean,
   refresh: () => void,
-): HTMLElement {
+): HTMLElement | null {
+  if (!t.kind) return null;
   const select = el(
     'select',
     {
       class: 'kind-tag',
-      'aria-label': 'チケットの種類',
       disabled: running,
       onchange: () => {
+        if (!window.confirm(KIND_CHANGE_CONFIRM)) {
+          select.value = t.kind ?? '';
+          return;
+        }
         select.disabled = true;
         window.twin
           .setTicketKind(t.id, select.value as TicketKind)
@@ -533,11 +603,10 @@ function kindSelect(
           });
       },
     },
-    t.kind ? null : el('option', { value: '', disabled: true }, '種類は未判定'),
     ...TICKET_KINDS.map((k) => el('option', { value: k }, KIND_NAME[k])),
   );
-  select.value = t.kind ?? '';
-  return select;
+  select.value = t.kind;
+  return el('label', { class: 'kind-field' }, el('span', {}, '種類'), select);
 }
 
 /** Issue 本人の文章（依頼）。長いときは数行で畳み、「全文を読む」で開く */

@@ -64,7 +64,7 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
           emit: (e) => {
             events.push(e);
             console.log(`[${e.kind}] ${e.text.slice(0, 160)}`);
-            if (e.kind === 'stage' && e.text.includes('solutions に進みました'))
+            if (e.kind === 'stage' && e.text.includes('解決策を進めています'))
               abort.abort();
           },
         },

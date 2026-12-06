@@ -135,6 +135,21 @@ export function stripMarkers(text: string): string {
     .trim();
 }
 
+/** 先頭の n 行（空行は数えない）。切ったかどうかも返す。PR の説明を相談の中で途中まで見せるのに使う */
+export function firstLines(
+  text: string,
+  n: number,
+): { text: string; cut: boolean } {
+  const lines = text.trim() ? text.trim().split('\n') : [];
+  let kept = 0;
+  let end = 0;
+  for (; end < lines.length && kept < n; end++) if (lines[end]!.trim()) kept++;
+  return {
+    text: lines.slice(0, end).join('\n'),
+    cut: lines.slice(end).some((l) => l.trim()),
+  };
+}
+
 /** まだ実行の記録が無いときの案内。ボタンの名前は、押すと何が起きるかと一緒に出す */
 export function emptyLogText(started: boolean): string {
   return started

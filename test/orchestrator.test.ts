@@ -155,6 +155,55 @@ describe('runTicket', () => {
     expect(home.readJsonl('runs.jsonl')).toHaveLength(8);
   });
 
+  it('実行の記録は、段階名と種類を日本語で、同じ内容を 2 行にせず、作業場所のパスを出さない', async () => {
+    const g = fakeGitHub();
+    const events: RunEvent[] = [];
+    const { agent } = scriptedAgent([
+      advance('課題'),
+      advance('案'),
+      advance('選ぶ', { decision }),
+      approve,
+      advance('実装した'),
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    await run(g.gh, agent, events);
+    const texts = events.map((e) => e.text);
+    expect(texts).toEqual([
+      '作業用のコピーを用意しました',
+      '課題を進めています',
+      '解決策を進めています',
+      '選択を進めています',
+      '選んだ案を AI がレビューしています',
+      '実装を進めています',
+      'レビューを進めています',
+      '実装を AI がレビューしています',
+      '共有を進めています',
+      '完了しました（マージは本人が行います）',
+    ]);
+    const all = texts.join('\n');
+    expect(all).not.toContain(workspace);
+    expect(all).not.toMatch(/WORKFLOW|進みました|[a-z]{6,} を進めます/);
+  });
+
+  it('種類の振り分けは、英語の種類名でなく日本語で記録する', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }];
+    const events: RunEvent[] = [];
+    const { agent } = scriptedAgent([
+      {
+        kind: 'investigation',
+        reason: '調べるだけ',
+        goal: 'g',
+        smallest_change: 's',
+      },
+      () => ({ ok: false, error: 'stop-here' }),
+    ]);
+    await run(g.gh, agent, events);
+    expect(events.map((e) => e.text)).toContain('種類: 調査（調べるだけ）');
+  });
+
   it('レビュアーが revise なら ② に戻し、指摘を次の実行役に渡す', async () => {
     const g = fakeGitHub();
     g.issue.labels = [
@@ -253,6 +302,7 @@ describe('runTicket', () => {
     const escalation = {
       background:
         'ログイン画面を実装し終え、PR を出す段階です。出す前に確認が欲しくなりました。',
+      headline: 'PR を出してよいか',
       question: 'PR を出してよいですか？',
       options: [
         { label: '出してよい', consequence: '分身が draft の PR を作ります' },
@@ -275,6 +325,7 @@ describe('runTicket', () => {
     for (const t of [
       escalation.background,
       escalation.question,
+      '**PR を出してよいか**',
       '1. 出してよい',
       '分身が draft の PR を作ります',
       '2. まだ出さない（推奨）',
@@ -331,7 +382,9 @@ describe('runTicket', () => {
     expect(body).toContain('reason=merge_to_base');
     const text = body.slice(body.indexOf('### 判断をお願いします'));
     expect(
-      text.startsWith('### 判断をお願いします\n\n#### 背景\n実装の作業中に'),
+      text.startsWith(
+        '### 判断をお願いします\n\n**実装: この操作なしで続けてよいか**\n\n#### 背景\n実装の作業中に',
+      ),
     ).toBe(true);
     expect(text).toContain(
       'ベースブランチにマージまたは push しようとしました',
@@ -668,6 +721,7 @@ describe('runTicket: 他人の偽の印と止めた操作', () => {
     ];
     const escalation = {
       background: '背景です',
+      headline: '進めてよいか',
       question: '進めてよいですか？',
       options: [{ label: 'はい', consequence: '進める' }],
       look_at: [],
@@ -733,9 +787,7 @@ describe('種類ごとの手順（route）', () => {
       'stage',
     ]);
     expect(g.comments[0]?.body).toContain('twin:triage kind=docs');
-    expect(g.comments[0]?.body).toContain(
-      '① 課題と ② 解決策と ③ 選択は省きます',
-    );
+    expect(g.comments[0]?.body).toContain('課題と解決策と選択は省きます');
     expect(stagesWritten(g)).toEqual(['implementation', 'review', 'report']);
     expect(g.issue.labels.map((l) => l.name)).toEqual([
       'twin',

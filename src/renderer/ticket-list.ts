@@ -9,11 +9,13 @@ export function ticketGroups(args: {
   tickets: Ticket[];
   selected: string | undefined;
   runningId: RunState['running'];
+  /** 判断待ちの相談の見出し（まだ読めていなければ undefined） */
+  headlineOf: (t: Ticket) => string | undefined;
   /** 「完了」を開いている repo。描き直しても開閉を保つ */
   openDone: Set<string>;
   select: (id: string) => void;
 }): HTMLElement[] {
-  const { tickets, selected, runningId, openDone, select } = args;
+  const { tickets, selected, runningId, headlineOf, openDone, select } = args;
   const waitingOf = (t: Ticket) => t.needsHuman && runningId !== t.id;
 
   const line = (t: Ticket) =>
@@ -35,6 +37,9 @@ export function ticketGroups(args: {
         { class: 'ticket-text' },
         el('span', { class: 'ticket-name' }, `#${t.number} ${t.title}`),
         waitingOf(t) ? el('span', { class: 'flag' }, '判断待ち') : null,
+        waitingOf(t) && headlineOf(t)
+          ? el('span', { class: 'ticket-ask muted' }, headlineOf(t)!)
+          : null,
       ),
     );
 

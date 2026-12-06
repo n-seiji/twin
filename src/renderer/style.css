@@ -616,6 +616,12 @@ ol {
   font-weight: 600;
 }
 
+.ticket-ask {
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 /* 状態の丸: 空の輪は未完了、塗りは完了 */
 .glyph {
   flex: none;
@@ -644,18 +650,18 @@ ol {
   padding: 16px;
 }
 
-/* 5 列は 1000px 幅の窓でも収まる。それより狭いときだけ横にスクロールする */
+/* 5 列は 1000px 幅の窓でも収まる。件数のある列が残りを分け、空の列は 120px に固定する */
 .board {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(136px, 1fr));
+  display: flex;
   gap: 8px;
-  align-items: start;
+  align-items: flex-start;
   height: 100%;
   overflow-x: auto;
 }
 
 .col {
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 136px;
   max-height: 100%;
   display: flex;
   flex-direction: column;
@@ -706,8 +712,22 @@ ol {
   overflow-y: auto;
 }
 
+.col.is-empty {
+  flex: 0 0 120px;
+  min-width: 0;
+}
+
 .col.is-empty .col-head {
+  height: auto;
+  min-height: 24px;
   margin-bottom: 0;
+}
+
+.col.is-empty .col-head h3 {
+  white-space: normal;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
 }
 
 .card {
@@ -775,6 +795,13 @@ ol {
 
 .card.waiting .card-title {
   font-weight: 600;
+}
+
+/* 判断待ちのカードに出す、何を聞かれているか */
+.card-ask {
+  margin-top: 4px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .card-meta {
@@ -894,6 +921,15 @@ ol {
 
 .stage-row .stagebar {
   flex: 1;
+}
+
+.kind-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .kind-tag {
@@ -1065,6 +1101,27 @@ ol {
   gap: 8px;
   margin: 0;
   font-size: 14px;
+}
+
+.answer-headline {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.answer-why {
+  font-size: 12px;
+}
+
+.answer-paste {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.answer-panel .pr-list {
+  margin: 0;
 }
 
 .answer-section {

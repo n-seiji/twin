@@ -116,6 +116,9 @@ export const STAGE_LABEL: Record<Stage, string> = {
   done: '完了',
 };
 
+/** 相談の見出し（何を聞かれているか）の最大文字数。ボードのカードに 1〜2 行で収まる長さ */
+export const HEADLINE_MAX = 30;
+
 /** チケットの種類。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
 export type TicketKind = 'feature' | 'bug' | 'docs' | 'investigation';
 

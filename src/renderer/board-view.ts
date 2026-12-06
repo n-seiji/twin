@@ -1,5 +1,11 @@
 import type { RunEvent, Ticket } from '../shared/types';
-import { agoLabel, boardColumns, repoHue, repoName, stageLabel } from './board';
+import {
+  agoLabel,
+  boardColumns,
+  cardStatusLine,
+  repoHue,
+  repoName,
+} from './board';
 import { el } from './dom';
 import { describeAction, summarizeRun } from './run-view';
 
@@ -23,6 +29,7 @@ function card(
   t: Ticket,
   running: boolean,
   events: RunEvent[],
+  headline: string | undefined,
   open: (id: string) => void,
 ): HTMLElement {
   const waiting = t.needsHuman && !running;
@@ -46,12 +53,13 @@ function card(
           el('time', { class: 'ago' }, agoLabel(t.updatedAt)),
         )
       : null,
-    el('div', { class: 'card-title' }, t.title),
+    el('div', { class: 'card-title' }, `#${t.number} ${t.title}`),
+    waiting && headline ? el('div', { class: 'card-ask' }, headline) : null,
     el(
       'div',
       { class: 'card-meta' },
       el('span', { class: 'repo-tag' }, repoSquare(t.repo), repoName(t.repo)),
-      el('span', {}, stageLabel(t.stage)),
+      el('span', {}, cardStatusLine(t, waiting)),
     ),
     running
       ? el(
@@ -68,6 +76,7 @@ export function boardView(
   tickets: Ticket[],
   runningId: string | undefined,
   events: Map<string, RunEvent[]>,
+  headlineOf: (t: Ticket) => string | undefined,
   open: (id: string) => void,
 ): HTMLElement {
   return el(
@@ -95,7 +104,13 @@ export function boardView(
               'div',
               { class: 'col-cards' },
               ...c.tickets.map((t) =>
-                card(t, t.id === runningId, events.get(t.id) ?? [], open),
+                card(
+                  t,
+                  t.id === runningId,
+                  events.get(t.id) ?? [],
+                  headlineOf(t),
+                  open,
+                ),
               ),
             )
           : null,

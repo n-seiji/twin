@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
-import type {
-  AuthCredentials,
-  RunEvent,
-  RunStatus,
-  Stage,
-  Ticket,
-  TicketComment,
+import {
+  KIND_NAME,
+  STAGE_LABEL,
+  type AuthCredentials,
+  type RunEvent,
+  type RunStatus,
+  type Stage,
+  type Ticket,
+  type TicketComment,
 } from '../shared/types';
 import { runAgent, type AgentEvent, type AgentRunResult } from './agent';
 import {
@@ -220,7 +222,12 @@ export async function runTicket(
       text,
       at: new Date().toISOString(),
     });
-  const log = (kind: RunEvent['kind'], text: string) => {
+  /** text は本人が読む文。パスなど、後で調べるときだけ要る値は extra にしてログのファイルにだけ残す */
+  const log = (
+    kind: RunEvent['kind'],
+    text: string,
+    extra?: Record<string, string>,
+  ) => {
     emit(kind, text);
     home.appendJsonl(`logs/${new Date().toISOString().slice(0, 10)}.jsonl`, {
       ticket: id,
@@ -228,6 +235,7 @@ export async function runTicket(
       event: kind,
       text,
       at: new Date().toISOString(),
+      ...extra,
     });
   };
   const record = (stage: Stage, role: RunRecord['role'], r: AgentRunResult) =>
@@ -293,7 +301,6 @@ export async function runTicket(
 
   // ワークスペース（8 章）
   const branch = branchName(ref, config.defaults.branch_prefix);
-  log('info', `ワークスペースを用意しています（${branch}）`);
   const known = home.readJsonl<{ branch: string; path: string }>(
     'state/workspaces.jsonl',
   );
@@ -312,7 +319,7 @@ export async function runTicket(
       path: workspace,
     });
     if (workflow.hooks.after_create) {
-      log('info', 'after_create を実行しています');
+      log('info', '作業用のコピーの準備コマンドを実行しています');
       await runHook(workflow.hooks.after_create, workspace);
     }
   }
@@ -320,7 +327,11 @@ export async function runTicket(
     await runHook(workflow.hooks.before_run, workspace).catch((e) =>
       log('error', `before_run: ${String(e)}`),
     );
-  log('info', `ワークスペース: ${workspace}（WORKFLOW: ${workflow.source}）`);
+  log('info', '作業用のコピーを用意しました', {
+    workspace,
+    workflow: workflow.source,
+    branch,
+  });
 
   const guardBase = {
     workspace,
@@ -379,7 +390,10 @@ export async function runTicket(
     ticket = await tracker.setKind(ticket, triage.output.kind);
     ticket = await tracker.setStage(ticket, route[0] as Stage);
     comments = await tracker.getComments(ref);
-    log('info', `種類: ${triage.output.kind}（${triage.output.reason}）`);
+    log(
+      'info',
+      `種類: ${KIND_NAME[triage.output.kind]}（${triage.output.reason}）`,
+    );
   }
   // ステージのラベルが無ければ手順の最初から（6.1）
   if (!hasStageLabel(ticket.labels))
@@ -405,7 +419,7 @@ export async function runTicket(
       ),
     );
     ticket = await tracker.setNeedsHuman(ticket as Ticket, true);
-    log('escalated', `本人に確認: ${e.question}`);
+    log('escalated', `本人に確認: ${e.headline}`);
     return 'escalated' as const;
   };
 
@@ -415,7 +429,10 @@ export async function runTicket(
     const widened = widenKind(current.kind, to, routes);
     if (!widened) return tracker.setStage(current, to);
     await tracker.comment(ref, routeComment(current.kind, widened, to));
-    log('stage', `${to} が要るので、種類を ${widened} に広げます`);
+    log(
+      'stage',
+      `${STAGE_LABEL[to]}が要るので、種類を「${KIND_NAME[widened]}」に広げます`,
+    );
     return tracker.setStage(await tracker.setKind(current, widened), to);
   };
 
@@ -436,7 +453,7 @@ export async function runTicket(
       const to = nextStage(stage, route);
       log(
         'stage',
-        `${stage} は ${ticket.kind ?? 'feature'} の手順に無いので ${to} に進みます`,
+        `${STAGE_LABEL[stage]}は「${KIND_NAME[ticket.kind ?? 'feature']}」の手順に無いので${STAGE_LABEL[to]}に進みます`,
       );
       ticket = await tracker.setStage(ticket, to);
       continue;
@@ -484,10 +501,10 @@ export async function runTicket(
     if (resumed)
       log(
         'info',
-        `${stage} は成果のコメントが済んでいるので、続きから進めます`,
+        `${STAGE_LABEL[stage]}は成果のコメントが済んでいるので、続きから進めます`,
       );
     if (!resumed) {
-      log('stage', `${stage} を進めます`);
+      log('stage', `${STAGE_LABEL[stage]}を進めています`);
       const lead = await agent({
         prompt: stagePrompt({
           ticket,
@@ -582,7 +599,7 @@ export async function runTicket(
         return escalate('wontdo', wontdoEscalation(stage, out));
       if (out.outcome === 'back') {
         const to: Stage = out.back_to ?? defaultBack(stage, route);
-        log('stage', `${to} に戻ります`);
+        log('stage', `${STAGE_LABEL[to]}に戻ります`);
         ticket = await goTo(to);
         comments = await tracker.getComments(ref);
         continue;
@@ -614,7 +631,12 @@ export async function runTicket(
           disagreementEscalation(stage, pastRounds, findings),
         );
       }
-      log('stage', `AI レビュー（${stage}）`);
+      log(
+        'stage',
+        stage === 'selection'
+          ? '選んだ案を AI がレビューしています'
+          : '実装を AI がレビューしています',
+      );
       const reviewer = await agent({
         prompt: reviewerPrompt({
           ticket,
@@ -658,7 +680,7 @@ export async function runTicket(
             ? 'solutions'
             : 'implementation';
         notes = [`AI レビュアーの指摘（${r.verdict}）: ${r.findings_markdown}`];
-        log('stage', `レビューの指摘を受けて ${to} に戻ります`);
+        log('stage', `レビューの指摘を受けて${STAGE_LABEL[to]}に戻ります`);
         ticket = await goTo(to);
         comments = await tracker.getComments(ref);
         continue;
@@ -668,7 +690,6 @@ export async function runTicket(
     const next = nextStage(stage, route);
     ticket = await tracker.setStage(ticket, next);
     comments = await tracker.getComments(ref);
-    log('stage', `${next} に進みました`);
   }
   log(
     'info',

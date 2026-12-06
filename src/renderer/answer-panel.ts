@@ -1,13 +1,14 @@
-import type { Ticket, TicketComment } from '../shared/types';
-import { commentBody } from './body-view';
+import type { PullRequest, Ticket, TicketComment } from '../shared/types';
+import { PR_EXCERPT_LINES, commentBody, pullRequestCard } from './body-view';
 import { el, errorText } from './dom';
 import {
   answerText,
   blockedSentence,
   currentEscalation,
   isOpenableUrl,
-  needsFreeText,
+  lookAtTitle,
   parseEscalation,
+  sendBlocker,
   sendFailure,
   submitLabel,
   type Escalation,
@@ -18,6 +19,8 @@ import { stripMarkers } from './run-view';
 
 // 描き直しで消さないよう、書きかけの返答は課題ごとにここへ持つ
 const drafts = new Map<string, string>();
+// 貼りつけた文字（選択肢が貼る欄を持つとき）。確認のコメントごとに持つ
+const pastes = new Map<string, string>();
 // 選んだ選択肢の番号。確認のコメントごとに持ち、新しい確認に前の選択を持ち越さない
 const choices = new Map<string, { commentId: number; number: number }>();
 // 返答は Issue に書いたが実行を始められなかった確認。二重に書かせないよう、確認のコメントごとに送信を止める
@@ -62,6 +65,9 @@ function optionCard(
       o.consequence
         ? el('span', { class: 'option-effect' }, `選ぶと: ${o.consequence}`)
         : null,
+      o.needsInput
+        ? el('span', { class: 'option-effect' }, `入力が必要: ${o.inputHint}`)
+        : null,
     ),
   );
 }
@@ -85,7 +91,10 @@ function blockedBlock(
   );
 }
 
-function lookAtList(items: Escalation['lookAt']): HTMLElement {
+function lookAtList(
+  items: Escalation['lookAt'],
+  prs: PullRequest[],
+): HTMLElement {
   if (!items.length)
     return el('p', { class: 'muted' }, '開いて確認するものは特にありません。');
   return el(
@@ -105,15 +114,32 @@ function lookAtList(items: Escalation['lookAt']): HTMLElement {
                   void window.twin.openGitHub(l.url);
                 },
               },
-              l.title,
+              lookAtTitle(l, prs),
             )
-          : el('span', {}, `${l.title}（${l.url}）`),
+          : el('span', {}, `${lookAtTitle(l, prs)}（${l.url}）`),
       ),
     ),
   );
 }
 
-export function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
+/** 相談の中に出す PR。相談が PR のことなら、ここだけ見れば判断できるように、説明を開いて見せる */
+function prSection(prs: PullRequest[]): HTMLElement | null {
+  if (!prs.length) return null;
+  return section(
+    'プルリクエスト',
+    el(
+      'ul',
+      { class: 'pr-list' },
+      ...prs.map((p) => pullRequestCard(p, PR_EXCERPT_LINES)),
+    ),
+  );
+}
+
+export function answerPanel(
+  t: Ticket,
+  comments: TicketComment[],
+  pullRequests: PullRequest[],
+): HTMLElement {
   const escalation = currentEscalation(comments);
   const parsed = escalation ? parseEscalation(escalation.body) : undefined;
   const lock =
@@ -135,8 +161,26 @@ export function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
     class: 'answer-label',
     for: text.id,
   });
+  const pasteKey = `${t.id}#${escalation?.id ?? ''}`;
+  const pasteText = el('textarea', {
+    rows: '5',
+    id: `answer-paste-${t.number}`,
+    class: 'answer-paste',
+  });
+  pasteText.value = pastes.get(pasteKey) ?? '';
+  const pasteLabel = el('label', { class: 'answer-label', for: pasteText.id });
+  const pasteBox = el(
+    'div',
+    { class: 'answer-compose' },
+    pasteLabel,
+    pasteText,
+  );
   const status = el('p', { class: 'answer-error' }, lock?.message ?? '');
   const submit = el('button', { type: 'button' }, '');
+  // 押せないときの理由。送信中や、すでに返答を書いたあとは出さない
+  const why = el('span', { class: 'answer-why muted' });
+  // 送信中、または返答を書いたあとで実行を始められなかった間は、操作を止める
+  let busy = Boolean(lock);
   const controls: (
     | HTMLButtonElement
     | HTMLTextAreaElement
@@ -153,35 +197,50 @@ export function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
       ? '選んだ答えに添えたいことがあれば'
       : '選択肢に当てはまらないときは、方針をここに書く';
     submit.textContent = submitLabel(selected, extra);
-    submit.disabled =
-      !answerText(selected, extra).trim() ||
-      Boolean(selected && needsFreeText(selected) && !extra.trim());
+    const asksPaste = Boolean(selected?.needsInput);
+    pasteBox.hidden = !asksPaste;
+    pasteLabel.textContent = selected?.inputHint ?? '';
+    pasteText.placeholder = '出力をそのまま貼ってください';
+    const blocker = sendBlocker(selected, extra, pasteText.value);
+    submit.disabled = busy || Boolean(blocker);
+    why.textContent = busy ? '' : (blocker ?? '');
+    for (const c of controls) c.disabled = busy;
   };
   text.addEventListener('input', () => {
     drafts.set(t.id, text.value);
     sync();
   });
+  pasteText.addEventListener('input', () => {
+    pastes.set(pasteKey, pasteText.value);
+    sync();
+  });
 
-  const setDisabled = (disabled: boolean) => {
-    for (const c of controls) c.disabled = disabled;
-    if (!disabled) sync();
+  const setBusy = (next: boolean) => {
+    busy = next;
+    sync();
   };
 
   const send = () => {
-    const answer = answerText(selected, text.value);
-    if (!answer.trim() || submit.disabled) return;
+    const answer = answerText(selected, text.value, pasteText.value);
+    if (
+      !answer.trim() ||
+      busy ||
+      sendBlocker(selected, text.value, pasteText.value)
+    )
+      return;
     status.textContent = '';
-    setDisabled(true);
+    setBusy(true);
     // 成功すると実行が始まり、onRunState が詳細を描き直す。失敗したときだけ操作を戻す
     void window.twin.answerTicket(t.id, answer).then(
       () => {
         drafts.delete(t.id);
+        pastes.delete(pasteKey);
         choices.delete(t.id);
       },
       (e: unknown) => {
         const failure = sendFailure(errorText(e));
         status.textContent = failure.message;
-        if (failure.canRetry) setDisabled(false);
+        if (failure.canRetry) setBusy(false);
         else if (escalation)
           posted.set(t.id, {
             commentId: escalation.id,
@@ -203,11 +262,10 @@ export function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
   );
   controls.push(
     text,
-    submit,
+    pasteText,
     ...cards.map((c) => c.querySelector('input') as HTMLInputElement),
   );
   sync();
-  if (lock) setDisabled(true);
 
   return el(
     'div',
@@ -218,6 +276,9 @@ export function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
       el('span', { class: 'flag' }, 'あなたの番'),
       '分身が判断を求めています',
     ),
+    parsed?.headline
+      ? el('p', { class: 'answer-headline' }, parsed.headline)
+      : null,
     parsed?.background
       ? section(
           '背景',
@@ -247,6 +308,7 @@ export function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
           ...cards,
         )
       : null,
+    prSection(pullRequests),
     parsed?.recommendedReason
       ? section(
           options.some((o) => o.recommended)
@@ -256,13 +318,15 @@ export function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
         )
       : null,
     parsed?.question
-      ? section('見てほしいもの', lookAtList(parsed.lookAt))
+      ? section('見てほしいもの', lookAtList(parsed.lookAt, pullRequests))
       : null,
+    pasteBox,
     el('div', { class: 'answer-compose' }, textLabel, text),
     el(
       'div',
       { class: 'row' },
       submit,
+      why,
       el(
         'a',
         {

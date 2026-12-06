@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   agoLabel,
   boardColumns,
+  cardStatusLine,
   groupByRepo,
   localizeStages,
   routeSteps,
@@ -154,5 +155,52 @@ describe('groupByRepo', () => {
     const [g] = groupByRepo([t(1, 'review', { state: 'closed' })]);
     expect(g?.done).toHaveLength(1);
     expect(g?.active).toHaveLength(0);
+  });
+});
+
+describe('あなたの番の並び', () => {
+  it('待たせている時間が長い（更新が古い）順', () => {
+    const cols = boardColumns(
+      [
+        t(1, 'selection', {
+          needsHuman: true,
+          updatedAt: '2026-12-03T00:00:00Z',
+        }),
+        t(2, 'review', { needsHuman: true, updatedAt: '2026-12-01T00:00:00Z' }),
+        t(3, 'review', { needsHuman: true, updatedAt: '2026-12-02T00:00:00Z' }),
+      ],
+      undefined,
+    );
+    expect(ids(cols[0]!)).toEqual([2, 3, 1]);
+  });
+});
+
+describe('cardStatusLine', () => {
+  it('判断待ちは「<種類> · <段階>で停止」、それ以外は「<種類> · <段階>」', () => {
+    expect(
+      cardStatusLine(t(1, 'review', { kind: 'investigation' }), true),
+    ).toBe('調査 · レビューで停止');
+    expect(cardStatusLine(t(1, 'implementation', { kind: 'bug' }), false)).toBe(
+      'バグ · 実装',
+    );
+  });
+  it('種類が未判定なら種類を省く', () => {
+    expect(cardStatusLine(t(1, 'problem'), true)).toBe('課題で停止');
+    expect(cardStatusLine(t(1, 'problem'), false)).toBe('課題');
+  });
+});
+
+describe('調査のステージバーの呼び名', () => {
+  it('調査だけ、課題を「調べる」、共有を「報告する」と表示する。id は変えない', () => {
+    expect(
+      routeSteps(['problem', 'report', 'done'], 'problem', 'investigation'),
+    ).toEqual([
+      { id: 'problem', label: '調べる', state: 'current' },
+      { id: 'report', label: '報告する', state: '' },
+      { id: 'done', label: '完了', state: '' },
+    ]);
+    expect(
+      routeSteps(['problem', 'report', 'done'], 'problem', 'bug')[0]?.label,
+    ).toBe('課題');
   });
 });
