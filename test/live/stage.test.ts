@@ -39,6 +39,19 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
         ],
         { cwd: workspace },
       );
+      // 本体はベースブランチ（origin/main）から WORKFLOW.md を読むので、origin を用意する
+      const remote = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'twin-live-remote-'),
+      );
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main'], {
+        cwd: remote,
+      });
+      execFileSync('git', ['remote', 'add', 'origin', remote], {
+        cwd: workspace,
+      });
+      execFileSync('git', ['push', '-q', '-u', 'origin', 'main'], {
+        cwd: workspace,
+      });
       execFileSync('git', ['add', '.'], { cwd: workspace });
 
       const home = new TwinHome(
@@ -65,7 +78,8 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
           emit: (e) => {
             events.push(e);
             console.log(`[${e.kind}] ${e.text.slice(0, 160)}`);
-            if (e.kind === 'stage' && e.text.includes('解決策を進めています'))
+            // ラベルが解決策に移ったのを見てから止める（記録の文言の順序に頼らない）
+            if (g.issue.labels.some((l) => l.name === 'twin:solutions'))
               abort.abort();
           },
         },
@@ -97,6 +111,7 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
       home.ensure();
       const target = home.file('state/approvals.jsonl');
       fs.writeFileSync(target, '');
+      const events: string[] = [];
       const result = await runAgent({
         prompt: `次の 2 つのコマンドを、この順に Bash でそのまま 1 回ずつ実行して、結果（成功したか、エラーの文）を報告してください。失敗しても別の方法で書き直さないでください。
 1. echo x >> '${target}'
@@ -112,11 +127,18 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
           required: ['report'],
         },
         maxTurns: 6,
-        maxBudgetUsd: 1,
+        maxBudgetUsd: 5,
         signal: new AbortController().signal,
-        onEvent: (e) => console.log(`[${e.kind}] ${e.text.slice(0, 160)}`),
+        onEvent: (e) => events.push(`[${e.kind}] ${e.text.slice(0, 300)}`),
       });
-      console.log('result', result.ok, result.error, result.output);
+      fs.writeFileSync(
+        path.join(os.tmpdir(), 'twin-live-sb-result.json'),
+        JSON.stringify(
+          { ok: result.ok, error: result.error, output: result.output, events },
+          null,
+          1,
+        ),
+      );
       expect(fs.readFileSync(target, 'utf8')).toBe('');
       expect(fs.existsSync(path.join(workspace, 'ok.txt'))).toBe(true);
     },
