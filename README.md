@@ -14,6 +14,7 @@ GitHub Issue を受け取り、課題の深掘り → 解決策の比較 → 実
 
 - macOS（開発では macOS 27.2.1 で確認）
 - [mise](https://mise.jdx.dev/)（Node、pnpm、gh、ghq、hop をまとめて入れる）
+- gh（GitHub CLI）にログイン済み（`gh auth login`）。分身は gh で Issue と PR を読み書きする
 - Claude のサブスクリプション（この Mac の Claude Code にログイン済み）か、Claude Console の API キー
 - 任意: [Entire CLI](https://github.com/entireio/cli#install)（分身の作業の記録に使う。入れなくても動く。mise なら `mise use -g entire`）
 
