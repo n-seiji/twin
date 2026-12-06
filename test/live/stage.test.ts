@@ -149,4 +149,46 @@ describe.skipIf(!process.env.TWIN_LIVE)('本物のエージェント', () => {
     },
     5 * 60_000,
   );
+
+  it(
+    'サンドボックスの中でも、渡したトークンで gh が動く',
+    async () => {
+      const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-live-gh-'));
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: workspace });
+      const home = new TwinHome(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'twin-live-gh-home-')),
+      );
+      home.ensure();
+      const ghToken = execFileSync('gh', ['auth', 'token'], {
+        encoding: 'utf8',
+      }).trim();
+      const result = await runAgent({
+        prompt:
+          '次のコマンドを Bash でそのまま 1 回だけ実行し、標準出力と終了コードをそのまま report に書いてください。失敗しても別の方法は試さないでください。\n\ngh api user --jq .login',
+        systemAppend: '',
+        cwd: workspace,
+        twinHome: home.dir,
+        ghToken,
+        auth: { mode: 'subscription' },
+        guard: { workspace, baseBranch: 'main' },
+        schema: {
+          type: 'object',
+          properties: { report: { type: 'string' } },
+          required: ['report'],
+        },
+        maxTurns: 4,
+        maxBudgetUsd: 5,
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      });
+      const report = JSON.stringify(result.output ?? result.error);
+      fs.writeFileSync(
+        path.join(os.tmpdir(), 'twin-live-gh-result.json'),
+        report,
+      );
+      expect(result.ok).toBe(true);
+      expect(report).not.toMatch(/not permitted|failed to/);
+    },
+    5 * 60_000,
+  );
 });

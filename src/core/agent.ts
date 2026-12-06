@@ -112,6 +112,9 @@ export function sandboxFor(
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
     autoAllowBashIfSandboxed: false,
+    // gh など Go 製の道具は、証明書の検証に macOS の trustd を使う。これが無いと TLS が全部失敗する。
+    // ネットワークはもともと絞っていないので、送り出しの経路が増えるわけではない
+    enableWeakerNetworkIsolation: true,
     filesystem: {
       allowWrite: [
         ...new Set(

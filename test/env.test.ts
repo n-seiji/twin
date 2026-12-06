@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { augmentedPath, buildAgentEnv } from '../src/core/env';
@@ -65,6 +66,8 @@ describe('gh の認証', () => {
       ghToken: 'gho_abc',
     });
     expect(env.GH_TOKEN).toBe('gho_abc');
+    // gh の設定の場所（~/.config/gh）はサンドボックスの中から読めないので、一時フォルダに向ける
+    expect(env.GH_CONFIG_DIR).toBe(path.join(os.tmpdir(), 'twin-gh-config'));
   });
   it('渡されなければ、シェルに残っていた GH_TOKEN もそのまま（変えない）', () => {
     expect(

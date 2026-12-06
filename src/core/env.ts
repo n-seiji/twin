@@ -63,6 +63,11 @@ export function buildAgentEnv(
   if (auth.mode === 'apiKey' && auth.apiKey)
     env.ANTHROPIC_API_KEY = auth.apiKey;
   // サンドボックスの中の gh は macOS のキーチェーンを読めず、認証できない。本体が取ったトークンを渡す
-  if (extra.ghToken) env.GH_TOKEN = extra.ghToken;
+  if (extra.ghToken) {
+    env.GH_TOKEN = extra.ghToken;
+    // gh は起動時に ~/.config/gh/hosts.yml を読む。サンドボックスはそこを読ませないので、
+    // 設定の場所を書ける一時フォルダに向ける（認証は GH_TOKEN で足りる）
+    env.GH_CONFIG_DIR = path.join(os.tmpdir(), 'twin-gh-config');
+  }
   return env;
 }
