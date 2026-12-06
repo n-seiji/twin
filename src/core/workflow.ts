@@ -1,10 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Liquid } from 'liquidjs';
 import YAML from 'yaml';
 import { TICKET_KINDS, type Stage } from '../shared/types';
 import { DEFAULT_ROUTES, validateRoute, type Routes } from './domain';
 import type { EscalationKind } from './guard';
+import type { Exec } from './workspace';
 
 /**
  * WORKFLOW.md（仕様書 5.3、Symphony 準拠）。YAML の設定と、リポジトリ固有の指示（Liquid テンプレート）から成る。
@@ -129,14 +128,37 @@ export function parseWorkflow(text: string, source: string): Workflow {
   };
 }
 
-/** ワークスペースの WORKFLOW.md を読む。無ければ既定 */
-export function loadWorkflow(workspace: string | undefined): Workflow {
-  if (workspace) {
-    const file = path.join(workspace, 'WORKFLOW.md');
-    if (fs.existsSync(file))
-      return parseWorkflow(fs.readFileSync(file, 'utf8'), file);
-  }
-  return DEFAULT_WORKFLOW;
+/**
+ * WORKFLOW.md の中身を読んで返す関数。無ければ undefined。
+ * 作業用コピーのファイルは実装役が書き換えられる（手順からレビューを外せてしまう）ので、ベースブランチのものを読む
+ */
+export type WorkflowReader = () => Promise<string | undefined>;
+
+export function baseBranchReader(
+  exec: Exec,
+  workspace: string,
+  baseBranch: string,
+): WorkflowReader {
+  return async () => {
+    try {
+      return await exec('git', ['show', `origin/${baseBranch}:WORKFLOW.md`], {
+        cwd: workspace,
+      });
+    } catch (error) {
+      if (/does not exist|exists on disk, but not in/.test(String(error)))
+        return undefined;
+      throw error;
+    }
+  };
+}
+
+/** WORKFLOW.md を読む。無ければ既定 */
+export async function loadWorkflow(
+  read: WorkflowReader,
+  source = 'WORKFLOW.md',
+): Promise<Workflow> {
+  const text = await read();
+  return text === undefined ? DEFAULT_WORKFLOW : parseWorkflow(text, source);
 }
 
 const liquid = new Liquid({ strictVariables: true, strictFilters: true });

@@ -176,7 +176,9 @@ function toTicket(repo: string, issue: RawIssue): Ticket {
     stage: stageFromLabels(labels),
     kind,
     route: routeFor(kind),
-    needsHuman: labels.includes(NEEDS_HUMAN_LABEL),
+    // 閉じた Issue にラベルが残っていても、答える相手はもういない
+    // 閉じた Issue にラベルが残っていても、答える相手はもういない
+    needsHuman: issue.state !== 'closed' && labels.includes(NEEDS_HUMAN_LABEL),
     updatedAt: issue.updated_at,
   };
 }
@@ -374,39 +376,52 @@ export class Tracker {
     );
   }
 
-  async setStage(ticket: Ticket, stage: Stage): Promise<Ticket> {
+  /**
+   * ラベルは全体を PUT で置き換えるので、手元の古い一覧から作ると、実行中に GitHub で変わった分（種類など）を戻してしまう。
+   * 書く直前に読み直した一覧から作る
+   */
+  private async putLabels(
+    ticket: Ticket,
+    change: (labels: string[]) => string[],
+  ): Promise<Ticket> {
     await this.ensureLabels(ticket.repo);
-    const labels = labelsForStage(ticket.labels, stage);
+    const current = labelNames(
+      (await this.gh(
+        'GET',
+        `repos/${ticket.repo}/issues/${ticket.number}`,
+      )) as RawIssue,
+    );
+    const labels = change(current);
     await this.gh(
       'PUT',
       `repos/${ticket.repo}/issues/${ticket.number}/labels`,
       { labels },
     );
-    return { ...ticket, labels, stage };
+    const kind = kindFromLabels(labels);
+    return {
+      ...ticket,
+      labels,
+      stage: stageFromLabels(labels),
+      kind,
+      route: routeFor(kind),
+      needsHuman: labels.includes(NEEDS_HUMAN_LABEL),
+    };
   }
 
-  async setKind(ticket: Ticket, kind: TicketKind): Promise<Ticket> {
-    await this.ensureLabels(ticket.repo);
-    const labels = labelsForKind(ticket.labels, kind);
-    await this.gh(
-      'PUT',
-      `repos/${ticket.repo}/issues/${ticket.number}/labels`,
-      { labels },
-    );
-    return { ...ticket, labels, kind, route: routeFor(kind) };
+  setStage(ticket: Ticket, stage: Stage): Promise<Ticket> {
+    return this.putLabels(ticket, (l) => labelsForStage(l, stage));
   }
 
-  async setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
-    await this.ensureLabels(ticket.repo);
-    const labels = on
-      ? [...new Set([...ticket.labels, NEEDS_HUMAN_LABEL])]
-      : ticket.labels.filter((l) => l !== NEEDS_HUMAN_LABEL);
-    await this.gh(
-      'PUT',
-      `repos/${ticket.repo}/issues/${ticket.number}/labels`,
-      { labels },
+  setKind(ticket: Ticket, kind: TicketKind): Promise<Ticket> {
+    return this.putLabels(ticket, (l) => labelsForKind(l, kind));
+  }
+
+  setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
+    return this.putLabels(ticket, (l) =>
+      on
+        ? [...new Set([...l, NEEDS_HUMAN_LABEL])]
+        : l.filter((x) => x !== NEEDS_HUMAN_LABEL),
     );
-    return { ...ticket, labels, needsHuman: on };
   }
 
   /** gh でログインしているユーザー（本人の返信を見分けるのに使う） */

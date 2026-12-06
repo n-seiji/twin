@@ -74,6 +74,24 @@ const SEND_FLAG =
   /(?:\s-X\s*(?:POST|PUT|PATCH|DELETE|post|put|patch|delete)\b|\s--request[=\s]+(?:POST|PUT|PATCH|DELETE|post|put|patch|delete)\b|\s--data\b|\s--data-[a-z]+\b|\s--form\b|\s--json\b|\s--upload-file\b|\s--post-(?:data|file)\b|\s--method[=\s]+(?:POST|PUT|PATCH|DELETE)\b|\s-[A-Za-z]*[dFT](?:[\s@=]|$))/;
 const LOCAL_HOST = /\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\b/;
 
+// git のサブコマンドの前には、-C <dir> や -c k=v、--no-pager などの全体の指定を置ける
+const QUOTED_OR_WORD = `(?:"[^"]*"|'[^']*'|\\S+)`;
+const GIT_GLOBAL = `(?:\\s+(?:-[Cc]\\s+${QUOTED_OR_WORD}|--(?:git-dir|work-tree|namespace|exec-path)(?:=|\\s+)${QUOTED_OR_WORD}|--[\\w-]+(?:=${QUOTED_OR_WORD})?|-[pP]))*`;
+// gh api は GET なら読むだけ。書き込みになる指定（-X GET 以外のメソッド、-f/-F/--field/--raw-field/--input）が、届く先のパスに付いたら止める
+const GH_API_SEGMENT = `\\bgh\\s+api\\b`;
+const GH_API_TARGET = `(?=[^;&|\\n]*(?:/(?:pulls|merges|contents)\\b|/git/\\w+))`;
+const GH_API_WRITE = `(?=[^;&|\\n]*(?:\\s-X\\s*(?!GET\\b)[A-Za-z]|\\s--method[=\\s]+(?!GET\\b)[A-Za-z]|\\s-[fF](?:\\s|\\S)|\\s--(?:field|raw-field|input)\\b))`;
+const DELIVERY = new RegExp(
+  [
+    `\\bgit${GIT_GLOBAL}\\s+(?:commit|push|remote\\s+(?:add|set-url))\\b`,
+    `\\bgh\\s+pr\\s+(?:create|merge|comment|review|edit|ready|close|reopen)\\b`,
+    `\\bgh\\s+repo\\s+(?:create|fork)\\b`,
+    `${GH_API_SEGMENT}${GH_API_TARGET}${GH_API_WRITE}`,
+    `${GH_API_SEGMENT}(?=[^;&|\\n]*graphql)[\\s\\S]*\\bmutation\\b`,
+  ].join('|'),
+  'i',
+);
+
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const RULES: Rule[] = [
@@ -81,9 +99,7 @@ const RULES: Rule[] = [
     kind: 'delivery',
     reason:
       '調査のチケットではコミット、push、PR を出しません。分かったことは最後の出力に書いてください',
-    test: (cmd, ctx) =>
-      Boolean(ctx.noDelivery) &&
-      /\b(?:git\s+(?:commit|push)|gh\s+pr\s+create)\b/.test(cmd),
+    test: (cmd, ctx) => Boolean(ctx.noDelivery) && DELIVERY.test(cmd),
   },
   {
     kind: 'history_rewrite',

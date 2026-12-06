@@ -18,10 +18,12 @@ import {
   parseTicketId,
   type TicketRef,
 } from './domain';
+import { escalationHeadline } from '../shared/escalation';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
 import { monthSpend, runTicket } from './orchestrator';
+import { redact } from './redact';
 import { readRunLog } from './run-log';
 import { Tracker, ghCli } from './tracker';
 import { Workspaces } from './workspace';
@@ -91,6 +93,13 @@ export class TwinService implements CoreRpc {
     };
   }
 
+  /** ボードのカードに出す、いまの相談の見出し。Issue のコメントだけを読む（getTicket は PR や checks まで読むので、カードの数だけ呼ぶには重い） */
+  async ticketHeadline(id: string): Promise<string> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    return escalationHeadline(await this.tracker.getComments(ref)) ?? '';
+  }
+
   /** 画面を開き直したあとに実行の記録を見せるため、logs から読み戻す（直近 7 日、最後の 500 件） */
   async runLog(id: string): Promise<RunEvent[]> {
     const ref = this.ref(id);
@@ -157,7 +166,7 @@ export class TwinService implements CoreRpc {
         const event: RunEvent = {
           ticket: id,
           kind: 'error',
-          text: error instanceof Error ? error.message : String(error),
+          text: redact(error instanceof Error ? error.message : String(error)),
           at: new Date().toISOString(),
         };
         this.hooks.onRunEvent(event);

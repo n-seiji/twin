@@ -23,8 +23,6 @@ const drafts = new Map<string, string>();
 const pastes = new Map<string, string>();
 // 選んだ選択肢の番号。確認のコメントごとに持ち、新しい確認に前の選択を持ち越さない
 const choices = new Map<string, { commentId: number; number: number }>();
-// 返答は Issue に書いたが実行を始められなかった確認。二重に書かせないよう、確認のコメントごとに送信を止める
-const posted = new Map<string, { commentId: number; message: string }>();
 
 const section = (label: string, ...children: (Node | string | null)[]) =>
   el(
@@ -142,10 +140,6 @@ export function answerPanel(
 ): HTMLElement {
   const escalation = currentEscalation(comments);
   const parsed = escalation ? parseEscalation(escalation.body) : undefined;
-  const lock =
-    escalation && posted.get(t.id)?.commentId === escalation.id
-      ? posted.get(t.id)
-      : undefined;
   const options = parsed?.options ?? [];
   const choice = choices.get(t.id);
   let selected = options.find(
@@ -175,12 +169,11 @@ export function answerPanel(
     pasteLabel,
     pasteText,
   );
-  const status = el('p', { class: 'answer-error' }, lock?.message ?? '');
+  const status = el('p', { class: 'answer-error' }, '');
   const submit = el('button', { type: 'button' }, '');
-  // 押せないときの理由。送信中や、すでに返答を書いたあとは出さない
+  // 押せないときの理由。送信中は出さない
   const why = el('span', { class: 'answer-why muted' });
-  // 送信中、または返答を書いたあとで実行を始められなかった間は、操作を止める
-  let busy = Boolean(lock);
+  let busy = false;
   const controls: (
     | HTMLButtonElement
     | HTMLTextAreaElement
@@ -238,14 +231,8 @@ export function answerPanel(
         choices.delete(t.id);
       },
       (e: unknown) => {
-        const failure = sendFailure(errorText(e));
-        status.textContent = failure.message;
-        if (failure.canRetry) setBusy(false);
-        else if (escalation)
-          posted.set(t.id, {
-            commentId: escalation.id,
-            message: failure.message,
-          });
+        status.textContent = sendFailure(errorText(e));
+        setBusy(false);
       },
     );
   };

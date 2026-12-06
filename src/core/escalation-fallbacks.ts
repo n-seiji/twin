@@ -1,5 +1,10 @@
 import { describeBlocked } from '../shared/blocked';
-import { STAGE_LABEL, type Stage } from '../shared/types';
+import {
+  KIND_NAME,
+  STAGE_LABEL,
+  type Stage,
+  type TicketKind,
+} from '../shared/types';
 import type { BlockedOperation } from './guard';
 import type { Escalation, StageOutput } from './prompts';
 
@@ -203,6 +208,78 @@ export function reviewerEscalation(stage: Stage, findings: string): Escalation {
     ],
     recommended_reason:
       'AI だけでは決められない指摘なので、勧める案はありません。指摘を読んで決めてください。',
+    look_at: [],
+  };
+}
+
+/** 実装のコメントがあるのに、手順にレビューが無い（種類を変えたあとなど）。レビューを飛ばして進めないために聞く */
+export function reviewGapEscalation(kind: TicketKind | undefined): Escalation {
+  return {
+    headline: '手順にレビューが無い。どうするか',
+    background: `実装済みの変更があるのに、この種類の手順にはレビューがありません（今の種類: ${KIND_NAME[kind ?? 'feature']}）。このまま進めると、変更は AI レビューを通らないまま残ります。`,
+    question: 'どうしますか？',
+    options: [
+      {
+        label: '種類を元に戻してレビューする（推奨）',
+        consequence:
+          '画面で種類を元に戻してから返信すると、実装のレビューから続けます。',
+      },
+      {
+        label: '変更を捨てて調査として報告する',
+        consequence:
+          '作業ブランチの変更は使わず、調べて分かったことの報告に進みます。',
+      },
+    ],
+    recommended: 1,
+    recommended_reason:
+      '変更をレビューなしで手放さないためです。調査として扱う意図で種類を変えたのなら 2 を選んでください。',
+    look_at: [],
+  };
+}
+
+/** 調査の結果、変更が要ると分かった。調査は変更を届けない決まりなので、種類を広げるかを本人に聞く */
+export function investigationWidenEscalation(to: Stage): Escalation {
+  return {
+    headline: '調査の結果、変更が必要。どうするか',
+    background: `調査の結果、変更が必要だと判断しました（${name(to)}が要ります）。調査のままでは、コミットも push も PR もできません。`,
+    question: 'どうしますか？',
+    options: [
+      {
+        label: '機能として進める（推奨）',
+        consequence:
+          '種類を「機能」に広げ、実装とレビューまで進めます。このあと PR を出せるようになります。',
+      },
+      {
+        label: '報告だけで終える',
+        consequence: '種類は調査のまま、分かったことの報告に進みます。',
+      },
+    ],
+    recommended: 1,
+    recommended_reason:
+      '調べた結果として変更が要ると分身が判断しているためです。',
+    look_at: [],
+  };
+}
+
+/** 戻る先が無い（今と同じ、または今の手順にも広げた手順にも無い） */
+export function noRouteEscalation(stage: Stage, to: Stage): Escalation {
+  return {
+    headline: `${name(stage)}: 戻る先が無い`,
+    background: `${name(stage)}から${name(to)}に戻ろうとしましたが、どの種類の手順にも戻れる道がありません。同じ段階を繰り返さないよう止めました。`,
+    question: 'どう進めますか？',
+    options: [
+      {
+        label: '方針を書いて指示する',
+        consequence: '下の欄に書いた方針で、分身が同じ段階をやり直します。',
+      },
+      {
+        label: '種類を変えてからやり直す',
+        consequence:
+          '画面で種類を変えてから返信すると、その種類の手順で続きます。',
+      },
+    ],
+    recommended_reason:
+      '戻れない理由は手順の設定か課題の種類にあるので、勧める案はありません。',
     look_at: [],
   };
 }

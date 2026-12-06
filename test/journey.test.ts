@@ -150,7 +150,7 @@ describe('commentAuthorLabel', () => {
     expect(commentAuthorLabel(comment('decision'))).toBe('分身 · 判断');
     expect(commentAuthorLabel(comment('review'))).toBe('分身 · AI レビュー');
     expect(commentAuthorLabel(comment('escalation'))).toBe('分身 · 相談');
-    expect(commentAuthorLabel(comment('triage'))).toBe('分身 · 仕分け');
+    expect(commentAuthorLabel(comment('triage'))).toBe('分身 · 振り分け');
     expect(commentAuthorLabel(comment('route'))).toBe('分身 · 経路の変更');
   });
   it('人のコメントは @名前、知らない種類は「分身」だけ', () => {

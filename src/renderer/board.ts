@@ -133,3 +133,16 @@ export function groupByRepo(tickets: Ticket[]): RepoGroup[] {
     };
   });
 }
+
+const HEADLINE_RETRY_MS = 5 * 60_000;
+
+/** 判断待ちの見出しを、いま読みに行くか。同じ更新日時のものは読み直さず、読めなかったものは 5 分あけて試す */
+export function headlineDue(
+  t: Ticket,
+  loadedAt: string | undefined,
+  failedAt: number | undefined,
+  now: number,
+): boolean {
+  if (!t.needsHuman || loadedAt === t.updatedAt) return false;
+  return failedAt === undefined || now - failedAt >= HEADLINE_RETRY_MS;
+}

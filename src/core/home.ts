@@ -90,7 +90,10 @@ export class TwinHome {
   }
 
   appendJsonl(name: string, record: unknown): void {
-    fs.appendFileSync(this.file(name), JSON.stringify(record) + '\n');
+    // ログには道具の引数や発言が入るので、本人だけが読めるようにして作る
+    fs.appendFileSync(this.file(name), JSON.stringify(record) + '\n', {
+      mode: 0o600,
+    });
   }
 
   readJsonl<T>(name: string): T[] {

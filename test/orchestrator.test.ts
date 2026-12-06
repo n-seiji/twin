@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
+import type { AgentRunOptions } from '../src/core/agent';
 import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
 import {
@@ -13,43 +13,15 @@ import {
   type TriageOutput,
 } from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
-import { fakeGitHub } from './helpers';
+import {
+  advance,
+  approve,
+  fakeExec,
+  fakeGitHub,
+  scriptedAgent,
+} from './helpers';
 import type { Workspaces } from '../src/core/workspace';
 import type { RunEvent } from '../src/shared/types';
-
-type Script =
-  | ((o: AgentRunOptions) => Partial<AgentRunResult> & {
-      output?: StageOutput | ReviewOutput | TriageOutput;
-    })
-  | (StageOutput | ReviewOutput | TriageOutput);
-
-function scriptedAgent(script: Script[]) {
-  const calls: AgentRunOptions[] = [];
-  const agent = async (o: AgentRunOptions): Promise<AgentRunResult> => {
-    calls.push(o);
-    const next = script.shift();
-    if (!next)
-      return {
-        ok: false,
-        error: 'script exhausted',
-        costUsd: 0,
-        turns: 0,
-        blocked: [],
-      };
-    const r = typeof next === 'function' ? next(o) : { output: next };
-    return { ok: true, costUsd: 0.01, turns: 1, blocked: [], ...r };
-  };
-  return { agent, calls };
-}
-
-const advance = (
-  summary: string,
-  extra: Partial<StageOutput> = {},
-): StageOutput => ({ summary_markdown: summary, outcome: 'advance', ...extra });
-const approve: ReviewOutput = {
-  verdict: 'approve',
-  findings_markdown: '問題なし',
-};
 
 let home: TwinHome;
 let workspace: string;
@@ -66,6 +38,7 @@ const run = (
   gh: GhApi,
   agent: ReturnType<typeof scriptedAgent>['agent'],
   events: RunEvent[] = [],
+  exec = fakeExec().exec,
 ) =>
   runTicket(
     { repo: 'me/app', number: 1 },
@@ -77,6 +50,7 @@ const run = (
       signal: new AbortController().signal,
       emit: (e) => events.push(e),
       agent,
+      exec,
     },
   );
 
@@ -965,17 +939,16 @@ describe('種類ごとの手順（route）', () => {
   });
 
   it('WORKFLOW.md の routes がレビューの無い実装を含むなら、無視して警告を出す', async () => {
-    fs.writeFileSync(
-      path.join(workspace, 'WORKFLOW.md'),
-      '---\nroutes:\n  docs: [implementation, report]\n---\n',
-    );
+    const exec = fakeExec({
+      workflow: '---\nroutes:\n  docs: [implementation, report]\n---\n',
+    }).exec;
     const g = fakeGitHub();
     g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/docs' }];
     const events: RunEvent[] = [];
     const { agent, calls } = scriptedAgent([
       () => ({ ok: false, error: 'stop-here' }),
     ]);
-    await run(g.gh, agent, events);
+    await run(g.gh, agent, events, exec);
     expect(events.some((e) => e.text.includes('routes.docs'))).toBe(true);
     expect(calls[0]?.prompt).toContain('今のステージ: ④ 実装');
   });

@@ -2,12 +2,14 @@ import { execFile } from 'node:child_process';
 import {
   KIND_NAME,
   STAGE_LABEL,
+  TICKET_KINDS,
   type AuthCredentials,
   type RunEvent,
   type RunStatus,
   type Stage,
   type Ticket,
   type TicketComment,
+  type TicketKind,
 } from '../shared/types';
 import { runAgent, type AgentEvent, type AgentRunResult } from './agent';
 import {
@@ -25,7 +27,10 @@ import {
   blockedDetails,
   blockedEscalation,
   disagreementEscalation,
+  investigationWidenEscalation,
   maxTurnsEscalation,
+  noRouteEscalation,
+  reviewGapEscalation,
   reviewerEscalation,
   uncertainEscalation,
   wontdoEscalation,
@@ -55,8 +60,14 @@ import {
   type StageOutput,
 } from './prompts';
 import type { Tracker } from './tracker';
-import { loadWorkflow, renderTemplate, type Workflow } from './workflow';
-import type { Workspaces } from './workspace';
+import { redact } from './redact';
+import {
+  baseBranchReader,
+  loadWorkflow,
+  renderTemplate,
+  type Workflow,
+} from './workflow';
+import { execTool, type Exec, type Workspaces } from './workspace';
 
 /**
  * Orchestrator（仕様書 7 章）。1 つのチケットを「止まるところ」まで進める。
@@ -74,6 +85,8 @@ export interface OrchestratorDeps {
   emit: (event: RunEvent) => void;
   /** テスト用に差し替えられるエージェント */
   agent?: typeof runAgent;
+  /** git を呼ぶ（ベースブランチの WORKFLOW.md、調査の後の確認）。テスト用に差し替えられる */
+  exec?: Exec;
 }
 
 interface RunRecord {
@@ -140,6 +153,21 @@ export function humanRepliesAfterEscalation(
 /** 返答でも分身のコメントでもない、本人が書いたコメント（返信）か */
 const isOwnerReply = (c: TicketComment, owner: string) =>
   !c.byTwin && c.author === owner;
+
+/** その理由の確認に、本人がもう答えたか（最後の確認より後に本人の返信がある）。答えたあとは同じ確認を繰り返さない */
+function answeredEscalation(
+  comments: TicketComment[],
+  owner: string,
+  reason: string,
+): boolean {
+  const at = comments.findLastIndex(
+    (c) =>
+      c.author === owner &&
+      c.marker?.kind === 'escalation' &&
+      c.marker.attrs.reason === reason,
+  );
+  return at >= 0 && comments.slice(at + 1).some((c) => isOwnerReply(c, owner));
+}
 
 /**
  * 前回の実行が、ステージのコメントを書いたあとで落ちたか。落ちていれば、リードをやり直さず続きから進める。
@@ -212,6 +240,7 @@ export async function runTicket(
 ): Promise<RunStatus> {
   const { tracker, workspaces, home, signal } = deps;
   const agent = deps.agent ?? runAgent;
+  const exec = deps.exec ?? execTool;
   const id = ticketId(ref);
   let ticket: Ticket | undefined;
   const emit = (kind: RunEvent['kind'], text: string) =>
@@ -225,9 +254,11 @@ export async function runTicket(
   /** text は本人が読む文。パスなど、後で調べるときだけ要る値は extra にしてログのファイルにだけ残す */
   const log = (
     kind: RunEvent['kind'],
-    text: string,
+    rawText: string,
     extra?: Record<string, string>,
   ) => {
+    // エージェントは .env や gh の出力を読むので、画面にもログにも出す前に秘密を伏せる（ここが記録の出入口）
+    const text = redact(rawText, deps.auth.apiKey ? [deps.auth.apiKey] : []);
     emit(kind, text);
     home.appendJsonl(`logs/${new Date().toISOString().slice(0, 10)}.jsonl`, {
       ticket: id,
@@ -309,7 +340,10 @@ export async function runTicket(
     branch,
     config.defaults.base_branch,
   );
-  const workflow: Workflow = loadWorkflow(workspace);
+  const workflow: Workflow = await loadWorkflow(
+    baseBranchReader(exec, workspace, config.defaults.base_branch),
+    `origin/${config.defaults.base_branch}:WORKFLOW.md`,
+  );
   for (const w of workflow.warnings) log('info', w);
   const routes = workflow.routes;
   if (!known.some((w) => w.branch === branch && w.path === workspace)) {
@@ -353,47 +387,67 @@ export async function runTicket(
     !comments.some((c) => c.marker?.kind === 'stage') &&
     !signal.aborted
   ) {
-    const remaining = config.claude.monthly_budget_usd - monthSpend(home);
-    if (remaining <= 0) {
-      log('error', '今月の予算に達しています。設定で上限を変えるまで止めます');
-      return 'budget';
-    }
-    log('stage', '種類を振り分けます');
-    const triage = await agent({
-      prompt: triagePrompt({ ticket, comments }),
-      systemAppend: systemAppend(home.profile()),
-      cwd: workspace,
-      auth: deps.auth,
-      guard: { ...guardBase, readOnly: true },
-      schema: TRIAGE_SCHEMA as unknown as Record<string, unknown>,
-      maxTurns: TRIAGE_MAX_TURNS,
-      model: config.claude.model,
-      maxBudgetUsd: Math.min(TRIAGE_MAX_BUDGET_USD, remaining),
-      signal,
-      onEvent: onAgentEvent,
-    });
-    record(ticket.stage, 'triage', triage);
-    if (!triage.ok || !isTriageOutput(triage.output)) {
-      if (signal.aborted) return 'canceled';
-      log(
-        'error',
-        `振り分けに失敗しました: ${triage.error ?? '出力の形が違います'}`,
+    // 前回、振り分けのコメントを書いたあとでラベルの書き込みに失敗していたら、AI をやり直さず印の種類を付け直す
+    const marked = comments.findLast(
+      (c) => c.author === owner && c.marker?.kind === 'triage',
+    )?.marker?.attrs.kind;
+    if (TICKET_KINDS.includes(marked as TicketKind)) {
+      const kind = marked as TicketKind;
+      ticket = await tracker.setKind(ticket, kind);
+      ticket = await tracker.setStage(
+        ticket,
+        routeFor(kind, routes)[0] as Stage,
       );
-      return 'failed';
+      log(
+        'info',
+        `振り分けは済んでいるので、種類を「${KIND_NAME[kind]}」に付け直します`,
+      );
+    } else {
+      const remaining = config.claude.monthly_budget_usd - monthSpend(home);
+      if (remaining <= 0) {
+        log(
+          'error',
+          '今月の予算に達しています。設定で上限を変えるまで止めます',
+        );
+        return 'budget';
+      }
+      log('stage', '種類を振り分けます');
+      const triage = await agent({
+        prompt: triagePrompt({ ticket, comments }),
+        systemAppend: systemAppend(home.profile()),
+        cwd: workspace,
+        auth: deps.auth,
+        guard: { ...guardBase, readOnly: true },
+        schema: TRIAGE_SCHEMA as unknown as Record<string, unknown>,
+        maxTurns: TRIAGE_MAX_TURNS,
+        model: config.claude.model,
+        maxBudgetUsd: Math.min(TRIAGE_MAX_BUDGET_USD, remaining),
+        signal,
+        onEvent: onAgentEvent,
+      });
+      record(ticket.stage, 'triage', triage);
+      if (!triage.ok || !isTriageOutput(triage.output)) {
+        if (signal.aborted) return 'canceled';
+        log(
+          'error',
+          `振り分けに失敗しました: ${triage.error ?? '出力の形が違います'}`,
+        );
+        return 'failed';
+      }
+      const route = routeFor(triage.output.kind, routes);
+      // コメントを先に書く。ラベルのあとで落ちると、ゴールの読み戻し先が無いまま進んでしまう
+      await tracker.comment(
+        ref,
+        triageComment(triage.output, skippedStages(route)),
+      );
+      ticket = await tracker.setKind(ticket, triage.output.kind);
+      ticket = await tracker.setStage(ticket, route[0] as Stage);
+      comments = await tracker.getComments(ref);
+      log(
+        'info',
+        `種類: ${KIND_NAME[triage.output.kind]}（${triage.output.reason}）`,
+      );
     }
-    const route = routeFor(triage.output.kind, routes);
-    // コメントを先に書く。ラベルのあとで落ちると、ゴールの読み戻し先が無いまま進んでしまう
-    await tracker.comment(
-      ref,
-      triageComment(triage.output, skippedStages(route)),
-    );
-    ticket = await tracker.setKind(ticket, triage.output.kind);
-    ticket = await tracker.setStage(ticket, route[0] as Stage);
-    comments = await tracker.getComments(ref);
-    log(
-      'info',
-      `種類: ${KIND_NAME[triage.output.kind]}（${triage.output.reason}）`,
-    );
   }
   // ステージのラベルが無ければ手順の最初から（6.1）
   if (!hasStageLabel(ticket.labels))
@@ -423,17 +477,58 @@ export async function runTicket(
     return 'escalated' as const;
   };
 
-  /** 戻り先が今の手順に無ければ、そのステージを含む最小の手順まで種類を広げてから移る */
-  const goTo = async (to: Stage): Promise<Ticket> => {
+  /**
+   * 戻り先が今の手順に無ければ、そのステージを含む最小の手順まで種類を広げてから移る。
+   * どの種類にも無ければ undefined（手順に無いステージへ置くと、あとで黙って先へ進んでしまう）
+   */
+  const goTo = async (to: Stage): Promise<Ticket | undefined> => {
     const current = ticket as Ticket;
+    if (routeFor(current.kind, routes).includes(to))
+      return tracker.setStage(current, to);
     const widened = widenKind(current.kind, to, routes);
-    if (!widened) return tracker.setStage(current, to);
+    if (!widened) return undefined;
     await tracker.comment(ref, routeComment(current.kind, widened, to));
     log(
       'stage',
       `${STAGE_LABEL[to]}が要るので、種類を「${KIND_NAME[widened]}」に広げます`,
     );
     return tracker.setStage(await tracker.setKind(current, widened), to);
+  };
+
+  /** 調査はコミットも push もしない決まり。ガードをすり抜けた分を、git で確かめて記録する */
+  const verifyNoDelivery = async (
+    cwd: string,
+    workBranch: string,
+    baseBranch: string,
+  ) => {
+    try {
+      const ahead = (
+        await exec(
+          'git',
+          ['rev-list', '--count', `origin/${baseBranch}..HEAD`],
+          {
+            cwd,
+          },
+        )
+      ).trim();
+      const pushed = (
+        await exec('git', ['ls-remote', '--heads', 'origin', workBranch], {
+          cwd,
+        })
+      ).trim();
+      if (ahead !== '0')
+        log(
+          'error',
+          `調査なのに、作業ブランチにコミットが ${ahead} 件あります。内容を確かめてください`,
+        );
+      if (pushed)
+        log(
+          'error',
+          `調査なのに、作業ブランチ（${workBranch}）が push されています。内容を確かめてください`,
+        );
+    } catch (error) {
+      log('error', `調査の後の確認ができませんでした: ${String(error)}`);
+    }
   };
 
   for (let step = 0; step < MAX_STEPS; step++) {
@@ -450,6 +545,20 @@ export async function runTicket(
     // 種類を変えたあとなどで手順に無いステージにいるときは、手順の次のステージへ移す
     const route = routeFor(ticket.kind, routes);
     if (!route.includes(stage)) {
+      // 実装を済ませたまま、レビューの無い手順へ移ってはいけない。本人が答えたあとは、その判断に従って進む
+      if (
+        !route.includes('review') &&
+        (stage === 'implementation' ||
+          stage === 'review' ||
+          comments.some(
+            (c) =>
+              c.author === owner &&
+              c.marker?.kind === 'stage' &&
+              c.marker.attrs.stage === 'implementation',
+          )) &&
+        !answeredEscalation(comments, owner, 'review_gap')
+      )
+        return escalate('review_gap', reviewGapEscalation(ticket.kind));
       const to = nextStage(stage, route);
       log(
         'stage',
@@ -537,6 +646,8 @@ export async function runTicket(
         onEvent: onAgentEvent,
       });
       record(stage, 'lead', lead);
+      if (ticket.kind === 'investigation')
+        await verifyNoDelivery(workspace, branch, config.defaults.base_branch);
       if (!lead.ok || !isStageOutput(lead.output)) {
         if (signal.aborted) return 'canceled';
         if (lead.error === 'error_max_turns') {
@@ -598,9 +709,30 @@ export async function runTicket(
       if (out.outcome === 'wontdo')
         return escalate('wontdo', wontdoEscalation(stage, out));
       if (out.outcome === 'back') {
-        const to: Stage = out.back_to ?? defaultBack(stage, route);
+        let to: Stage = out.back_to ?? defaultBack(stage, route);
+        // 同じステージに戻ると、同じことを繰り返す。手順の外（記載の修正の ① など）へ広げて戻れるなら戻り、無理なら聞く
+        if (to === stage) {
+          if (
+            route.includes('problem') ||
+            !widenKind(ticket.kind, 'problem', routes)
+          )
+            return escalate('no_route', noRouteEscalation(stage, stage));
+          to = 'problem';
+        }
+        // 調査は変更を届けない。実装を含む種類へ広げるのは、本人に聞いてから
+        if (
+          ticket.kind === 'investigation' &&
+          !route.includes(to) &&
+          !answeredEscalation(comments, owner, 'investigation_widen')
+        )
+          return escalate(
+            'investigation_widen',
+            investigationWidenEscalation(to),
+          );
         log('stage', `${STAGE_LABEL[to]}に戻ります`);
-        ticket = await goTo(to);
+        const moved = await goTo(to);
+        if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
+        ticket = moved;
         comments = await tracker.getComments(ref);
         continue;
       }
@@ -681,7 +813,9 @@ export async function runTicket(
             : 'implementation';
         notes = [`AI レビュアーの指摘（${r.verdict}）: ${r.findings_markdown}`];
         log('stage', `レビューの指摘を受けて${STAGE_LABEL[to]}に戻ります`);
-        ticket = await goTo(to);
+        const moved = await goTo(to);
+        if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
+        ticket = moved;
         comments = await tracker.getComments(ref);
         continue;
       }

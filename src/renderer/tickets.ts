@@ -10,11 +10,10 @@ import {
 } from '../shared/types';
 import { boardView } from './board-view';
 import { commentBody, pullRequestSection } from './body-view';
-import { localizeStages, routeSteps, stageLabel } from './board';
+import { headlineDue, localizeStages, routeSteps, stageLabel } from './board';
 import { chevronLeft, clear, el, errorText } from './dom';
 import { answerPanel } from './answer-panel';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
-import { escalationHeadline } from './escalation-view';
 import { latestWins, shouldRedrawDetail } from './latest';
 import { newTaskForm } from './new-task-form';
 import { ticketGroups } from './ticket-list';
@@ -65,28 +64,32 @@ export function mountTickets(
       ? h.headline
       : undefined;
   };
+  // 読めなかった課題は、5 分は読みに行かない（読めない課題を、一覧を読み直すたびに試さない）
+  const headlineFailures = new Map<string, number>();
   const loadHeadlines = () => {
     for (const t of tickets) {
       const key = `${t.id}@${t.updatedAt}`;
       if (
-        !t.needsHuman ||
-        headlines.get(t.id)?.updatedAt === t.updatedAt ||
-        headlinesLoading.has(key)
+        headlinesLoading.has(key) ||
+        !headlineDue(
+          t,
+          headlines.get(t.id)?.updatedAt,
+          headlineFailures.get(t.id),
+          Date.now(),
+        )
       )
         continue;
       headlinesLoading.add(key);
       void window.twin
-        .getTicket(t.id)
+        .ticketHeadline(t.id)
         .then(
-          (d) => {
-            headlines.set(t.id, {
-              updatedAt: t.updatedAt,
-              headline: escalationHeadline(d.comments) ?? '',
-            });
+          (headline) => {
+            headlineFailures.delete(t.id);
+            headlines.set(t.id, { updatedAt: t.updatedAt, headline });
             drawList();
           },
-          // 見出しが無くても、カードは題だけで使える。次に読み直したときにもう一度試す
-          () => undefined,
+          // 見出しが無くても、カードは題だけで使える
+          () => headlineFailures.set(t.id, Date.now()),
         )
         .finally(() => headlinesLoading.delete(key));
     }
@@ -357,7 +360,7 @@ export function mountTickets(
     const running = runState.running === id;
     const busy = Boolean(runState.running) && !running;
     // 実行中は、Issue のラベルがまだ残っていても答えさせない
-    const answering = t.needsHuman && !running;
+    const answering = t.state === 'open' && t.needsHuman && !running;
     started = t.stage !== 'problem' || detail.comments.some((c) => c.byTwin);
 
     const tabButton = (id: Tab, label: string) =>
@@ -576,7 +579,7 @@ function journeySection(lines: string[]): HTMLElement | null {
 const KIND_CHANGE_CONFIRM =
   '種類を変えると、段階を組み直して進め直します。変えますか？';
 
-/** 種類の選択。選び直すと手順（ステージバー）が変わるので、確かめてから変える。実行中は変えられない。種類が無い（仕分け前の）チケットには出さない */
+/** 種類の選択。選び直すと手順（ステージバー）が変わるので、確かめてから変える。実行中は変えられない。種類が無い（振り分け前の）チケットには出さない */
 function kindSelect(
   t: Ticket,
   running: boolean,

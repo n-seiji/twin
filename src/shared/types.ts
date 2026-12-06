@@ -259,6 +259,8 @@ export interface CoreRpc {
   saveConfig(config: TwinConfig): Promise<Overview>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
+  /** いまの相談の見出し（無ければ空）。Issue のコメントだけを読む */
+  ticketHeadline(id: string): Promise<string>;
   /** 直近 7 日の logs から、そのチケットの実行の記録（最後の 500 件） */
   runLog(id: string): Promise<RunEvent[]>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
@@ -341,6 +343,8 @@ export interface TwinApi {
   saveConfig(config: TwinConfig): Promise<Overview>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
+  /** いまの相談の見出し（無ければ空）。ボードのカード用 */
+  ticketHeadline(id: string): Promise<string>;
   /** 再起動後も実行の記録を見せるため、logs から読み戻す */
   runLog(id: string): Promise<RunEvent[]>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;

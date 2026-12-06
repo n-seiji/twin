@@ -1,145 +1,19 @@
-import { describeBlocked } from '../shared/blocked';
 import {
-  HEADLINE_MAX,
-  type PullRequest,
-  type TicketComment,
-} from '../shared/types';
+  blockedSentence,
+  currentEscalation,
+  escalationHeadline,
+  parseEscalation,
+  type Escalation,
+} from '../shared/escalation';
+import type { PullRequest } from '../shared/types';
 
-/** 分身が出した確認コメント（prompts.ts の escalationComment）を、画面で出せる形に読み戻す。Node に依存しない */
-
-export interface Escalation {
-  /** 何を聞かれているか（1 行）。古いコメントは質問の最初の 1 文から作る */
-  headline: string;
-  background: string;
-  question: string;
-  options: {
-    number: number;
-    text: string;
-    consequence: string;
-    recommended: boolean;
-    /** 本人に手を動かしてもらい、結果を貼ってもらう案。inputHint は何を貼るか */
-    needsInput: boolean;
-    inputHint?: string;
-  }[];
-  recommendedReason: string;
-  lookAt: { title: string; url: string }[];
-  /** 分身が止めた操作。summary は 1 文の説明（古いコメントでは固定の見出し）、command は生のコマンド */
-  blocked?: { summary: string; command: string };
-}
-
-const SECTION = /^#### (背景|質問|選択肢|推奨の理由|見てほしいもの)\s*$/;
-const OPTION = /^(\d+)\.\s+(.*)$/;
-const CONSEQUENCE = /^\s+-\s+選ぶと:\s*(.*)$/;
-const INPUT_NEEDED = /^\s+-\s+入力が必要:\s*(.*)$/;
-const HEADLINE = /^\*\*(.+)\*\*$/;
-const LINK = /^- \[(.*)\]\((\S+)\)$/;
-const RECOMMENDED = '（推奨）';
-
-// prompts.ts の detailsBlock が書く形。コマンドの中の </details> と <!-- は書くときに <\\ と <\\! に変えてある
-const DETAILS =
-  /<details><summary>(.*?)<\/summary>\s*(~{4,})\n([\s\S]*?)\n\2\s*<\/details>/;
-const unescapeDetails = (t: string) =>
-  t.replace(/<\\(\/?)details/gi, '<$1details').replace(/<\\!--/g, '<!--');
-const LEGACY_SUMMARY = '止めた操作の詳細（コマンド）';
-
-/** 止めた操作の 1 文の説明。古いコメントは見出しが固定の文なので、コマンドと種類（escalation の印の reason）から作り直す */
-export function blockedSentence(
-  blocked: NonNullable<Escalation['blocked']>,
-  kind?: string,
-): string {
-  return blocked.summary === LEGACY_SUMMARY
-    ? describeBlocked(blocked.command, kind)
-    : blocked.summary;
-}
-
-export function parseEscalation(body: string): Escalation {
-  const stripped = body
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<sub>[\s\S]*?<\/sub>/g, '');
-  const details = DETAILS.exec(stripped);
-  const lines = stripped
-    .replace(/<details>[\s\S]*?<\/details>/g, '')
-    .split('\n')
-    .filter((l) => !l.startsWith('返信で番号か方針を'));
-
-  const sections: Record<string, string[]> = {};
-  const preamble: string[] = [];
-  let current: string[] | undefined;
-  for (const line of lines) {
-    const m = SECTION.exec(line);
-    if (m) current = sections[m[1]!] = [];
-    else (current ?? preamble).push(line);
-  }
-  const text = (name: string) => (sections[name] ?? []).join('\n').trim();
-
-  const options: Escalation['options'] = [];
-  const structured = Object.keys(sections).length > 0;
-  const legacy = structured ? undefined : parseLegacy(lines);
-  for (const line of structured ? (sections['選択肢'] ?? []) : []) {
-    const o = OPTION.exec(line);
-    if (o) {
-      const label = o[2]!.trim();
-      options.push({
-        number: Number(o[1]),
-        text: label.replace(RECOMMENDED, '').trim(),
-        consequence: '',
-        recommended: label.includes(RECOMMENDED),
-        needsInput: false,
-      });
-      continue;
-    }
-    const c = CONSEQUENCE.exec(line);
-    if (c && options.length) options.at(-1)!.consequence = c[1]!.trim();
-    const input = INPUT_NEEDED.exec(line);
-    if (input && options.length) {
-      options.at(-1)!.needsInput = true;
-      options.at(-1)!.inputHint = input[1]!.trim();
-    }
-  }
-
-  const lookAt = (sections['見てほしいもの'] ?? []).flatMap((l) => {
-    const m = LINK.exec(l.trim());
-    return m ? [{ title: m[1]!, url: m[2]! }] : [];
-  });
-
-  if (legacy) options.push(...legacy.options);
-
-  const question = legacy ? legacy.question : text('質問');
-  const written = preamble
-    .map((l) => HEADLINE.exec(l.trim())?.[1])
-    .find((h) => h !== undefined);
-  return {
-    headline: written?.trim() || headlineFromQuestion(question),
-    background: text('背景'),
-    question,
-    options,
-    recommendedReason: text('推奨の理由'),
-    lookAt,
-    blocked: details
-      ? {
-          summary: unescapeDetails(details[1]!),
-          command: unescapeDetails(details[3]!),
-        }
-      : undefined,
-  };
-}
-
-/** 見出しの無い古いコメント: 質問の最初の 1 文を、30 文字で切る */
-function headlineFromQuestion(question: string): string {
-  const first = /^[^。？?！!\n]*[。？?！!]?/.exec(question.trim())?.[0] ?? '';
-  const chars = [...first.replace(/[`*]/g, '').trim()];
-  return chars.length > HEADLINE_MAX
-    ? `${chars.slice(0, HEADLINE_MAX).join('')}…`
-    : chars.join('');
-}
-
-/** いま答えるべき相談の見出し。ボードのカードに出す */
-export function escalationHeadline(
-  comments: TicketComment[],
-): string | undefined {
-  const c = currentEscalation(comments);
-  return c ? parseEscalation(c.body).headline || undefined : undefined;
-}
+export {
+  blockedSentence,
+  currentEscalation,
+  escalationHeadline,
+  parseEscalation,
+  type Escalation,
+};
 
 /** 見てほしいものの表示名。PR の URL なら「#番号 タイトル」にして、何を開くかが分かるようにする */
 export function lookAtTitle(
@@ -148,38 +22,6 @@ export function lookAtTitle(
 ): string {
   const pr = prs.find((p) => p.url === l.url);
   return pr ? `#${pr.number} ${pr.title}` : l.title;
-}
-
-const LEGACY_HEADING = /^#{1,4}\s*判断をお願いします\s*$/;
-
-/** 見出しの無い古い形式や手書きの確認。末尾の番号付きの行を選択肢、その前の文を質問とみなす。番号付きの行が無ければ読まない */
-function parseLegacy(
-  lines: string[],
-): { question: string; options: Escalation['options'] } | undefined {
-  const rows = lines.filter((l) => !LEGACY_HEADING.test(l));
-  while (rows.length && !rows.at(-1)!.trim()) rows.pop();
-  let start = rows.length;
-  while (start > 0 && OPTION.test(rows[start - 1]!.trim())) start--;
-  if (start === rows.length) return undefined;
-  const options = rows.slice(start).map((l) => {
-    const o = OPTION.exec(l.trim())!;
-    const label = o[2]!.trim();
-    return {
-      number: Number(o[1]),
-      text: label.replace(RECOMMENDED, '').trim(),
-      consequence: '',
-      recommended: label.includes(RECOMMENDED),
-      needsInput: false,
-    };
-  });
-  return { question: rows.slice(0, start).join('\n').trim(), options };
-}
-
-/** いま答えるべき確認。目印が付いた最後のコメント（無ければ undefined） */
-export function currentEscalation(
-  comments: TicketComment[],
-): TicketComment | undefined {
-  return comments.findLast((c) => c.marker?.kind === 'escalation');
 }
 
 /** アプリから開けるのは https://github.com の URL だけ。他は文字として見せる */
@@ -192,17 +34,9 @@ export function isOpenableUrl(url: string): boolean {
   }
 }
 
-const POSTED_BUT_NOT_STARTED = '返答は書きました';
-
-/** 送信の失敗のあとの扱い。返答がもう Issue に書かれているなら、二重に書かせないよう再送を許さない */
-export function sendFailure(error: string): {
-  message: string;
-  canRetry: boolean;
-} {
-  return error.includes(POSTED_BUT_NOT_STARTED)
-    ? { message: error, canRetry: false }
-    : { message: `送れませんでした: ${error}`, canRetry: true };
-}
+/** 送れなかったときの文。返答は Issue に書けていないので、そのまま送り直せる */
+export const sendFailure = (error: string): string =>
+  `送れませんでした: ${error}`;
 
 type Option = Escalation['options'][number];
 

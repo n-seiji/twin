@@ -366,6 +366,15 @@ describe('Tracker: 種類（kind）', () => {
   it('setKind は種類のラベルを入れ替え、他のラベルは残す', async () => {
     const puts: string[][] = [];
     const gh: GhApi = async (method, path, body) => {
+      // 書く直前に読み直したラベルから作る（手元の ticket.labels は古くてよい）
+      if (method === 'GET' && path.endsWith('/issues/1'))
+        return {
+          labels: [
+            { name: 'twin' },
+            { name: 'twin:kind/docs' },
+            { name: 'twin:review' },
+          ],
+        };
       if (method === 'GET') return [];
       if (method === 'PUT') puts.push((body as { labels: string[] }).labels);
       return {};
@@ -378,7 +387,7 @@ describe('Tracker: 種類（kind）', () => {
       body: '',
       url: 'u',
       state: 'open' as const,
-      labels: ['twin', 'twin:kind/docs', 'twin:review'],
+      labels: ['twin'],
       stage: 'review' as const,
       needsHuman: false,
       updatedAt: '',
@@ -407,5 +416,42 @@ describe('Tracker: 種類（kind）', () => {
         'twin:kind/investigation',
       ]),
     );
+  });
+});
+
+describe('Tracker: 閉じた Issue は「あなたの番」に出さない', () => {
+  const issue = (state: string) => ({
+    number: 2,
+    title: 't',
+    body: '',
+    html_url: 'u',
+    state,
+    updated_at: '2026-12-06T00:00:00Z',
+    labels: [
+      { name: 'twin' },
+      { name: 'twin:problem' },
+      { name: 'twin:needs-human' },
+    ],
+  });
+
+  it('listTickets: closed に twin:needs-human が残っていても needsHuman は false', async () => {
+    const gh: GhApi = async (_m, path) =>
+      path.includes('state=closed') ? [issue('closed')] : [issue('open')];
+    const tickets = await new Tracker(gh).listTickets(
+      ['me/app'],
+      new Date('2026-12-07'),
+    );
+    expect(tickets.map((t) => [t.state, t.needsHuman])).toEqual(
+      expect.arrayContaining([
+        ['closed', false],
+        ['open', true],
+      ]),
+    );
+  });
+
+  it('getTicket: closed なら needsHuman は false', async () => {
+    const gh: GhApi = async () => issue('closed');
+    const t = await new Tracker(gh).getTicket({ repo: 'me/app', number: 2 });
+    expect(t.needsHuman).toBe(false);
   });
 });

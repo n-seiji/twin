@@ -121,6 +121,63 @@ describe('TwinService.getTicket', () => {
   });
 });
 
+describe('TwinService.ticketHeadline', () => {
+  const body = `<!-- twin:escalation id=e-1 reason=agent -->
+### 判断をお願いします
+
+**認証方式をどちらにするか**
+
+#### 質問
+どちらにしますか？
+
+#### 選択肢
+1. セッション
+2. トークン`;
+
+  it('Issue のコメントだけを読み、いまの相談の見出しを返す（PR などは読まない）', async () => {
+    const calls: string[] = [];
+    const { tracker } = fakeTracker();
+    const service = make({
+      ...tracker,
+      getComments: async () => {
+        calls.push('getComments');
+        return [
+          {
+            id: 1,
+            author: 'me',
+            body,
+            marker: { kind: 'escalation', attrs: {} },
+          },
+        ];
+      },
+      getTicket: async () => {
+        calls.push('getTicket');
+        return never();
+      },
+      listPullRequests: async () => {
+        calls.push('listPullRequests');
+        return never();
+      },
+    } as unknown as Tracker);
+    await expect(service.ticketHeadline('me/app#1')).resolves.toBe(
+      '認証方式をどちらにするか',
+    );
+    expect(calls).toEqual(['getComments']);
+  });
+
+  it('相談が無ければ空', async () => {
+    const { tracker } = fakeTracker();
+    await expect(make(tracker).ticketHeadline('me/app#1')).resolves.toBe('');
+  });
+
+  it('設定に無い repo は読まない', async () => {
+    const { tracker } = fakeTracker();
+    await expect(make(tracker).ticketHeadline('other/repo#1')).rejects.toThrow(
+      '設定の repos にありません',
+    );
+  });
+});
+
 describe('TwinService.setTicketKind', () => {
   it('実行中のチケットの種類は変えられない', async () => {
     const { tracker, log } = fakeTracker();

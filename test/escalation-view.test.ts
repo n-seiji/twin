@@ -203,16 +203,8 @@ describe('currentEscalation', () => {
 });
 
 describe('sendFailure', () => {
-  it('返答は書けたが実行を始められなかったときは、再送を許さない', () => {
-    const r = sendFailure('返答は書きました。実行を始められませんでした');
-    expect(r.canRetry).toBe(false);
-    expect(r.message).toContain('返答は書きました');
-  });
-
-  it('それ以外の失敗は、送れなかったと伝えて再送できる', () => {
-    const r = sendFailure('network down');
-    expect(r.canRetry).toBe(true);
-    expect(r.message).toBe('送れませんでした: network down');
+  it('送れなかったと伝える（返答は Issue に書けていないので、送り直せる）', () => {
+    expect(sendFailure('network down')).toBe('送れませんでした: network down');
   });
 });
 
