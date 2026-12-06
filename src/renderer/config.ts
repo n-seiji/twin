@@ -1,4 +1,5 @@
 import type { Overview } from '../shared/types';
+import { AUTONOMY_OPTIONS } from './autonomy';
 import { clear, el, errorText } from './dom';
 
 const usd = (n: number): string =>
@@ -18,17 +19,7 @@ export function mountConfig(
   const autonomy = el(
     'select',
     {},
-    el(
-      'option',
-      { value: 'assist' },
-      'Assist: ブランチの中の作業まで（PR を出す前に聞く）',
-    ),
-    el(
-      'option',
-      { value: 'supervised' },
-      'Supervised: draft の PR まで（マージは本人）',
-    ),
-    el('option', { value: 'dark' }, 'Dark: マージまで（デプロイは本人）'),
+    ...AUTONOMY_OPTIONS.map((o) => el('option', { value: o.value }, o.label)),
   );
   const model = el('input', {
     type: 'text',
@@ -82,7 +73,7 @@ export function mountConfig(
     el(
       'p',
       { class: 'muted' },
-      'ここに書いたリポジトリの Issue だけを扱います。リポジトリは ghq で clone し、hop で worktree を作って作業します',
+      'ここに書いた GitHub のリポジトリ（owner/repo）の Issue だけを扱います。分身は作業用のコピーをこの Mac に作って進めるので、元のリポジトリの作業中のファイルには触りません',
     ),
     el('label', { class: 'field' }, el('span', {}, '任せ方'), autonomy),
     el(
@@ -96,15 +87,20 @@ export function mountConfig(
       el(
         'label',
         { class: 'field' },
-        el('span', {}, '月の予算（USD）'),
+        el('span', {}, '1 か月の上限（USD）'),
         budget,
       ),
       el(
         'label',
         { class: 'field' },
-        el('span', {}, '1 回の実行の予算（USD）'),
+        el('span', {}, '1 回の実行の上限（USD）'),
         runBudget,
       ),
+    ),
+    el(
+      'p',
+      { class: 'muted' },
+      '1 回の実行の上限は、分身が 1 回の実行にかけてよい費用です。超えたら止まります。1 か月の上限は、その月に使える合計で、達すると新しい実行を始めません。',
     ),
     el('label', { class: 'field' }, el('span', {}, 'モデル'), model),
     el(

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { escalationComment, type Escalation } from '../src/core/prompts';
 import {
+  answerText,
+  blockedSentence,
+  needsFreeText,
+  submitLabel,
   currentEscalation,
   isOpenableUrl,
   parseEscalation,
@@ -66,13 +70,39 @@ describe('parseEscalation', () => {
     expect(r.options.some((o) => o.recommended)).toBe(false);
   });
 
-  it('折りたたんだ詳細は読み戻しに混ざらない', () => {
+  it('折りたたんだ詳細は止めた操作として読み戻し、背景や選択肢には混ざらない', () => {
     const body = escalationComment('e-3', 'merge_to_base', full, {
-      summary: '詳細',
-      body: 'git push origin main',
+      summary: '`git` でベースブランチに push しようとしました',
+      body: 'Bash git push origin main',
     });
     expect(body).toContain('<details>');
-    expect(JSON.stringify(parseEscalation(body))).not.toContain('git push');
+    const r = parseEscalation(body);
+    expect(r.blocked).toEqual({
+      summary: '`git` でベースブランチに push しようとしました',
+      command: 'Bash git push origin main',
+    });
+    expect(JSON.stringify({ ...r, blocked: undefined })).not.toContain(
+      'git push',
+    );
+  });
+
+  it('詳細が無ければ blocked は無い', () => {
+    expect(
+      parseEscalation(escalationComment('e-3', 'agent', full)).blocked,
+    ).toBeUndefined();
+  });
+
+  it('コマンドの中の </details> や <!-- は、書くときのエスケープを戻して元の文字に読み戻す', () => {
+    const command =
+      'Bash echo "</details> <!-- x --> <details>"\ncat <<EOF\n~~~~\nEOF';
+    const r = parseEscalation(
+      escalationComment('e-3', 'agent', full, {
+        summary: '要約',
+        body: command,
+      }),
+    );
+    expect(r.blocked?.command).toBe(command);
+    expect(r.question).toBe('どちらで進めますか？');
   });
 
   it('選択肢が無ければ質問だけを返す', () => {
@@ -181,5 +211,63 @@ describe('止めた操作のコマンドが確認の形を壊さない', () => {
       ),
     );
     expect(parsed.question).toBe('どちらで進めますか？');
+  });
+});
+
+describe('blockedSentence', () => {
+  it('新しい形式の詳細の見出しは、そのまま 1 文の説明として使う', () => {
+    expect(
+      blockedSentence(
+        {
+          summary: '`curl` で example.com にアクセスしようとしました',
+          command: 'Bash curl https://example.com',
+        },
+        'external_send',
+      ),
+    ).toBe('`curl` で example.com にアクセスしようとしました');
+  });
+
+  it('古い形式（見出しがコマンドの詳細）は、コマンドと種類から説明を作り直す', () => {
+    expect(
+      blockedSentence(
+        {
+          summary: '止めた操作の詳細（コマンド）',
+          command: 'Bash curl -sL https://raw.githubusercontent.com/x',
+        },
+        'external_send',
+      ),
+    ).toBe('`curl` で raw.githubusercontent.com にアクセスしようとしました');
+  });
+});
+
+describe('答え方', () => {
+  const opt = (number: number, text: string) => ({
+    number,
+    text,
+    consequence: '',
+    recommended: false,
+  });
+
+  it('選んだ選択肢の行に、補足を続けて 1 つの返答にする', () => {
+    expect(answerText(opt(2, '自分で実行してから続けさせる'), '')).toBe(
+      '2. 自分で実行してから続けさせる',
+    );
+    expect(
+      answerText(opt(2, '自分で実行してから続けさせる'), ' 今夜やります '),
+    ).toBe('2. 自分で実行してから続けさせる\n今夜やります');
+    expect(answerText(undefined, ' こう進めて ')).toBe('こう進めて');
+  });
+
+  it('ボタンの名前は、選んだものか、方針を書いたかを映す', () => {
+    expect(submitLabel(opt(1, 'A'), '')).toBe('1 を選んで送る');
+    expect(submitLabel(opt(3, 'B'), 'メモ')).toBe('3 を選んで送る');
+    expect(submitLabel(undefined, '方針')).toBe('方針を送る');
+    expect(submitLabel(undefined, '  ')).toBe('選んで送る');
+  });
+
+  it('「方針を書いて指示する」を選んだときは、書かないと送れない', () => {
+    expect(needsFreeText(opt(3, '方針を書いて指示する'))).toBe(true);
+    expect(needsFreeText(opt(3, '方針を指示する（返信に書く）'))).toBe(true);
+    expect(needsFreeText(opt(1, 'この操作なしで続けさせる'))).toBe(false);
   });
 });

@@ -22,6 +22,7 @@ import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
 import { monthSpend, runTicket } from './orchestrator';
+import { readRunLog } from './run-log';
 import { Tracker, ghCli } from './tracker';
 import { Workspaces } from './workspace';
 
@@ -88,6 +89,13 @@ export class TwinService implements CoreRpc {
       pullRequests: prs.pullRequests.filter((pr) => belongsToTicket(pr, ref)),
       pullRequestErrors: prs.errors,
     };
+  }
+
+  /** 画面を開き直したあとに実行の記録を見せるため、logs から読み戻す（直近 7 日、最後の 500 件） */
+  async runLog(id: string): Promise<RunEvent[]> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    return readRunLog(this.home, id);
   }
 
   async createTicket(

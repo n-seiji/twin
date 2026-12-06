@@ -1,12 +1,5 @@
 import type { RunEvent, Ticket } from '../shared/types';
-import {
-  agoLabel,
-  boardColumns,
-  repoHue,
-  repoName,
-  stageLabel,
-  type ColumnId,
-} from './board';
+import { agoLabel, boardColumns, repoHue, repoName, stageLabel } from './board';
 import { el } from './dom';
 import { describeAction, summarizeRun } from './run-view';
 
@@ -71,14 +64,6 @@ function card(
   );
 }
 
-const EMPTY: Record<ColumnId, string> = {
-  yours: '判断待ちなし',
-  thinking: 'なし',
-  implementing: 'なし',
-  reviewing: 'なし',
-  done: 'なし',
-};
-
 export function boardView(
   tickets: Ticket[],
   runningId: string | undefined,
@@ -91,7 +76,7 @@ export function boardView(
     ...boardColumns(tickets, runningId).map((c) =>
       el(
         'section',
-        { class: `col col-${c.id}` },
+        { class: `col col-${c.id}${c.tickets.length ? '' : ' is-empty'}` },
         el(
           'header',
           { class: 'col-head' },
@@ -104,6 +89,7 @@ export function boardView(
             String(c.tickets.length),
           ),
         ),
+        // 空の列は見出しの高さまで畳む（件数 0 が「なし」を表す）
         c.tickets.length
           ? el(
               'div',
@@ -112,7 +98,7 @@ export function boardView(
                 card(t, t.id === runningId, events.get(t.id) ?? [], open),
               ),
             )
-          : el('p', { class: 'col-empty' }, EMPTY[c.id]),
+          : null,
       ),
     ),
   );

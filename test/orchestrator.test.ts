@@ -88,6 +88,34 @@ const decision = {
   reversible: true,
 };
 
+describe('実行の記録の保存', () => {
+  it('エージェントの発言と道具の使用も、画面に出すのと同じものを logs に書く（再起動後に読み戻すため）', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [
+      { name: 'twin' },
+      { name: 'twin:kind/docs' },
+      { name: 'twin:implementation' },
+    ];
+    const { agent } = scriptedAgent([
+      (o) => {
+        o.onEvent({ kind: 'text', text: '読んでいます' });
+        o.onEvent({ kind: 'tool', text: 'Bash ls' });
+        return { output: advance('実装') };
+      },
+    ]);
+    await run(g.gh, agent);
+    const written = home
+      .readJsonl<{ ticket: string; event: string; text: string }>(
+        `logs/${new Date().toISOString().slice(0, 10)}.jsonl`,
+      )
+      .filter((r) => r.event === 'agent' || r.event === 'tool');
+    expect(written.map((r) => [r.event, r.text])).toEqual([
+      ['agent', '読んでいます'],
+      ['tool', 'Bash ls'],
+    ]);
+  });
+});
+
 describe('runTicket', () => {
   it('① から done まで、各ステージの成果・判断・AI レビューを Issue に残して進む', async () => {
     const g = fakeGitHub();
@@ -302,10 +330,12 @@ describe('runTicket', () => {
     const body = g.comments.at(-1)!.body;
     expect(body).toContain('reason=merge_to_base');
     const text = body.slice(body.indexOf('### 判断をお願いします'));
-    expect(text.startsWith('### 判断をお願いします\n\n#### 背景\n④ 実装')).toBe(
-      true,
+    expect(
+      text.startsWith('### 判断をお願いします\n\n#### 背景\n実装の作業中に'),
+    ).toBe(true);
+    expect(text).toContain(
+      'ベースブランチにマージまたは push しようとしました',
     );
-    expect(text).toContain('ベースブランチへのマージ・push');
     expect(text).toContain('https://github.com/me/app/pull/2');
     // 生のコマンドは折りたたみの中にだけある
     expect(text.slice(0, text.indexOf('<details>'))).not.toContain('git push');
@@ -327,7 +357,7 @@ describe('runTicket', () => {
     expect(await run(g.gh, agent)).toBe('escalated');
     const body = g.comments.at(-1)!.body;
     expect(body).toContain('reason=low_confidence');
-    expect(body).toContain('③ 選択で「案 B: パスキー」を選びました');
+    expect(body).toContain('選択で「案 B: パスキー」を選びました');
     expect(body).toContain('案 A（見送った理由: 手間）');
     expect(body).toContain('1. 案 B: パスキー（推奨）');
     expect(body).toContain('2. 案 A');

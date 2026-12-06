@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   agoLabel,
   boardColumns,
+  groupByRepo,
   localizeStages,
   routeSteps,
   repoHue,
@@ -130,5 +131,28 @@ describe('routeSteps（ステージバー）', () => {
         (s) => s.state,
       ),
     ).toEqual(['past', '', '']);
+  });
+});
+
+describe('groupByRepo', () => {
+  it('repo ごとに、最初に出た順にまとめ、完了したものは別にする', () => {
+    const groups = groupByRepo([
+      t(1, 'problem'),
+      t(2, 'done'),
+      t(3, 'review', { repo: 'me/other', id: 'me/other#3' }),
+      t(4, 'implementation'),
+      t(5, 'done', { repo: 'me/other', id: 'me/other#5' }),
+    ]);
+    expect(groups.map((g) => g.repo)).toEqual(['me/app', 'me/other']);
+    expect(groups[0]?.active.map((x) => x.number)).toEqual([1, 4]);
+    expect(groups[0]?.done.map((x) => x.number)).toEqual([2]);
+    expect(groups[1]?.active.map((x) => x.number)).toEqual([3]);
+    expect(groups[1]?.done.map((x) => x.number)).toEqual([5]);
+  });
+
+  it('閉じた Issue も完了に入れる', () => {
+    const [g] = groupByRepo([t(1, 'review', { state: 'closed' })]);
+    expect(g?.done).toHaveLength(1);
+    expect(g?.active).toHaveLength(0);
   });
 });

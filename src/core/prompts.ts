@@ -180,7 +180,7 @@ const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは
 - background: 何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない
 - question: 本人に決めてほしいことを 1 つ
 - options: 選択肢ごとに label と、選んだら何が起きるか（consequence）
-- recommended（1 始まり）と recommended_reason: 勧める案と、その理由
+- recommended（1 始まり）と recommended_reason: 勧める案と、その理由。勧める案が無いときは recommended を付けず、recommended_reason に勧めない理由を書く
 - look_at: 本人が開くとよいもの（PR など）の title と url。無ければ空の配列`;
 
 const kindSection = (kind?: TicketKind, route?: Stage[]) =>
@@ -699,7 +699,7 @@ ${e.question.trim()}
 
 #### 選択肢
 ${opts}
-${e.recommended && e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}
+${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}
 #### 見てほしいもの
 ${links}
 ${details ? detailsBlock(details) : ''}

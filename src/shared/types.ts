@@ -105,6 +105,17 @@ export type Stage =
   | 'report'
   | 'done';
 
+/** 画面と、本人向けの文で使うステージの呼び名（ステージバーと同じ） */
+export const STAGE_LABEL: Record<Stage, string> = {
+  problem: '課題',
+  solutions: '解決策',
+  selection: '選択',
+  implementation: '実装',
+  review: 'レビュー',
+  report: '共有',
+  done: '完了',
+};
+
 /** チケットの種類。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
 export type TicketKind = 'feature' | 'bug' | 'docs' | 'investigation';
 
@@ -245,6 +256,8 @@ export interface CoreRpc {
   saveConfig(config: TwinConfig): Promise<Overview>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
+  /** 直近 7 日の logs から、そのチケットの実行の記録（最後の 500 件） */
+  runLog(id: string): Promise<RunEvent[]>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
@@ -325,6 +338,8 @@ export interface TwinApi {
   saveConfig(config: TwinConfig): Promise<Overview>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
+  /** 再起動後も実行の記録を見せるため、logs から読み戻す */
+  runLog(id: string): Promise<RunEvent[]>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */

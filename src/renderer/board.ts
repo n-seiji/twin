@@ -1,16 +1,10 @@
-import type { Stage, Ticket } from '../shared/types';
+import { STAGE_LABEL, type Stage, type Ticket } from '../shared/types';
 
 // ボード（ホーム画面）の列分けと、表示用の小さな純粋関数。
 
-export const STAGES: { id: Stage; label: string }[] = [
-  { id: 'problem', label: '課題' },
-  { id: 'solutions', label: '解決策' },
-  { id: 'selection', label: '選択' },
-  { id: 'implementation', label: '実装' },
-  { id: 'review', label: 'レビュー' },
-  { id: 'report', label: '共有' },
-  { id: 'done', label: '完了' },
-];
+export const STAGES: { id: Stage; label: string }[] = (
+  Object.keys(STAGE_LABEL) as Stage[]
+).map((id) => ({ id, label: STAGE_LABEL[id] }));
 export const stageLabel = (s: Stage): string =>
   STAGES.find((x) => x.id === s)?.label ?? s;
 
@@ -95,3 +89,23 @@ export function repoHue(repo: string): number {
 
 /** owner を除いた repo の名前 */
 export const repoName = (repo: string): string => repo.split('/')[1] ?? repo;
+
+export interface RepoGroup {
+  repo: string;
+  active: Ticket[];
+  /** 完了したもの、閉じたもの。左の一覧では畳む */
+  done: Ticket[];
+}
+
+/** 左の一覧用。repo ごとに、一覧（更新が新しい順）に最初に出た順でまとめる */
+export function groupByRepo(tickets: Ticket[]): RepoGroup[] {
+  const finished = (t: Ticket) => t.stage === 'done' || t.state === 'closed';
+  return [...new Set(tickets.map((t) => t.repo))].map((repo) => {
+    const items = tickets.filter((t) => t.repo === repo);
+    return {
+      repo,
+      active: items.filter((t) => !finished(t)),
+      done: items.filter(finished),
+    };
+  });
+}

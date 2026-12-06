@@ -2,6 +2,7 @@ import './style.css';
 import { mountConfig } from './config';
 import { mountMcp } from './mcp';
 import { mountTickets } from './tickets';
+import { readinessProblem } from './readiness';
 import type {
   AuthMode,
   AuthSettingsView,
@@ -39,6 +40,10 @@ app.innerHTML = `
   <div class="layout">
   <aside class="sidebar" id="sidebar"></aside>
   <main class="main" id="main">
+  <div class="readiness" id="readiness" role="status" hidden>
+    <span id="readinessText"></span>
+    <button type="button" id="readinessButton" class="secondary small">設定を開く</button>
+  </div>
   <div class="detail" id="detail"></div>
 
   <div class="settings" id="settings" hidden>
@@ -54,7 +59,7 @@ app.innerHTML = `
       <label class="choice">
         <input type="radio" name="mode" value="subscription" />
         <span>
-          <strong>Claude のサブスクリプション</strong>
+          <strong>Claude のサブスクリプション <span class="badge mode-badge" data-badge="subscription"></span></strong>
           <small>ブラウザで Claude にログインします。ログインはこの Mac の Claude Code と共有されます</small>
         </span>
       </label>
@@ -78,7 +83,7 @@ app.innerHTML = `
       <label class="choice">
         <input type="radio" name="mode" value="apiKey" />
         <span>
-          <strong>API キー</strong>
+          <strong>API キー <span class="badge mode-badge" data-badge="apiKey"></span></strong>
           <small>Claude Console で発行した API キーを使います（従量課金）</small>
         </span>
       </label>
@@ -105,6 +110,10 @@ app.innerHTML = `
 
 // ---- 設定の画面（メインの領域を差し替える） ----
 const detail = document.getElementById('detail') as HTMLDivElement;
+const readiness = document.getElementById('readiness') as HTMLDivElement;
+const readinessText = document.getElementById(
+  'readinessText',
+) as HTMLSpanElement;
 const settings = document.getElementById('settings') as HTMLDivElement;
 const settingsButton = document.getElementById(
   'settingsButton',
@@ -112,6 +121,7 @@ const settingsButton = document.getElementById(
 function showSettings(on: boolean): void {
   settings.hidden = !on;
   detail.hidden = on;
+  readiness.hidden = on || !readinessText.textContent;
   settingsButton.classList.toggle('active', on);
   (document.getElementById('main') as HTMLElement).scrollTop = 0;
 }
@@ -123,6 +133,9 @@ settingsButton.addEventListener('click', () =>
   () => showSettings(false),
 );
 window.addEventListener('twin:ticket-selected', () => showSettings(false));
+(
+  document.getElementById('readinessButton') as HTMLButtonElement
+).addEventListener('click', () => showSettings(true));
 
 mountTickets(document.getElementById('sidebar') as HTMLElement, detail);
 mountConfig(
@@ -158,6 +171,11 @@ function renderAuth(view: AuthSettingsView): void {
     'input[name=mode]',
   )) {
     radio.checked = radio.value === view.mode;
+  }
+  for (const badge of form.querySelectorAll<HTMLElement>('[data-badge]')) {
+    const inUse = badge.dataset.badge === view.mode;
+    badge.textContent = inUse ? '使用中' : '未使用';
+    badge.classList.toggle('in-use', inUse);
   }
   apiKeyInput.placeholder = view.hasApiKey
     ? 'API キー（保存済み。変更するときだけ入力）'
@@ -327,3 +345,23 @@ runButton.addEventListener('click', () => {
 
 void window.twin.getAuthSettings().then(renderAuth);
 void window.twin.getLoginStatus().then(renderLogin);
+
+// ---- 初回の準備 ----
+// 起動したら、お金のかからない確認（tools と entire）だけを自動で行い、足りないものがあれば一言で知らせる。
+// agent の確認は費用がかかり、browser の確認はプレビューを表に出すので、ここでは行わない
+let startupChecks: CheckResult[] = [];
+function refreshReadiness(): void {
+  void window.twin
+    .overview()
+    .then((o) => {
+      readinessText.textContent = readinessProblem(startupChecks, o) ?? '';
+      readiness.hidden = !readinessText.textContent || !settings.hidden;
+    })
+    .catch(() => {});
+}
+void window.twin
+  .runChecks(['tools', 'entire'])
+  .then((results) => (startupChecks = results))
+  .catch(() => {})
+  .finally(refreshReadiness);
+window.addEventListener('twin:config', refreshReadiness);

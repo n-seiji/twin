@@ -1,20 +1,16 @@
-import type { Stage } from '../shared/types';
-import type { BlockedOperation, EscalationKind } from './guard';
-import { STAGE_TITLE, type Escalation, type StageOutput } from './prompts';
+import { describeBlocked } from '../shared/blocked';
+import { STAGE_LABEL, type Stage } from '../shared/types';
+import type { BlockedOperation } from './guard';
+import type { Escalation, StageOutput } from './prompts';
 
 /**
  * AI が escalation を書かなかった（または形が崩れていた）ときに、オーケストレーターが知っていることから組み立てる確認。
  * 本人はこのコメントだけ読んで答える前提なので、生のコマンドは本文に出さない。
+ * ステージ名は画面のステージバーと同じ呼び名を使う（円数字は画面に出ない）。
+ * どの確認も、勧める案とその理由、または勧めない理由を recommended_reason に持つ。
  */
 
-const KIND_LABEL: Record<EscalationKind, string> = {
-  open_pr: 'PR の作成',
-  merge_to_base: 'ベースブランチへのマージ・push',
-  deploy: 'デプロイ・公開',
-  payment: '課金が発生する操作',
-  data_deletion: 'データの削除',
-  external_send: '外部への送信（メール、チャット、外部 API への書き込みなど）',
-};
+const name = (stage: Stage) => STAGE_LABEL[stage];
 
 const INSTRUCT: Escalation['options'][number] = {
   label: '方針を指示する（返信に書く）',
@@ -26,9 +22,9 @@ const clip = (t: string, n = 600) =>
 const prLink = (out: StageOutput): Escalation['look_at'] =>
   out.pr_url ? [{ title: 'PR', url: out.pr_url }] : [];
 
-/** 止めた操作の、本文に出さない詳細（折りたたんで末尾に置く） */
+/** 止めた操作の、本文に出さない詳細。見出しは 1 文の説明、中身は生のコマンド（折りたたんで末尾に置く） */
 export const blockedDetails = (b: BlockedOperation) => ({
-  summary: '止めた操作の詳細（コマンド）',
+  summary: describeBlocked(b.command, b.kind),
   body: b.command,
 });
 
@@ -37,21 +33,35 @@ export function blockedEscalation(
   b: BlockedOperation,
   out: StageOutput,
 ): Escalation {
+  const finished = out.outcome === 'advance';
   return {
-    background: `${STAGE_TITLE[stage]}の作業中に、「${KIND_LABEL[b.kind]}」にあたる操作が必要になり、分身が実行を止めました。止めた理由: ${b.reason}。分身からこの操作が必要な理由の説明は返っていないので、直前の${STAGE_TITLE[stage]}のコメントと、末尾の「止めた操作の詳細」を見て判断してください。`,
-    question: `「${KIND_LABEL[b.kind]}」を実行してよいですか？`,
+    background: `${name(stage)}の作業中に、分身が${describeBlocked(b.command, b.kind)}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました。${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}`,
+    question:
+      'この操作なしで続けますか、それともあなたが実行してから続けますか？',
     options: [
       {
-        label: '実行してよい（本人が実行する）',
-        consequence:
-          '分身は実行しません。あなたが実行したあと、分身をもう一度実行すると、済んだものとして続きから進めます。',
+        label: 'この操作なしで続けさせる',
+        consequence: '分身はこの操作をせずに続きから進めます。',
       },
       {
-        label: '実行しないで進める',
-        consequence: 'この操作なしで、できる範囲で作業を続けます。',
+        label: '自分で実行してから続けさせる',
+        consequence:
+          '分身は実行しません。あなたが実行したあと、ここで答えると続きから進めます。',
       },
-      INSTRUCT,
+      {
+        label: '方針を書いて指示する',
+        consequence: '下の欄に書いた方針で、分身が同じステージをやり直します。',
+      },
     ],
+    ...(finished
+      ? {
+          recommended: 1,
+          recommended_reason: `${name(stage)}の作業はこの操作を除いて終わっているので、操作なしで続けても支障がないと見ています。`,
+        }
+      : {
+          recommended_reason:
+            '作業がまだ途中で、この操作が要るかどうか分身の出力から分からないため、勧める案はありません。',
+        }),
     look_at: prLink(out),
   };
 }
@@ -64,7 +74,7 @@ export function uncertainEscalation(
   const d = out.decision;
   if (!d) {
     return {
-      background: `${STAGE_TITLE[stage]}の作業で、分身が本人の判断を求めて止まりましたが、理由の説明は返っていません。直前のコメントの内容: ${clip(out.summary_markdown)}`,
+      background: `${name(stage)}の作業で、分身が本人の判断を求めて止まりました。直前のコメントの内容: ${clip(out.summary_markdown)}`,
       question: 'どの方針で進めますか？',
       options: [
         {
@@ -73,6 +83,8 @@ export function uncertainEscalation(
         },
         INSTRUCT,
       ],
+      recommended_reason:
+        '止まった理由が分からないので、勧める案はありません。直前のコメントを読んで決めてください。',
       look_at: prLink(out),
     };
   }
@@ -81,16 +93,16 @@ export function uncertainEscalation(
       .map((a) => `${a.option}（見送った理由: ${a.why_not}）`)
       .join('、') || 'なし';
   return {
-    background: `${STAGE_TITLE[stage]}で「${d.chosen}」を選びましたが、確信度が低いため止めました。選んだ理由: ${d.rationale}。他の候補: ${alts}。`,
+    background: `${name(stage)}で「${d.chosen}」を選びましたが、確信度が低いため止めました。選んだ理由: ${d.rationale}。他の候補: ${alts}。`,
     question: 'どの案で進めますか？',
     options: [
       {
         label: d.chosen,
-        consequence: `分身が選んだ案のまま、${STAGE_TITLE[stage]}を進めます。`,
+        consequence: `分身が選んだ案のまま、${name(stage)}を進めます。`,
       },
       ...d.alternatives.map((a) => ({
         label: a.option,
-        consequence: `この案に切り替えて、${STAGE_TITLE[stage]}をやり直します。`,
+        consequence: `この案に切り替えて、${name(stage)}をやり直します。`,
       })),
       INSTRUCT,
     ],
@@ -102,7 +114,7 @@ export function uncertainEscalation(
 
 export function wontdoEscalation(stage: Stage, out: StageOutput): Escalation {
   return {
-    background: `${STAGE_TITLE[stage]}の検討で、分身は「いまはやらない」が最善と判断しました。直前のコメントの内容: ${clip(out.summary_markdown)}`,
+    background: `${name(stage)}の検討で、分身は「いまはやらない」が最善と判断しました。直前のコメントの内容: ${clip(out.summary_markdown)}`,
     question: '「やらない」という結論でよいですか？',
     options: [
       {
@@ -123,7 +135,7 @@ export function wontdoEscalation(stage: Stage, out: StageOutput): Escalation {
 
 export function maxTurnsEscalation(stage: Stage, turns: number): Escalation {
   return {
-    background: `${STAGE_TITLE[stage]}の作業が、決められたターン数（${turns} ターン）を使っても終わりませんでした。途中の内容は Issue に出ていません。`,
+    background: `${name(stage)}の作業が、決められたターン数（${turns} ターン）を使っても終わりませんでした。途中の内容は Issue に出ていません。`,
     question: 'どう進めますか？',
     options: [
       {
@@ -138,6 +150,8 @@ export function maxTurnsEscalation(stage: Stage, turns: number): Escalation {
       },
       INSTRUCT,
     ],
+    recommended_reason:
+      '費用と進み具合によって答えが変わるので、勧める案はありません。',
     look_at: [],
   };
 }
@@ -149,7 +163,7 @@ export function disagreementEscalation(
   findings: string,
 ): Escalation {
   return {
-    background: `${STAGE_TITLE[stage]}の AI レビューが ${rounds} 回続けて承認にならず、やり取りの上限に達しました。直近のレビューの内容: ${clip(findings) || '（取得できませんでした）'}`,
+    background: `${name(stage)}の AI レビューが ${rounds} 回続けて承認にならず、やり取りの上限に達しました。直近のレビューの内容: ${clip(findings) || '（取得できませんでした）'}`,
     question: 'どう進めますか？',
     options: [
       {
@@ -162,13 +176,15 @@ export function disagreementEscalation(
       },
       INSTRUCT,
     ],
+    recommended_reason:
+      'どちらが正しいかは変更の中身を見ないと決められないので、勧める案はありません。',
     look_at: [],
   };
 }
 
 export function reviewerEscalation(stage: Stage, findings: string): Escalation {
   return {
-    background: `${STAGE_TITLE[stage]}の AI レビュアーが、AI だけでは決められないと判断しました。レビュアーの指摘: ${clip(findings)}`,
+    background: `${name(stage)}の AI レビュアーが、AI だけでは決められないと判断しました。レビュアーの指摘: ${clip(findings)}`,
     question: 'どう進めますか？',
     options: [
       {
@@ -178,6 +194,8 @@ export function reviewerEscalation(stage: Stage, findings: string): Escalation {
       },
       INSTRUCT,
     ],
+    recommended_reason:
+      'AI だけでは決められない指摘なので、勧める案はありません。指摘を読んで決めてください。',
     look_at: [],
   };
 }

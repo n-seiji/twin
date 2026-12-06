@@ -329,8 +329,9 @@ export async function runTicket(
     autonomy: config.autonomy,
   };
   const runStartSpend = monthSpend(home);
+  // 再起動後も「実行の記録」を見せるため、画面に出すものは log に書く（readRunLog が読み戻す）
   const onAgentEvent = (e: AgentEvent) =>
-    emit(
+    log(
       e.kind === 'denied' ? 'denied' : e.kind === 'tool' ? 'tool' : 'agent',
       e.text,
     );

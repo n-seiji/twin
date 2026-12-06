@@ -8,12 +8,15 @@ import {
   type TicketDetail,
   type TicketKind,
 } from '../shared/types';
-import { boardView, repoSquare } from './board-view';
+import { boardView } from './board-view';
 import { commentBody, pullRequestSection } from './body-view';
-import { localizeStages, repoName, routeSteps, stageLabel } from './board';
+import { localizeStages, routeSteps, stageLabel } from './board';
 import { chevronLeft, clear, el, errorText } from './dom';
 import { answerPanel } from './answer-panel';
+import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
 import { latestWins, shouldRedrawDetail } from './latest';
+import { newTaskForm } from './new-task-form';
+import { ticketGroups } from './ticket-list';
 import {
   EMPTY_COMMENTS_TEXT,
   describeAction,
@@ -66,85 +69,20 @@ export function mountTickets(
   const listStatus = el('span', { class: 'muted' });
   const groupsBox = el('div', { class: 'groups' });
 
-  const repoSelect = el('select');
-  const title = el('input', {
-    type: 'text',
-    placeholder: '課題（例: ログインが面倒）',
+  const openDone = new Set<string>();
+  const newTask = newTaskForm({
+    refresh: () => renderList(),
+    start: (id) => startRun(id),
+    open: (id) => show(id),
   });
-  const body = el('textarea', {
-    rows: '4',
-    placeholder: '詳しく（任意）。分かっていることや困っている場面など',
-  });
-  const adoptInput = el('input', {
-    type: 'text',
-    placeholder: 'owner/repo#123 か Issue の URL',
-  });
-  const formStatus = el('span', { class: 'muted' });
-
-  const createForm = el(
-    'details',
-    { class: 'new' },
-    el('summary', {}, '新しい課題を渡す'),
-    el('label', { class: 'field' }, el('span', {}, 'リポジトリ'), repoSelect),
-    title,
-    body,
-    el(
-      'div',
-      { class: 'row' },
-      el(
-        'button',
-        {
-          type: 'button',
-          onclick: () => {
-            formStatus.textContent = 'Issue を作っています…';
-            void window.twin
-              .createTicket(repoSelect.value, title.value, body.value)
-              .then((t) => {
-                title.value = '';
-                body.value = '';
-                formStatus.textContent = '';
-                void renderList().then(() => show(t.id));
-              })
-              .catch((e: unknown) => (formStatus.textContent = errorText(e)));
-          },
-        },
-        'Issue を作る',
-      ),
-      formStatus,
-    ),
-    el('p', { class: 'muted' }, 'または、既存の Issue を任せる'),
-    el(
-      'div',
-      { class: 'row' },
-      adoptInput,
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'secondary',
-          onclick: () => {
-            formStatus.textContent = 'ラベルを付けています…';
-            void window.twin
-              .adoptTicket(adoptInput.value)
-              .then((t) => {
-                adoptInput.value = '';
-                formStatus.textContent = '';
-                void renderList().then(() => show(t.id));
-              })
-              .catch((e: unknown) => (formStatus.textContent = errorText(e)));
-          },
-        },
-        '任せる',
-      ),
-    ),
-  );
 
   const renderList = async () => {
     const seq = listReq.begin();
     const o = await window.twin.overview().catch(() => undefined);
     if (!listReq.isLatest(seq)) return;
     const repos = o?.config.repos ?? [];
-    clear(repoSelect, ...repos.map((r) => el('option', { value: r }, r)));
+    newTask.setRepos(repos);
+    if (o) newTask.setAutonomy(o.config.autonomy);
     if (!repos.length) {
       tickets = [];
       drawList();
@@ -166,57 +104,16 @@ export function mountTickets(
     }
   };
 
-  const glyph = (t: Ticket) =>
-    runState.running === t.id
-      ? el('i', { class: 'live-dot' })
-      : el('span', {
-          class: `glyph${t.stage === 'done' ? ' done' : ''}`,
-          'aria-hidden': 'true',
-        });
-
-  const ticketLine = (t: Ticket) => {
-    const waiting = t.needsHuman && runState.running !== t.id;
-    return el(
-      'li',
-      {
-        class: `ticket${t.id === selected ? ' selected' : ''}${waiting ? ' waiting' : ''}`,
-        title: `${t.repo}#${t.number} ${t.title}`,
-        onclick: () => show(t.id),
-      },
-      glyph(t),
-      el('span', { class: 'ticket-name' }, t.title),
-      waiting ? el('span', { class: 'flag' }, '判断待ち') : null,
-    );
-  };
-
   // repo ごとにまとめる。順番は一覧（更新が新しい順）に最初に出た順
   const drawList = () => {
-    const repos = [...new Set(tickets.map((t) => t.repo))];
     clear(
       groupsBox,
-      ...repos.map((repo) => {
-        const items = tickets.filter((t) => t.repo === repo);
-        const waiting = items.filter(
-          (t) => t.needsHuman && runState.running !== t.id,
-        ).length;
-        const running = items.filter((t) => runState.running === t.id).length;
-        return el(
-          'section',
-          { class: 'group' },
-          el(
-            'h3',
-            { title: repo },
-            repoSquare(repo),
-            el('span', { class: 'repo-name' }, repoName(repo)),
-            waiting
-              ? el('span', { class: 'flag' }, `判断待ち ${waiting}`)
-              : null,
-            running
-              ? el('span', { class: 'count' }, `実行中 ${running}`)
-              : null,
-          ),
-          el('ul', { class: 'tickets' }, ...items.map(ticketLine)),
-        );
+      ...ticketGroups({
+        tickets,
+        selected,
+        runningId: runState.running,
+        openDone,
+        select: show,
       }),
     );
     if (!selected) renderBoard();
@@ -224,7 +121,7 @@ export function mountTickets(
 
   clear(
     sidebar,
-    createForm,
+    newTask.root,
     el(
       'div',
       { class: 'row between list-tools' },
@@ -385,7 +282,12 @@ export function mountTickets(
       clear(detailRoot, el('p', { class: 'muted' }, '読み込み中…'));
     let detail: TicketDetail;
     try {
+      // アプリを起動し直すと画面の記録は空になる。無いときだけ、保存したログから読み戻す
+      const restored = events.has(id)
+        ? undefined
+        : window.twin.runLog(id).catch(() => [] as RunEvent[]);
       detail = await window.twin.getTicket(id);
+      if (restored && !events.has(id)) events.set(id, await restored);
     } catch (error) {
       if (detailReq.isLatest(seq))
         clear(detailRoot, el('p', { class: 'muted' }, errorText(error)));
@@ -473,7 +375,7 @@ export function mountTickets(
         el(
           'div',
           { class: 'stage-row' },
-          stageBar(t),
+          stageBar(t, answering),
           kindSelect(t, running, () => void renderDetail()),
         ),
         el(
@@ -491,29 +393,34 @@ export function mountTickets(
               )
             : t.stage === 'done' || t.state === 'closed'
               ? null
-              : (runButton = el(
-                  'button',
-                  {
-                    type: 'button',
-                    class: answering ? 'secondary' : '',
-                    disabled: busy,
-                    onclick: () => {
-                      events.set(id, []);
-                      void window.twin.runTicket(id).catch((e: unknown) =>
-                        addEvent({
-                          ticket: id,
-                          kind: 'error',
-                          text: errorText(e),
-                          at: new Date().toISOString(),
-                        }),
-                      );
+              : answering
+                ? el(
+                    'span',
+                    { class: 'answer-hint' },
+                    '下の相談に答えると、続きから進みます',
+                  )
+                : (runButton = el(
+                    'button',
+                    {
+                      type: 'button',
+                      disabled: busy,
+                      onclick: () => {
+                        void startRun(id).catch((e: unknown) =>
+                          addEvent({
+                            ticket: id,
+                            kind: 'error',
+                            text: errorText(e),
+                            at: new Date().toISOString(),
+                          }),
+                        );
+                      },
                     },
-                  },
-                  started ? '続きを進める' : '始める',
-                )),
+                    started ? '続きを進める' : '始める',
+                  )),
           runNote,
         ),
       ),
+      journeySection(summarizeJourney(t, detail.comments, detail.pullRequests)),
       answering ? answerPanel(t, detail.comments) : null,
       requestSection(t.body),
       pullRequestSection(detail.pullRequests, detail.pullRequestErrors),
@@ -527,6 +434,12 @@ export function mountTickets(
     renderLog(id);
     if (detailRoot.parentElement)
       detailRoot.parentElement.scrollTop = scrollTop;
+  };
+
+  /** 実行を始める。前の記録は画面から外し、これからの記録だけを出す */
+  const startRun = (id: string) => {
+    events.set(id, []);
+    return window.twin.runTicket(id);
   };
 
   const addEvent = (e: RunEvent) => {
@@ -564,13 +477,36 @@ export function mountTickets(
   void renderList();
 }
 
-function stageBar(t: Ticket): HTMLElement {
+function stageBar(t: Ticket, waiting: boolean): HTMLElement {
+  const steps = routeSteps(t.route, t.stage);
   return el(
     'ol',
-    { class: 'stagebar' },
-    ...routeSteps(t.route, t.stage).map((s) =>
-      el('li', { class: s.state }, s.label),
+    { class: `stagebar${waiting ? ' has-note' : ''}` },
+    ...steps.map((s, i) =>
+      el(
+        'li',
+        { class: `${s.state}${i >= steps.length / 2 ? ' late' : ''}` },
+        s.label,
+        waiting && s.state === 'current'
+          ? el(
+              'span',
+              { class: 'stage-note' },
+              'ここで止まっています（あなたの判断待ち）',
+            )
+          : null,
+      ),
     ),
+  );
+}
+
+/** 夜のあいだに何があったかを、上から 3〜6 行で読めるようにする */
+function journeySection(lines: string[]): HTMLElement | null {
+  if (!lines.length) return null;
+  return el(
+    'section',
+    { class: 'journey' },
+    el('h3', {}, 'ここまでの流れ'),
+    el('ul', {}, ...lines.map((l) => el('li', {}, l))),
   );
 }
 
@@ -650,12 +586,8 @@ function commentItem(c: TicketComment): HTMLElement {
     el(
       'div',
       { class: 'row between muted' },
-      el(
-        'span',
-        {},
-        c.byTwin ? `分身${kind ? `（${kind}）` : ''}` : `@${c.author}`,
-      ),
-      el('time', {}, new Date(c.createdAt).toLocaleString()),
+      el('span', {}, commentAuthorLabel(c)),
+      el('time', {}, shortTime(c.createdAt)),
     ),
     commentBody(text),
     kind === 'decision'

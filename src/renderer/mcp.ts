@@ -206,7 +206,7 @@ export function mountMcp(section: HTMLElement): void {
       el(
         'button',
         { type: 'button', class: 'secondary', onclick: refresh },
-        '確認',
+        '接続を確かめる',
       ),
     ),
     el(
@@ -233,5 +233,5 @@ export function mountMcp(section: HTMLElement): void {
     ),
   );
   status.textContent =
-    '「確認」を押すと、つないでいる MCP と接続の状態を表示します';
+    '「接続を確かめる」を押すと、つないでいる MCP と接続の状態を表示します';
 }

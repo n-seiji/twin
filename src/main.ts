@@ -133,15 +133,18 @@ async function runChecks(only?: CheckId[]): Promise<CheckResult[]> {
     cdpEndpoint: await cdpEndpoint(),
     previewTitle: PREVIEW_TITLE,
   };
-  // 大きさ 0 や窓の外では Playwright が押せない（見えない要素は操作できない）。確認の間だけ表示する
-  previewView?.setBounds({ x: 0, y: 0, width: 800, height: 600 });
+  // 大きさ 0 や窓の外では Playwright が押せない（見えない要素は操作できない）。ブラウザの確認の間だけ表示する。
+  // 起動時の自動確認（tools と entire）のように、ブラウザを使わない確認では画面に出さない
+  const usesPreview = !only || only.includes('browser');
+  if (usesPreview)
+    previewView?.setBounds({ x: 0, y: 0, width: 800, height: 600 });
   try {
     return await new Promise((resolve) => {
       pending.set(requestId, resolve);
       core?.postMessage(request);
     });
   } finally {
-    previewView?.setBounds(PREVIEW_HIDDEN);
+    if (usesPreview) previewView?.setBounds(PREVIEW_HIDDEN);
   }
 }
 
@@ -255,6 +258,7 @@ ipcMain.handle('twin:listTickets', () => rpc('listTickets'));
 ipcMain.handle('twin:getTicket', (_e, id: string) =>
   rpc('getTicket', String(id)),
 );
+ipcMain.handle('twin:runLog', (_e, id: string) => rpc('runLog', String(id)));
 ipcMain.handle(
   'twin:createTicket',
   (_e, repo: string, title: string, body: string) =>

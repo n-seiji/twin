@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import { readinessProblem } from '../src/renderer/readiness';
+import type { CheckResult, Overview } from '../src/shared/types';
+
+const overview = (over: Partial<Overview> = {}): Overview => ({
+  config: { repos: ['me/app'] } as Overview['config'],
+  home: '/h',
+  spentThisMonthUsd: 0,
+  viewer: 'me',
+  ...over,
+});
+const tools = (status: CheckResult['status'], summary = ''): CheckResult => ({
+  id: 'tools',
+  title: 't',
+  status,
+  summary,
+});
+
+describe('readinessProblem', () => {
+  it('問題が無ければ undefined', () => {
+    expect(readinessProblem([tools('ok')], overview())).toBeUndefined();
+    expect(readinessProblem([tools('warn')], overview())).toBeUndefined();
+  });
+
+  it('必要なツールが無いときは、見つからないものを挙げる', () => {
+    expect(
+      readinessProblem(
+        [
+          tools(
+            'fail',
+            '見つからない: gh, git（mise install で入れてください）',
+          ),
+        ],
+        overview(),
+      ),
+    ).toContain('gh, git');
+  });
+
+  it('リポジトリが無い、gh にログインしていないときも 1 文で伝える', () => {
+    expect(
+      readinessProblem(
+        [tools('ok')],
+        overview({ config: { repos: [] } as unknown as Overview['config'] }),
+      ),
+    ).toContain('リポジトリ');
+    expect(
+      readinessProblem([tools('ok')], overview({ viewer: undefined })),
+    ).toContain('gh');
+  });
+
+  it('確認がまだ返っていなくても、リポジトリと gh は見る。Entire の注意だけでは出さない', () => {
+    expect(readinessProblem([], overview({ viewer: undefined }))).toContain(
+      'gh',
+    );
+    expect(
+      readinessProblem(
+        [{ id: 'entire', title: 'e', status: 'warn', summary: 'x' }],
+        overview(),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('複数あっても 1 文（最初の問題だけ）', () => {
+    const msg = readinessProblem(
+      [tools('fail', '見つからない: gh')],
+      overview({
+        viewer: undefined,
+        config: { repos: [] } as unknown as Overview['config'],
+      }),
+    )!;
+    expect(msg.split('。').filter(Boolean)).toHaveLength(1);
+  });
+});
