@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { app, BrowserWindow, ipcMain, utilityProcess, WebContentsView, type UtilityProcess } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, utilityProcess, WebContentsView, type UtilityProcess } from 'electron';
 import { getAuthCredentials, getAuthView, updateAuth } from './main/secrets';
 import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
 import {
@@ -10,6 +10,7 @@ import {
   type AuthSettingsUpdate,
   type CheckId,
   type CheckResult,
+  type ClaudeLoginStatus,
   type CoreEvent,
   type CoreRequest,
 } from './shared/types';
@@ -28,6 +29,7 @@ let previewView: WebContentsView | undefined;
 let core: UtilityProcess | undefined;
 let coreReady: Promise<void> | undefined;
 const pending = new Map<string, (results: CheckResult[]) => void>();
+const pendingStatus = new Map<string, (status: ClaudeLoginStatus) => void>();
 
 function startCore(): void {
   core = utilityProcess.fork(path.join(__dirname, 'entry.cjs'), [], {
@@ -46,6 +48,13 @@ function startCore(): void {
         case 'checksDone':
           pending.get(event.requestId)?.(event.results);
           pending.delete(event.requestId);
+          break;
+        case 'loginStatus':
+          pendingStatus.get(event.requestId)?.(event.status);
+          pendingStatus.delete(event.requestId);
+          break;
+        case 'login':
+          mainWindow?.webContents.send('twin:loginEvent', event.event);
           break;
         case 'log':
           console[event.level](`[core] ${event.message}`);
@@ -90,6 +99,30 @@ async function runChecks(only?: CheckId[]): Promise<CheckResult[]> {
   });
 }
 
+async function sendToCore(request: CoreRequest): Promise<void> {
+  await coreReady;
+  core?.postMessage(request);
+}
+
+async function requestLoginStatus(type: 'loginStatus' | 'logout'): Promise<ClaudeLoginStatus> {
+  await coreReady;
+  const requestId = randomUUID();
+  return new Promise((resolve) => {
+    pendingStatus.set(requestId, resolve);
+    core?.postMessage({ type, requestId } satisfies CoreRequest);
+  });
+}
+
+/** ログインの URL として開いてよいか（renderer から任意の URL を開かせない） */
+function isLoginUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && ['claude.ai', 'claude.com', 'console.anthropic.com'].includes(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 function layoutPreview(): void {
   if (!mainWindow || !previewView) return;
   const [width, height] = mainWindow.getContentSize();
@@ -127,6 +160,15 @@ function createWindow(): BrowserWindow {
 ipcMain.handle('twin:getAuthSettings', () => getAuthView());
 ipcMain.handle('twin:updateAuthSettings', (_event, update: AuthSettingsUpdate) => updateAuth(update));
 ipcMain.handle('twin:runChecks', (_event, only?: CheckId[]) => runChecks(only));
+ipcMain.handle('twin:getLoginStatus', () => requestLoginStatus('loginStatus'));
+ipcMain.handle('twin:startLogin', () => sendToCore({ type: 'loginStart' }));
+ipcMain.handle('twin:submitLoginCode', (_event, code: string) => sendToCore({ type: 'loginCode', code: String(code) }));
+ipcMain.handle('twin:cancelLogin', () => sendToCore({ type: 'loginCancel' }));
+ipcMain.handle('twin:logout', () => requestLoginStatus('logout'));
+ipcMain.handle('twin:openLoginUrl', async (_event, url: string) => {
+  if (!isLoginUrl(url)) throw new Error('ログイン以外の URL は開けません');
+  await shell.openExternal(url);
+});
 
 function waitForLoad(contents: Electron.WebContents): Promise<void> {
   if (!contents.isLoading()) return Promise.resolve();

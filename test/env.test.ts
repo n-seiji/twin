@@ -19,14 +19,13 @@ describe('buildAgentEnv', () => {
     expect(env.HOME).toBe('/Users/me');
   });
 
-  it('サブスクリプションで OAuth トークンが保存されていれば、それを渡す', () => {
-    const env = buildAgentEnv({ mode: 'subscription', oauthToken: 'oauth-saved', apiKey: 'sk-saved' }, base);
-    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth-saved');
+  it('サブスクリプションでは、API キーが保存されていても渡さない', () => {
+    const env = buildAgentEnv({ mode: 'subscription', apiKey: 'sk-saved' }, base);
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
   it('API キーのモードでは、保存した API キーだけを渡す', () => {
-    const env = buildAgentEnv({ mode: 'apiKey', apiKey: 'sk-saved', oauthToken: 'oauth-saved' }, base);
+    const env = buildAgentEnv({ mode: 'apiKey', apiKey: 'sk-saved' }, base);
     expect(env.ANTHROPIC_API_KEY).toBe('sk-saved');
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
   });

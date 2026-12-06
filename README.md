@@ -27,19 +27,19 @@ mise run dev          # アプリを開発モードで起動（= pnpm start）
 
 | 認証 | 動き |
 |---|---|
-| サブスクリプション | この Mac の Claude Code のログインを使う。別のトークンを使うときは `claude setup-token` の出力を貼る |
+| サブスクリプション | 「Claude でログイン」を押すとブラウザが開き、ログインすると自動で戻る。ログインは同梱の Claude Code（`claude auth login`）が保存し、この Mac の Claude Code と共有される。ブラウザから戻れないときは、表示されたコードを画面に貼る |
 | API キー | 入力した API キーを使う（従量課金） |
 
-トークンや API キーは macOS のキーチェーンで暗号化して保存する。サブスクリプションを選んだときは、シェルに `ANTHROPIC_API_KEY` が残っていても分身には渡さない（API キーが優先されて従量課金になるのを防ぐ）。
+API キーは macOS のキーチェーンで暗号化して保存する。twin 自身はサブスクリプションのトークンを持たない。サブスクリプションを選んだときは、シェルに `ANTHROPIC_API_KEY` が残っていても分身には渡さない（API キーが優先されて従量課金になるのを防ぐ）。
 
 ## 試作で確かめること
 
-| # | 確かめること | コンテナ（Linux）での結果 | Mac で確かめる |
+| # | 確かめること | コンテナ（Linux）での結果 | Mac（開発モード）での結果 |
 |---|---|---|---|
-| 1 | Electron の utility プロセスで Agent SDK が動くか | **OK**（サブスクリプションの認証で返事が返った） | 同じく確認 |
-| 2 | 画面内のブラウザ（WebContentsView）を Playwright が CDP で操作できるか | **OK**（ボタンを押した結果と入力した文字がプレビュー欄に反映された） | 同じく確認 |
-| 3 | Agent SDK から動かした分身の作業が Entire に記録されるか | 未確認（コンテナに Entire CLI が無い） | 下の手順 |
-| 4 | Finder から起動したアプリが、mise で入れたツールを見つけられるか | gh は見つかった。ghq・hop はコンテナに無く未確認 | Finder から起動して「確認を実行」 |
+| 1 | Electron の utility プロセスで Agent SDK が動くか | **OK**（サブスクリプションの認証で返事が返った） | **OK**（API キーで返事が返った） |
+| 2 | 画面内のブラウザ（WebContentsView）を Playwright が CDP で操作できるか | **OK**（ボタンを押した結果と入力した文字がプレビュー欄に反映された） | **OK** |
+| 3 | Agent SDK から動かした分身の作業が Entire に記録されるか | 未確認（コンテナに Entire CLI が無い） | Entire CLI は見つかった。記録は MVP のコミット機能ができてから下の手順で |
+| 4 | Finder から起動したアプリが、mise で入れたツールを見つけられるか | gh は見つかった。ghq・hop はコンテナに無く未確認 | ターミナルから起動して OK。Finder からの起動は .app にできてから |
 
 画面を出さずに確認だけ実行して結果を JSON で出すこともできる。
 
@@ -73,12 +73,13 @@ mise run check        # 型チェックとテスト
 ```
 src/
   main.ts             main プロセス: ウィンドウ、プレビュー欄、IPC、本体の起動
-  main/secrets.ts     認証設定の保存（キーチェーンで暗号化）
+  main/secrets.ts     認証設定と API キーの保存（キーチェーンで暗号化）
   preload.ts          renderer に公開する API
   renderer/           画面（左: 設定と確認結果）
   core/               分身の本体（utility プロセス）。Electron に依存させない
     entry.ts          utility プロセスの入口
     env.ts            Agent SDK に渡す環境変数（認証、PATH）
+    claude-auth.ts    サブスクリプションのログイン（同梱の `claude auth login / status / logout` を呼ぶ）
     checks/           試作の確認 4 点
   shared/types.ts     main・core・renderer で共有する型
 ```

@@ -61,7 +61,7 @@ Electron アプリ
 | テンプレート | LiquidJS | Symphony の WORKFLOW.md のテンプレートに合わせる |
 | 設定の形式 | YAML（`yaml` パッケージ） | Symphony に合わせる |
 | テスト | Vitest（core）、Playwright（画面） | |
-| 認証 | Claude のサブスクリプション（この Mac の Claude Code のログイン、または `claude setup-token` の OAuth トークン）と API キーの両方に対応し、設定画面で切り替える | 本人の指示。どちらも需要がある |
+| 認証 | Claude のサブスクリプション（アプリの「Claude でログイン」ボタンからブラウザでログイン。中身は同梱の Claude Code の `claude auth login` で、ログインはこの Mac の Claude Code と共有）と API キーの両方に対応し、設定画面で切り替える | 本人の指示。どちらも需要がある |
 | 秘密情報 | macOS キーチェーン（Electron の `safeStorage` の非同期 API） | トークンや API キーを平文で書かない |
 | データの置き場所 | `~/Library/Application Support/twin`（TWIN_HOME） | Mac アプリの標準。profile と feedback はここに置き、コードのリポジトリには入れない |
 

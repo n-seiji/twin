@@ -5,12 +5,12 @@ import type { AuthCredentials, AuthMode, AuthSettingsUpdate, AuthSettingsView } 
 
 /**
  * 認証設定の保存。
- * 秘密の値（OAuth トークン、API キー）は safeStorage（macOS ではキーチェーンの鍵）で暗号化して保存する。
+ * サブスクリプションのログイン情報は Claude Code 自身が保存するので、ここでは扱わない。
+ * 秘密の値（API キー）は safeStorage（macOS ではキーチェーンの鍵）で暗号化して保存する。
  * 暗号化が使えない環境では保存を拒否する（平文では書かない）。
  */
 interface StoredSettings {
   mode: AuthMode;
-  oauthToken?: string; // base64（暗号化済み）
   apiKey?: string; // base64（暗号化済み）
 }
 
@@ -23,7 +23,6 @@ function read(): StoredSettings {
     const parsed = JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) as Partial<StoredSettings>;
     return {
       mode: parsed.mode === 'apiKey' ? 'apiKey' : 'subscription',
-      oauthToken: parsed.oauthToken,
       apiKey: parsed.apiKey,
     };
   } catch {
@@ -56,7 +55,6 @@ export async function getAuthView(): Promise<AuthSettingsView> {
   const s = read();
   return {
     mode: s.mode,
-    hasOauthToken: Boolean(s.oauthToken),
     hasApiKey: Boolean(s.apiKey),
     encryptionAvailable: await safeStorage.isAsyncEncryptionAvailable(),
   };
@@ -65,10 +63,6 @@ export async function getAuthView(): Promise<AuthSettingsView> {
 export async function updateAuth(update: AuthSettingsUpdate): Promise<AuthSettingsView> {
   const s = read();
   if (update.mode) s.mode = update.mode;
-  if (update.oauthToken !== undefined) {
-    const v = update.oauthToken.trim();
-    s.oauthToken = v ? await encrypt(v) : undefined;
-  }
   if (update.apiKey !== undefined) {
     const v = update.apiKey.trim();
     s.apiKey = v ? await encrypt(v) : undefined;
@@ -80,5 +74,5 @@ export async function updateAuth(update: AuthSettingsUpdate): Promise<AuthSettin
 /** core に渡す認証情報。main の外（renderer）には出さない */
 export async function getAuthCredentials(): Promise<AuthCredentials> {
   const s = read();
-  return { mode: s.mode, oauthToken: await decrypt(s.oauthToken), apiKey: await decrypt(s.apiKey) };
+  return { mode: s.mode, apiKey: await decrypt(s.apiKey) };
 }

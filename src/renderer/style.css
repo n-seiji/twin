@@ -191,3 +191,39 @@ pre {
   overflow: auto;
   max-height: 180px;
 }
+
+.login {
+  margin: 0 0 12px 24px;
+}
+
+.login p {
+  margin: 6px 0;
+}
+
+.login input[type='text'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.ok-text {
+  color: var(--ok);
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+
+a {
+  color: var(--accent);
+}
+
+.login input[type='text'] {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}

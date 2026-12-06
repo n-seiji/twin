@@ -1,4 +1,4 @@
-import type { CheckId, CheckResult, CoreRequest } from '../../shared/types';
+import type { CheckId, CheckResult, RunChecksRequest } from '../../shared/types';
 import { checkAgent } from './agent';
 import { checkBrowser } from './browser';
 import { checkEntire } from './entire';
@@ -14,7 +14,7 @@ export const CHECK_TITLES: Record<CheckId, string> = {
 const ORDER: CheckId[] = ['tools', 'browser', 'agent', 'entire'];
 
 export async function runChecks(
-  request: Extract<CoreRequest, { type: 'runChecks' }>,
+  request: RunChecksRequest,
   onUpdate: (result: CheckResult) => void,
 ): Promise<CheckResult[]> {
   const ids = ORDER.filter((id) => !request.only || request.only.includes(id));
@@ -28,7 +28,7 @@ export async function runChecks(
   return results;
 }
 
-function runOne(id: CheckId, request: Extract<CoreRequest, { type: 'runChecks' }>): Promise<CheckResult> {
+function runOne(id: CheckId, request: RunChecksRequest): Promise<CheckResult> {
   switch (id) {
     case 'agent':
       return checkAgent(request.auth);

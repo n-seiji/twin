@@ -1,5 +1,5 @@
 import './style.css';
-import type { AuthMode, AuthSettingsView, CheckId, CheckResult } from '../shared/types';
+import type { AuthMode, AuthSettingsView, CheckId, CheckResult, ClaudeLoginStatus, LoginEvent } from '../shared/types';
 
 // 試作の画面: 左に「認証の設定」と「確かめること 4 点」、右（main が配置する）にプレビュー欄。
 // MVP ではここにチケット一覧と経過が入る。
@@ -34,10 +34,27 @@ app.innerHTML = `
         <input type="radio" name="mode" value="subscription" />
         <span>
           <strong>Claude のサブスクリプション</strong>
-          <small>この Mac の Claude Code のログインを使います。別のトークンを使う場合は、下に <code>claude setup-token</code> の出力を貼ってください</small>
+          <small>ブラウザで Claude にログインします。ログインはこの Mac の Claude Code と共有されます</small>
         </span>
       </label>
-      <input type="password" id="oauthToken" placeholder="OAuth トークン（任意）" autocomplete="off" />
+      <div id="login" class="login">
+        <div class="row between">
+          <span id="loginStatus" class="muted">ログイン状態を確認中…</span>
+          <span class="row">
+            <button type="button" id="loginButton">Claude でログイン</button>
+            <button type="button" id="logoutButton" class="secondary" hidden>ログアウト</button>
+          </span>
+        </div>
+        <div id="loginPending" hidden>
+          <p class="muted">ブラウザでログインを続けてください。終わると自動でここに戻ります。</p>
+          <p class="muted">ブラウザが開かないときは <a href="#" id="loginLink">ログインのページを開く</a>。ログイン後にコードが表示されたら、下に貼ってください。</p>
+          <div class="row">
+            <input type="text" id="loginCode" placeholder="表示されたコード" autocomplete="off" />
+            <button type="button" id="loginCodeButton">送信</button>
+            <button type="button" id="loginCancelButton" class="secondary">中止</button>
+          </div>
+        </div>
+      </div>
 
       <label class="choice">
         <input type="radio" name="mode" value="apiKey" />
@@ -65,7 +82,14 @@ app.innerHTML = `
 `;
 
 const form = document.getElementById('auth') as HTMLFormElement;
-const oauthInput = document.getElementById('oauthToken') as HTMLInputElement;
+const loginStatusText = document.getElementById('loginStatus') as HTMLSpanElement;
+const loginButton = document.getElementById('loginButton') as HTMLButtonElement;
+const logoutButton = document.getElementById('logoutButton') as HTMLButtonElement;
+const loginPending = document.getElementById('loginPending') as HTMLDivElement;
+const loginLink = document.getElementById('loginLink') as HTMLAnchorElement;
+const loginCodeInput = document.getElementById('loginCode') as HTMLInputElement;
+const loginCodeButton = document.getElementById('loginCodeButton') as HTMLButtonElement;
+const loginCancelButton = document.getElementById('loginCancelButton') as HTMLButtonElement;
 const apiKeyInput = document.getElementById('apiKey') as HTMLInputElement;
 const authStatus = document.getElementById('authStatus') as HTMLSpanElement;
 const runButton = document.getElementById('run') as HTMLButtonElement;
@@ -75,9 +99,8 @@ function renderAuth(view: AuthSettingsView): void {
   for (const radio of form.querySelectorAll<HTMLInputElement>('input[name=mode]')) {
     radio.checked = radio.value === view.mode;
   }
-  oauthInput.placeholder = view.hasOauthToken ? 'OAuth トークン（保存済み。変更するときだけ入力）' : 'OAuth トークン（任意）';
   apiKeyInput.placeholder = view.hasApiKey ? 'API キー（保存済み。変更するときだけ入力）' : 'sk-ant-…';
-  authStatus.textContent = view.encryptionAvailable ? 'キーチェーンで暗号化して保存します' : 'この環境では暗号化が使えないため、トークンやキーは保存できません';
+  authStatus.textContent = view.encryptionAvailable ? 'キーチェーンで暗号化して保存します' : 'この環境では暗号化が使えないため、API キーは保存できません';
 }
 
 form.addEventListener('submit', (event) => {
@@ -86,11 +109,9 @@ form.addEventListener('submit', (event) => {
   void window.twin
     .updateAuthSettings({
       mode,
-      oauthToken: oauthInput.value || undefined,
       apiKey: apiKeyInput.value || undefined,
     })
     .then((view) => {
-      oauthInput.value = '';
       apiKeyInput.value = '';
       renderAuth(view);
       authStatus.textContent = '保存しました';
@@ -98,6 +119,82 @@ form.addEventListener('submit', (event) => {
     .catch((error: unknown) => {
       authStatus.textContent = `保存できませんでした: ${String(error)}`;
     });
+});
+
+// ---- Claude のサブスクリプションへのログイン ----
+
+let loginUrl: string | undefined;
+
+function describeLogin(status: ClaudeLoginStatus): string {
+  if (!status.loggedIn) return status.error ? `未ログイン（${status.error}）` : '未ログイン';
+  const who = status.email ?? status.organization ?? 'ログイン済み';
+  const plan = status.subscription ? `（${status.subscription}）` : '';
+  const until = status.expiresAt ? ` ・ ${new Date(status.expiresAt).toLocaleDateString()} まで` : '';
+  return `${who}${plan}${until}`;
+}
+
+function renderLogin(status: ClaudeLoginStatus): void {
+  loginStatusText.textContent = describeLogin(status);
+  loginStatusText.className = status.loggedIn ? 'ok-text' : 'muted';
+  loginButton.textContent = status.loggedIn ? '別のアカウントでログイン' : 'Claude でログイン';
+  logoutButton.hidden = !status.loggedIn;
+}
+
+function setLoginPending(pending: boolean): void {
+  loginPending.hidden = !pending;
+  loginButton.disabled = pending;
+  logoutButton.disabled = pending;
+  if (!pending) {
+    loginUrl = undefined;
+    loginCodeInput.value = '';
+  }
+}
+
+window.twin.onLoginEvent((event: LoginEvent) => {
+  switch (event.type) {
+    case 'url':
+      loginUrl = event.url;
+      break;
+    case 'done':
+      setLoginPending(false);
+      renderLogin(event.status);
+      break;
+    case 'failed':
+      setLoginPending(false);
+      void window.twin.getLoginStatus().then((status) => {
+        renderLogin(status);
+        loginStatusText.textContent = `${event.message} ／ ${describeLogin(status)}`;
+      });
+      break;
+  }
+});
+
+loginButton.addEventListener('click', () => {
+  setLoginPending(true);
+  void window.twin.startLogin();
+});
+
+loginLink.addEventListener('click', (event) => {
+  event.preventDefault();
+  if (loginUrl) void window.twin.openLoginUrl(loginUrl);
+  else loginStatusText.textContent = 'ログインのページを準備中です。少し待ってからもう一度押してください';
+});
+
+loginCodeButton.addEventListener('click', () => {
+  const code = loginCodeInput.value.trim();
+  if (!code) return;
+  loginCodeInput.value = '';
+  void window.twin.submitLoginCode(code);
+});
+
+loginCancelButton.addEventListener('click', () => {
+  void window.twin.cancelLogin();
+});
+
+logoutButton.addEventListener('click', () => {
+  if (!confirm('ログアウトすると、この Mac の Claude Code からもログアウトします。続けますか？')) return;
+  logoutButton.disabled = true;
+  void window.twin.logout().then(renderLogin).finally(() => (logoutButton.disabled = false));
 });
 
 function renderCheck(result: CheckResult): void {
@@ -143,3 +240,4 @@ runButton.addEventListener('click', () => {
 });
 
 void window.twin.getAuthSettings().then(renderAuth);
+void window.twin.getLoginStatus().then(renderLogin);

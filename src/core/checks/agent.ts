@@ -21,7 +21,7 @@ export async function checkAgent(auth: AuthCredentials, timeoutMs = 120_000): Pr
 
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), timeoutMs);
-  const details: Record<string, unknown> = { mode: auth.mode, usesOauthToken: Boolean(auth.oauthToken) };
+  const details: Record<string, unknown> = { mode: auth.mode };
   try {
     const q = query({
       prompt: 'Reply with exactly the two letters OK and nothing else.',

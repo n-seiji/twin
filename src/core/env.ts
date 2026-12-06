@@ -28,11 +28,11 @@ const AUTH_ENV_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE
 /**
  * Agent SDK（が起動する Claude Code）に渡す環境変数を作る。
  *
- * - subscription: OAuth トークンが保存されていれば CLAUDE_CODE_OAUTH_TOKEN として渡す。
- *   無ければ何も渡さず、この Mac の Claude Code のログイン状態をそのまま使う。
+ * - subscription: 何も渡さず、Claude Code に保存されたログイン（アプリの「Claude でログイン」、
+ *   またはこの Mac の Claude Code でのログイン）を使う。
  * - apiKey: ANTHROPIC_API_KEY として渡す。
  *
- * API キーは OAuth より優先されるため、subscription のときに API キーが
+ * API キーやトークンの環境変数は保存されたログインより優先されるため、subscription のときに API キーが
  * 環境に残っていると従量課金になってしまう。必ず外してから付け直す。
  */
 export function buildAgentEnv(
@@ -43,10 +43,6 @@ export function buildAgentEnv(
   for (const key of AUTH_ENV_KEYS) delete env[key];
   env.PATH = augmentedPath(base.PATH);
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'twin/0.0.1';
-  if (auth.mode === 'subscription') {
-    if (auth.oauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = auth.oauthToken;
-  } else {
-    if (auth.apiKey) env.ANTHROPIC_API_KEY = auth.apiKey;
-  }
+  if (auth.mode === 'apiKey' && auth.apiKey) env.ANTHROPIC_API_KEY = auth.apiKey;
   return env;
 }
