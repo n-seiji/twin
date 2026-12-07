@@ -9,6 +9,7 @@ import {
   type RunEvent,
   type RunState,
   type Ticket,
+  type TicketAsk,
   type TicketDetail,
   type TicketKind,
   type TwinConfig,
@@ -20,7 +21,7 @@ import {
   type TicketRef,
   NOT_OWNER_ISSUE,
 } from './domain';
-import { escalationHeadline } from '../shared/escalation';
+import { escalationAsk } from '../shared/escalation';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
@@ -100,11 +101,13 @@ export class TwinService implements CoreRpc {
     };
   }
 
-  /** ボードのカードに出す、いまの相談の見出し。Issue のコメントだけを読む（getTicket は PR や checks まで読むので、カードの数だけ呼ぶには重い） */
-  async ticketHeadline(id: string): Promise<string> {
+  /** ホームに出す、いまの相談の要約。Issue のコメントだけを読む（getTicket は PR や checks まで読むので、チケットの数だけ呼ぶには重い） */
+  async ticketAsk(id: string): Promise<TicketAsk> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    return escalationHeadline(await this.tracker.getComments(ref)) ?? '';
+    return (
+      escalationAsk(await this.tracker.getComments(ref)) ?? { headline: '' }
+    );
   }
 
   /** 画面を開き直したあとに実行の記録を見せるため、logs から読み戻す（直近 7 日、最後の 500 件） */

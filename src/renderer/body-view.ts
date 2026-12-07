@@ -1,5 +1,5 @@
 import type { PullRequest } from '../shared/types';
-import { agoLabel } from './board';
+import { agoLabel } from './home';
 import { el } from './dom';
 import { firstLines, parseCommentBody, type Span } from './run-view';
 

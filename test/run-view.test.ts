@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  liveLine,
   describeAction,
   firstLines,
   parseCommentBody,
@@ -75,6 +76,18 @@ describe('summarizeRun', () => {
     const copy = [...input];
     summarizeRun(input);
     expect(input).toEqual(copy);
+  });
+});
+
+describe('liveLine（いま何をしているか）', () => {
+  it('考えていることがあればそれ、無ければ操作の言い方、何も無ければ作業中', () => {
+    expect(liveLine([ev('agent', '設計を読んでいます', 'problem')])).toBe(
+      '設計を読んでいます',
+    );
+    expect(liveLine([ev('tool', 'Bash pnpm test', 'problem')])).toBe(
+      'コマンドを実行しています',
+    );
+    expect(liveLine([])).toBe('作業しています');
   });
 });
 

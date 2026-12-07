@@ -197,8 +197,8 @@ const scopeSection = (scope?: Scope) =>
 `
     : '';
 
-const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは、escalation を必ず埋める。読むのは、この作業を追っていない本人。朝、ボードを開いて 30 秒で答えられるように書く。
-- headline: 何を聞かれているかを 1 行で（30 文字まで）。例: 「package のエラーをどう取るか」。ボードのカードにそのまま出る
+const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは、escalation を必ず埋める。読むのは、この作業を追っていない本人。朝、アプリを開いて 30 秒で答えられるように書く。
+- headline: 何を聞かれているかを 1 行で（30 文字まで）。例: 「package のエラーをどう取るか」。ホームの一覧にそのまま出る
 - background: 3 文まで。何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない。説明していない略語や、「仮説 A」のような呼び名を使わない。候補を指すときは、背景の中で (A) …、(B) … と先に説明する。「このステージ」とは書かず、ステージの名前で書く
 - question: 本人に決めてほしいことを 1 つ
 - options: 選択肢ごとに label と、選んだら何が起きるか（consequence）。選択肢だけ読んで意味が通るように書く（背景や他の選択肢を読まないと分からない書き方にしない）。本人に手を動かしてもらい、結果を持ち帰ってもらう選択肢は needs_input を true にして、input_hint に「何を貼ってほしいか」を書く（本人が答えるときに貼る欄が出る）
@@ -455,7 +455,7 @@ export function isTriageOutput(v: unknown): v is TriageOutput {
 }
 
 export interface Escalation {
-  /** 何を聞かれているかを 1 行で。ボードのカードに出る */
+  /** 何を聞かれているかを 1 行で。ホームの一覧に出る */
   headline: string;
   background: string;
   question: string;

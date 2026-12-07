@@ -217,6 +217,19 @@ describe('summarizeJourney の言い方', () => {
     expect(merged.at(-1)).toBe('マージ: PR #7 をマージしました');
     expect(merged.join('\n')).not.toContain('マージはあなたが行います');
   });
+  it('マージの選択肢が無い merge_blocked は、マージ待ちとは言わず、止まっていると言う', () => {
+    const lines = summarizeJourney(
+      ticket({
+        route: ['implementation', 'review', 'report', 'done'],
+        stage: 'report',
+        needsHuman: true,
+      }),
+      [comment('escalation', { id: 'e', reason: 'merge_blocked' })],
+      [],
+    );
+    expect(lines.join('\n')).not.toContain('マージ待ち');
+    expect(lines.at(-1)).toContain('共有で止まっています');
+  });
   it('CI の結果を待っているときは、あなたの判断待ちとは言わず、CI を待っていると言う', () => {
     const lines = summarizeJourney(
       ticket({

@@ -282,8 +282,8 @@ ipcMain.handle('twin:listTickets', () => rpc('listTickets'));
 ipcMain.handle('twin:getTicket', (_e, id: string) =>
   rpc('getTicket', String(id)),
 );
-ipcMain.handle('twin:ticketHeadline', (_e, id: string) =>
-  rpc('ticketHeadline', String(id)),
+ipcMain.handle('twin:ticketAsk', (_e, id: string) =>
+  rpc('ticketAsk', String(id)),
 );
 ipcMain.handle('twin:runLog', (_e, id: string) => rpc('runLog', String(id)));
 ipcMain.handle(

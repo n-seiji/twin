@@ -25,6 +25,13 @@ export function summarizeRun(events: RunEvent[]): RunSummary {
   return { current, stages };
 }
 
+/** いま何をしているか。考えていることがあればそれ、無ければ操作の言い方 */
+export function liveLine(events: RunEvent[]): string {
+  const { current } = summarizeRun(events);
+  if (current?.thought) return current.thought;
+  return current?.action ? describeAction(current.action) : '作業しています';
+}
+
 /** tool の要約（"Bash pnpm test" のように先頭が道具の名前）を、操作の短い言い方にする */
 export function describeAction(toolText: string): string {
   const name = toolText.trim().split(/\s+/)[0] ?? '';

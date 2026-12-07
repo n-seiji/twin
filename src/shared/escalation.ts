@@ -1,9 +1,9 @@
 import { describeBlocked } from './blocked';
-import { HEADLINE_MAX, type TicketComment } from './types';
+import { HEADLINE_MAX, type TicketAsk, type TicketComment } from './types';
 
 /**
  * 分身が出した確認コメント（core/prompts.ts の escalationComment）を、読める形に読み戻す。Node にも DOM にも依存しない。
- * 画面と、ボードのカードの見出しを返す core の両方が使う
+ * 画面と、ホームの見出しを返す core の両方が使う
  */
 
 export interface Escalation {
@@ -136,13 +136,24 @@ function headlineFromQuestion(question: string): string {
     : chars.join('');
 }
 
-/** いま答えるべき相談の見出し。ボードのカードに出す */
-export function escalationHeadline(
+/** いま答えるべき相談の見出しとおすすめ。相談が無ければ undefined */
+export function escalationAsk(
   comments: TicketComment[],
-): string | undefined {
+): TicketAsk | undefined {
   const c = currentEscalation(comments);
-  return c ? parseEscalation(c.body).headline || undefined : undefined;
+  if (!c) return undefined;
+  const { headline, options } = parseEscalation(c.body);
+  return {
+    headline,
+    recommended: options.find((o) => o.recommended)?.text,
+    reason: c.marker?.attrs.reason,
+  };
 }
+
+/** いま答えるべき相談の見出し */
+export const escalationHeadline = (
+  comments: TicketComment[],
+): string | undefined => escalationAsk(comments)?.headline || undefined;
 
 const LEGACY_HEADING = /^#{1,4}\s*判断をお願いします\s*$/;
 

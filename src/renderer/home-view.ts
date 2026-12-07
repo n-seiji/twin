@@ -1,0 +1,218 @@
+import {
+  KIND_NAME,
+  type RunEvent,
+  type Ticket,
+  type TicketAsk,
+} from '../shared/types';
+import {
+  agoLabel,
+  repoName,
+  homeBoard,
+  stageNow,
+  stageTrack,
+  type WaitingRow,
+} from './home';
+import { el } from './dom';
+import { liveLine } from './run-view';
+import { repoSquare } from './ticket-list';
+
+/** ホーム画面の描画（何も選んでいないとき）。値は必ず textContent で入れる。どの課題がどの段階か、誰の番か、何を聞かれているかを 1 画面で見せる */
+
+type RowStatus = 'waiting' | 'running' | 'idle';
+
+/** 6 つの段階の点と線。読み上げには段階の状態を渡す */
+function track(t: Ticket, status: RowStatus): HTMLElement {
+  return el(
+    'span',
+    {
+      class: 'track',
+      role: 'img',
+      'aria-label': `${stageNow(t)}（${STATUS_TEXT[status]}）`,
+    },
+    ...stageTrack(t, status).map((s) => el('i', { class: `node ${s.state}` })),
+  );
+}
+
+const STATUS_TEXT: Record<RowStatus, string> = {
+  waiting: 'あなたの判断待ち',
+  running: '実行中',
+  idle: '止まっています',
+};
+
+/** 行は 2 行。1 行目は番号、題、repo（色の四角と名前）と種類、段階の点と線、いまの段階の名前。2 行目は ask。行ぜんたいが、そのチケットを開くボタン */
+function row(
+  t: Ticket,
+  status: RowStatus,
+  ask: Array<HTMLElement | string | null>,
+  open: (id: string) => void,
+): HTMLElement {
+  return el(
+    'button',
+    {
+      type: 'button',
+      class: `home-row ${status}`,
+      onclick: () => open(t.id),
+    },
+    el(
+      'span',
+      { class: 'row-main' },
+      el('span', { class: 'row-num' }, `#${t.number}`),
+      el('span', { class: 'row-title' }, t.title),
+      el(
+        'span',
+        { class: 'row-repo' },
+        repoSquare(t.repo),
+        t.kind
+          ? `${repoName(t.repo)} · ${KIND_NAME[t.kind]}`
+          : repoName(t.repo),
+      ),
+      track(t, status),
+      el('span', { class: 'row-stage' }, stageNow(t)),
+    ),
+    el('span', { class: 'row-ask' }, ...ask),
+  );
+}
+
+function waitingRow(r: WaitingRow, open: (id: string) => void): HTMLElement {
+  return row(
+    r.ticket,
+    'waiting',
+    [
+      el('span', { class: 'ask-headline' }, r.headline),
+      r.recommended
+        ? el('span', { class: 'ask-reco' }, `おすすめ: ${r.recommended}`)
+        : null,
+    ],
+    open,
+  );
+}
+
+function group(
+  title: string,
+  count: number,
+  mod: string,
+  ...rows: HTMLElement[]
+): HTMLElement {
+  return el(
+    'section',
+    { class: `home-section ${mod}` },
+    el(
+      'h3',
+      { class: 'home-head' },
+      title,
+      el('span', { class: 'count' }, String(count)),
+    ),
+    ...rows,
+  );
+}
+
+const summaryItem = (label: string, n: number, mod: string) =>
+  el('span', { class: `summary-item ${mod}` }, label, el('b', {}, String(n)));
+
+export function homeView(args: {
+  tickets: Ticket[];
+  runningId: string | undefined;
+  askOf: (t: Ticket) => TicketAsk | undefined;
+  ciWaitingId: string | undefined;
+  /** 実行を見始めた時刻（ISO）。分からなければ undefined */
+  runningSince: (id: string) => string | undefined;
+  /** 実行の記録（いま何をしているかの元） */
+  eventsOf: (id: string) => RunEvent[];
+  open: (id: string) => void;
+}): HTMLElement {
+  const {
+    tickets,
+    runningId,
+    askOf,
+    ciWaitingId,
+    runningSince,
+    eventsOf,
+    open,
+  } = args;
+  const { counts, yours, running, stopped, done } = homeBoard(
+    tickets,
+    runningId,
+    askOf,
+  );
+  return el(
+    'div',
+    { class: 'home' },
+    el(
+      'header',
+      { class: 'home-summary' },
+      summaryItem('あなたの番', counts.yours, 'yours'),
+      summaryItem('実行中', counts.running, 'running'),
+      summaryItem('完了', counts.done, ''),
+    ),
+    ...yours.map((g) =>
+      group(
+        g.title,
+        g.rows.length,
+        'is-yours',
+        ...g.rows.map((r) => waitingRow(r, open)),
+      ),
+    ),
+    running.length
+      ? group(
+          '動いているもの',
+          running.length,
+          '',
+          ...running.map((t) => {
+            const since = runningSince(t.id);
+            return row(
+              t,
+              'running',
+              [
+                el('i', { class: 'live-dot' }),
+                el(
+                  'span',
+                  { class: 'live-line', 'data-ticket': t.id },
+                  liveLine(eventsOf(t.id)),
+                ),
+                since
+                  ? el('span', { class: 'ask-since' }, `${agoLabel(since)}から`)
+                  : null,
+              ],
+              open,
+            );
+          }),
+        )
+      : null,
+    stopped.length
+      ? group(
+          '止まっているもの',
+          stopped.length,
+          '',
+          ...stopped.map((t) =>
+            row(
+              t,
+              'idle',
+              [
+                t.id === ciWaitingId
+                  ? 'CI の結果待ち'
+                  : `${stageNow(t)}で止まっています・${agoLabel(t.updatedAt)}`,
+              ],
+              open,
+            ),
+          ),
+        )
+      : null,
+    done.length
+      ? el(
+          'details',
+          { class: 'home-section home-done' },
+          el('summary', { class: 'home-head' }, `完了 ${done.length} 件`),
+          ...done.map((t) =>
+            row(
+              t,
+              'idle',
+              [
+                `${t.state === 'closed' ? 'Issue を閉じました' : '完了'}・${agoLabel(t.updatedAt)}`,
+              ],
+              open,
+            ),
+          ),
+        )
+      : null,
+  );
+}

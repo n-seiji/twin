@@ -252,7 +252,7 @@ describe('TwinService.getTicket', () => {
   });
 });
 
-describe('TwinService.ticketHeadline', () => {
+describe('TwinService.ticketAsk', () => {
   const body = `<!-- twin:escalation id=e-1 reason=agent -->
 ### 判断をお願いします
 
@@ -262,10 +262,10 @@ describe('TwinService.ticketHeadline', () => {
 どちらにしますか？
 
 #### 選択肢
-1. セッション
+1. セッション（推奨）
 2. トークン`;
 
-  it('Issue のコメントだけを読み、いまの相談の見出しを返す（PR などは読まない）', async () => {
+  it('Issue のコメントだけを読み、いまの相談の見出しとおすすめを返す（PR などは読まない）', async () => {
     const calls: string[] = [];
     const { tracker } = fakeTracker();
     const service = make({
@@ -290,20 +290,23 @@ describe('TwinService.ticketHeadline', () => {
         return never();
       },
     } as unknown as Tracker);
-    await expect(service.ticketHeadline('me/app#1')).resolves.toBe(
-      '認証方式をどちらにするか',
-    );
+    await expect(service.ticketAsk('me/app#1')).resolves.toEqual({
+      headline: '認証方式をどちらにするか',
+      recommended: 'セッション',
+    });
     expect(calls).toEqual(['getComments']);
   });
 
   it('相談が無ければ空', async () => {
     const { tracker } = fakeTracker();
-    await expect(make(tracker).ticketHeadline('me/app#1')).resolves.toBe('');
+    await expect(make(tracker).ticketAsk('me/app#1')).resolves.toEqual({
+      headline: '',
+    });
   });
 
   it('設定に無い repo は読まない', async () => {
     const { tracker } = fakeTracker();
-    await expect(make(tracker).ticketHeadline('other/repo#1')).rejects.toThrow(
+    await expect(make(tracker).ticketAsk('other/repo#1')).rejects.toThrow(
       '設定の repos にありません',
     );
   });

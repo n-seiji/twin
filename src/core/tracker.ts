@@ -251,7 +251,7 @@ export class Tracker {
 
   /**
    * `twin` ラベルの付いた open の Issue（PR は除く）に加えて、直近 14 日に更新された closed の Issue。
-   * PR のマージ（Closes #N）で閉じた Issue もボードに残すため。closed はラベルが途中のまま残るので、ステージは done にする
+   * PR のマージ（Closes #N）で閉じた Issue もホームの「最近終わったもの」に残すため。closed はラベルが途中のまま残るので、ステージは done にする
    */
   async listTickets(
     repos: string[],

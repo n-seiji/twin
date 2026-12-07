@@ -130,7 +130,7 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         'saveConfig',
         'listTickets',
         'getTicket',
-        'ticketHeadline',
+        'ticketAsk',
         'runLog',
         'createTicket',
         'adoptTicket',

@@ -7,6 +7,7 @@ import {
   type TicketComment,
   type TicketKind,
 } from '../shared/types';
+import { askGroupOf } from '../shared/ask-group';
 import { escalationHeadline } from './escalation-view';
 
 /** 「ここまでの流れ」と、経緯タブの見出し。コメントの目印と PR だけから作る純粋な関数（Node に依存しない） */
@@ -104,7 +105,7 @@ export function summarizeJourney(
 
   const escalated = markers('escalation').at(-1);
   const merged = markers('merged').at(-1);
-  if (t.needsHuman && escalated?.marker?.attrs.reason?.startsWith('merge'))
+  if (t.needsHuman && askGroupOf(escalated?.marker?.attrs.reason) === 'merge')
     lines.push('マージ待ち: あなたの判断待ち');
   else if (t.needsHuman && escalated) {
     const headline = escalationHeadline([escalated]);

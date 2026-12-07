@@ -4,13 +4,14 @@ import {
   type RunEvent,
   type RunState,
   type Ticket,
+  type TicketAsk,
   type TicketComment,
   type TicketDetail,
   type TicketKind,
 } from '../shared/types';
-import { boardView } from './board-view';
+import { homeView } from './home-view';
 import { commentBody, pullRequestSection } from './body-view';
-import { headlineDue, localizeStages, routeSteps, stageLabel } from './board';
+import { headlineDue, localizeStages, routeSteps, stageLabel } from './home';
 import { chevronLeft, clear, el, errorText } from './dom';
 import { answerPanel } from './answer-panel';
 import {
@@ -27,6 +28,7 @@ import {
   EMPTY_COMMENTS_TEXT,
   describeAction,
   emptyLogText,
+  liveLine,
   stripMarkers,
   summarizeRun,
 } from './run-view';
@@ -47,6 +49,14 @@ const STATUS_TEXT: Record<string, string> = {
 const AUTO_REFRESH_MS = 60_000;
 const events = new Map<string, RunEvent[]>();
 let runState: RunState = {};
+/** 実行中のチケットを画面が見始めた時刻（ISO）。アプリを開く前から動いていたものは、見始めた時刻になる */
+const runningSince = new Map<string, string>();
+const noteRunning = (s: RunState): void => {
+  for (const id of runningSince.keys())
+    if (id !== s.running) runningSince.delete(id);
+  if (s.running && !runningSince.has(s.running))
+    runningSince.set(s.running, new Date().toISOString());
+};
 /** CI 待ちを自動で続けている課題（待ち始めと、直近に動かした時刻）。あきらめた課題は ciGaveUp に入れ、手で動かすまで続けない */
 const ciWatches = new Map<string, CiWatch>();
 const ciGaveUp = new Set<string>();
@@ -64,15 +74,13 @@ export function mountTickets(
   let tab: Tab = 'log';
   const detailReq = latestWins();
   const listReq = latestWins();
-  // 判断待ちの相談の見出し。ボードのカードと左の一覧に出す。詳細を読まないと分からないので、判断待ちのものだけ、一覧のあとで読む。
+  // 判断待ちの相談の見出しとおすすめ。ホームと左の一覧に出す。詳細を読まないと分からないので、判断待ちのものだけ、一覧のあとで読む。
   // 課題ごとに、更新日時が同じあいだは読み直さない（更新日時が変われば別の相談として扱う）
-  const headlines = new Map<string, { updatedAt: string; headline: string }>();
+  const asks = new Map<string, { updatedAt: string; ask: TicketAsk }>();
   const headlinesLoading = new Set<string>();
-  const headlineOf = (t: Ticket): string | undefined => {
-    const h = headlines.get(t.id);
-    return h && h.updatedAt === t.updatedAt && h.headline
-      ? h.headline
-      : undefined;
+  const askOf = (t: Ticket): TicketAsk | undefined => {
+    // 更新日時が変わって読み直しているあいだは、前の相談のまま組分けする（読み終わるまで行が別の組へ跳ばないように）
+    return asks.get(t.id)?.ask;
   };
   // 読めなかった課題は、5 分は読みに行かない（読めない課題を、一覧を読み直すたびに試さない）
   const headlineFailures = new Map<string, number>();
@@ -83,7 +91,7 @@ export function mountTickets(
         headlinesLoading.has(key) ||
         !headlineDue(
           t,
-          headlines.get(t.id)?.updatedAt,
+          asks.get(t.id)?.updatedAt,
           headlineFailures.get(t.id),
           Date.now(),
         )
@@ -91,14 +99,14 @@ export function mountTickets(
         continue;
       headlinesLoading.add(key);
       void window.twin
-        .ticketHeadline(t.id)
+        .ticketAsk(t.id)
         .then(
-          (headline) => {
+          (ask) => {
             headlineFailures.delete(t.id);
-            headlines.set(t.id, { updatedAt: t.updatedAt, headline });
+            asks.set(t.id, { updatedAt: t.updatedAt, ask });
             drawList();
           },
-          // 見出しが無くても、カードは題だけで使える
+          // 見出しが無くても、行は題だけで使える
           () => headlineFailures.set(t.id, Date.now()),
         )
         .finally(() => headlinesLoading.delete(key));
@@ -110,7 +118,7 @@ export function mountTickets(
 
   const show = (id?: string) => {
     selected = id;
-    // 詳細を離れたあとに遅れて返った getTicket が、ボードの上に描かれないようにする
+    // 詳細を離れたあとに遅れて返った getTicket が、ホームの上に描かれないようにする
     if (!id) detailReq.cancel();
     drawList();
     void renderDetail();
@@ -185,12 +193,12 @@ export function mountTickets(
         tickets,
         selected,
         runningId: runState.running,
-        headlineOf,
+        headlineOf: (t) => askOf(t)?.headline,
         openDone,
         select: show,
       }),
     );
-    if (!selected) renderBoard();
+    if (!selected) renderHome();
   };
 
   clear(
@@ -371,27 +379,28 @@ export function mountTickets(
     if (runNote) runNote.textContent = runNoteText(selected);
   };
 
-  const renderBoard = () => {
+  const renderHome = () => {
     renderedId = undefined;
-    detailRoot.classList.add('board-mode');
+    detailRoot.classList.add('home-mode');
     clear(
       detailRoot,
-      boardView(
+      homeView({
         tickets,
-        runState.running,
-        events,
-        headlineOf,
-        ciWaitingId(),
-        show,
-      ),
+        runningId: runState.running,
+        askOf,
+        ciWaitingId: ciWaitingId(),
+        runningSince: (id) => runningSince.get(id),
+        eventsOf: (id) => events.get(id) ?? [],
+        open: show,
+      }),
     );
   };
 
   const renderDetail = async () => {
     const id = selected;
-    if (!id) return renderBoard();
+    if (!id) return renderHome();
     const seq = detailReq.begin();
-    detailRoot.classList.remove('board-mode');
+    detailRoot.classList.remove('home-mode');
     // 同じチケットの描き直しでは、読み込み中の表示に差し替えない（画面が一瞬空になる）
     if (renderedId !== id)
       clear(detailRoot, el('p', { class: 'muted' }, '読み込み中…'));
@@ -468,7 +477,7 @@ export function mountTickets(
           'button',
           { type: 'button', class: 'link back', onclick: () => show() },
           chevronLeft(),
-          'ボードへ',
+          'ホームへ',
         ),
         el('h2', { class: 'ticket-title' }, t.title),
         el(
@@ -575,7 +584,10 @@ export function mountTickets(
     list.push(e);
     events.set(e.ticket, list.slice(-500));
     if (selected === e.ticket) renderLog(e.ticket);
-    else if (!selected && runState.running === e.ticket) renderBoard();
+    // ホームの実行中の行は、描き直さず文だけ差し替える（畳んだ「完了」の開閉を保つ）
+    else if (!selected && runState.running === e.ticket)
+      for (const n of detailRoot.querySelectorAll<HTMLElement>('.live-line'))
+        if (n.dataset.ticket === e.ticket) n.textContent = liveLine(list);
     // ステージが変わったら Issue を読み直す
     if (
       selected === e.ticket &&
@@ -590,6 +602,7 @@ export function mountTickets(
   window.twin.onRunState((s) => {
     const prev = runState;
     runState = s;
+    noteRunning(s);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
     if (s.lastStatus?.status === 'waiting_ci') continueCiWait();
     void renderList(true);
@@ -601,9 +614,10 @@ export function mountTickets(
 
   void window.twin.runState().then((s) => {
     runState = s;
+    noteRunning(s);
     drawList();
   });
-  renderBoard();
+  renderHome();
   void renderList();
 }
 

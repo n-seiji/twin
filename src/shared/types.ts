@@ -120,8 +120,18 @@ export const STAGE_LABEL: Record<Stage, string> = {
   done: '完了',
 };
 
-/** 相談の見出し（何を聞かれているか）の最大文字数。ボードのカードに 1〜2 行で収まる長さ */
+/** 相談の見出し（何を聞かれているか）の最大文字数。ホームの一覧と左の一覧に 1〜2 行で収まる長さ */
 export const HEADLINE_MAX = 30;
+
+/** いまの相談の要約。ホームの判断待ちに出す */
+export interface TicketAsk {
+  /** 何を聞かれているか（相談が無ければ空） */
+  headline: string;
+  /** おすすめの選択肢の文 */
+  recommended?: string;
+  /** 相談の印（`twin:escalation reason=...`）の reason。何の答えを待っているかの区別に使う */
+  reason?: string;
+}
 
 /** チケットの種類。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
 export type TicketKind = 'feature' | 'bug' | 'docs' | 'investigation';
@@ -269,8 +279,8 @@ export interface CoreRpc {
   saveConfig(config: TwinConfig): Promise<Overview>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
-  /** いまの相談の見出し（無ければ空）。Issue のコメントだけを読む */
-  ticketHeadline(id: string): Promise<string>;
+  /** いまの相談の要約（相談が無ければ見出しは空）。Issue のコメントだけを読む */
+  ticketAsk(id: string): Promise<TicketAsk>;
   /** 直近 7 日の logs から、そのチケットの実行の記録（最後の 500 件） */
   runLog(id: string): Promise<RunEvent[]>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
@@ -358,8 +368,8 @@ export interface TwinApi {
   saveConfig(config: TwinConfig): Promise<Overview>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
-  /** いまの相談の見出し（無ければ空）。ボードのカード用 */
-  ticketHeadline(id: string): Promise<string>;
+  /** いまの相談の要約（相談が無ければ見出しは空）。ホームの「あなたの番」用 */
+  ticketAsk(id: string): Promise<TicketAsk>;
   /** 再起動後も実行の記録を見せるため、logs から読み戻す */
   runLog(id: string): Promise<RunEvent[]>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;

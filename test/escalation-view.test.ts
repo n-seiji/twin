@@ -13,6 +13,7 @@ import {
   parseEscalation,
   sendFailure,
 } from '../src/renderer/escalation-view';
+import { escalationAsk } from '../src/shared/escalation';
 import type { TicketComment } from '../src/shared/types';
 
 const full: Escalation = {
@@ -422,6 +423,29 @@ describe('相談の見出し（headline）', () => {
       ]),
     ).toBe('新しい');
     expect(escalationHeadline([c(1, 'x')])).toBeUndefined();
+  });
+});
+
+describe('escalationAsk', () => {
+  const c = (id: number, reason: string, headline: string) =>
+    ({
+      id,
+      body: escalationComment(`e-${id}`, reason, { ...full, headline }),
+      marker: { kind: 'escalation', attrs: { id: `e-${id}`, reason } },
+    }) as unknown as TicketComment;
+
+  it('いまの相談の見出し、おすすめ、印の reason を返す', () => {
+    expect(
+      escalationAsk([c(1, 'agent', '古い'), c(2, 'merge', '新しい')]),
+    ).toEqual({
+      headline: '新しい',
+      recommended: 'B 案',
+      reason: 'merge',
+    });
+  });
+
+  it('相談が無ければ undefined', () => {
+    expect(escalationAsk([])).toBeUndefined();
   });
 });
 

@@ -1,7 +1,14 @@
 import type { RunState, Ticket } from '../shared/types';
-import { repoSquare } from './board-view';
-import { groupByRepo, repoName } from './board';
+import { groupByRepo, repoHue, repoName } from './home';
 import { el } from './dom';
+
+/** repo を見分ける小さな色の四角。色は repo 名から決まる */
+export function repoSquare(repo: string): HTMLElement {
+  return el('i', {
+    class: 'repo-square',
+    style: `background:hsl(${repoHue(repo)} 36% 52%)`,
+  });
+}
 
 /** 左の一覧。repo を小さな見出しにして、その下にチケットを字下げして並べる。完了したものは repo ごとに畳む */
 

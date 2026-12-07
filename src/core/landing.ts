@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Autonomy, PullRequest, TicketComment } from '../shared/types';
+import { isLandingReason, type LandingReason } from '../shared/ask-group';
 import { marker, ticketId, type TicketRef } from './domain';
 import {
   FOOTER,
@@ -69,7 +70,6 @@ export function humanReviewFloor(
 
 // ---- 本人の返答 ----
 
-export type LandingReason = 'merge' | 'merge_head' | 'merge_blocked';
 type Choice = 'merge' | 'fix' | 'close' | 'review' | 'confirm';
 
 const OPTIONS: Record<LandingReason, { label: string; choice: Choice }[]> = {
@@ -94,9 +94,6 @@ const FALLBACK: Record<LandingReason, Choice> = {
   merge_head: 'review',
   merge_blocked: 'fix',
 };
-
-export const isLandingReason = (r: string | undefined): r is LandingReason =>
-  r === 'merge' || r === 'merge_head' || r === 'merge_blocked';
 
 /**
  * 返答の 1 行目が、アプリが送る「番号. 選択肢の名前」か、番号だけのときに、その選択肢。

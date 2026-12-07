@@ -9,7 +9,6 @@
   color-scheme: light dark;
   --bg: #fafafa;
   --side: #f4f4f5;
-  --lane: #f4f4f5;
   --card: #ffffff;
   --raised: #f4f4f5;
   --text: #171717;
@@ -38,7 +37,6 @@
   :root {
     --bg: #141415;
     --side: #0f0f10;
-    --lane: #19191b;
     --card: #232325;
     --raised: #232325;
     --text: #ededed;
@@ -184,7 +182,7 @@ h3 {
   margin: 0 auto;
 }
 
-/* 初回の準備が足りないとき、ボードの上に一言だけ出す */
+/* 初回の準備が足りないとき、ホームの上に一言だけ出す */
 .readiness {
   flex: none;
   display: flex;
@@ -206,7 +204,7 @@ h3 {
   overflow-wrap: anywhere;
 }
 
-.main:has(.board-mode) .readiness {
+.main:has(.home-mode) .readiness {
   max-width: none;
   margin: 0 0 12px;
 }
@@ -437,7 +435,7 @@ ol {
   white-space: nowrap;
 }
 
-/* 署名: あなたの番の印。藍の塗りに文字。ボード・一覧・確認の 3 か所だけで使う */
+/* 署名: あなたの番の印。藍の塗りに文字。一覧・確認の 2 か所だけで使う */
 .flag {
   flex: none;
   display: inline-flex;
@@ -639,209 +637,245 @@ ol {
   flex: none;
 }
 
-/* ---- 右: ボード（何も選んでいないとき） ---- */
-.detail.board-mode {
+/* ---- 右: ホーム（何も選んでいないとき）。列も枠も作らず、細い線で区切った一覧だけ ---- */
+.detail.home-mode {
   max-width: none;
-  height: 100%;
   margin: 0;
 }
 
-.main:has(.board-mode) {
-  padding: 16px;
+.main:has(.home-mode) {
+  padding: 32px 40px 48px;
 }
 
-/* 5 列は 1000px 幅の窓でも収まる。件数のある列が残りを分け、空の列は 120px に固定する */
-.board {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  height: 100%;
-  overflow-x: auto;
+.home {
+  max-width: 880px;
 }
 
-.col {
-  flex: 1 1 0;
-  min-width: 136px;
-  max-height: 100%;
-  display: flex;
-  flex-direction: column;
-  padding: 8px;
-  border-radius: 12px;
-  background: var(--lane);
-  border: 1px solid var(--line);
-}
-
-.col-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 24px;
-  margin-bottom: 8px;
-  padding: 0 4px;
-}
-
-.col-head h3 {
-  margin: 0;
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-/* あなたの番の列は、藍の枠と薄い藍の面で他の列と見分ける */
-.col-yours {
-  background: var(--accent-tint);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-.col-yours .count.hot {
-  height: 20px;
-  min-width: 20px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--accent);
-  color: var(--on-accent);
-  text-align: center;
-  font-weight: 500;
-  line-height: 20px;
-}
-
-.col-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
-}
-
-.col.is-empty {
-  flex: 0 0 120px;
-  min-width: 0;
-}
-
-.col.is-empty .col-head {
-  height: auto;
-  min-height: 24px;
-  margin-bottom: 0;
-}
-
-.col.is-empty .col-head h3 {
-  white-space: normal;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.card {
-  position: relative;
-  padding: 8px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--card);
-  box-shadow: var(--shadow);
-  cursor: pointer;
-  transition: border-color 150ms var(--ease);
-}
-
-.card:hover {
-  border-color: var(--text-2);
-}
-
-.card:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* あなたの番のカード: 左の藍の縦線 + 「判断待ち」の札 + 太字 */
-.card.waiting {
-  padding-left: 16px;
-  border-color: var(--accent);
-}
-
-.card.waiting::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 4px;
-  border-radius: 7px 0 0 7px;
-  background: var(--accent);
-}
-
-.card-flag {
+.home-summary {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.ago {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.card-title {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  font-weight: 500;
-  font-feature-settings: 'palt';
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.card.waiting .card-title {
-  font-weight: 600;
-}
-
-/* 判断待ちのカードに出す、何を聞かれているか */
-.card-ask {
-  margin-top: 4px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 8px;
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.repo-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.card-live {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
+  gap: 8px 24px;
+  margin: 0 0 32px;
+  font-size: 14px;
   color: var(--text-2);
 }
 
-.card-live .live-dot {
-  flex: none;
-  margin-top: 6px;
+.summary-item b {
+  margin-left: 6px;
+  font-size: 18px;
+  color: var(--text);
 }
 
-.card-live span {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+.summary-item.yours b {
+  color: var(--accent);
+}
+
+.summary-item.running b {
+  color: var(--ok);
+}
+
+.home-section + .home-section {
+  margin-top: 32px;
+}
+
+.home-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.home-done > summary {
+  cursor: pointer;
+}
+
+/* 行はぜんたいがボタン。枠も面も付けず、上の細い線だけで区切る。1 行目は番号・題・段階の棒・段階の名前、2 行目は聞かれていること */
+.home-row {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  height: auto; /* button の既定の高さ（28px）のままだと、2 行目が次の行に重なる */
+  margin: 0;
+  padding: 12px 0;
+  white-space: normal;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.home-row:hover {
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.home-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.row-main {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) auto auto 5em;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.row-num,
+.row-stage {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.row-title {
   overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-left: 54px; /* 番号の列（42px）と列の間（12px）に合わせて、題の下から始める */
+  font-size: 13px;
+  color: var(--text-2);
   overflow-wrap: anywhere;
+}
+
+.waiting .row-stage,
+.waiting .ask-headline {
+  color: var(--accent);
+}
+
+.running .row-stage,
+.running .row-ask {
+  color: var(--ok);
+}
+
+.row-ask .live-dot {
+  align-self: center;
+  margin-right: -6px;
+}
+
+.ask-since {
+  color: var(--muted);
+}
+
+.row-repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 段階は 6 つの点を 1 本の線でつなぐ。線は点ごとに左右へ伸ばし、先頭と末尾は点の中心で止める */
+.track {
+  display: inline-flex;
+}
+
+.node {
+  position: relative;
+  display: block;
+  width: 16px;
+  height: 12px;
+}
+
+.node::before,
+.node::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+}
+
+.node::before {
+  left: 0;
+  right: 0;
+  border-top: 2px solid var(--line-strong);
+  transform: translateY(-50%);
+}
+
+.node:first-child::before {
+  left: 50%;
+}
+
+.node:last-child::before {
+  right: 50%;
+}
+
+.node::after {
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  transform: translate(-50%, -50%);
+}
+
+.node.done::before {
+  border-top-color: var(--text-2);
+}
+
+.node.done::after {
+  background: var(--text-2);
+}
+
+.node.waiting::after,
+.node.running::after,
+.node.current::after {
+  width: 10px;
+  height: 10px;
+}
+
+.node.waiting::after {
+  background: var(--accent);
+}
+
+.node.running::after {
+  background: var(--live);
+}
+
+.node.current::after {
+  background: var(--text);
+}
+
+.node.upcoming::after {
+  box-sizing: border-box;
+  border: 1.5px solid var(--line-strong);
+  background: var(--bg);
+}
+
+.node.skipped::before {
+  border-top-style: dotted;
+}
+
+.node.skipped::after {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .row-main {
+    grid-template-columns: 42px minmax(0, 1fr);
+    row-gap: 4px;
+  }
+
+  .row-repo,
+  .track,
+  .row-stage {
+    grid-column: 2;
+  }
+
+  .row-ask {
+    padding-left: 0;
+  }
 }
 
 /* ---- 右: 選んだチケット ---- */
