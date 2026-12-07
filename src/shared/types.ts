@@ -1,5 +1,7 @@
 // main・core・renderer で共有する型。
 
+import type { ChatMessage, ChatTurn } from './chat';
+
 /** Claude をどう認証するか */
 export type AuthMode = 'subscription' | 'apiKey';
 
@@ -283,6 +285,14 @@ export interface CoreRpc {
   ticketAsk(id: string): Promise<TicketAsk>;
   /** 直近 7 日の logs から、そのチケットの実行の記録（最後の 500 件） */
   runLog(id: string): Promise<RunEvent[]>;
+  /** 「分身に聞く」。読むだけ（道具を渡さない）。質問と履歴は core の境界で検証する */
+  askTwin(
+    question: string,
+    history: ChatTurn[],
+    auth: AuthCredentials,
+  ): Promise<ChatMessage>;
+  /** 保存してある会話（新しい 100 件） */
+  chatHistory(): Promise<ChatMessage[]>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
@@ -372,6 +382,9 @@ export interface TwinApi {
   ticketAsk(id: string): Promise<TicketAsk>;
   /** 再起動後も実行の記録を見せるため、logs から読み戻す */
   runLog(id: string): Promise<RunEvent[]>;
+  /** 「分身に聞く」。会話のこれまでのやり取りを添えて送る。答えは文字として返るだけで、何も実行しない */
+  askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
+  chatHistory(): Promise<ChatMessage[]>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */

@@ -132,6 +132,8 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         'getTicket',
         'ticketAsk',
         'runLog',
+        'askTwin',
+        'chatHistory',
         'createTicket',
         'adoptTicket',
         'setTicketKind',

@@ -1,0 +1,204 @@
+import {
+  CHAT_HISTORY_MAX_TURNS,
+  splitTicketRefs,
+  type ChatMessage,
+} from '../shared/chat';
+import type { Ticket } from '../shared/types';
+import { clear, el, errorText } from './dom';
+
+/**
+ * ホームの右の列「分身に聞く」。質問を送って、答えを文字で見るだけ（読むだけ。ここから何かを動かさない）。
+ * 答えはモデルの出力なので、必ず textContent で入れる。答えの中の `#12` は、知っているチケットに 1 つだけ当たるときだけ
+ * そのチケットを開くボタンにする（それ以外の意味は持たせない）。
+ * ホームは一覧の読み直しのたびに描き直されるので、この列は 1 度だけ作って、描き直しのたびに付け直す
+ */
+
+const EXAMPLES = (tickets: Ticket[]): string[] => {
+  const n = tickets.find(
+    (t) => t.stage !== 'done' && t.state === 'open',
+  )?.number;
+  return [
+    n === undefined ? '止まっているものはある？' : `#${n} はなぜ止まった？`,
+    'いま何をしてる？',
+    '今日は何をした？',
+  ];
+};
+
+export function mountChat(args: {
+  tickets: () => Ticket[];
+  open: (id: string) => void;
+}): { root: HTMLElement; refresh: () => void } {
+  let messages: ChatMessage[] = [];
+  let waiting = false;
+  let error = '';
+
+  const log = el('div', {
+    class: 'chat-log',
+    role: 'log',
+    'aria-live': 'polite',
+  });
+  const errorBox = el('p', { class: 'chat-error', role: 'alert' });
+  const input = el('textarea', {
+    class: 'chat-input',
+    rows: '3',
+    placeholder: '例: #12 はなぜ止まった？',
+    'aria-label': '分身への質問',
+  });
+  const send = el('button', { type: 'submit', class: 'chat-send' }, '送る');
+  const form = el(
+    'form',
+    { class: 'chat-form' },
+    input,
+    el(
+      'div',
+      { class: 'chat-actions' },
+      el(
+        'span',
+        { class: 'muted chat-hint' },
+        'Enter で送る・Shift+Enter で改行',
+      ),
+      send,
+    ),
+  );
+  const root = el(
+    'aside',
+    { class: 'chat', 'aria-label': '分身に聞く' },
+    el('h3', { class: 'home-head' }, '分身に聞く'),
+    el(
+      'p',
+      { class: 'muted chat-note' },
+      '読むだけです。決める・動かすときは、チケットのボタンを使ってください。',
+    ),
+    log,
+    errorBox,
+    form,
+  );
+
+  const bubble = (m: ChatMessage): HTMLElement => {
+    const body = el('div', { class: 'chat-text' });
+    if (m.role === 'assistant') {
+      for (const s of splitTicketRefs(m.text, args.tickets()))
+        body.append(
+          'ref' in s
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  class: 'chat-ref',
+                  onclick: () => args.open(s.id),
+                },
+                s.ref,
+              )
+            : document.createTextNode(s.text),
+        );
+    } else {
+      body.textContent = m.text;
+    }
+    return el(
+      'div',
+      { class: `chat-msg ${m.role}` },
+      el('span', { class: 'chat-who' }, m.role === 'user' ? 'あなた' : '分身'),
+      body,
+    );
+  };
+
+  const draw = () => {
+    const stick =
+      log.scrollHeight - log.scrollTop - log.clientHeight < 40 ||
+      !log.scrollTop;
+    const children: HTMLElement[] = messages.map(bubble);
+    if (!messages.length && !waiting)
+      children.push(
+        el(
+          'div',
+          { class: 'chat-examples' },
+          ...EXAMPLES(args.tickets()).map((q) =>
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'chat-example secondary',
+                onclick: () => {
+                  input.value = q;
+                  input.focus();
+                },
+              },
+              q,
+            ),
+          ),
+        ),
+      );
+    if (waiting)
+      children.push(
+        el(
+          'div',
+          { class: 'chat-msg assistant waiting' },
+          el('span', { class: 'chat-who' }, '分身'),
+          el('div', { class: 'chat-text' }, '考え中…'),
+        ),
+      );
+    clear(log, ...children);
+    errorBox.textContent = error;
+    errorBox.hidden = !error;
+    send.disabled = waiting;
+    send.textContent = waiting ? '答えを待っています…' : '送る';
+    if (stick) log.scrollTop = log.scrollHeight;
+  };
+
+  const submit = async () => {
+    const question = input.value.trim();
+    if (!question || waiting) return;
+    const history = messages
+      .slice(-CHAT_HISTORY_MAX_TURNS)
+      .map(({ role, text }) => ({ role, text }));
+    const asked: ChatMessage = {
+      role: 'user',
+      text: question,
+      at: new Date().toISOString(),
+    };
+    messages = [...messages, asked];
+    input.value = '';
+    waiting = true;
+    error = '';
+    draw();
+    try {
+      const reply = await window.twin.askTwin(question, history);
+      messages = [...messages, reply];
+    } catch (e) {
+      // 答えが来なかった質問は、会話に残らない。入力に戻して、そのまま送り直せるようにする
+      messages = messages.filter((m) => m !== asked);
+      input.value = question;
+      error = errorText(e);
+    } finally {
+      waiting = false;
+      draw();
+    }
+  };
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void submit();
+  });
+  input.addEventListener('keydown', (e) => {
+    // 日本語の変換を確定する Enter では送らない
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229)
+      return;
+    e.preventDefault();
+    void submit();
+  });
+
+  draw();
+  window.twin.chatHistory().then(
+    (saved) => {
+      // 読んでいるあいだに送った分は、保存済みの末尾の後ろに残す
+      messages = [...saved, ...messages];
+      draw();
+    },
+    (e: unknown) => {
+      error = `これまでの会話を読めませんでした: ${errorText(e)}`;
+      draw();
+    },
+  );
+
+  return { root, refresh: draw };
+}

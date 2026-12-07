@@ -651,6 +651,21 @@ ol {
   max-width: 880px;
 }
 
+/* ホームの左に状態ボード、右に「分身に聞く」。狭いときは、ボードの下に置く */
+.home-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 880px) minmax(300px, 380px);
+  gap: 40px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .home-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+  }
+}
+
 .home-summary {
   display: flex;
   flex-wrap: wrap;
@@ -1676,4 +1691,115 @@ code {
 
 .mcp-failed .badge {
   color: var(--fail);
+}
+
+/* ---- 分身に聞く（ホームの右の列） ---- */
+.chat {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 24px;
+  border-left: 1px solid var(--line);
+}
+
+@media (max-width: 1100px) {
+  .chat {
+    position: static;
+    padding: 24px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+
+.chat-note {
+  margin: 0;
+  font-size: 13px;
+}
+
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 160px;
+  max-height: 50vh;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.chat-msg {
+  display: grid;
+  gap: 2px;
+}
+
+.chat-who {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.chat-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-msg.user .chat-text {
+  color: var(--text-2);
+}
+
+.chat-msg.waiting .chat-text {
+  color: var(--muted);
+}
+
+.chat-ref {
+  height: auto;
+  padding: 0 4px;
+  border-color: var(--line-strong);
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.chat-examples {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.chat-example {
+  height: auto;
+  padding: 6px 12px;
+  white-space: normal;
+  text-align: left;
+}
+
+.chat-error {
+  margin: 0;
+  color: var(--fail);
+  overflow-wrap: anywhere;
+}
+
+.chat-error[hidden] {
+  display: none;
+}
+
+.chat-form {
+  display: grid;
+  gap: 8px;
+}
+
+.chat-input {
+  width: 100%;
+  resize: vertical;
+}
+
+.chat-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-hint {
+  font-size: 12px;
 }

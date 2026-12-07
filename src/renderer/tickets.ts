@@ -9,6 +9,7 @@ import {
   type TicketDetail,
   type TicketKind,
 } from '../shared/types';
+import { mountChat } from './chat-view';
 import { homeView } from './home-view';
 import { commentBody, pullRequestSection } from './body-view';
 import { headlineDue, localizeStages, routeSteps, stageLabel } from './home';
@@ -379,21 +380,30 @@ export function mountTickets(
     if (runNote) runNote.textContent = runNoteText(selected);
   };
 
+  // 「分身に聞く」は 1 度だけ作る（ホームは読み直しのたびに描き直すので、入力と会話を持たせておく）
+  const chat = mountChat({ tickets: () => tickets, open: (id) => show(id) });
+
   const renderHome = () => {
     renderedId = undefined;
     detailRoot.classList.add('home-mode');
     clear(
       detailRoot,
-      homeView({
-        tickets,
-        runningId: runState.running,
-        askOf,
-        ciWaitingId: ciWaitingId(),
-        runningSince: (id) => runningSince.get(id),
-        eventsOf: (id) => events.get(id) ?? [],
-        open: show,
-      }),
+      el(
+        'div',
+        { class: 'home-layout' },
+        homeView({
+          tickets,
+          runningId: runState.running,
+          askOf,
+          ciWaitingId: ciWaitingId(),
+          runningSince: (id) => runningSince.get(id),
+          eventsOf: (id) => events.get(id) ?? [],
+          open: show,
+        }),
+        chat.root,
+      ),
     );
+    chat.refresh();
   };
 
   const renderDetail = async () => {

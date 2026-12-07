@@ -39,6 +39,9 @@ const api: TwinApi = {
   getTicket: (id) => ipcRenderer.invoke('twin:getTicket', id),
   ticketAsk: (id) => ipcRenderer.invoke('twin:ticketAsk', id),
   runLog: (id) => ipcRenderer.invoke('twin:runLog', id),
+  askTwin: (question, history) =>
+    ipcRenderer.invoke('twin:askTwin', question, history),
+  chatHistory: () => ipcRenderer.invoke('twin:chatHistory'),
   createTicket: (repo, title, body) =>
     ipcRenderer.invoke('twin:createTicket', repo, title, body),
   adoptTicket: (id) => ipcRenderer.invoke('twin:adoptTicket', id),

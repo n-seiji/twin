@@ -21,7 +21,11 @@ import {
   type TicketRef,
   NOT_OWNER_ISSUE,
 } from './domain';
+import type { ChatMessage } from '../shared/chat';
 import { escalationAsk } from '../shared/escalation';
+import { askTwin } from './chat';
+import { loadChat } from './chat-store';
+import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
@@ -46,6 +50,8 @@ export class TwinService implements CoreRpc {
   private current?: { ticket: string; abort: AbortController };
   private lastStatus?: RunState['lastStatus'];
   private viewerLogin?: string;
+  private asking = false;
+  private readonly agent?: typeof runAgent;
 
   constructor(
     private readonly home: TwinHome,
@@ -53,9 +59,15 @@ export class TwinService implements CoreRpc {
       onRunEvent(e: RunEvent): void;
       onRunState(s: RunState): void;
     },
-    deps?: { tracker?: Tracker; workspaces?: Workspaces },
+    deps?: {
+      tracker?: Tracker;
+      workspaces?: Workspaces;
+      /** テスト用に差し替えられる、「分身に聞く」のエージェント */
+      agent?: typeof runAgent;
+    },
   ) {
     home.ensure();
+    this.agent = deps?.agent;
     this.tracker = deps?.tracker ?? new Tracker(ghCli());
     this.workspaces = deps?.workspaces ?? new Workspaces();
   }
@@ -265,6 +277,39 @@ export class TwinService implements CoreRpc {
       throw error;
     }
     return this.launch(ref, id, auth, abort);
+  }
+
+  /** 保存してある「分身に聞く」の会話（新しい 100 件） */
+  async chatHistory(): Promise<ChatMessage[]> {
+    return loadChat(this.home);
+  }
+
+  /**
+   * 「分身に聞く」。読むだけで、実行も承認もマージもしない。実行中でも聞ける（実行の枠は使わない）。
+   * 質問と履歴の検証は askTwin の中（RPC の境界）
+   */
+  async askTwin(
+    question: unknown,
+    history: unknown,
+    auth: AuthCredentials,
+  ): Promise<ChatMessage> {
+    if (this.asking) throw new Error('前の質問に答えている途中です');
+    this.asking = true;
+    try {
+      return await askTwin(
+        {
+          tracker: this.tracker,
+          home: this.home,
+          auth,
+          runningId: this.current?.ticket,
+          agent: this.agent,
+        },
+        question,
+        history,
+      );
+    } finally {
+      this.asking = false;
+    }
   }
 
   async stopRun(): Promise<RunState> {

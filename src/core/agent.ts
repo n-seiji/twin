@@ -47,7 +47,15 @@ export interface AgentRunOptions {
   appIdentity?: boolean;
   auth: AuthCredentials;
   guard: GuardContext;
-  schema: Record<string, unknown>;
+  /** 最後の出力の JSON スキーマ。無ければ文章のまま受け取る（result.text） */
+  schema?: Record<string, unknown>;
+  /**
+   * 道具をすべて無効にして、質問に文章で答えさせるだけにする（「分身に聞く」）。
+   * 組み込みの道具（tools: []）に加えて、本人が Claude Code でつないだ MCP サーバー（strictMcpConfig）と、
+   * ユーザー・プロジェクトの設定（フック、CLAUDE.md、許可の事前設定）も読み込まない（settingSources: []）。
+   * systemAppend は、Claude Code の既定のシステムプロンプトに足さず、そのままシステムプロンプトにする
+   */
+  noTools?: boolean;
   maxTurns: number;
   model?: string;
   /** 予算の残り（この実行で使ってよい上限） */
@@ -59,6 +67,8 @@ export interface AgentRunOptions {
 export interface AgentRunResult {
   ok: boolean;
   output?: unknown;
+  /** 成功したときの最後の文章（schema が無いときの答え） */
+  text?: string;
   error?: string;
   costUsd: number;
   turns: number;
@@ -204,7 +214,11 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
       }),
   );
 
+  const NO_TOOLS_MESSAGE = 'この呼び出しでは、どの道具も使えません';
+
   const canUseTool: CanUseTool = async (tool, input, options) => {
+    // tools: [] で道具は渡していない。それでも呼ばれたら、ガードに聞かず断る（二重の備え）
+    if (o.noTools) return { behavior: 'deny', message: NO_TOOLS_MESSAGE };
     const d = check(tool, input, options.toolUseID);
     return d.behavior === 'allow'
       ? { behavior: 'allow', updatedInput: input }
@@ -213,6 +227,14 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
 
   const preToolUse: HookCallback = async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
+    if (o.noTools)
+      return {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: NO_TOOLS_MESSAGE,
+        },
+      };
     const d = check(
       input.tool_name,
       (input.tool_input ?? {}) as Record<string, unknown>,
@@ -254,13 +276,25 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
         sandbox: sandboxFor(o.cwd, o.twinHome, o.git),
         canUseTool,
         hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
-        settingSources: ['user', 'project', 'local'],
-        systemPrompt: {
-          type: 'preset',
-          preset: 'claude_code',
-          append: o.systemAppend,
-        },
-        outputFormat: { type: 'json_schema', schema: o.schema },
+        ...(o.noTools
+          ? {
+              tools: [],
+              strictMcpConfig: true,
+              settingSources: [],
+              persistSession: false,
+              systemPrompt: o.systemAppend,
+            }
+          : {
+              settingSources: ['user', 'project', 'local'],
+              systemPrompt: {
+                type: 'preset',
+                preset: 'claude_code',
+                append: o.systemAppend,
+              },
+            }),
+        ...(o.schema
+          ? { outputFormat: { type: 'json_schema', schema: o.schema } }
+          : {}),
       },
     });
     for await (const m of q) {
@@ -285,6 +319,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
           return {
             ok: true,
             output: m.structured_output ?? tryParse(m.result),
+            text: m.result,
             costUsd,
             turns,
             blocked,
