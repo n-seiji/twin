@@ -109,8 +109,9 @@ export function mountChat(args: {
     );
   };
 
-  const draw = () => {
+  const draw = (pin = false) => {
     const stick =
+      pin ||
       log.scrollHeight - log.scrollTop - log.clientHeight < 40 ||
       !log.scrollTop;
     const children: HTMLElement[] = messages.map(bubble);
@@ -178,7 +179,7 @@ export function mountChat(args: {
       error = errorText(e);
     } finally {
       waiting = false;
-      draw();
+      draw(true);
     }
   };
 

@@ -154,6 +154,43 @@ describe('askTwin（分身に聞く）', () => {
     expect(fs.existsSync(home.file('chat.jsonl'))).toBe(true);
   });
 
+  it('質問は、聞いた時刻で保存する（答えが届いた時刻にしない）', async () => {
+    const { service } = setup({
+      agent: async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        return {
+          ok: true,
+          text: '答え',
+          costUsd: 0,
+          turns: 1,
+          blocked: [],
+        };
+      },
+    });
+    const before = Date.now();
+    await service.askTwin('q', [], auth);
+    const [asked, answered] = await service.chatHistory();
+    expect(asked?.role).toBe('user');
+    expect(Date.parse(asked?.at ?? '')).toBeGreaterThanOrEqual(before);
+    expect(
+      Date.parse(answered?.at ?? '') - Date.parse(asked?.at ?? ''),
+    ).toBeGreaterThanOrEqual(15);
+  });
+
+  it('システムプロンプトは、Markdown を使わない文章で書くよう言う', async () => {
+    const { service, calls } = setup();
+    await service.askTwin('いま何してる？', [], auth);
+    const s = calls[0]?.systemAppend ?? '';
+    for (const part of [
+      'Markdown',
+      '「・」',
+      'バッククォート',
+      '見出し',
+      '太字',
+    ])
+      expect(s).toContain(part);
+  });
+
   it('システムプロンプトは、日本語・材料だけ・番号を添える・実行しない・ボタンへ誘導、を言う', async () => {
     const { service, calls } = setup();
     await service.askTwin('いま何してる？', [], auth);

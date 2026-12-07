@@ -777,20 +777,23 @@ ol {
 }
 
 .row-title {
+  display: -webkit-box;
   overflow: hidden;
   font-size: 15px;
   font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
 }
 
 .row-sub {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: baseline;
   gap: 0 12px;
   font-size: 12px;
   color: var(--muted);
-  white-space: nowrap;
 }
 
 .row-num {
@@ -807,18 +810,26 @@ ol {
 }
 
 .row-ask {
-  flex: 1;
+  flex: 1 1 240px;
   min-width: 0;
   display: inline-flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: baseline;
   gap: 0 12px;
   color: var(--text);
 }
 
 .row-ask > * {
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.row-ask > .ask-reco {
+  display: -webkit-box;
   overflow: hidden;
-  text-overflow: ellipsis;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .row-ask > .ask-headline,
@@ -1788,7 +1799,8 @@ code {
 .chat-note {
   flex: none;
   margin: 0;
-  padding: 12px 20px 0;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
 }
 
 .chat-log {
