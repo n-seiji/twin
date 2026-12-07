@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import type { PermitCall, PermitOffer } from '../shared/permit';
-import type { Stage, TicketComment } from '../shared/types';
+import { STAGE_LABEL, type Stage, type TicketComment } from '../shared/types';
+import { marker } from './domain';
+import { FOOTER } from './prompts';
 import {
   isPermittable,
   type BlockedOperation,
@@ -556,4 +558,14 @@ export function grantNote(report: GrantReport[]): string {
       : `- 本人が許可した操作 ${r.n}（${r.tool}）: 使っていません。許可は、この実行の終わりで失効しました`,
   );
   return `\n\n（分身の本体が書いた記録）\n${lines.join('\n')}`;
+}
+
+/**
+ * 許可した操作を使ったのに、ステージのコメントを書けない（リードが失敗・上限・中止で終わった）ときに、その記録だけを残すコメント。
+ * 外部への送信などが起きたことを、Issue に残さないままにしない
+ */
+export function grantOnlyComment(stage: Stage, report: GrantReport[]): string {
+  return `${marker('grant', { stage })}
+### ${STAGE_LABEL[stage]}: 許可した操作の記録
+${grantNote(report).trim()}${FOOTER}`;
 }

@@ -518,7 +518,7 @@ export function decide(
  * 先に当たった規則が許可できる種類でも、同じ呼び出しが後ろの規則（マージ、Issue への書き込み、別の種類など）にも触れるなら、
  * ここで拒否が返る。許可で通せるのは、その種類の確認だけが理由で止まった呼び出しだけ
  */
-export function decideIgnoring(
+function decideIgnoring(
   toolName: string,
   input: Record<string, unknown>,
   ctx: GuardContext,

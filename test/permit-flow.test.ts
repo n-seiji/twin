@@ -377,11 +377,22 @@ describe('本人が許可を答える', () => {
 
   it('許可を使わない答え（操作なしで続ける）は、許可を作らず、今までどおり返答だけを書く', async () => {
     const { g, comment } = await raise();
-    const service = serviceFor(g, scriptedAgent([advance('続き')]).agent);
+    const seen: unknown[] = [];
+    const { agent, calls } = scriptedAgent([
+      (o: AgentRunOptions) => {
+        seen.push(o.grants);
+        return { output: advance('続き') };
+      },
+    ]);
+    const service = serviceFor(g, agent);
     await service.answerTicket(ID, '2. この操作なしで続ける', auth, comment.id);
     await finished();
     expect(readGrants(home)).toEqual([]);
-    expect(g.comments.at(-1)!.body).not.toBeUndefined();
+    expect(g.comments.some((c) => c.body === '2. この操作なしで続ける')).toBe(
+      true,
+    );
+    expect(seen).toEqual([undefined]);
+    expect(calls[0]!.prompt).not.toContain('本人が許可した操作');
   });
 
   it('返答の投稿に失敗したら、作った許可は失効させる', async () => {
@@ -407,9 +418,17 @@ describe('本人が許可を答える', () => {
     const answerAndRun = async (
       second: (o: AgentRunOptions) => Record<string, unknown>,
       before?: (g: ReturnType<typeof fakeGitHub>) => void,
+      /** リードのあとに動く呼び出し（次のステージ、レビュアーなど）が受け取った許可 */
+      later: unknown[] = [],
     ) => {
       const { g, comment } = await raise();
-      const { agent, calls } = scriptedAgent([second as never]);
+      const { agent, calls } = scriptedAgent([
+        second as never,
+        ((o: AgentRunOptions) => {
+          later.push(o.grants);
+          return { output: advance('次') };
+        }) as never,
+      ]);
       const service = serviceFor(g, agent);
       await service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
       before?.(g);
@@ -454,13 +473,39 @@ describe('本人が許可を答える', () => {
       expect(escalations(g).at(-1)!.body).toContain('許可');
     });
 
+    it('許可を使ったあとにリードが失敗しても、使ったことを Issue に残す（ステージのコメントは書けない）', async () => {
+      const { g } = await answerAndRun((o) => {
+        const guard = createDenialRecorder(
+          { ...o.guard, twinHome: home.dir },
+          () => {},
+          o.grants,
+        );
+        expect(guard.check('Bash', SEND, 'a').behavior).toBe('allow');
+        return { ok: false, error: 'error_max_turns', output: undefined };
+      });
+      const note = g.comments
+        .filter((c) => c.body.startsWith('<!-- twin:grant'))
+        .at(-1)!;
+      expect(note.body).toContain('本人が許可した操作 1');
+      expect(note.body).toContain('使いました');
+      expect(note.body).not.toContain('hooks.example.com');
+      expect(readGrants(home)[0]!.status).toBe('used');
+    });
+
     it('使わずに終わった許可は失効し、ステージのコメントに「使っていません」と書く。ログには入力を書かない', async () => {
-      const { g } = await answerAndRun(() => ({
-        output: advance('不要になった'),
-      }));
+      const later: unknown[] = [];
+      const { g } = await answerAndRun(
+        () => ({ output: advance('不要になった') }),
+        undefined,
+        later,
+      );
       expect(readGrants(home)[0]!.status).toBe('expired');
+      // 許可はリードの実行にだけ渡る。そのあとの呼び出し（次のステージ、レビュアー）には渡らない
+      expect(later).toEqual([undefined]);
       const stage = g.comments
-        .filter((c) => c.body.startsWith('<!-- twin:stage'))
+        .filter((c) =>
+          c.body.startsWith('<!-- twin:stage stage=implementation'),
+        )
         .at(-1)!;
       expect(stage.body).toContain('使っていません');
       const logs = home

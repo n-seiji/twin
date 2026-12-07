@@ -97,6 +97,7 @@ import {
   deniedCallsFor,
   expireGrants,
   grantNote,
+  grantOnlyComment,
   type DeniedCall,
   type DenialRecord,
 } from './grants';
@@ -973,6 +974,16 @@ async function runTicketOnce(
       if (ticket.kind === 'investigation')
         await verifyNoDelivery(branch, config.defaults.base_branch);
       if (!lead.ok || !isStageOutput(lead.output)) {
+        // 許可した操作を使ったあとで終わったときも、使ったことを Issue に残す（ステージのコメントは書けない）
+        if (grantReport.some((r) => r.status === 'used'))
+          await tracker
+            .comment(ref, grantOnlyComment(stage, grantReport))
+            .catch((e: unknown) =>
+              log(
+                'error',
+                `許可した操作の記録を Issue に書けませんでした: ${String(e)}`,
+              ),
+            );
         if (signal.aborted) return 'canceled';
         if (lead.error === 'error_max_turns') {
           return escalate('max_turns', maxTurnsEscalation(stage, lead.turns));

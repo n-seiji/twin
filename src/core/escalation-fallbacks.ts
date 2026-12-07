@@ -108,7 +108,7 @@ export function blockedEscalation(
   };
   const permitOption: Escalation['options'][number] = {
     label: PERMIT_OPTION_TEXT,
-    consequence: `上に全文を出した${items.length > 1 ? ` ${items.length} 件の` : ''}操作（${toolNames(items)}）を、分身がそのまま 1 回だけ実行して続けます。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。`,
+    consequence: `アプリに全文を出した${items.length > 1 ? ` ${items.length} 件の` : ''}操作（${toolNames(items)}）を、分身がそのまま 1 回だけ実行して続けます。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。`,
   };
   const explained = items.flatMap((i, idx) =>
     i.report
@@ -130,7 +130,7 @@ export function blockedEscalation(
       : `${name(stage)}: この操作なしで続けてよいか`,
     background: `${name(stage)}の作業中に、分身が${sentences.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。${permit ? '許可すると、分身は全文を見せた操作だけを、そのまま 1 回だけ実行します。' : ''}${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}`,
     question: permit
-      ? `分身が${sentences.join('。また、')}。上に全文を出した操作を、分身が 1 回だけ実行してよいですか？`
+      ? `分身が${sentences.join('。また、')}。アプリに全文を出した操作を、分身が 1 回だけ実行してよいですか？`
       : `分身が${sentences.join('。また、')}。この操作なしで続けますか、それともあなたが実行してから続けますか？`,
     options: permit
       ? [permitOption, withoutOption, writeOption]
