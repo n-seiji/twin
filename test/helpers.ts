@@ -60,7 +60,13 @@ export function fakeGitHub() {
   const state = {
     baseSha: BASE_SHA,
     putError: undefined as string | undefined,
+    /** 作業ブランチ（twin/app-1）が GitHub にあるとき、ベースより先のコミット数。undefined なら、ブランチが GitHub に無い */
+    branchAhead: undefined as number | undefined,
+    /** POST pulls を断る（先頭から数えて、この回数だけ。メッセージは GitHub のエラーに似せる） */
+    createErrors: [] as string[],
   };
+  /** POST pulls の記録（作った PR のリクエストの本文、作った身元のトークン） */
+  const created: { body: Record<string, unknown> }[] = [];
   /** PUT contents/{path}（ベースブランチへのコミット）の記録 */
   const puts: { path: string; body: Record<string, unknown> }[] = [];
   const blobSha = (text: string) =>
@@ -229,8 +235,33 @@ export function fakeGitHub() {
       };
     }
     const branch = /^repos\/me\/app\/branches\/([^?]+)$/.exec(p);
-    if (method === 'GET' && branch)
+    if (method === 'GET' && branch) {
+      if (branch[1] === BRANCH && state.branchAhead === undefined)
+        throw new Error(`gh api GET ${p}: gh: Branch not found (HTTP 404)`);
       return { name: branch[1], commit: { sha: state.baseSha } };
+    }
+    const compare = /^repos\/me\/app\/compare\/main\.\.\.(.+)$/.exec(p);
+    if (method === 'GET' && compare)
+      return { ahead_by: state.branchAhead ?? 0, status: 'ahead' };
+    if (method === 'POST' && p === 'repos/me/app/pulls') {
+      const failure = state.createErrors.shift();
+      if (failure) throw new Error(`gh api POST ${p}: ${failure}`);
+      created.push({ body: b ?? {} });
+      return {
+        ...openPull({
+          number: 100 + created.length,
+          title: String(b?.title),
+          body: String(b?.body),
+          html_url: `https://github.com/me/app/pull/${100 + created.length}`,
+          head: {
+            sha: HEAD_SHA,
+            ref: String(b?.head),
+            repo: { full_name: 'me/app' },
+          },
+          base: { ref: String(b?.base) },
+        }),
+      };
+    }
     if (
       method === 'PUT' &&
       pull &&
@@ -266,6 +297,7 @@ export function fakeGitHub() {
     reply,
     pulls,
     openPull,
+    created,
     merges,
     checkRuns,
     runsBySha,

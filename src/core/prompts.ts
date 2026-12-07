@@ -12,6 +12,7 @@ import {
 import { EXPLAIN_CAVEAT } from '../shared/escalation';
 import { escapeForDisplay } from '../shared/printable';
 import { marker } from './domain';
+import { sanitizeLine, sanitizeProse } from './public-text';
 
 /**
  * 各ステージの進め方（仕様書 6.3、9 章）と、エージェントの出力の形。
@@ -74,7 +75,7 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - テストや確認の基準を、通すために変えない
 - 前提が崩れたら outcome を "back"（back_to: "solutions"）にする
 - smallest_change を超える変更は入れない。超える必要が出たら、理由を成果に書く
-- 成果: 作業ブランチ、PR、主な変更、試作との差分、詰まった点、別件として気づいたこと`,
+- 成果: 作業ブランチ、主な変更、試作との差分、詰まった点、別件として気づいたこと。PR にしたい文は pull_request に書く`,
   review: `実装を確かめる。
 - テストを実行し、実際に動かして（Web なら Playwright などで触って）動作を確かめる
 - 直すべき点があれば直してコミット・push してよい。テストや確認の基準を、通すために変えない
@@ -105,19 +106,21 @@ const stageGuide = (stage: Exclude<Stage, 'done'>, kind?: TicketKind) =>
   (kind === 'investigation' && INVESTIGATION_GUIDE[stage]) ||
   STAGE_GUIDE[stage];
 
-const PR_FORMAT = `PR のタイトルは \`type: 説明\`（type は feat / fix / refactor / docs / test / chore / perf / ci）。本文は次の見出しをこの順に使い、各節は 40 行まで、書くことが無い節は省く。
+const PR_FORMAT = `pull_request.title は \`type: 説明\`（type は feat / fix / refactor / docs / test / chore / perf / ci）、120 文字まで。pull_request.body は次の見出しをこの順に使い、各節は 40 行まで、書くことが無い節は省く。4000 文字まで。
   - ## 理由
   - ## 何を変えたか
   - ## スコープ（やらなかったこと）
   - ## トレードオフ
   - ## 確認したこと（実行したコマンドと結果を付ける）
-  本文の末尾に {{CLOSES}} を書く。`;
+  本文に \`Closes #n\` は書かない（アプリが Issue を閉じる行を 1 つだけ足す）。@ユーザー名、画像、HTML、ほかの Issue や PR を閉じる・指す参照は、アプリが無害にするので、書かない。`;
+
+const PR_PROPOSE = `ブランチを push したら、PR にしたい文を最後の JSON の pull_request（title と body）に書く。PR を作るのはアプリなので、あなたが作る必要はない（もう作ってあれば、それでよい）。PR を作れなかったことを理由に escalate しない。`;
 
 const PR_RULE: Record<Autonomy, string> = {
   assist:
-    'PR はまだ出さない（任せ方が assist なので、PR は本人が確認してから）。',
-  supervised: `PR が無ければ draft の PR を作る（gh pr create --draft）。マージはしない。${PR_FORMAT}`,
-  dark: `PR が無ければ draft の PR を作る（gh pr create --draft）。ready にするのもマージするのも分身の本体の仕事なので、あなたはしない（止められる）。${PR_FORMAT}`,
+    'PR はまだ出さない（任せ方が assist なので、PR は本人が確認してから、アプリが作る）。PR を作れないことを理由に escalate しない。',
+  supervised: `${PR_PROPOSE}マージはしない。${PR_FORMAT}`,
+  dark: `${PR_PROPOSE}ready にするのもマージするのも分身の本体の仕事なので、あなたはしない（止められる）。${PR_FORMAT}`,
 };
 
 const APP_IDENTITY_NOTE = `
@@ -257,12 +260,7 @@ ${i.ticket.body.trim() || '（本文なし）'}
 ${formatComments(i.comments) || '（まだない）'}
 
 ## 今のステージ: ${STAGE_TITLE[i.stage]}
-${stageGuide(i.stage, i.kind)
-  .replace('{{PR}}', PR_RULE[i.autonomy])
-  .replace(
-    '{{CLOSES}}',
-    `\`Closes #${i.ticket.number}\`（この Issue と別の repo に出す PR なら \`Closes ${i.ticket.repo}#${i.ticket.number}\`）`,
-  )}
+${stageGuide(i.stage, i.kind).replace('{{PR}}', PR_RULE[i.autonomy])}
 
 ## 作業場所
 - ワークスペース: ${i.workspace}
@@ -463,6 +461,17 @@ const STAGE_SCHEMA = {
       },
     },
     pr_url: { type: 'string' },
+    pull_request: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['title', 'body'],
+      description:
+        '実装で、PR にしたい文。PR はアプリが draft で作る（あなたは作らなくてよい）。title は 120 文字まで、body は 4000 文字まで',
+      properties: {
+        title: { type: 'string' },
+        body: { type: 'string' },
+      },
+    },
   },
 } as const;
 
@@ -578,6 +587,50 @@ export interface Escalation {
   }[];
 }
 
+/**
+ * 公開の場（Issue のコメント）に書く確認の文を無害化する。確認は分身（エージェント）が書くことも、エージェントの文を引用して組み立てることもある。
+ * 見出しと選択肢の行を真似た行、通知、画像、HTML、ほかの Issue の参照、外のリンクを止める（public-text.ts）。
+ * 止めた操作の全文（details）は、コードのまま折りたたみに入れるので、ここでは触らない
+ */
+export function sanitizeEscalation(e: Escalation, repo?: string): Escalation {
+  const prose = (t: string) =>
+    sanitizeProse(t, { repo, escalation: true, max: 4000 });
+  const line = (t: string) => sanitizeLine(t, { repo, max: 400 });
+  const sameRepoUrl = (url: string) =>
+    repo !== undefined &&
+    url.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/`);
+  return {
+    ...e,
+    headline: line(e.headline),
+    background: prose(e.background),
+    question: prose(e.question),
+    options: e.options.map((o) => ({
+      ...o,
+      label: line(o.label),
+      consequence: line(o.consequence),
+      ...(o.input_hint !== undefined ? { input_hint: line(o.input_hint) } : {}),
+    })),
+    ...(e.recommended_reason !== undefined
+      ? { recommended_reason: prose(e.recommended_reason) }
+      : {}),
+    // 見てほしいもの: 同じ repo の github.com だけ。ほかは、書き手が選んだ宛先に本人を連れていくだけになる
+    look_at: e.look_at
+      .filter((l) => sameRepoUrl(l.url))
+      .map((l) => ({ ...l, title: line(l.title) })),
+    ...(e.explanations
+      ? {
+          explanations: e.explanations.map((x) => ({
+            ...x,
+            purpose: line(x.purpose),
+            ...(x.instead !== undefined ? { instead: line(x.instead) } : {}),
+            ...(x.without !== undefined ? { without: line(x.without) } : {}),
+            ...(x.note !== undefined ? { note: line(x.note) } : {}),
+          })),
+        }
+      : {}),
+  };
+}
+
 const isText = (v: unknown): v is string =>
   typeof v === 'string' && v.trim() !== '';
 
@@ -634,6 +687,8 @@ export interface StageOutput {
   /** 試す前に許可を求めた操作。外から来るデータなので、読むときは parsePermissionRequests を通す */
   permission_requests?: unknown;
   pr_url?: string;
+  /** 実装で、PR にしたい文。外から来るデータなので、読むときは parsePullProposal を通す */
+  pull_request?: unknown;
 }
 
 export function isStageOutput(v: unknown): v is StageOutput {
@@ -822,21 +877,29 @@ export function stageComment(
   run: string,
   /** 分身の本体が書く記録（許可した操作を使ったか）。分身の文章とは別に、末尾に足す */
   note = '',
+  /** この repo の github.com へのリンクだけ、リンクのまま残す（公開の場に書く分身の文章の無害化） */
+  repo?: string,
 ): string {
+  const prose = (t: string) => sanitizeProse(t, { repo });
   const scope =
     isText(out.goal) && isText(out.smallest_change)
-      ? `${GOAL_HEADING}\n${out.goal.trim()}\n\n${CHANGE_HEADING}\n${out.smallest_change.trim()}\n\n${RESULT_HEADING}\n`
+      ? `${GOAL_HEADING}\n${prose(out.goal)}\n\n${CHANGE_HEADING}\n${prose(out.smallest_change)}\n\n${RESULT_HEADING}\n`
       : '';
   return `${marker('stage', { stage, run, outcome: out.outcome })}
 ### ${STAGE_LABEL[stage]}
 
-${scope}${withoutSignature(out.summary_markdown)}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${note}${FOOTER}`;
+${scope}${prose(withoutSignature(out.summary_markdown))}${out.pr_url ? `\n\nPR: ${sanitizeLine(out.pr_url, { repo })}` : ''}${note}${FOOTER}`;
 }
 
 /**
  * 振り分けの結果。ゴールと最小の変更は ① と同じ見出しで書くので、① が無い手順でも parseScope が読み戻せる
  */
-export function triageComment(out: TriageOutput, skipped: Stage[]): string {
+export function triageComment(
+  out: TriageOutput,
+  skipped: Stage[],
+  repo?: string,
+): string {
+  const prose = (t: string) => sanitizeProse(t, { repo });
   const skips = skipped.length
     ? `\n${skipped.map((s) => STAGE_LABEL[s]).join('と')}は省きます。`
     : '';
@@ -844,13 +907,13 @@ export function triageComment(out: TriageOutput, skipped: Stage[]): string {
 ### 振り分け: ${KIND_NAME[out.kind]}
 
 ${GOAL_HEADING}
-${out.goal.trim()}
+${prose(out.goal)}
 
 ${CHANGE_HEADING}
-${out.smallest_change.trim()}
+${prose(out.smallest_change)}
 
 ${RESULT_HEADING}
-${out.reason.trim()}${skips}${FOOTER}`;
+${prose(out.reason)}${skips}${FOOTER}`;
 }
 
 /** 手順を変えたとき（広げたとき）の 1 行 */
@@ -867,13 +930,16 @@ export function decisionComment(
   id: string,
   stage: Stage,
   d: NonNullable<StageOutput['decision']>,
+  repo?: string,
 ): string {
+  const line = (t: string) => sanitizeLine(t, { repo });
   const alts =
-    d.alternatives.map((a) => `${a.option}（${a.why_not}）`).join('、') ||
-    'なし';
+    d.alternatives
+      .map((a) => `${line(a.option)}（${line(a.why_not)}）`)
+      .join('、') || 'なし';
   return `${marker('decision', { id, stage, confidence: d.confidence })}
-### 判断: ${d.chosen}
-- 理由: ${d.rationale}
+### 判断: ${line(d.chosen)}
+- 理由: ${line(d.rationale)}
 - 他の候補: ${alts}
 - 確信度: ${d.confidence}
 
@@ -886,7 +952,9 @@ export function reviewComment(
   round: number,
   /** 承認の対象にしたコミット。あとで増えたら、承認は無効（マージの前に確かめる） */
   head?: string,
+  repo?: string,
 ): string {
+  const prose = (t: string) => sanitizeProse(t, { repo });
   const label = {
     approve: '承認',
     revise: '要修正',
@@ -897,7 +965,7 @@ export function reviewComment(
   const places = (r.look_at ?? [])
     .map(
       (p) =>
-        `- \`${p.file}${p.lines ? `:${p.lines}` : ''}\`: ${oneLine(p.why)}`,
+        `- \`${p.file}${p.lines ? `:${p.lines}` : ''}\`: ${sanitizeLine(p.why, { repo })}`,
     )
     .join('\n');
   // 分身が読み戻す正本は印の隣の 1 行（URL エンコードして、--> などで切れないようにする）。下の節は人が読む用
@@ -905,12 +973,12 @@ export function reviewComment(
     ? `\n<!-- twin:review-detail ${encodeURIComponent(JSON.stringify({ reason: r.human_review_reason ?? '', look_at: r.look_at ?? [] }))} -->`
     : '';
   const human = r.human_review
-    ? `\n\n#### 人が見るべきか\n${needed ? '要' : '不要'}: ${oneLine(r.human_review_reason ?? '')}${places ? `\n${places}` : ''}`
+    ? `\n\n#### 人が見るべきか\n${needed ? '要' : '不要'}: ${sanitizeLine(r.human_review_reason ?? '', { repo })}${places ? `\n${places}` : ''}`
     : '';
   return `${marker('review', { gate, verdict: r.verdict, round, head, human_review: r.human_review })}${detail}
 ### AI レビュー（${gate === 'selection' ? STAGE_LABEL.selection : STAGE_LABEL.implementation}）: ${label}
 
-${r.findings_markdown.trim()}${human}${FOOTER}`;
+${prose(r.findings_markdown)}${human}${FOOTER}`;
 }
 
 /** reviewComment が書いた、人が見るべきかの理由と場所を読み戻す */

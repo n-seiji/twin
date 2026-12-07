@@ -130,13 +130,20 @@ describe('PR の書き方', () => {
       expect(at.every((i) => i >= 0)).toBe(true);
       expect([...at].sort((a, b) => a - b)).toEqual(at);
       expect(p).toContain('40 行');
-      expect(p).toContain('Closes #1');
+      // PR を作るのはアプリ。エージェントは pull_request に文を書くだけで、Closes の行も書かない
+      expect(p).toContain('pull_request');
+      expect(p).toContain('本文に `Closes #n` は書かない');
     },
   );
 
-  it('supervised も dark も draft で出す。dark でも、ready とマージはエージェントがしない', () => {
-    expect(prompt('supervised')).toContain('--draft');
-    expect(prompt('dark')).toContain('--draft');
+  it('PR はアプリが draft で作る。作れなかったことを理由に escalate させない。dark でも、ready とマージはエージェントがしない', () => {
+    for (const autonomy of ['assist', 'supervised', 'dark'] as const) {
+      const p = prompt(autonomy);
+      expect(p).not.toContain('gh pr create');
+      expect(p).toContain('PR を作れ');
+      expect(p).toContain('escalate しない');
+    }
+    expect(prompt('supervised')).toContain('PR を作るのはアプリ');
     expect(prompt('dark')).toContain(
       'ready にするのもマージするのも分身の本体',
     );

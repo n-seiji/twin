@@ -38,6 +38,7 @@ import {
   type Escalation,
 } from './escalation-view';
 import { stageNow } from './home';
+import { openPrButton } from './open-pr-button';
 import { track } from './track-view';
 
 /**
@@ -430,6 +431,9 @@ export function consultationCard(
           reason,
           'answer-reason',
         )
+      : null,
+    !bundle && first?.canOpenPullRequest
+      ? openPrButton(c.tickets[0]!.id, deps.refresh)
       : null,
     el(
       'div',

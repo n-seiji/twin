@@ -67,6 +67,7 @@ import {
   reviewSchema,
   reviewerPrompt,
   routeComment,
+  sanitizeEscalation,
   stageComment,
   stagePrompt,
   stageSchema,
@@ -88,7 +89,16 @@ import {
   type VerifiedRecord,
 } from './landing';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
-import type { Tracker } from './tracker';
+import { ghCli, type GhApi, type Tracker } from './tracker';
+import {
+  ensurePullRequestWithRetry,
+  parsePullProposal,
+  plainGitHubError,
+  prFailedEscalation,
+  prRetryRequested,
+  pullCreators,
+  type PullProposal,
+} from './pull-request';
 import { redact } from './redact';
 import { operationLabel, storedOperations } from './operation-summary';
 import { attachReports, parseBlockedReports } from './blocked-decision';
@@ -150,6 +160,8 @@ export interface OrchestratorDeps {
   mintAgentToken?: (
     o: Omit<MintOptions, 'fetch' | 'now'>,
   ) => Promise<AgentToken>;
+  /** テスト用に差し替えられる、分身用の GitHub App のトークンで GitHub を呼ぶ関数（既定は GH_TOKEN を渡した gh） */
+  ghFor?: (token: string) => GhApi;
   /** テスト用に差し替えられる、サンドボックス越しにコマンド（before_run と merge.verify）を起動する関数 */
   sandboxSpawn?: SandboxSpawn;
   /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
@@ -468,6 +480,24 @@ async function runTicketOnce(
     });
   };
 
+  // PR を作る身元（9 章）。分身用の GitHub App があればその身元、無ければ（または使えなければ）本人の gh
+  const creators = pullCreators({
+    owner: tracker,
+    appId,
+    agentAppKey: deps.auth.agentAppKey,
+    repo: ref.repo,
+    mint,
+    ghFor:
+      deps.ghFor ?? ((token) => ghCli({ ...process.env, GH_TOKEN: token })),
+    signal,
+    onToken: (token) => {
+      secrets.push(token);
+      tracker.setSecrets(secrets);
+    },
+  });
+  // assist は PR を出す前に本人に聞く任せ方。アプリが勝手に PR を作らない（本人が「PR を作って続ける」を押したときだけ作る）
+  const autoPr = config.autonomy !== 'assist';
+
   ticket = await tracker.getTicket(ref);
   const owner = await tracker.viewer();
   if (ticket.author !== owner) {
@@ -699,7 +729,7 @@ async function runTicketOnce(
       // コメントを先に書く。ラベルのあとで落ちると、ゴールの読み戻し先が無いまま進んでしまう
       await tracker.comment(
         ref,
-        triageComment(triage.output, skippedStages(route)),
+        triageComment(triage.output, skippedStages(route), ref.repo),
       );
       ticket = await tracker.setKind(ticket, triage.output.kind);
       ticket = await tracker.setStage(ticket, route[0] as Stage);
@@ -719,7 +749,7 @@ async function runTicketOnce(
 
   const escalate = async (
     reason: string,
-    e: Escalation,
+    raw: Escalation,
     details?: Parameters<typeof escalationComment>[3],
     attrs?: Record<string, string>,
     /** 許可できる操作の記録（止めた時点の入力）。許可の選択肢を出す確認だけに渡す */
@@ -730,6 +760,8 @@ async function runTicketOnce(
       'stage' | 'requested' | 'skipped' | 'declineOption' | 'operations'
     >,
   ) => {
+    // 確認の文は、分身が書いたものも、分身の文を引用して組んだものも、公開の場に書く前に無害化する
+    const e = sanitizeEscalation(raw, ref.repo);
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
     const escalationId = `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`;
@@ -795,6 +827,64 @@ async function runTicketOnce(
       `${STAGE_LABEL[to]}が要るので、種類を「${KIND_NAME[widened]}」に広げます`,
     );
     return tracker.setStage(await tracker.setKind(current, widened), to);
+  };
+
+  /**
+   * PR があることを確かめ、無ければ分身の本体が draft で作る。作る条件は GitHub が見せるものだけ（pull-request.ts）。
+   * 作れなければ、1 回やり直してから、本人に聞く（「PR を手で作る」案は出さない）。聞いたときだけ、その return を返す
+   */
+  let prKnown = false;
+  const ensurePr = async (proposal?: PullProposal) => {
+    if (!autoPr || prKnown) return undefined;
+    const t = ticket as Ticket;
+    const result = await ensurePullRequestWithRetry(
+      {
+        tracker,
+        repo: ref.repo,
+        branch,
+        baseBranch: config.defaults.base_branch,
+        ticket: { number: t.number, title: t.title, kind: t.kind },
+        proposal,
+        secrets,
+        creators,
+      },
+      deps.sleep,
+      (error) =>
+        log(
+          'info',
+          `PR を作れませんでした。もう一度試します: ${plainGitHubError(error, secrets)}`,
+        ),
+    );
+    switch (result.kind) {
+      case 'exists':
+        prKnown = true;
+        return undefined;
+      case 'created':
+        prKnown = true;
+        log(
+          'info',
+          `draft の PR #${result.number} を作りました（${
+            result.identity === 'agent'
+              ? '分身用の GitHub App の身元'
+              : `本人の gh の身元。${result.fallback ?? '分身用の GitHub App が設定されていないため'}`
+          }）: ${result.url}`,
+        );
+        return undefined;
+      case 'no_branch':
+      case 'not_ahead':
+        // 作るものが無い（ブランチが無い、変更が無い）。これまでの扱い（変更なしの完了など）に任せる
+        return undefined;
+      case 'failed':
+        return escalate(
+          'pr_failed',
+          prFailedEscalation(
+            result.error,
+            branch,
+            config.defaults.base_branch,
+            secrets,
+          ),
+        );
+    }
   };
 
   /** 調査はコミットも push もしない決まり。ガードをすり抜けた分を、git で確かめて記録する */
@@ -890,6 +980,26 @@ async function runTicketOnce(
       Math.min(budget - spent, config.claude.run_budget_usd - runSpent),
     );
 
+    // PR が要る段階（実装、レビュー、結果共有）の最初に、PR があることを確かめる。古い状態から再開したチケット
+    // （PR を作れないまま止まったものなど）も、ここで PR ができて先へ進める
+    // 実装は、前に一度動いたあと（再実行）だけ。初めての実装の前に、ブランチも PR も要らない
+    if (
+      autoPr &&
+      route.includes('implementation') &&
+      (stage === 'review' ||
+        stage === 'report' ||
+        (stage === 'implementation' &&
+          comments.some(
+            (c) =>
+              c.author === owner &&
+              c.marker?.kind === 'stage' &&
+              c.marker.attrs.stage === 'implementation',
+          )))
+    ) {
+      const asked = await ensurePr();
+      if (asked) return asked;
+    }
+
     const repoInstructions = await renderTemplate(workflow.template, {
       ticket: {
         id,
@@ -919,9 +1029,14 @@ async function runTicketOnce(
           )
         : undefined;
     // 前回、ステージのコメントを書いたあとで落ちていたら、リードはやり直さない（7.5）
+    // 「PR を作れなかった」確認に「もう一度試す」と答えたときは、実装をやり直さず、PR を作る手順だけをやり直す（上で済んでいる）
     const resumed = landingReply
       ? { approved: true }
-      : resumableStage(comments, stage, owner);
+      : (resumableStage(comments, stage, owner) ??
+        (stage === 'implementation' && prRetryRequested(comments, owner)
+          ? { approved: false }
+          : undefined));
+    let pullProposal: PullProposal | undefined;
     if (resumed && !landingReply)
       log(
         'info',
@@ -1020,6 +1135,7 @@ async function runTicketOnce(
         return 'failed';
       }
       const out: StageOutput = lead.output;
+      pullProposal = parsePullProposal(out.pull_request);
       notes = [];
 
       // 分身が試す前に求めた許可は、起きた拒否と同じに、本物のガードで判定する（9.3.1）
@@ -1051,6 +1167,20 @@ async function runTicketOnce(
             )
             .join('\n')}`
         : '';
+      // エージェントの PR の作成をガードが止めても、ブランチが GitHub にあってベースより先なら、PR は分身の本体が作る。
+      // 止めた判定は変えず（止めたまま）、相談にしない。ほかの止めた操作は、いつもどおり相談にする
+      const prDenied = lead.blocked.some((b) => b.kind === 'open_pr');
+      const prByProgram =
+        prDenied &&
+        autoPr &&
+        stage === 'implementation' &&
+        (await tracker
+          .branchAhead(ref.repo, config.defaults.base_branch, branch)
+          .then((a) => a.exists && a.ahead > 0)
+          .catch(() => false));
+      const prDenialNote = prByProgram
+        ? '\n\n（分身の本体が書いた記録: エージェントの PR の作成はガードが止めました。作業ブランチは push 済みなので、PR は分身の本体が作ります）'
+        : '';
       await tracker.comment(
         ref,
         stageComment(
@@ -1061,7 +1191,9 @@ async function runTicketOnce(
             requests.note +
             (requests.note || !capNote
               ? capNote
-              : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`),
+              : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`) +
+            prDenialNote,
+          ref.repo,
         ),
       );
       if (
@@ -1077,6 +1209,7 @@ async function runTicketOnce(
             `d-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
             stage,
             out.decision,
+            ref.repo,
           ),
         );
       }
@@ -1102,7 +1235,7 @@ async function runTicketOnce(
         ...attachReports(
           lead.blocked,
           parseBlockedReports(out.blocked_actions),
-        ),
+        ).filter((k) => !(prByProgram && k.op.kind === 'open_pr')),
         ...asks,
       ];
       const written = isEscalation(out.escalation) ? out.escalation : undefined;
@@ -1221,6 +1354,12 @@ async function runTicketOnce(
         comments = await getComments();
         continue;
       }
+    }
+
+    // 実装が push して終わったら、PR が無ければ作る（エージェントが作っていればそれを使う）。作れなければ本人に聞く
+    if (stage === 'implementation' && route.includes('implementation')) {
+      const asked = await ensurePr(pullProposal);
+      if (asked) return asked;
     }
 
     // AI レビュー（10 章）
@@ -1360,7 +1499,7 @@ async function runTicketOnce(
       const r = reviewer.output;
       const posted = await tracker.comment(
         ref,
-        reviewComment(stage, r, pastRounds + 1, reviewedHead),
+        reviewComment(stage, r, pastRounds + 1, reviewedHead, ref.repo),
       );
       // コメントの印は本人のアカウントで書けるので、承認は、分身の本体が書いたことの記録と突き合わせて読む
       home.appendJsonl('state/approvals.jsonl', {

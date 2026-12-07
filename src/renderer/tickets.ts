@@ -167,6 +167,7 @@ export function mountTickets(
               pullRequests: d.pullRequests,
               permit: d.permit,
               operations: d.operations,
+              canOpenPullRequest: d.canOpenPullRequest,
             });
             drawList();
           })
@@ -706,6 +707,7 @@ export function mountTickets(
             detail.pullRequests,
             detail.permit,
             detail.operations,
+            detail.canOpenPullRequest,
           )
         : null,
       requestSection(t.body),

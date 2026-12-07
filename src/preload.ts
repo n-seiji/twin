@@ -59,6 +59,8 @@ const api: TwinApi = {
       consultationId,
       permitOption,
     ),
+  openPullRequestAndContinue: (id) =>
+    ipcRenderer.invoke('twin:openPullRequestAndContinue', id),
   stopRun: () => ipcRenderer.invoke('twin:stopRun'),
   runState: () => ipcRenderer.invoke('twin:runState'),
   onRunEvent: (listener) => {

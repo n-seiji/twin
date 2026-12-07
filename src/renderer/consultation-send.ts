@@ -24,6 +24,8 @@ export interface ConsultDetail {
   permit?: PermitOffer;
   /** いまの確認が見せた操作の全文（コアの記録から。公開コメントにはコマンドの文字が無い） */
   operations?: RecordedOperation[];
+  /** 実装の段階で返答待ちで、ブランチは GitHub にあるのに PR が無い（core が確かめた値）。「PR を作って続ける」を出す */
+  canOpenPullRequest?: boolean;
 }
 
 /** カードに出した選択肢のうち、答えの中身を決めるところ（これが、送る直前の確認と食い違ったら送らない） */

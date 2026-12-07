@@ -45,7 +45,15 @@ import {
   trustedDenial,
   type DenialRecord,
 } from './grants';
+import { mintAgentToken } from './agent-identity';
 import { monthSpend, runTicket, type OrchestratorDeps } from './orchestrator';
+import {
+  ensurePullRequestWithRetry,
+  plainGitHubError,
+  pullCreators,
+  recoverBlocker,
+  recoveredReply,
+} from './pull-request';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { redact } from './redact';
 import { applyProposal, cancelProposal } from './route-apply';
@@ -68,7 +76,12 @@ export class TwinService implements CoreRpc {
   private routeQueue: Promise<unknown> = Promise.resolve();
   private readonly agent?: typeof runAgent;
   /** テスト用に差し替えられる、チケットの実行のエージェントと外部コマンド */
-  private readonly runDeps: Partial<Pick<OrchestratorDeps, 'agent' | 'exec'>>;
+  private readonly runDeps: Partial<
+    Pick<
+      OrchestratorDeps,
+      'agent' | 'exec' | 'mintAgentToken' | 'ghFor' | 'sleep'
+    >
+  >;
 
   constructor(
     private readonly home: TwinHome,
@@ -81,7 +94,12 @@ export class TwinService implements CoreRpc {
       workspaces?: Workspaces;
       /** テスト用に差し替えられる、「分身に聞く」のエージェント */
       agent?: typeof runAgent;
-      run?: Partial<Pick<OrchestratorDeps, 'agent' | 'exec'>>;
+      run?: Partial<
+        Pick<
+          OrchestratorDeps,
+          'agent' | 'exec' | 'mintAgentToken' | 'ghFor' | 'sleep'
+        >
+      >;
     },
   ) {
     home.ensure();
@@ -137,14 +155,124 @@ export class TwinService implements CoreRpc {
     const operations = current
       ? recordedOperationsFor(this.home, id, current, owner)
       : undefined;
+    const pullRequests = prs.pullRequests.filter((pr) =>
+      belongsToTicket(pr, ref),
+    );
+    // 「PR を作って続ける」を出すか: 実装の段階で本人の返答待ちで、open の PR が無く、GitHub の作業ブランチがベースより先にあるとき
+    const canOpenPullRequest =
+      recoverBlocker(ticket, owner) === undefined &&
+      !prs.errors.length &&
+      !pullRequests.some((pr) => pr.state === 'open' || pr.state === 'draft') &&
+      (await this.tracker
+        .branchAhead(
+          ref.repo,
+          defaults.base_branch,
+          branchName(ref, defaults.branch_prefix),
+        )
+        .then((a) => a.exists && a.ahead > 0)
+        .catch(() => false));
     return {
       ticket,
       comments,
-      pullRequests: prs.pullRequests.filter((pr) => belongsToTicket(pr, ref)),
+      pullRequests,
       pullRequestErrors: prs.errors,
       ...(permit ? { permit } : {}),
       ...(operations ? { operations } : {}),
+      ...(canOpenPullRequest ? { canOpenPullRequest } : {}),
     };
+  }
+
+  /**
+   * 「PR を作って続ける」。実装の段階で本人の返答待ちのチケットに、分身の本体が draft の PR を作り（orchestrator の実装の終わりと同じ手順）、
+   * 作れたら、本人の返答として PR を知らせて続ける。受け取るのはチケットの id だけで、チケットの状態、作業ブランチ、PR は、すべて GitHub から確かめる
+   */
+  async openPullRequestAndContinue(
+    id: string,
+    auth: AuthCredentials,
+  ): Promise<RunState> {
+    if (this.current)
+      throw new Error(
+        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
+      );
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    const config = this.home.loadConfig();
+    const [ticket, comments, owner] = await Promise.all([
+      this.tracker.getTicket(ref),
+      this.tracker.getComments(ref),
+      this.tracker.viewer(),
+    ]);
+    const blocker = recoverBlocker(ticket, owner);
+    if (blocker) throw new Error(`PR を作って続けられません: ${blocker}`);
+    const asked = comments.findLast(
+      (c) => c.author === owner && c.marker?.kind === 'escalation',
+    );
+    if (!asked)
+      throw new Error(
+        'PR を作って続けられません: 本人への確認が見つかりません',
+      );
+    const secrets = [auth.apiKey].filter((v): v is string => Boolean(v));
+    this.tracker.setSecrets(secrets);
+    const result = await ensurePullRequestWithRetry(
+      {
+        tracker: this.tracker,
+        repo: ref.repo,
+        branch: branchName(ref, config.defaults.branch_prefix),
+        baseBranch: config.defaults.base_branch,
+        ticket: {
+          number: ticket.number,
+          title: ticket.title,
+          kind: ticket.kind,
+        },
+        secrets,
+        creators: pullCreators({
+          owner: this.tracker,
+          appId: config.agentApp?.appId,
+          agentAppKey: auth.agentAppKey,
+          repo: ref.repo,
+          mint: this.runDeps.mintAgentToken ?? mintAgentToken,
+          ghFor:
+            this.runDeps.ghFor ??
+            ((token) => ghCli({ ...process.env, GH_TOKEN: token })),
+          onToken: (token) => {
+            secrets.push(token);
+            this.tracker.setSecrets(secrets);
+          },
+        }),
+      },
+      this.runDeps.sleep,
+    );
+    switch (result.kind) {
+      case 'exists':
+        throw new Error(
+          `PR はすでにあります（#${result.number}）。返答して、続きを進めてください`,
+        );
+      case 'no_branch':
+        throw new Error('作業ブランチが GitHub に無いので、PR は作れません');
+      case 'not_ahead':
+        throw new Error(
+          '作業ブランチにベースより先のコミットが無いので、PR は作れません',
+        );
+      case 'failed':
+        throw new Error(
+          `PR を作れませんでした: ${plainGitHubError(result.error, secrets)}`,
+        );
+      case 'created':
+        this.logInfo(
+          id,
+          `draft の PR #${result.number} を作りました（${
+            result.identity === 'agent'
+              ? '分身用の GitHub App の身元'
+              : `本人の gh の身元。${result.fallback ?? '分身用の GitHub App が設定されていないため'}`
+          }）: ${result.url}`,
+        );
+        return this.answerTicket(
+          id,
+          recoveredReply(result.number, result.url),
+          auth,
+          asked.id,
+        );
+    }
   }
 
   /** ホームに出す、いまの相談の要約。Issue のコメントだけを読む（getTicket は PR や checks まで読むので、チケットの数だけ呼ぶには重い） */

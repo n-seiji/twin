@@ -365,6 +365,85 @@ export class Tracker {
     };
   }
 
+  /**
+   * 作業ブランチを head にした open の PR（draft を含む。base は問わない）。
+   * head で絞れていない応答でも、別のブランチ・別の repo（fork）の PR は数えない
+   */
+  async findOpenPulls(
+    repo: string,
+    branch: string,
+  ): Promise<{ number: number; url: string; base: string }[]> {
+    const owner = repo.split('/')[0];
+    const listed = (await this.gh(
+      'GET',
+      `repos/${repo}/pulls?head=${owner}:${branch}&state=open&per_page=100`,
+    )) as { number: number }[];
+    const details = await Promise.all(
+      listed.map(
+        async ({ number }) =>
+          (await this.gh('GET', `repos/${repo}/pulls/${number}`)) as RawPull,
+      ),
+    );
+    return details
+      .filter(
+        (pr) =>
+          pr.state === 'open' &&
+          pr.head.ref === branch &&
+          pr.head.repo?.full_name === repo,
+      )
+      .map((pr) => ({
+        number: pr.number,
+        url: pr.html_url,
+        base: pr.base.ref,
+      }));
+  }
+
+  /**
+   * GitHub にある作業ブランチが、ベースより何コミット先か（ローカルの git ではなく GitHub が数えた値）。
+   * ブランチが GitHub に無ければ exists: false（404 のときだけ。ほかの失敗は投げる）
+   */
+  async branchAhead(
+    repo: string,
+    base: string,
+    branch: string,
+  ): Promise<{ exists: false } | { exists: true; ahead: number }> {
+    try {
+      await this.gh('GET', `repos/${repo}/branches/${branch}`);
+    } catch (error) {
+      if (/HTTP 404|Not Found/i.test(String(error))) return { exists: false };
+      throw error;
+    }
+    const cmp = (await this.gh(
+      'GET',
+      `repos/${repo}/compare/${base}...${branch}`,
+    )) as { ahead_by?: unknown };
+    if (typeof cmp.ahead_by !== 'number')
+      throw new Error(
+        `${repo} の ${branch} をベースと比べられませんでした（応答の形が違います）`,
+      );
+    return { exists: true, ahead: cmp.ahead_by };
+  }
+
+  /**
+   * draft の PR を作る。head は同じ repo の作業ブランチ（owner を付けないので、fork や別の repo にはならない）。
+   * この Tracker の gh の身元（本人か、分身用の GitHub App）で作られる
+   */
+  async createDraftPull(
+    repo: string,
+    pull: { title: string; body: string; head: string; base: string },
+  ): Promise<{ number: number; url: string }> {
+    const made = (await this.gh('POST', `repos/${repo}/pulls`, {
+      ...pull,
+      draft: true,
+      maintainer_can_modify: false,
+    })) as { number?: unknown; html_url?: unknown };
+    if (typeof made?.number !== 'number' || typeof made.html_url !== 'string')
+      throw new Error(
+        `${repo} の PR を作りましたが、応答の形が違います（number と html_url を読めませんでした）`,
+      );
+    return { number: made.number, url: made.html_url };
+  }
+
   /** PR が触れたパス（改名は元のパスも）。GitHub が数えたもので、ローカルの git の参照には頼らない */
   async getPullFiles(repo: string, number: number): Promise<string[]> {
     const paths: string[] = [];

@@ -216,6 +216,8 @@ export interface TicketDetail {
   permit?: PermitOffer;
   /** いまの確認が見せた操作の全文。コアが相談と一緒に残した記録から作る（公開コメントにはコマンドの文字が無い）。記録が無ければ出せない */
   operations?: RecordedOperation[];
+  /** 実装の段階で本人の返答待ちで、open の PR が無く、GitHub の作業ブランチがベースより先にあるとき true。「PR を作って続ける」を出してよい（コアが GitHub から確かめた値） */
+  canOpenPullRequest?: boolean;
 }
 
 /** config.yaml（仕様書 5.2） */
@@ -319,6 +321,11 @@ export interface CoreRpc {
     /** 許可の選択肢を選んだときの、その番号。許可の中身は、コアが止めたときに残した記録から作る */
     permitOption?: number,
   ): Promise<RunState>;
+  /** 「PR を作って続ける」。チケットの id だけを受け取り、状態・ブランチ・PR は core が GitHub から確かめる */
+  openPullRequestAndContinue(
+    id: string,
+    auth: AuthCredentials,
+  ): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;
   listMcp(): Promise<McpServer[]>;
@@ -415,6 +422,8 @@ export interface TwinApi {
     consultationId?: number,
     permitOption?: number,
   ): Promise<RunState>;
+  /** 実装の段階で返答待ちのチケットに、分身の本体が draft の PR を作って、続きを進める */
+  openPullRequestAndContinue(id: string): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;
   onRunEvent(listener: (event: RunEvent) => void): () => void;

@@ -330,6 +330,10 @@ ipcMain.handle(
       typeof permitOption === 'number' ? permitOption : undefined,
     ),
 );
+// チケットの id だけを渡す。状態・ブランチ・PR は core が GitHub から確かめる
+ipcMain.handle('twin:openPullRequestAndContinue', async (_e, id: string) =>
+  rpc('openPullRequestAndContinue', String(id), await getAuthCredentials()),
+);
 ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));

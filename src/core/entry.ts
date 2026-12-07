@@ -141,6 +141,7 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         'setTicketKind',
         'runTicket',
         'answerTicket',
+        'openPullRequestAndContinue',
         'stopRun',
         'runState',
         'listMcp',
