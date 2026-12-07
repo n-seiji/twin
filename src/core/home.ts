@@ -10,6 +10,7 @@ import type { TwinConfig } from '../shared/types';
  *   config.yaml     全体設定
  *   profile.md      判断基準（コードのリポジトリには入れない）
  *   feedback.jsonl  回収したフィードバック
+ *   chat.jsonl      「分身に聞く」の会話
  *   runs.jsonl      実行の記録（費用など）
  *   logs/           構造化ログ
  *   state/          実行中の状態（消えてよい）

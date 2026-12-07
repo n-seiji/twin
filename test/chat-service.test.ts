@@ -36,6 +36,7 @@ function setup(
     budget?: number;
     spent?: number;
     listFails?: boolean;
+    failComments?: boolean;
   } = {},
 ) {
   const writes: string[] = [];
@@ -84,6 +85,7 @@ function setup(
       return p.includes('state=open') ? issues : [];
     }
     const m = /^repos\/me\/app\/issues\/(\d+)\/comments/.exec(p);
+    if (m && opts.failComments) throw new Error('HTTP 500');
     if (m) return p.includes('page=1') ? (comments[Number(m[1])] ?? []) : [];
     throw new Error(`知らない読み取り: ${p}`);
   };
@@ -252,6 +254,32 @@ describe('askTwin（分身に聞く）', () => {
     expect(await other.service.chatHistory()).toEqual([]);
     // 失敗しても費用は記録する
     expect(other.home.readJsonl('runs.jsonl')).toHaveLength(1);
+  });
+
+  it('コメントを読めなかったチケットは、材料に「読めなかった」と書く（黙って省かない）', async () => {
+    const { service, calls } = setup({ failComments: true });
+    await service.askTwin('#1 はなぜ止まった？', [], auth);
+    expect(calls[0]?.prompt).toContain('コメントを読めなかった');
+    expect(calls[0]?.prompt).toContain('me/app#1');
+  });
+
+  it('止めた操作（denied）の記録は、生のコマンドを含むので材料に入れない', async () => {
+    const { service, calls, home } = setup();
+    home.appendJsonl('logs/2026-12-07.jsonl', {
+      ticket: 'me/app#2',
+      event: 'denied',
+      text: 'Bash rm -rf /x → 止めました',
+      at: '2026-12-07T02:00:00Z',
+    });
+    home.appendJsonl('logs/2026-12-07.jsonl', {
+      ticket: 'me/app#2',
+      event: 'agent',
+      text: '作業しています',
+      at: '2026-12-07T02:01:00Z',
+    });
+    await service.askTwin('いま何してる？', [], auth);
+    expect(calls[0]?.prompt).toContain('作業しています');
+    expect(calls[0]?.prompt).not.toContain('rm -rf');
   });
 
   it('空の答えは、成功にしない', async () => {

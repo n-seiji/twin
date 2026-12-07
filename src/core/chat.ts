@@ -144,6 +144,7 @@ export async function askTwin(
     ...new Map([...mentioned, ...waiting].map((t) => [t.id, t])).values(),
   ];
   const comments = new Map<string, TicketComment[]>();
+  const unreadable: string[] = [];
   await Promise.all(
     toRead.map(async (t) => {
       try {
@@ -152,7 +153,8 @@ export async function askTwin(
           await tracker.getComments({ repo: t.repo, number: t.number }),
         );
       } catch {
-        // このチケットの相談と成果は、材料に入らない
+        // このチケットの相談と成果は材料に入らない。入らなかったことは、材料に書く
+        unreadable.push(t.id);
       }
     }),
   );
@@ -169,6 +171,7 @@ export async function askTwin(
     mentioned,
     comments,
     runLogs,
+    unreadable,
   });
 
   const agent = deps.agent ?? runAgent;

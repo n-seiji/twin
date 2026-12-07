@@ -50,6 +50,8 @@ export interface ChatContextInput {
   comments: ReadonlyMap<string, TicketComment[]>;
   /** チケットごとの実行の記録 */
   runLogs: ReadonlyMap<string, RunEvent[]>;
+  /** コメントを読めなかったチケットの id（相談と成果が材料に無い理由を、答えに言わせるため） */
+  unreadable?: string[];
   maxChars?: number;
 }
 
@@ -93,9 +95,9 @@ function logLines(
   lines: number,
   chars: number,
 ): string[] {
-  // 道具の呼び出しは細かすぎて、答えの材料にならない
+  // 道具の呼び出しは細かすぎて答えの材料にならず、止めた操作（denied）の文は生のコマンドを含む
   return (events ?? [])
-    .filter((e) => e.kind !== 'tool')
+    .filter((e) => e.kind !== 'tool' && e.kind !== 'denied')
     .slice(-lines)
     .map((e) => `    - ${e.at} [${e.kind}] ${clip(e.text, chars)}`);
 }
@@ -216,6 +218,10 @@ export function buildChatContext(input: ChatContextInput): string {
   }
   if (known.length > listed.length)
     out.push(`（一覧には新しい ${listed.length} 件だけを載せています）`);
+  if (input.unreadable?.length)
+    out.push(
+      `（GitHub のコメントを読めなかったため、相談と成果が材料に無いチケット: ${input.unreadable.join(', ')}）`,
+    );
   if (omitted) out.push(`（長さの都合で ${omitted} 件分を省きました）`);
   return out.join('\n');
 }

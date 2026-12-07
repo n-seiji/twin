@@ -197,6 +197,7 @@ src/
     entry.ts          utility プロセスの入口（main とのメッセージ）
     service.ts        画面から呼ぶ操作（チケット一覧、作成、実行、実行の記録、設定）
     run-log.ts        logs/ から実行の記録をチケットごとに読み戻す
+    chat.ts           「分身に聞く」: 材料を集め、道具なしでモデルを 1 回呼ぶ（chat-context.ts、chat-store.ts が材料と会話の保存）
     orchestrator.ts   1 つのチケットを止まるところまで進める（仕様書 7、10、11 章）
     prompts.ts        各ステージの進め方、出力の形、Issue に書くコメント
     agent.ts          Agent SDK で 1 回分のエージェントを動かす
@@ -211,4 +212,5 @@ src/
     env.ts            Agent SDK に渡す環境変数（認証、PATH）
     checks/           試作の確認 4 点
   shared/types.ts     main・core・renderer で共有する型
+  shared/chat.ts      「分身に聞く」の型、入力の検証、答えの中の #番号の読み取り
 ```
