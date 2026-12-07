@@ -132,6 +132,8 @@ export interface TicketAsk {
   headline: string;
   /** おすすめの選択肢の文 */
   recommended?: string;
+  /** おすすめが分身の報告に基づくとき 'twin' */
+  recommendedBy?: 'twin';
   /** 相談の印（`twin:escalation reason=...`）の reason。何の答えを待っているかの区別に使う */
   reason?: string;
 }

@@ -1,20 +1,14 @@
-import { describeBlocked } from '../shared/blocked';
-import type { BlockedOperation, EscalationKind } from './guard';
+import type { BlockedOperation } from './guard';
 import { redact } from './redact';
 
 /**
- * ガードが止めた操作を、ステージの出力にある分身の説明と突き合わせて、本人に聞くか聞かないかを決める。
- * 分身の「もう要らない」は、聞くのをやめる方向にしか働かない。操作は実行されず、承認も記録されず、ガードの規則も緩まない
+ * ガードが止めた操作と、ステージの出力にある分身の説明（blocked_actions）を突き合わせる。
+ * 説明は本人に見せる情報でしかない。止めた操作は、分身が何と報告しても必ず本人に聞く。
+ * 操作は実行されず、承認も記録されず、ガードの規則も緩まない
  */
 
-/**
- * 「もう要らない」と報告されたら、本人に聞かずに済ませてよい種類。
- * 止めた操作が実行されていないだけで、代わりの手段で目的を果たせていれば害が無いもの。
- * 外部への送信は、読み取りの curl も MCP の書き込みもここに入るが、どちらも止めた時点で何も起きていない。
- * それ以外は、要らなくなったと言われても本人に知らせる: PR の作成（成果物そのもの）、ベースへのマージ・デプロイ・課金・データ削除（取り返しがつかない）。
- * 迷ったら聞く側に倒す。足すときは理由をここに書く
- */
-export const SUPPRESSIBLE_KINDS: readonly EscalationKind[] = ['external_send'];
+/** 読む報告の件数の上限。分身の出力は信頼できないので、長い配列を最後まで読まない */
+export const MAX_BLOCKED_REPORTS = 20;
 
 export interface BlockedReport {
   /** 止めた操作の番号（1 始まり。止められたときに分身へ伝えた番号） */
@@ -23,7 +17,8 @@ export interface BlockedReport {
   instead?: string;
   needed: boolean;
   without?: string;
-  recommend?: 'without' | 'owner_runs';
+  /** 勧める案。「操作なしで続ける」だけ。本人が実行する案は、分身の言い分では勧めない */
+  recommend?: 'without';
 }
 
 export interface BlockedItem {
@@ -31,18 +26,12 @@ export interface BlockedItem {
   report?: BlockedReport;
 }
 
-export interface BlockedDecision {
-  /** 本人に聞くもの */
-  consult: BlockedItem[];
-  /** 聞かずに済ませたもの（ステージのコメントと実行の記録に残す） */
-  skipped: BlockedItem[];
-}
-
 const TEXT_MAX = 200;
 
 /**
  * 分身の文章は外から来る信頼できない文字列。コメントにはそのまま書かず、1 行にして短く切り、秘密を伏せ、
- * 印（<!-- -->）や折りたたみ（<details>）を作れる「<」を全角にする。1 行なので、見出し・番号付きの行も作れない
+ * 印（<!-- -->）や折りたたみ（<details>）を作れる「<」を全角にする。1 行なので、見出し・番号付きの行も作れない。
+ * リポジトリは公開なので、通知（@）、画像・リンク（[ ]）、URL の自動リンクにもならないようにする
  */
 export function agentText(v: unknown, max = TEXT_MAX): string {
   if (typeof v !== 'string') return '';
@@ -51,6 +40,11 @@ export function agentText(v: unknown, max = TEXT_MAX): string {
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u001f\u007f]+/g, ' ')
       .replace(/</g, '＜')
+      .replace(/@/g, '＠')
+      .replace(/\[/g, '［')
+      .replace(/\]/g, '］')
+      .replace(/:\/\//g, '：//')
+      .replace(/\bwww\./gi, 'www．')
       .replace(/\s+/g, ' ')
       .trim(),
   ];
@@ -59,16 +53,26 @@ export function agentText(v: unknown, max = TEXT_MAX): string {
     : chars.join('');
 }
 
-/** ステージの出力の blocked_actions を読む。形の崩れた項目は捨てる（捨てると「説明なし」になり、聞く側に倒れる） */
+/**
+ * ステージの出力の blocked_actions を読む。形の崩れた項目は捨てる（捨てると「説明なし」になる）。
+ * 同じ番号が 2 回以上ある報告は、どれが本当か分からないので全部捨てる。件数は MAX_BLOCKED_REPORTS まで
+ */
 export function parseBlockedReports(v: unknown): BlockedReport[] {
   if (!Array.isArray(v)) return [];
+  const raw = (v as Record<string, unknown>[])
+    .slice(0, MAX_BLOCKED_REPORTS)
+    .filter((r) => r && typeof r === 'object');
+  const count = new Map<number, number>();
+  for (const r of raw)
+    if (Number.isInteger(r.ref))
+      count.set(r.ref as number, (count.get(r.ref as number) ?? 0) + 1);
   const reports: BlockedReport[] = [];
-  for (const r of v as Record<string, unknown>[]) {
-    if (!r || typeof r !== 'object') continue;
+  for (const r of raw) {
     const purpose = agentText(r.purpose);
     if (
       !Number.isInteger(r.ref) ||
       (r.ref as number) < 1 ||
+      count.get(r.ref as number) !== 1 ||
       !purpose ||
       typeof r.needed !== 'boolean'
     )
@@ -81,43 +85,19 @@ export function parseBlockedReports(v: unknown): BlockedReport[] {
       needed: r.needed,
       ...(instead ? { instead } : {}),
       ...(without ? { without } : {}),
-      ...(r.recommend === 'without' || r.recommend === 'owner_runs'
-        ? { recommend: r.recommend }
-        : {}),
+      ...(r.recommend === 'without' ? { recommend: 'without' as const } : {}),
     });
   }
   return reports;
 }
 
-/**
- * 止めた操作ごとに、聞くか済ませるかを決める。済ませてよいのは次の全部が揃うときだけ:
- * ステージが通常どおり進んだ（advance）、種類が SUPPRESSIBLE_KINDS、分身が「要らない」と報告した
- */
-export function decideBlocked(
+/** 止めた操作に、番号が合う報告を付ける。操作は 1 件も減らさない（全部本人に聞く） */
+export function attachReports(
   blocked: BlockedOperation[],
   reports: BlockedReport[],
-  outcome: string,
-): BlockedDecision {
-  const consult: BlockedItem[] = [];
-  const skipped: BlockedItem[] = [];
-  blocked.forEach((op, i) => {
+): BlockedItem[] {
+  return blocked.map((op, i) => {
     const report = reports.find((r) => r.ref === i + 1);
-    const item: BlockedItem = { op, ...(report ? { report } : {}) };
-    const skippable =
-      outcome === 'advance' &&
-      report?.needed === false &&
-      SUPPRESSIBLE_KINDS.includes(op.kind);
-    (skippable ? skipped : consult).push(item);
+    return { op, ...(report ? { report } : {}) };
   });
-  return { consult, skipped };
-}
-
-/** ステージのコメントに足す、聞かずに済ませた操作の注記。目印や見出しは作らない（分身の文章は agentText を通した 1 行） */
-export function skippedNote(items: BlockedItem[]): string {
-  return items
-    .map(
-      ({ op, report }) =>
-        `- 止めた操作: ${describeBlocked(op.command, op.kind)}。目的: ${report?.purpose ?? ''}。代わりに: ${report?.instead ?? 'なし'}。この操作は実行していません。分身が「もう要らない」と報告したので、相談は出していません`,
-    )
-    .join('\n');
 }

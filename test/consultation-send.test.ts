@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checkSend,
   lineFacts,
+  lineNotes,
   type ConsultDetail,
   type ShownOption,
 } from '../src/renderer/consultation-send';
@@ -170,5 +171,23 @@ describe('lineFacts（何に答えるのかを、チケットごとに見せる�
     const other = body('x').replace('背景の文', '別の背景');
     const differ = lineFacts('merge', [detail(body('x')), detail(other)]);
     expect(differ.map((x) => x.background)).toEqual(['背景の文', '別の背景']);
+  });
+});
+
+describe('lineNotes（まとめた相談の、チケットごとの行に出す文）', () => {
+  const text = `${body('x')}\n#### 分身の説明\n- 操作\n  - したかったこと: 見出しの確認\n  - 代わりにしたこと: API で確かめた\n<details><summary>デプロイを実行しようとしました</summary>\n~~~~\nvercel deploy --prod\n~~~~\n</details>`;
+  const facts = lineFacts('permission', [detail(text, [], 'deploy')])[0];
+
+  it('まとめた許可の確認では、操作の 1 文のあとに、したかったこと・代わりにしたことが付く', () => {
+    const n = lineNotes(facts, { bundle: true, group: 'permission' });
+    expect(n.filter(Boolean)).toEqual([
+      'デプロイを実行しようとしました',
+      'したかったこと: 見出しの確認 / 代わりにしたこと: API で確かめた',
+    ]);
+  });
+
+  it('1 件だけの相談では、説明は別の欄に出るので、行には付けない', () => {
+    const n = lineNotes(facts, { bundle: false, group: 'permission' });
+    expect(n.some((x) => x?.includes('したかったこと'))).toBe(false);
   });
 });

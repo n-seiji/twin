@@ -307,7 +307,10 @@ describe('相談の書き方の決まり', () => {
     expect(schema.required).not.toContain('blocked_actions');
     const item = schema.properties.blocked_actions.items;
     expect(item.required).toEqual(['ref', 'purpose', 'needed']);
-    expect(item.properties.recommend.enum).toEqual(['without', 'owner_runs']);
+    expect(item.properties.recommend.enum).toEqual(['without']);
+    expect(JSON.stringify(schema.properties.blocked_actions)).not.toMatch(
+      /別の手段|代わりの手段|許された範囲/,
+    );
   });
 
   it('isEscalation は headline と、貼る欄の指定を確かめる', () => {

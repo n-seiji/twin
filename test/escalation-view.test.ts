@@ -542,3 +542,55 @@ describe('分身の説明（したかったこと・代わりにしたこと）'
     expect(r.explanations).toHaveLength(1);
   });
 });
+
+describe('分身のおすすめ（分身の報告に基づく推奨は、プログラムのおすすめと区別する）', () => {
+  const twin: Escalation = { ...full, recommended: 2, recommended_by: 'twin' };
+
+  it('コメントの選択肢の行は「（分身のおすすめ）」で、「（推奨）」ではない', () => {
+    const body = escalationComment('e-1', 'external_send', twin);
+    expect(body).toContain('2. B 案（分身のおすすめ）');
+    expect(body).not.toContain('（推奨）');
+    expect(
+      escalationComment('e-1', 'agent', { ...full, recommended: 2 }),
+    ).toContain('2. B 案（推奨）');
+  });
+
+  it('読み戻すと、おすすめの選択肢に recommendedBy が付き、文には印が残らない', () => {
+    const r = parseEscalation(escalationComment('e-1', 'external_send', twin));
+    const o = r.options.find((x) => x.recommended)!;
+    expect(o).toMatchObject({ number: 2, text: 'B 案', recommendedBy: 'twin' });
+    const plain = parseEscalation(
+      escalationComment('e-1', 'agent', { ...full, recommended: 2 }),
+    );
+    expect(
+      plain.options.find((x) => x.recommended)?.recommendedBy,
+    ).toBeUndefined();
+  });
+
+  it('ホームの見出しの要約にも、誰のおすすめかが付く', () => {
+    const c = {
+      id: 1,
+      body: escalationComment('e-1', 'external_send', twin),
+      marker: {
+        kind: 'escalation',
+        attrs: { id: 'e-1', reason: 'external_send' },
+      },
+    } as unknown as TicketComment;
+    expect(escalationAsk([c])).toMatchObject({
+      recommended: 'B 案',
+      recommendedBy: 'twin',
+    });
+  });
+
+  it('表示の言葉: 分身のおすすめは「分身のおすすめ」、それ以外は「おすすめ」', async () => {
+    const { recommendWords } = await import('../src/shared/escalation');
+    expect(recommendWords('twin')).toEqual({
+      tag: '分身のおすすめ',
+      reason: '分身のおすすめの理由',
+    });
+    expect(recommendWords(undefined)).toEqual({
+      tag: 'おすすめ',
+      reason: 'おすすめの理由',
+    });
+  });
+});

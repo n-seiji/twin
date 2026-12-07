@@ -71,6 +71,18 @@ describe('buildQueue: まとめる', () => {
     expect(numbers(q)).toEqual([[1, 2, 3]]);
   });
 
+  it('おすすめが、分身のおすすめか、そうでないかで違えばまとめない', () => {
+    const twin = [
+      { ...opt(1, 'マージする', true), recommendedBy: 'twin' as const },
+      opt(2, 'マージしない'),
+    ];
+    const q = buildQueue(
+      [entry(1, ask('merge')), entry(2, ask('merge', twin))],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1], [2]]);
+  });
+
   it('理由が違えばまとめない', () => {
     const q = buildQueue(
       [entry(1, ask('merge')), entry(2, ask('merge_head'))],

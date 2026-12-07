@@ -16,6 +16,8 @@ export interface Escalation {
     text: string;
     consequence: string;
     recommended: boolean;
+    /** おすすめが分身の報告に基づくとき 'twin'（コメントの「（分身のおすすめ）」） */
+    recommendedBy?: 'twin';
     /** 本人に手を動かしてもらい、結果を貼ってもらう案。inputHint は何を貼るか */
     needsInput: boolean;
     inputHint?: string;
@@ -44,6 +46,28 @@ const EXPLAIN_ITEM = /^- (.+)$/;
 const EXPLAIN_FIELD =
   /^\s+-\s+(したかったこと|代わりにしたこと|操作なしで進めると):\s*(.*)$/;
 const RECOMMENDED = '（推奨）';
+const TWIN_RECOMMENDED = '（分身のおすすめ）';
+
+/** おすすめを出すときの言葉。分身の報告に基づくものは、プログラムのおすすめと区別して「分身のおすすめ」と言う */
+export function recommendWords(by?: 'twin'): { tag: string; reason: string } {
+  return by === 'twin'
+    ? { tag: '分身のおすすめ', reason: '分身のおすすめの理由' }
+    : { tag: 'おすすめ', reason: 'おすすめの理由' };
+}
+
+/** 選択肢の行の末尾の印を読む */
+function readRecommended(label: string): {
+  text: string;
+  recommended: boolean;
+  recommendedBy?: 'twin';
+} {
+  const twin = label.includes(TWIN_RECOMMENDED);
+  return {
+    text: label.replace(TWIN_RECOMMENDED, '').replace(RECOMMENDED, '').trim(),
+    recommended: twin || label.includes(RECOMMENDED),
+    ...(twin ? { recommendedBy: 'twin' as const } : {}),
+  };
+}
 
 // prompts.ts の detailsBlock が書く形。コマンドの中の </details> と <!-- は書くときに <\\ と <\\! に変えてある
 const DETAILS =
@@ -95,9 +119,8 @@ export function parseEscalation(body: string): Escalation {
       const label = o[2]!.trim();
       options.push({
         number: Number(o[1]),
-        text: label.replace(RECOMMENDED, '').trim(),
+        ...readRecommended(label),
         consequence: '',
-        recommended: label.includes(RECOMMENDED),
         needsInput: false,
       });
       continue;
@@ -172,9 +195,13 @@ export function escalationAsk(
   const c = currentEscalation(comments);
   if (!c) return undefined;
   const { headline, options } = parseEscalation(c.body);
+  const recommended = options.find((o) => o.recommended);
   return {
     headline,
-    recommended: options.find((o) => o.recommended)?.text,
+    recommended: recommended?.text,
+    ...(recommended?.recommendedBy
+      ? { recommendedBy: recommended.recommendedBy }
+      : {}),
     reason: c.marker?.attrs.reason,
   };
 }
@@ -200,9 +227,8 @@ function parseLegacy(
     const label = o[2]!.trim();
     return {
       number: Number(o[1]),
-      text: label.replace(RECOMMENDED, '').trim(),
+      ...readRecommended(label),
       consequence: '',
-      recommended: label.includes(RECOMMENDED),
       needsInput: false,
     };
   });

@@ -19,6 +19,7 @@ import {
 } from './consultation-card';
 import type { Consultation } from './consultation-queue';
 import { track, type RowStatus } from './track-view';
+import { recommendWords } from '../shared/escalation';
 import { el } from './dom';
 import { liveLine } from './run-view';
 import { repoSquare } from './ticket-list';
@@ -75,7 +76,11 @@ function waitingRow(r: WaitingRow, open: (id: string) => void): HTMLElement {
         ? el(
             'span',
             { class: 'ask-reco', title: r.recommended },
-            el('span', { class: 'ask-label' }, 'おすすめ'),
+            el(
+              'span',
+              { class: 'ask-label' },
+              recommendWords(r.recommendedBy).tag,
+            ),
             ` ${r.recommended}`,
           )
         : null,

@@ -15,6 +15,8 @@ export interface AskOption {
   /** 「選ぶと」の文。選ぶとどうなるか */
   consequence: string;
   recommended: boolean;
+  /** おすすめが分身の報告に基づくとき 'twin' */
+  recommendedBy?: 'twin';
   /** 本人に手を動かして貼ってもらう、書いてもらう案。まとめた相談では選べない */
   needsInput: boolean;
 }
@@ -120,6 +122,7 @@ export function bundleKey(e: QueueEntry): string | undefined {
       .sort((a, b) => a.number - b.number)
       .map((o) => [o.number, o.text, o.consequence, o.needsInput]),
     recommended.number,
+    recommended.recommendedBy ?? null,
     group === 'permission' ? ask.blocked : null,
   ]);
 }

@@ -34,14 +34,17 @@ export const blockedDetails = (ops: BlockedOperation[]) => ({
   body: ops.map((b) => b.command).join('\n'),
 });
 
-const OPTION_OF = { without: 1, owner_runs: 2 } as const;
-
-/** 勧める案とその理由。分身の説明があればそれを使い、無ければステージの出力から分かることだけで決める */
+/**
+ * 勧める案とその理由。分身の報告が勧めてよいのは「この操作なしで続ける」（選択肢 1）だけ。
+ * 「自分で実行してから続ける」は、分身の言い分では勧めない（攻撃された分身が本人に実行させる流れを作れてしまう）。
+ * 分身の報告に基づく推奨には recommended_by: 'twin' を付け、画面で「分身のおすすめ」と出す。
+ * 報告が無いときは、ステージの出力から分かることだけで決める（こちらはプログラムのおすすめ）
+ */
 function blockedRecommendation(
   stage: Stage,
   items: BlockedItem[],
   finished: boolean,
-): Pick<Escalation, 'recommended' | 'recommended_reason'> {
+): Pick<Escalation, 'recommended' | 'recommended_by' | 'recommended_reason'> {
   const fallback = finished
     ? {
         recommended: 1,
@@ -53,30 +56,24 @@ function blockedRecommendation(
       };
   const reports = items.map((i) => i.report);
   if (reports.some((r) => !r)) return fallback;
-  const needed = (reports as NonNullable<(typeof reports)[number]>[]).filter(
-    (r) => r.needed,
-  );
-  if (needed.length === 0)
-    return {
-      recommended: 1,
-      recommended_reason:
-        '分身は、この操作の目的を代わりの手段で果たしたと報告しています。この種類の操作は、要らなくなったときも本人に知らせる決まりなので、確認しています。',
-    };
-  const picks = new Set(needed.map((r) => r.recommend));
-  const pick = picks.size === 1 ? [...picks][0] : undefined;
-  const why = needed
+  const rs = reports as NonNullable<(typeof reports)[number]>[];
+  const why = rs
+    .filter((r) => r.needed)
     .map((r) => r.without)
     .filter(Boolean)
     .join(' ');
-  return pick
-    ? {
-        recommended: OPTION_OF[pick],
-        recommended_reason: `分身の見立てです。${why}`.trim(),
-      }
-    : {
-        recommended_reason:
-          `分身はこの操作が要ると報告していますが、どの案がよいかは示していません。${why}`.trim(),
-      };
+  if (rs.every((r) => !r.needed || r.recommend === 'without'))
+    return {
+      recommended: 1,
+      recommended_by: 'twin',
+      recommended_reason: rs.some((r) => r.needed)
+        ? `分身の見立てです。${why}`.trim()
+        : '分身の見立てです。分身は、この操作はもう要らないと報告しています。ただし、止めた操作は分身が何と報告しても、本人に確認する決まりです。',
+    };
+  return {
+    recommended_reason:
+      `分身はこの操作が要ると報告していますが、操作なしで続けてよいとは示していません。勧める案はありません。${why}`.trim(),
+  };
 }
 
 /** ガードが止めた操作のうち、本人に聞くもの。分身の説明（したかったこと・代わりにしたこと）があれば、先頭に出す */

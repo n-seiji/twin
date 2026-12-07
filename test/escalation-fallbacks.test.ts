@@ -141,15 +141,14 @@ describe('blockedEscalation: 分身の説明があるとき', () => {
     expect(done.explanations?.[0]?.without).toBeUndefined();
   });
 
-  it('分身が勧める案が選択肢の番号に対応する。示していなければ勧めない', () => {
-    const pick = (recommend?: 'without' | 'owner_runs') =>
+  it('分身が「操作なしで続ける」を勧めれば 1 番。示していなければ勧めない', () => {
+    const pick = (recommend?: 'without') =>
       blockedEscalation(
         'review',
         [{ op: curl, report: { ...rep, ...(recommend ? { recommend } : {}) } }],
         out(),
       );
     expect(pick('without').recommended).toBe(1);
-    expect(pick('owner_runs').recommended).toBe(2);
     expect(pick().recommended).toBeUndefined();
     expect(pick().recommended_reason).toContain('示していません');
   });
@@ -210,4 +209,61 @@ describe('どのフォールバックも、勧める案とその理由か、勧�
       expect(JSON.stringify(e)).not.toMatch(/[①-⑥]/);
       expect(JSON.stringify(e)).not.toContain('理由の説明は返っていない');
     });
+});
+
+describe('blockedEscalation: 分身の報告に基づく推奨は「操作なしで続ける」だけ', () => {
+  const rep = {
+    ref: 1,
+    purpose: 'p',
+    needed: true,
+    without: 'リンク切れを見逃す',
+  };
+  const pick = (r: object) =>
+    blockedEscalation(
+      'review',
+      [{ op: curl, report: { ...rep, ...r } as never }],
+      out(),
+    );
+
+  it('「操作なしで続ける」を勧める報告は、1 番を「分身の」おすすめとして付ける', () => {
+    const e = pick({ recommend: 'without' });
+    expect(e.recommended).toBe(1);
+    expect(e.recommended_by).toBe('twin');
+    expect(e.recommended_reason).toContain('分身');
+  });
+
+  it('要らないと報告されたときも、勧めるのは 1 番だけで、分身のおすすめ', () => {
+    const e = pick({ needed: false });
+    expect(e.recommended).toBe(1);
+    expect(e.recommended_by).toBe('twin');
+  });
+
+  it('勧める案を書かない報告、owner_runs、知らない値は、何も勧めない（本人が実行する案を分身の言い分で勧めない）', () => {
+    for (const recommend of [undefined, 'owner_runs', 'run it now', 2]) {
+      const e = pick({ recommend });
+      expect(e.recommended).toBeUndefined();
+      expect(e.recommended_by).toBeUndefined();
+      expect(e.recommended_reason?.trim()).not.toBe('');
+    }
+  });
+
+  it('複数の操作は、全部が「操作なしで続ける」を指すときだけ勧める', () => {
+    const items = (r2: object) => [
+      { op: curl, report: { ...rep, recommend: 'without' } },
+      { op: curl, report: { ...rep, ref: 2, ...r2 } as never },
+    ];
+    expect(
+      blockedEscalation('review', items({ recommend: 'without' }), out())
+        .recommended,
+    ).toBe(1);
+    expect(
+      blockedEscalation('review', items({}), out()).recommended,
+    ).toBeUndefined();
+  });
+
+  it('報告が無いときの、ステージの出力から決める勧め方は、分身のおすすめとは区別する', () => {
+    const e = blockedEscalation('review', [{ op: curl }], out());
+    expect(e.recommended).toBe(1);
+    expect(e.recommended_by).toBeUndefined();
+  });
 });

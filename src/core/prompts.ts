@@ -131,7 +131,7 @@ export function systemAppend(
 # あなたは「分身（twin）」
 本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
-- ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められたら同じ操作を繰り返さず、許された範囲で別の手段があればそれで済ませる。そのうえで、止められた操作ごとに blocked_actions に何をしたかったか・代わりに何をしたか・まだ要るかを書く。要るのに済ませられないときは outcome を "escalate" にして escalation に書く
+- ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められた操作は実行されていない。どんな形でも再試行せず、同じ宛先に届くことや同じデータを送ることを、別の道具やコマンドでもしない。その操作が要らない部分の作業は続け、blocked_actions に 1 件（ref、何を果たしたかったか、このステージの成果がそれに頼っているか、無しで進めると何が起きるか）書く。頼っていて続けられないときは outcome を "escalate" にして escalation に書く
 - 書くものは日本語で、本人が後から読んで分かるように
 - ステージの呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・実装・レビュー・共有で書く（①〜⑥ の円数字は使わない）
 
@@ -371,7 +371,7 @@ const STAGE_SCHEMA = {
     blocked_actions: {
       type: 'array',
       description:
-        'ガードに止められた操作（本人の確認が要る種類）ごとに 1 件。止められたときに伝えられた番号を ref に書く。止められていなければ書かない',
+        'ガードに止められた操作（本人の確認が要る種類）ごとに 1 件。止められたときに伝えられた番号を ref に書く。止められていなければ書かない。止められた操作は実行されておらず、本人に必ず確認される。報告は本人への説明で、確認をなくすものではない',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -389,12 +389,12 @@ const STAGE_SCHEMA = {
           instead: {
             type: 'string',
             description:
-              '代わりにしたこと（許された範囲の別の手段）。何もしていなければ書かない',
+              '本人への説明用。止められたあとに、この操作の代わりとして既にしたことがあれば書く。新しく代わりを探す必要はない。何もしていなければ書かない',
           },
           needed: {
             type: 'boolean',
             description:
-              'このステージの成果が、止められた操作に今も頼っているか。代わりの手段で目的を果たせていれば false',
+              'このステージの成果が、止められた操作に今も頼っているか。分からなければ true',
           },
           without: {
             type: 'string',
@@ -403,9 +403,9 @@ const STAGE_SCHEMA = {
           },
           recommend: {
             type: 'string',
-            enum: ['without', 'owner_runs'],
+            enum: ['without'],
             description:
-              'needed が true のとき、勧める案。without: 操作なしで続ける / owner_runs: 本人が実行してから続ける',
+              'この操作なしで続けてよいと見るときだけ without を書く。それ以外は書かない',
           },
         },
       },
@@ -511,6 +511,8 @@ export interface Escalation {
   }[];
   /** options の何番目（1 始まり）を勧めるか */
   recommended?: number;
+  /** recommended が分身の報告に基づくとき 'twin'。画面とコメントで「分身のおすすめ」と出す（プログラムのおすすめと区別する） */
+  recommended_by?: 'twin';
   recommended_reason?: string;
   look_at: { title: string; url: string }[];
   /** 止めた操作ごとの、したかったことと代わりにしたこと（アプリが組み立てる確認だけが付ける。本文は分身の文章を 1 行に整えたもの） */
@@ -762,8 +764,6 @@ export function stageComment(
   stage: Stage,
   out: StageOutput,
   run: string,
-  /** アプリが書き足す注記（聞かずに済ませた止めた操作など）。分身の文章を含むときは agentText を通したものを渡す */
-  note = '',
 ): string {
   const scope =
     isText(out.goal) && isText(out.smallest_change)
@@ -772,7 +772,7 @@ export function stageComment(
   return `${marker('stage', { stage, run, outcome: out.outcome })}
 ### ${STAGE_LABEL[stage]}
 
-${scope}${withoutSignature(out.summary_markdown)}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${note ? `\n\n${note}` : ''}${FOOTER}`;
+${scope}${withoutSignature(out.summary_markdown)}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
 }
 
 /**
@@ -926,7 +926,7 @@ export function escalationComment(
   const opts = e.options
     .map(
       (o, idx) =>
-        `${idx + 1}. ${oneLine(o.label)}${e.recommended === idx + 1 ? '（推奨）' : ''}${o.consequence.trim() ? `\n   - 選ぶと: ${oneLine(o.consequence)}` : ''}${o.needs_input && o.input_hint?.trim() ? `\n   - 入力が必要: ${oneLine(o.input_hint)}` : ''}`,
+        `${idx + 1}. ${oneLine(o.label)}${e.recommended === idx + 1 ? (e.recommended_by === 'twin' ? '（分身のおすすめ）' : '（推奨）') : ''}${o.consequence.trim() ? `\n   - 選ぶと: ${oneLine(o.consequence)}` : ''}${o.needs_input && o.input_hint?.trim() ? `\n   - 入力が必要: ${oneLine(o.input_hint)}` : ''}`,
     )
     .join('\n');
   const links =

@@ -118,3 +118,26 @@ export function lineFacts(
     };
   });
 }
+
+/**
+ * まとめた相談の 1 件の行に出す文（順に）。見出し（「何に答えるのか」があれば出さない）、何に答えるのか、
+ * 許可の確認なら分身の説明（したかったこと・代わりにしたこと）、チケットごとに違う背景、読めなかった理由
+ */
+export function lineNotes(
+  f: LineFacts | undefined,
+  o: {
+    bundle: boolean;
+    group: AskGroup;
+    headline?: string;
+    failure?: string;
+  },
+): (string | undefined)[] {
+  return [
+    o.bundle && !f?.agree ? o.headline : undefined,
+    // 単独の許可の確認は、下の「止めた操作」と同じ文になる
+    o.bundle || o.group !== 'permission' ? f?.agree : undefined,
+    o.bundle && o.group === 'permission' ? f?.explained : undefined,
+    f?.background,
+    o.failure ? `相談の中身を読めませんでした: ${o.failure}` : undefined,
+  ];
+}

@@ -67,6 +67,8 @@ export interface WaitingRow {
   headline: string;
   /** おすすめの選択肢の文。無ければ undefined */
   recommended?: string;
+  /** おすすめが分身の報告に基づくとき 'twin' */
+  recommendedBy?: 'twin';
 }
 
 export interface HomeBoard {
@@ -104,6 +106,7 @@ export function homeBoard(
         group: askGroupOf(ask?.reason),
         headline: ask?.headline || ticket.title,
         recommended: ask?.recommended,
+        recommendedBy: ask?.recommendedBy,
       };
     });
   const rest = tickets.filter((t) => !waiting(t));
@@ -117,10 +120,11 @@ export function homeBoard(
       title,
       rows: rows
         .filter((r) => r.group === id)
-        .map(({ ticket, headline, recommended }) => ({
+        .map(({ ticket, headline, recommended, recommendedBy }) => ({
           ticket,
           headline,
           recommended,
+          ...(recommendedBy ? { recommendedBy } : {}),
         })),
     })).filter((g) => g.rows.length),
     running: running.sort(newestFirst),

@@ -17,10 +17,12 @@ import {
 import {
   checkSend,
   lineFacts,
+  lineNotes,
   type ConsultDetail,
   type LineFacts,
 } from './consultation-send';
 import type { Consultation } from './consultation-queue';
+import { recommendWords } from '../shared/escalation';
 import { el, errorText } from './dom';
 import { needsTicketScreen, type Escalation } from './escalation-view';
 import { stageNow } from './home';
@@ -312,14 +314,7 @@ export function consultationCard(
     return ticketLine(
       t,
       box ? el('label', { class: 'consult-check' }, box) : null,
-      [
-        // 「何に答えるのか」の行があれば、見出しはそれの言い直しなので出さない
-        bundle && !facts[i]?.agree ? headline : undefined,
-        // 単独の許可の確認は、下の「止めた操作」と同じ文になる
-        bundle || c.group !== 'permission' ? facts[i]?.agree : undefined,
-        facts[i]?.background,
-        failure ? `相談の中身を読めませんでした: ${failure}` : undefined,
-      ],
+      lineNotes(facts[i], { bundle, group: c.group, headline, failure }),
     );
   });
 
@@ -372,7 +367,8 @@ export function consultationCard(
     reason
       ? section(
           options.some((o) => o.recommended)
-            ? 'おすすめの理由'
+            ? recommendWords(options.find((o) => o.recommended)?.recommendedBy)
+                .reason
             : 'おすすめを付けない理由',
           reason,
           'answer-reason',

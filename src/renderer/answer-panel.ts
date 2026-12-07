@@ -5,6 +5,7 @@ import type {
   TicketComment,
 } from '../shared/types';
 import { PR_EXCERPT_LINES, commentBody, pullRequestCard } from './body-view';
+import { recommendWords } from '../shared/escalation';
 import { el, errorText } from './dom';
 import {
   answerText,
@@ -48,7 +49,13 @@ export function optionBody(o: Escalation['options'][number]): HTMLElement {
       { class: 'option-head' },
       el('span', { class: 'option-no' }, `${o.number}.`),
       el('span', { class: 'option-text' }, o.text),
-      o.recommended ? el('span', { class: 'option-tag' }, 'おすすめ') : null,
+      o.recommended
+        ? el(
+            'span',
+            { class: 'option-tag' },
+            recommendWords(o.recommendedBy).tag,
+          )
+        : null,
     ),
     o.consequence
       ? el('span', { class: 'option-effect' }, `選ぶと: ${o.consequence}`)
@@ -345,7 +352,8 @@ export function answerPanel(
     parsed?.recommendedReason
       ? section(
           options.some((o) => o.recommended)
-            ? 'おすすめの理由'
+            ? recommendWords(options.find((o) => o.recommended)?.recommendedBy)
+                .reason
             : 'おすすめを付けない理由',
           el('p', { class: 'answer-reason' }, parsed.recommendedReason),
         )
