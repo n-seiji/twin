@@ -212,14 +212,26 @@ function sensitiveFiles(words: string[]): string[] {
 const quoteAll = (names: string[]) => names.map((n) => `\`${n}\``).join('、');
 
 /** 止めた操作の 1 文の説明。許可の対象にならない形（展開、シェルへのパイプ、ファイル出力、別のリポジトリなど）は、文の末尾で伝える */
-export function describeBlocked(command: string, kind?: string): string {
-  const sentence = describeCore(command, kind);
+/**
+ * acceptedUrl: 許可の対象にできる呼び出しで、位置引数として受け入れた URL（core/self-contained.ts の parseSelfContained が返す url）。
+ * あれば、宛先はこの URL のホストだけで決める（コマンドの別の場所の文字列を宛先と取り違えない）
+ */
+export function describeBlocked(
+  command: string,
+  kind?: string,
+  acceptedUrl?: string,
+): string {
+  const sentence = describeCore(command, kind, acceptedUrl);
   if (command.trim().split(/\s+/)[0] !== 'Bash') return sentence;
   const notes = WARNINGS.filter(([re]) => re.test(command)).map(([, t]) => t);
   return notes.length ? `${sentence}（注意: ${notes.join('、')}）` : sentence;
 }
 
-function describeCore(command: string, kind?: string): string {
+function describeCore(
+  command: string,
+  kind?: string,
+  acceptedUrl?: string,
+): string {
   const [tool = '', ...restTokens] = command.trim().split(/\s+/);
   const input = restTokens.join(' ');
   const action =
@@ -232,9 +244,10 @@ function describeCore(command: string, kind?: string): string {
   }
   if (tool !== 'Bash') return action;
   // 宛先が 2 つ以上あるときは、どれが本当の宛先か決められない。1 つに決めず、見つけた宛先を全部挙げる
-  const hosts = [
-    ...new Set([...input.matchAll(URL_HOSTS)].map((m) => hostLabel(m[1]!))),
-  ];
+  const accepted = acceptedUrl && URL_HOST.exec(acceptedUrl)?.[1];
+  const hosts = accepted
+    ? [hostLabel(accepted)]
+    : [...new Set([...input.matchAll(URL_HOSTS)].map((m) => hostLabel(m[1]!)))];
   const host =
     hosts.length <= 1 ? hosts[0] : `複数の宛先（${hosts.join('、')}）`;
   // `a && curl URL | grep` のようにつないであるときは、URL に触れるコマンドの名前を挙げる

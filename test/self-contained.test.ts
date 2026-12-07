@@ -219,3 +219,11 @@ describe('isGrantableCall: 入力全体の検査', () => {
     );
   });
 });
+
+describe('Host ヘッダーの空の形も対象にしない', () => {
+  it.each(["'Host;'", "'host ; x'", "'Host:x'"])('-H %s', (h) => {
+    expect(
+      parseSelfContained(`/usr/bin/curl -H ${h} https://x.example`).ok,
+    ).toBe(false);
+  });
+});

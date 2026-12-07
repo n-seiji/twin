@@ -72,7 +72,7 @@ function tokenize(command: string): Token[] | string {
 
 const URL_ARG = /^https?:\/\/[^\s[\]{}]+$/;
 const METHOD = /^[A-Za-z]{3,10}$/;
-const HOST_HEADER = /^\s*host\s*:/i;
+const HOST_HEADER = /^\s*host\s*[:;]/i;
 
 /** curl が値の中で読み込むファイルを指せる形（@ファイル、<ファイル）。値に @ があれば、ファイルを読む形かを区別せず断る */
 function checkValue(flag: string, v: string): string | undefined {

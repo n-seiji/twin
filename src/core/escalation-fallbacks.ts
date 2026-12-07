@@ -1,4 +1,5 @@
 import { describeBlocked } from '../shared/blocked';
+import { parseSelfContained } from './self-contained';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { escapeHiddenChars } from '../shared/printable';
 import {
@@ -30,9 +31,24 @@ const clip = (t: string, n = 600) =>
 const prLink = (out: StageOutput): Escalation['look_at'] =>
   out.pr_url ? [{ title: 'PR', url: out.pr_url }] : [];
 
+/**
+ * 止めた操作の 1 文の説明。表示用の 1 行（200 文字で切ってある）ではなく、入力の全文から作る（切れ目で宛先が変わって見えないように）。
+ * 許可の対象にできる操作は、受け入れた URL のホストだけを宛先にする
+ */
+export function describeOp(op: BlockedOperation): string {
+  const cmd = op.tool === 'Bash' ? op.input?.command : undefined;
+  if (typeof cmd !== 'string') return describeBlocked(op.command, op.kind);
+  const parsed = op.grantable ? parseSelfContained(cmd) : undefined;
+  return describeBlocked(
+    `Bash ${cmd}`,
+    op.kind,
+    parsed?.ok ? parsed.url : undefined,
+  );
+}
+
 /** 止めた操作の、本文に出さない詳細。見出しは説明の文（複数ならつなぐ）、中身は生のコマンド（折りたたんで末尾に置く） */
 export const blockedDetails = (ops: BlockedOperation[]) => ({
-  summary: ops.map((b) => describeBlocked(b.command, b.kind)).join('。'),
+  summary: ops.map(describeOp).join('。'),
   body: ops.map((b) => b.command).join('\n'),
 });
 
@@ -102,7 +118,7 @@ export function blockedEscalation(
   opts: { written?: Escalation; grantableAlone?: number[] } = {},
 ): Escalation {
   const finished = out.outcome === 'advance';
-  const sentences = items.map((i) => describeBlocked(i.op.command, i.op.kind));
+  const sentences = items.map((i) => describeOp(i.op));
   const withoutOption: Escalation['options'][number] = {
     label: permit ? 'この操作なしで続ける' : 'この操作なしで続けさせる',
     consequence: '分身はこの操作をせずに続きから進めます。',
