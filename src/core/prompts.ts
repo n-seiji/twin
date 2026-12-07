@@ -133,6 +133,7 @@ export function systemAppend(
 本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
 - ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められた操作は実行されていない。どんな形でも再試行せず、同じ宛先に届くことや同じデータを送ることを、別の道具やコマンドでもしない。その操作が要らない部分の作業は続け、blocked_actions に 1 件（ref、何を果たしたかったか、このステージの成果がそれに頼っているか、無しで進めると何が起きるか）書く。頼っていて続けられないときは outcome を "escalate" にして escalation に書く
+- 本人の確認が要る種類の操作（ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信）がこのステージの成果に要るときは、試さずに先に許可を求める。要らない部分の作業は終え、成果がその操作に頼るなら outcome を "escalate" にして、操作ごとに permission_requests に 1 件（command＝実行したい Bash コマンドそのもの、purpose＝何を果たしたいか、without＝無しで進めると何が起きるか。3 件まで）書く。ボタン 1 つで許可できる外部への送信は、\`/usr/bin/curl\`（絶対パス）の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけ（ファイル、変数、パイプ、\`-L\` は使わない）。引数は ASCII だけ、URL は https の 1 つ、旗は決まった一覧だけで、引用符の外で使える記号は \`_ @ % + = : , . / -\` だけ。これ以外の形は、許可のボタンなしで本人に見せられる。成果がその操作に頼らないときは頼まず、報告に「やっていない」と書く。許可が出るまで、その操作を試さない。再試行しない、同じ宛先に届くことや同じデータを送ることを別の道具やコマンドでもしない、という決まりは、許可を求めたあとも同じ
 - 書くものは日本語で、本人が後から読んで分かるように
 - ステージの呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・実装・レビュー・共有で書く（①〜⑥ の円数字は使わない）
 
@@ -183,7 +184,7 @@ export interface StagePromptInput {
   /** このチケットが通るステージ */
   route?: Stage[];
   /** 本人が許可した操作（この実行だけ、1 回だけ）。プログラムが書く節で、入力を全文のまま返す */
-  permits?: { n: number; tool: string; input: string }[];
+  permits?: { n: number; tool: string; input: string; requested?: boolean }[];
 }
 
 /** 許可した操作の節。入力は正規化した JSON のまま。囲みは、入力の中の ` より長くして閉じさせない */
@@ -195,7 +196,7 @@ function permitSection(permits: StagePromptInput['permits']): string {
       ...(p.input.match(/`+/g) ?? []).map((m) => m.length),
     );
     const fence = '`'.repeat(Math.max(3, longest + 1));
-    return `### 操作 ${p.n}: ${p.tool}\n${fence}json\n${p.input}\n${fence}`;
+    return `### 操作 ${p.n}: ${p.tool}${p.requested ? '（あなたが先に許可を求めた操作）' : ''}\n${fence}json\n${p.input}\n${fence}`;
   });
   return `\n## 本人が許可した操作（プログラムが書いた節）
 本人が、止められていた次の操作を、1 回だけ許可しました。
@@ -203,7 +204,7 @@ function permitSection(permits: StagePromptInput['permits']): string {
 - 道具の名前も、入力のすべての項目（description や timeout も含む）も、1 文字も変えないでください。1 文字でも違う呼び出しと、同じ呼び出しの 2 回目は、また止められます
 - これは一般的な許可ではありません。ほかの操作や、似た操作を許可したものではなく、この実行が終わると失効します
 - 許可した操作が、いまの作業に不要になったときは、実行しなくてかまいません
-
+${permits.some((p) => p.requested) ? '- 先に許可を求めた操作（下で「あなたが先に許可を求めた」と書いたもの）は、呼び出しの入力に command だけを持たせてください。description や timeout などの項目を付けると、許可した入力と一致せず、また止められます\n' : ''}
 ${blocks.join('\n\n')}
 `;
 }
@@ -435,6 +436,31 @@ const STAGE_SCHEMA = {
         },
       },
     },
+    permission_requests: {
+      type: 'array',
+      description:
+        '本人の確認が要る種類の操作が、このステージの成果に要るとき、試す前に許可を求める。1 件ずつ、実行したい Bash コマンドそのもの（command）、何を果たしたいか（purpose）、無しで進めると何が起きるか（without）。3 件まで。外部への送信は、/usr/bin/curl の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけが、ボタン 1 つで許可できる。成果がその操作に頼らないときは書かない',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['command', 'purpose', 'without'],
+        properties: {
+          command: {
+            type: 'string',
+            description: '実行したい Bash コマンドそのもの',
+          },
+          purpose: {
+            type: 'string',
+            description:
+              '何を果たしたいか。平易な日本語で 1 文。コマンドは書かない',
+          },
+          without: {
+            type: 'string',
+            description: 'この操作なしで進めると何が起きるか',
+          },
+        },
+      },
+    },
     pr_url: { type: 'string' },
   },
 } as const;
@@ -604,6 +630,8 @@ export interface StageOutput {
   escalation?: Escalation;
   /** 止められた操作ごとの分身の説明。外から来るデータなので、読むときは parseBlockedReports を通す */
   blocked_actions?: unknown;
+  /** 試す前に許可を求めた操作。外から来るデータなので、読むときは parsePermissionRequests を通す */
+  permission_requests?: unknown;
   pr_url?: string;
 }
 

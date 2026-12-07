@@ -67,6 +67,8 @@ export interface DeniedCall {
   /** 正規化した入力（canonicalJson） */
   input: string;
   sha256: string;
+  /** 分身が試す前に求めた操作（止められた操作ではない）。許可の扱いは同じ */
+  requested?: true;
 }
 
 /** 相談を出すとき（escalate）に core が残す記録。コメントの id は、投稿のあとに分かる */
@@ -110,6 +112,7 @@ export function deniedCallsFor(
       tool: op.tool,
       input,
       sha256: sha256Hex(input),
+      ...(op.requested ? { requested: true as const } : {}),
     });
   }
   return calls;

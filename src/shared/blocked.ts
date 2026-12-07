@@ -220,8 +220,14 @@ export function describeBlocked(
   command: string,
   kind?: string,
   acceptedUrl?: string,
+  /** 分身が試す前に許可を求めた操作。「しようとしました」（試して止められた）ではなく、「したいと考えています」と言う */
+  requested = false,
 ): string {
-  const sentence = describeCore(command, kind, acceptedUrl);
+  const sentence = requested
+    ? describeCore(command, kind, acceptedUrl)
+        .replace(/しようとしました/g, 'したいと考えています')
+        .replace(/作ろうとしました/g, '作りたいと考えています')
+    : describeCore(command, kind, acceptedUrl);
   if (command.trim().split(/\s+/)[0] !== 'Bash') return sentence;
   const notes = WARNINGS.filter(([re]) => re.test(command)).map(([, t]) => t);
   return notes.length ? `${sentence}（注意: ${notes.join('、')}）` : sentence;

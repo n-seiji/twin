@@ -195,6 +195,9 @@ export interface ConsultationRecord {
   commentId: number;
   reason: string;
   head?: string;
+  /** 分身が先に許可を求めた操作を含む確認のとき、そのステージと、依頼ごとの入力の SHA-256（core/permission-requests.ts） */
+  stage?: string;
+  requested?: string[];
 }
 
 /**

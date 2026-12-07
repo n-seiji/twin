@@ -143,15 +143,24 @@ export function explanationBlock(
   );
 }
 
+/** 先に許可を求められた操作の見出し。「止めた操作」ではない（まだ試していない） */
+export const REQUESTED_LABEL = '分身が実行前に確認しています';
+
 /** 分身が止めた操作。説明の 1 文を見せ、生のコマンドは開いたときだけ */
 export function blockedBlock(
   blocked: NonNullable<Escalation['blocked']>,
   kind: string | undefined,
+  /** 分身が試す前に確認を求めた操作。止めた操作ではない（確認の印の requested） */
+  requested = false,
 ): HTMLElement {
   return el(
     'section',
     { class: 'answer-section answer-blocked' },
-    el('h4', { class: 'answer-label' }, '止めた操作'),
+    el(
+      'h4',
+      { class: 'answer-label' },
+      requested ? REQUESTED_LABEL : '止めた操作',
+    ),
     commentBody(blockedSentence(blocked, kind)),
     el(
       'details',
@@ -170,11 +179,20 @@ export function permitBlock(
   permit: PermitOffer,
   blocked: Escalation['blocked'] | undefined,
   kind: string | undefined,
+  /** 分身が試す前に確認を求めた操作（確認の印の requested） */
+  requested = false,
 ): HTMLElement {
   return el(
     'section',
     { class: 'answer-section answer-permit' },
-    el('h4', { class: 'answer-label' }, '許可すると、分身が実行する操作'),
+    el(
+      'h4',
+      { class: 'answer-label' },
+      requested ? REQUESTED_LABEL : '許可すると、分身が実行する操作',
+    ),
+    requested
+      ? el('p', { class: 'muted' }, '許可すると、分身が下の操作を実行します。')
+      : null,
     blocked ? commentBody(blockedSentence(blocked, kind)) : null,
     el(
       'p',

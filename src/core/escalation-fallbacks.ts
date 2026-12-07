@@ -10,6 +10,7 @@ import {
 } from '../shared/types';
 import { agentText, type BlockedItem } from './blocked-decision';
 import type { BlockedOperation } from './guard';
+import type { RefusedRequest } from './permission-requests';
 import type { Escalation, StageOutput } from './prompts';
 
 /**
@@ -20,6 +21,9 @@ import type { Escalation, StageOutput } from './prompts';
  */
 
 const name = (stage: Stage) => STAGE_LABEL[stage];
+
+/** 分身が先に許可を求めた相談の見出し（30 文字以内） */
+export const REQUEST_HEADLINE = '分身が、次の操作の許可を求めています';
 
 const INSTRUCT: Escalation['options'][number] = {
   label: '方針を指示する（返信に書く）',
@@ -37,12 +41,14 @@ const prLink = (out: StageOutput): Escalation['look_at'] =>
  */
 export function describeOp(op: BlockedOperation): string {
   const cmd = op.tool === 'Bash' ? op.input?.command : undefined;
-  if (typeof cmd !== 'string') return describeBlocked(op.command, op.kind);
+  if (typeof cmd !== 'string')
+    return describeBlocked(op.command, op.kind, undefined, op.requested);
   const parsed = op.grantable ? parseSelfContained(cmd) : undefined;
   return describeBlocked(
     `Bash ${cmd}`,
     op.kind,
     parsed?.ok ? parsed.url : undefined,
+    op.requested,
   );
 }
 
@@ -115,10 +121,20 @@ export function blockedEscalation(
   items: BlockedItem[],
   out: StageOutput,
   permit = false,
-  opts: { written?: Escalation; grantableAlone?: number[] } = {},
+  opts: {
+    written?: Escalation;
+    grantableAlone?: number[];
+    /** 分身が頼んだが、決まりで実行できない操作（許可は出さず、本人に伝える） */
+    refused?: RefusedRequest[];
+  } = {},
 ): Escalation {
   const finished = out.outcome === 'advance';
   const sentences = items.map((i) => describeOp(i.op));
+  // 分身が試す前に聞いている操作と、試して止められた操作は、言い分けて伝える
+  const asked = sentences.filter((_, i) => items[i]!.op.requested);
+  const denied = sentences.filter((_, i) => !items[i]!.op.requested);
+  const allRequested = items.length > 0 && denied.length === 0;
+  const refused = opts.refused ?? [];
   const withoutOption: Escalation['options'][number] = {
     label: permit ? 'この操作なしで続ける' : 'この操作なしで続けさせる',
     consequence: '分身はこの操作をせずに続きから進めます。',
@@ -146,6 +162,12 @@ export function blockedEscalation(
           ]
         : [],
   );
+  for (const r of refused)
+    explained.push({
+      action: `分身が頼んだが、決まりで実行できない操作: ${agentText(r.command, 160)}（理由: ${r.reason}）`,
+      purpose: r.purpose,
+      without: r.without,
+    });
   const alone = opts.grantableAlone ?? [];
   const partial =
     !permit && alone.length > 0 && alone.length < items.length
@@ -163,11 +185,21 @@ export function blockedEscalation(
         ),
       ),
     });
+  const stopped = `${name(stage)}の作業中に、分身が${denied.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。`;
+  const asking = `この種類の操作は、本人の確認なしには実行しない決まりなので、分身は試す前に確認を求めています（止められたのではなく、まだ実行していません）。`;
   return {
-    headline: permit
-      ? `${name(stage)}: この操作を許可してよいか`
-      : `${name(stage)}: この操作なしで続けてよいか`,
-    background: `${name(stage)}の作業中に、分身が${sentences.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。${permit ? '許可すると、分身は全文を見せた操作だけを、そのまま 1 回だけ実行します。' : ''}${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}${partial}`,
+    headline: allRequested
+      ? REQUEST_HEADLINE
+      : permit
+        ? `${name(stage)}: この操作を許可してよいか`
+        : `${name(stage)}: この操作なしで続けてよいか`,
+    background: `${
+      allRequested
+        ? `${name(stage)}の作業で、分身は${asked.join('。また、')}。${asking}`
+        : asked.length
+          ? `${stopped}また、分身は試す前に確認を求めている操作もあります: ${asked.join('。また、')}（まだ実行していません）。`
+          : stopped
+    }${permit ? '許可すると、分身は全文を見せた操作だけを、そのまま 1 回だけ実行します。' : ''}${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}${partial}${refused.length ? `分身が頼んだが、決まりで実行できない操作が ${refused.length} 件あります（許可は出せません。理由は「分身の説明」に書きました）。` : ''}`,
     question: permit
       ? `分身が${sentences.join('。また、')}。アプリに全文を出した操作を、分身が 1 回だけ実行してよいですか？`
       : `分身が${sentences.join('。また、')}。この操作なしで続けますか、それともあなたが実行してから続けますか？`,
@@ -185,6 +217,28 @@ export function blockedEscalation(
     ...blockedRecommendation(stage, items, finished, permit ? 2 : 1),
     look_at: prLink(out),
     ...(explained.length ? { explanations: explained } : {}),
+  };
+}
+
+/** 分身が先に許可を求めた相談が、1 つのステージの上限に達した。聞かずに止まる */
+export function requestCapEscalation(stage: Stage, cap: number): Escalation {
+  return {
+    headline: `${name(stage)}: 許可の確認が上限に達した`,
+    background: `${name(stage)}の作業で、分身が実行前に許可を求めた回数が上限（${cap} 回）に達しました。これ以上は、聞かずに止めています。操作はどれも実行されていません。`,
+    question: 'どう進めますか？',
+    options: [
+      {
+        label: 'この操作なしで続ける',
+        consequence: '分身は、許可を求めた操作をせずに続きから進めます。',
+      },
+      {
+        label: '方針を書いて指示する',
+        consequence: '下の欄に書いた方針で、分身が同じ段階をやり直します。',
+      },
+    ],
+    recommended_reason:
+      '分身が何を頼もうとしたかはステージのコメントに残っていますが、聞かずに止めたので、勧める案はありません。',
+    look_at: [],
   };
 }
 

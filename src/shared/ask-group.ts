@@ -68,6 +68,8 @@ export const REASON_POLICY = {
   max_turns: 'never',
   no_route: 'never',
   investigation_widen: 'never',
+  // 分身が許可を求めた回数の上限に達した。1 件ごとに、頼んだ操作が違う
+  request_cap: 'never',
 } as const satisfies Record<string, 'bundle' | 'never'>;
 
 export const isBundlableReason = (r: string | undefined): boolean =>

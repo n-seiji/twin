@@ -41,6 +41,7 @@ import {
   investigationWidenEscalation,
   maxTurnsEscalation,
   noRouteEscalation,
+  requestCapEscalation,
   reviewGapEscalation,
   reviewerEscalation,
   uncertainEscalation,
@@ -91,13 +92,22 @@ import type { Tracker } from './tracker';
 import { redact } from './redact';
 import { attachReports, parseBlockedReports } from './blocked-decision';
 import {
+  MAX_REQUESTED_CONSULTATIONS,
+  classifyRequests,
+  earlierRequests,
+  parsePermissionRequests,
+  requestedConsultations,
+} from './permission-requests';
+import {
   DENIALS_FILE,
   GrantSession,
   PERMIT_OPTION_NUMBER,
   deniedCallsFor,
+  canonicalJson,
   expireGrants,
   grantNote,
   grantOnlyComment,
+  sha256Hex,
   type DeniedCall,
   type DenialRecord,
 } from './grants';
@@ -512,6 +522,8 @@ async function runTicketOnce(
 
   let comments = await getComments();
   let notes: string[] = [];
+  /** 許可は要らない、または本人が答えた依頼を伝えて、同じステージをやり直したステージ（1 回の実行で 1 回まで） */
+  const rerunForRequests = new Set<Stage>();
 
   // エスカレーション中なら、本人の返答を待つ（11.2）
   if (ticket.needsHuman) {
@@ -710,6 +722,8 @@ async function runTicketOnce(
     attrs?: Record<string, string>,
     /** 許可できる操作の記録（止めた時点の入力）。許可の選択肢を出す確認だけに渡す */
     permit?: { stage: Stage; calls: DeniedCall[] },
+    /** 分身が先に許可を求めた操作を含む確認のとき、そのステージと依頼ごとの入力の SHA-256（上限と聞き直さない規則の根拠） */
+    asked?: { stage: Stage; shas: string[] },
   ) => {
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
@@ -738,6 +752,9 @@ async function runTicketOnce(
       commentId: posted.id,
       reason,
       ...(attrs?.head ? { head: attrs.head } : {}),
+      ...(asked?.shas.length
+        ? { stage: asked.stage, requested: asked.shas }
+        : {}),
     } satisfies ConsultationRecord);
     if (permit) {
       home.appendJsonl(DENIALS_FILE, {
@@ -925,6 +942,18 @@ async function runTicketOnce(
           lastAsk?.id === g.commentId && lastReply?.id === g.answerCommentId,
         (text) => log('info', text),
       );
+      // リードが動く文脈。先に許可を求められた操作も、同じ文脈で判定する
+      const leadGuard =
+        ticket.kind === 'investigation' || stage === 'report'
+          ? {
+              ...guardBase,
+              noDelivery: true,
+              noDeliveryReason:
+                ticket.kind === 'investigation'
+                  ? ('investigation' as const)
+                  : ('report' as const),
+            }
+          : guardBase;
       const lead = await runAgentAs({
         prompt: stagePrompt({
           ticket,
@@ -943,6 +972,7 @@ async function runTicketOnce(
             n: e.n,
             tool: e.tool,
             input: e.input,
+            ...(e.requested ? { requested: true } : {}),
           })),
         }),
         cwd: workspace,
@@ -953,15 +983,7 @@ async function runTicketOnce(
         // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
         // 届ける操作（コミット、push、PR）だけを止める
         // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
-        guard:
-          ticket.kind === 'investigation' || stage === 'report'
-            ? {
-                ...guardBase,
-                noDelivery: true,
-                noDeliveryReason:
-                  ticket.kind === 'investigation' ? 'investigation' : 'report',
-              }
-            : guardBase,
+        guard: leadGuard,
         schema: stageSchema(stage) as unknown as Record<string, unknown>,
         maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
         model: config.claude.model,
@@ -997,9 +1019,23 @@ async function runTicketOnce(
       const out: StageOutput = lead.output;
       notes = [];
 
+      // 分身が試す前に求めた許可は、起きた拒否と同じに、本物のガードで判定する（9.3.1）
+      const requests = classifyRequests(
+        parsePermissionRequests(out.permission_requests),
+        {
+          ctx: { ...leadGuard, twinHome: home.dir },
+          denied: lead.blocked,
+          earlier: earlierRequests(home, id, stage),
+        },
+      );
       await tracker.comment(
         ref,
-        stageComment(stage, out, `r${step + 1}`, grantNote(grantReport)),
+        stageComment(
+          stage,
+          out,
+          `r${step + 1}`,
+          grantNote(grantReport) + requests.note,
+        ),
       );
       if (
         out.decision &&
@@ -1020,10 +1056,29 @@ async function runTicketOnce(
 
       // 止めた操作があれば、分身が何と報告しても本人に回す（9.3）。分身の説明は、本人に見せる情報として付けるだけ。
       // AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
-      const consult = attachReports(
-        lead.blocked,
-        parseBlockedReports(out.blocked_actions),
-      );
+      // 依頼を理由にした相談は、1 つのステージで MAX_REQUESTED_CONSULTATIONS 回まで。超えたら聞かず、本人の番で止まる
+      const capped =
+        requests.asks.length > 0 &&
+        requestedConsultations(home, id, stage) >= MAX_REQUESTED_CONSULTATIONS;
+      const asks = capped ? [] : requests.asks;
+      const refused = [
+        ...requests.refused,
+        ...(capped
+          ? requests.asks.map((a) => ({
+              command: String(a.op.input?.command ?? ''),
+              purpose: a.report?.purpose ?? '',
+              without: a.report?.without ?? '',
+              reason: `許可を求められる回数の上限（${MAX_REQUESTED_CONSULTATIONS} 回）に達したため、聞いていません`,
+            }))
+          : []),
+      ];
+      const consult = [
+        ...attachReports(
+          lead.blocked,
+          parseBlockedReports(out.blocked_actions),
+        ),
+        ...asks,
+      ];
       const written = isEscalation(out.escalation) ? out.escalation : undefined;
       // 止めた操作があるときの相談は、分身が確認を書いていても、必ずプログラムが組む。分身の確認の選択肢は、許可に見えても
       // 許可を作らない（選んでも、分身はまた止まる）ので使わず、文章だけを「分身の説明」に添える。
@@ -1045,11 +1100,37 @@ async function runTicketOnce(
               : consult.flatMap((k, i) =>
                   deniedCallsFor([k.op]) ? [i + 1] : [],
                 ),
+            refused,
           }),
           blockedDetails(consult.map((k) => k.op)),
-          undefined,
+          // 画面が「実行前に確認しています」と言えるように、全件が先に求められた操作の確認には印を付ける
+          asks.length === consult.length ? { requested: '1' } : undefined,
           permitCalls ? { stage, calls: permitCalls } : undefined,
+          {
+            stage,
+            shas: asks.map((a) => sha256Hex(canonicalJson(a.op.input))),
+          },
         );
+      }
+      if (capped)
+        return escalate(
+          'request_cap',
+          requestCapEscalation(stage, MAX_REQUESTED_CONSULTATIONS),
+        );
+      // 聞かずに決まった依頼（許可は要らない、本人が答えた）は、次の実行で分身に伝えて、同じステージをやり直す。1 回の実行で 1 回まで
+      if (
+        requests.settled.length &&
+        out.outcome === 'escalate' &&
+        !rerunForRequests.has(stage)
+      ) {
+        rerunForRequests.add(stage);
+        notes = requests.settled;
+        log(
+          'stage',
+          `${STAGE_LABEL[stage]}を、依頼への答えを伝えてやり直します`,
+        );
+        comments = await getComments();
+        continue;
       }
       if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo'))
         return escalate(out.outcome === 'wontdo' ? 'wontdo' : 'agent', written);

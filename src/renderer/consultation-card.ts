@@ -386,7 +386,11 @@ export function consultationCard(
       ? el('p', { class: 'answer-background' }, question)
       : null,
     !bundle && parsed?.blocked && !permitShown
-      ? blockedBlock(parsed.blocked, first?.escalation.marker?.attrs.reason)
+      ? blockedBlock(
+          parsed.blocked,
+          first?.escalation.marker?.attrs.reason,
+          first?.escalation.marker?.attrs.requested === '1',
+        )
       : null,
     // 許可の選択肢があるときは、操作の全文を、選択肢のすぐ上に開いて出す（まとめた相談では、全件が同じ操作）
     first?.permit && permitShown
@@ -394,6 +398,7 @@ export function consultationCard(
           first.permit,
           parsed?.blocked,
           first.escalation.marker?.attrs.reason,
+          first.escalation.marker?.attrs.requested === '1',
         )
       : null,
     cards.length

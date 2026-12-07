@@ -703,6 +703,8 @@ export interface BlockedOperation {
    * 許可の対象にできるか。Bash の固定した単純な 1 コマンドで（isGrantableCall）、許可できる種類で、かつ、その種類の規則を外した判定が allow になる（ほかの規則に触れない）ときだけ true
    */
   grantable?: boolean;
+  /** 分身が、試す前に確認を求めた操作（core/permission-requests.ts）。止められた操作ではない */
+  requested?: boolean;
 }
 
 /** 本人の許可を、ガードが 1 回の呼び出しに使うための口（core/grants.ts の GrantSession） */
@@ -731,6 +733,37 @@ function snapshot(
 }
 
 /**
+ * 呼び出し 1 件の判定と、許可の対象にできるか。止められた呼び出し（createDenialRecorder）と、分身が先に確認を求めた操作
+ * （core/permission-requests.ts）が、同じこの 1 つを通る（先に求めた操作だけ別の基準で許可の対象にする、ということが無いように）。
+ * 通常の判定が「本人の確認が要る（許可できる種類）」という拒否のときだけ、許可の対象になりうる。
+ * その種類の規則を外してもなお拒否なら（複合コマンドが別の規則にも触れる）、対象にしない
+ */
+export function judge(
+  tool: string,
+  input: Record<string, unknown>,
+  ctx: GuardContext,
+): {
+  decision: GuardDecision;
+  /** 止めた時点の入力の複製。JSON にできない入力は undefined */
+  copy?: Record<string, unknown>;
+  grantable: boolean;
+} {
+  const decision = decide(tool, input, ctx);
+  if (decision.behavior === 'allow') return { decision, grantable: false };
+  const kind = decision.escalation;
+  const copy = snapshot(input);
+  // 許可の対象は、Bash の固定した単純な 1 コマンドだけ。MCP とそのほかの道具は、種類が許可できても対象にしない
+  const grantable =
+    copy !== undefined &&
+    kind !== undefined &&
+    isPermittable(kind) &&
+    !ctx.readOnly &&
+    isGrantableCall(tool, copy) &&
+    decideIgnoring(tool, input, ctx, kind).behavior === 'allow';
+  return { decision, ...(copy ? { copy } : {}), grantable };
+}
+
+/**
  * ガードの判定を、拒否の記録つきで行う。canUseTool と PreToolUse フックの両方から呼ぶ。
  * 同じ tool_use id は 1 回だけ記録する（フックが先に拒否しても、後から canUseTool に来ても重複しない）。
  */
@@ -753,21 +786,10 @@ export function createDenialRecorder(
     input: Record<string, unknown>,
     toolUseId: string,
   ): GuardDecision => {
-    const d = decide(tool, input, ctx);
+    const { decision: d, copy, grantable } = judge(tool, input, ctx);
     if (d.behavior === 'allow') return d;
     const kind = d.escalation;
-    // 通常の判定が「本人の確認が要る（許可できる種類）」という拒否のときだけ、許可を探す。ほかの拒否は変えない。
-    // その種類の規則を外してもなお拒否なら（複合コマンドが別の規則にも触れる）、許可があっても通さない
-    const copy = snapshot(input);
-    // 許可の対象は、Bash の固定した単純な 1 コマンドだけ。MCP とそのほかの道具は、種類が許可できても対象にしない
-    const grantable =
-      copy !== undefined &&
-      kind !== undefined &&
-      isPermittable(kind) &&
-      !ctx.readOnly &&
-      isGrantableCall(tool, copy) &&
-      decideIgnoring(tool, input, ctx, kind).behavior === 'allow';
-    if (grantable && grants?.use({ tool, input, kind, toolUseId }))
+    if (grantable && kind && grants?.use({ tool, input, kind, toolUseId }))
       return { behavior: 'allow' };
     if (seen.has(toolUseId)) return d;
     seen.add(toolUseId);
