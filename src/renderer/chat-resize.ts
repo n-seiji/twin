@@ -48,24 +48,32 @@ export function chatResizeHandle(): HTMLElement {
   });
   let width = apply(stored(), handle);
 
+  // 動きと離す操作は window で聞く。ホームは定期的に描き直され、つまみが一度 DOM から外れると
+  // pointer capture が切れて pointerup が届かず、離したあともカーソルを当てるだけで幅が変わってしまう
   handle.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0) return;
     down.preventDefault();
-    handle.setPointerCapture(down.pointerId);
     handle.classList.add('dragging');
     const startX = down.clientX;
     const startW = width;
+    const end = () => {
+      handle.classList.remove('dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      window.removeEventListener('blur', end);
+      save(width);
+    };
     const move = (e: PointerEvent) => {
+      // ボタンが押されていない動きは、離したのを取りこぼしたということ。そこで終える
+      if ((e.buttons & 1) === 0) return end();
       // 右の欄は右端に付いているので、左へ引くほど広くなる
       width = apply(startW + (startX - e.clientX), handle);
     };
-    const up = () => {
-      handle.classList.remove('dragging');
-      handle.removeEventListener('pointermove', move);
-      save(width);
-    };
-    handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', up, { once: true });
-    handle.addEventListener('pointercancel', up, { once: true });
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    window.addEventListener('blur', end);
   });
   handle.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
