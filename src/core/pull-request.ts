@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Ticket, TicketComment, TicketKind } from '../shared/types';
 import type { AgentToken, MintOptions } from './agent-identity';
 import { FOOTER, type Escalation } from './prompts';
@@ -8,7 +9,7 @@ import {
   sanitizeProse,
   sanitizeTitle,
 } from './public-text';
-import { Tracker, type GhApi } from './tracker';
+import { Tracker, type BranchPull, type GhApi } from './tracker';
 
 /**
  * PR を作るのは、エージェントではなくプログラム。
@@ -46,8 +47,26 @@ const TYPE_OF_KIND: Record<TicketKind, string> = {
 };
 
 /**
+ * プログラムが書いた PR の印。本文の末尾の見えない 1 行で、タイトルと、この行より前の本文の SHA-256（先頭 16 文字）を持つ。
+ * 本人が PR のタイトルか本文を編集すると、ハッシュが合わなくなる。合わない PR は、分身は書き換えない（編集を上書きしない）
+ */
+const PULL_MARK = /\n?<!-- twin:pr hash=([0-9a-f]{16}) -->\s*$/;
+const pullHash = (title: string, body: string): string =>
+  createHash('sha256').update(`${title}\n${body}`).digest('hex').slice(0, 16);
+
+/** この PR が、プログラムが書いたままか（印があり、ハッシュが合う）。本人が編集していれば false */
+export function isUntouchedProgramPull(pr: {
+  title: string;
+  body: string;
+}): boolean {
+  const m = PULL_MARK.exec(pr.body);
+  return Boolean(m && m[1] === pullHash(pr.title, pr.body.slice(0, m.index)));
+}
+
+/**
  * PR のタイトルと本文。公開リポジトリに載るので、エージェントの文は無害化する（public-text.ts）。
- * 末尾の `Closes #n` は、プログラムが 1 行だけ書く（エージェントが書いた閉じる語は、無害化で落ちる）
+ * 末尾の `Closes #n` は、プログラムが 1 行だけ書く（エージェントが書いた閉じる語は、無害化で閉じる語として働かなくなる）。
+ * 最後に、編集を見分ける印（isUntouchedProgramPull）を付ける
  */
 export function buildPullRequest(i: {
   repo: string;
@@ -68,9 +87,10 @@ export function buildPullRequest(i: {
   const body =
     written ||
     `## 何を変えたか\n課題「${sanitizeLine(i.ticket.title, { ...o, max: 200 })}」への対応です。経緯と確認した内容は、Issue #${i.ticket.number} のコメントにあります。`;
+  const text = `${body}\n\nCloses #${i.ticket.number}${FOOTER}`;
   return {
     title,
-    body: `${body}\n\nCloses #${i.ticket.number}${FOOTER}`,
+    body: `${text}\n<!-- twin:pr hash=${pullHash(title, text)} -->`,
   };
 }
 
@@ -138,6 +158,10 @@ export function pullCreators(d: {
 
 export type EnsureResult =
   | { kind: 'exists'; number: number; url: string }
+  /** 本人が閉じた（マージしていない）PR がある。新しい PR は作らない（本人が断ったものを、作り直さない） */
+  | { kind: 'closed'; number: number; url: string }
+  /** マージ済みの PR がある。作るものは無い */
+  | { kind: 'merged'; number: number; url: string }
   | {
       kind: 'created';
       number: number;
@@ -161,21 +185,39 @@ export interface EnsureContext {
   creators: PullCreators;
 }
 
+/** この作業ブランチに、すでに PR があるときの結果（open を優先し、次にマージ済み、最後に閉じたもの） */
+function settledPull(
+  pulls: BranchPull[],
+): Extract<EnsureResult, { kind: 'exists' | 'closed' | 'merged' }> | undefined {
+  for (const kind of ['open', 'merged', 'closed'] as const) {
+    const pr = pulls.find((p) => p.state === kind);
+    if (pr)
+      return {
+        kind: kind === 'open' ? 'exists' : kind,
+        number: pr.number,
+        url: pr.url,
+      };
+  }
+  return undefined;
+}
+
 const NO_PERMISSION =
   /HTTP (?:401|403|404)|Resource not accessible|Bad credentials/i;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * PR があることを確かめ、無ければ作る。投げない（失敗は kind: 'failed'）。
- * 作る条件は、GitHub が見せるものだけ: 作業ブランチが GitHub にあり、ベースより先のコミットがあり、open の PR が無い。
+ * 作る条件は、GitHub が見せるものだけ: 作業ブランチが GitHub にあり、ベースより先のコミットがあり、この作業ブランチの PR が
+ * どの状態でも無い（閉じた PR は本人が断ったもの、マージ済みは終わったもの。どちらも作り直さない）。
  * エージェントが書き換えられるローカルの git は見ない
  */
 export async function ensurePullRequest(
   c: EnsureContext,
 ): Promise<EnsureResult> {
   try {
-    const found = await c.tracker.findOpenPulls(c.repo, c.branch);
-    if (found.length) return { kind: 'exists', ...found[0]! };
+    const found = await c.tracker.findBranchPulls(c.repo, c.branch);
+    const settled = settledPull(found);
+    if (settled) return settled;
     const ahead = await c.tracker.branchAhead(c.repo, c.baseBranch, c.branch);
     if (!ahead.exists) return { kind: 'no_branch' };
     if (ahead.ahead === 0) return { kind: 'not_ahead' };
@@ -216,9 +258,10 @@ export async function ensurePullRequest(
     } catch (error) {
       // 同時に別の経路が作っていたときは、できているので成功にする
       const raced = await c.tracker
-        .findOpenPulls(c.repo, c.branch)
+        .findBranchPulls(c.repo, c.branch)
         .catch(() => []);
-      if (raced.length) return { kind: 'exists', ...raced[0]! };
+      const already = settledPull(raced);
+      if (already) return already;
       throw error;
     }
   } catch (error) {
@@ -238,6 +281,38 @@ export async function ensurePullRequestWithRetry(
   onRetry?.(first.error);
   await sleep(3000);
   return ensurePullRequest(c);
+}
+
+/**
+ * 実装が提案した title と body で、プログラムが作った draft の PR の文を更新する。
+ * 再実行では、PR を実装の前に（既定の文で）作るので、エージェントの文は、実装が終わってからでないと使えない。
+ * 更新するのは、いま GitHub にある PR が、プログラムが書いたまま（印とハッシュが合う）のときだけ。本人が編集した PR は書き換えない。
+ * 投げない。結果の種類だけ返す
+ */
+export async function refreshPullText(
+  c: EnsureContext,
+  number: number,
+): Promise<'updated' | 'unchanged' | 'edited' | 'closed' | 'failed'> {
+  if (!c.proposal) return 'unchanged';
+  try {
+    const live = (await c.tracker.findBranchPulls(c.repo, c.branch)).find(
+      (p) => p.number === number,
+    );
+    if (!live || live.state !== 'open') return 'closed';
+    if (!isUntouchedProgramPull(live)) return 'edited';
+    const next = buildPullRequest({
+      repo: c.repo,
+      ticket: c.ticket,
+      proposal: c.proposal,
+      secrets: c.secrets,
+    });
+    if (next.title === live.title && next.body === live.body)
+      return 'unchanged';
+    await c.tracker.updatePull(c.repo, number, next);
+    return 'updated';
+  } catch {
+    return 'failed';
+  }
 }
 
 /** GitHub のエラーを、平易な言葉にする（原文は短く添える） */
@@ -294,9 +369,40 @@ export function prFailedEscalation(
   };
 }
 
+/** 本人が閉じた PR がある。新しい PR は作らず、本人に決めてもらう */
+export const PR_CLOSED_REASON = 'pr_closed';
+/** 閉じた PR の確認の「再オープンした」の選択肢の文。答えをこの文で読み戻す */
+export const PR_REOPENED_LABEL = 'PR を再オープンした';
+
+export function prClosedEscalation(pr: {
+  number: number;
+  url: string;
+}): Escalation {
+  return {
+    headline: '閉じた PR がある',
+    background: `この作業ブランチの PR #${pr.number}（${pr.url}）は、マージされずに閉じられています。閉じたのはあなたの判断かもしれないので、分身は新しい PR を作りません。`,
+    question: 'どうしますか？',
+    options: [
+      {
+        label: PR_REOPENED_LABEL,
+        consequence:
+          'GitHub で PR を開き直してから選んでください。この PR を前提に、続きから進めます。',
+      },
+      {
+        label: '方針を書いて指示する',
+        consequence:
+          '書いた方針を持って、実装の段階をやり直します。PR は、あなたが再オープンするまで作りません。',
+        needs_input: true,
+        input_hint: '直してほしい点や、進め方',
+      },
+    ],
+    look_at: [],
+  };
+}
+
 /**
- * 「PR を作れなかった」確認に、本人が「もう一度試す」と答えたか。
- * 答えたときだけ、実装のやり直し（エージェントの実行）をせず、PR を作る手順だけをやり直す。
+ * 「PR を作れなかった」確認に本人が「もう一度試す」と答えた、または「閉じた PR がある」確認に「再オープンした」と答えたか。
+ * 答えたときだけ、実装のやり直し（エージェントの実行）をせず、PR を確かめる手順だけをやり直す。
  * 実装の成果は、確認より前のステージのコメントが advance で終わっていること
  */
 export function prRetryRequested(
@@ -307,7 +413,13 @@ export function prRetryRequested(
     (c) => c.author === owner && c.marker?.kind === 'escalation',
   );
   const ask = comments[at];
-  if (!ask || ask.marker?.attrs.reason !== PR_FAILED_REASON) return false;
+  const answer =
+    ask?.marker?.attrs.reason === PR_FAILED_REASON
+      ? PR_RETRY_LABEL
+      : ask?.marker?.attrs.reason === PR_CLOSED_REASON
+        ? PR_REOPENED_LABEL
+        : undefined;
+  if (!ask || !answer) return false;
   const stage = comments
     .slice(0, at)
     .findLast((c) => c.author === owner && c.marker?.kind === 'stage');
@@ -322,25 +434,71 @@ export function prRetryRequested(
   return (
     replies.length > 0 &&
     replies.every((r) =>
-      new RegExp(`^\\d+\\.\\s*${PR_RETRY_LABEL}`).test(r.body.trim()),
+      new RegExp(`^\\d+\\.\\s*${answer}`).test(r.body.trim()),
     )
   );
 }
 
+/** 画面に出すときの、ボタンの意味。answer: 相談への答えが「PR を作る」こと。replaces: 相談には答えず、PR を作って先へ進める */
+export type OpenPrOffer = 'answer' | 'replaces';
+
+/** 相談の記録（分身の本体が書いたもの）から分かる、いまの相談の事実。文面は使わない */
+export interface RecoverAsk {
+  /** いまの確認の、core の記録の reason。記録が無ければ undefined（古い確認、別の Mac で出した確認） */
+  reason: string | undefined;
+  /** その確認に、許可の記録（止めた操作の入力）か、許可を求めた操作の記録がある */
+  hasPermitRecord: boolean;
+  /** 止めた操作を見せる相談の、止めた操作の種類（ガードの判定）。記録が無ければ undefined */
+  kinds?: string[];
+}
+
+/** PR を作ることが答えだと、reason だけで言える相談（プログラムが組んだ「PR を作れなかった」、ガードが止めた PR の作成） */
+const PR_ANSWER_REASONS: readonly string[] = [PR_FAILED_REASON, 'open_pr'];
+/** 分身が自分で書いた確認。文面が PR の作成のことかは、プログラムには分からない */
+const AGENT_WRITTEN_REASON = 'agent';
+
 /**
- * 「PR を作って続ける」を出してよい / 受けてよいチケットか。分かるのは Issue の状態と段階だけで、
- * ブランチと PR の有無は、呼ぶ側が GitHub から確かめる（ensurePullRequest）。理由を返せば、受けない
+ * 「PR を作って続ける」を出してよい / 受けてよいか。分かるのは Issue の状態、段階、相談の記録だけで、
+ * ブランチと PR の有無は、呼ぶ側が GitHub から確かめる（ensurePullRequest）。
+ * 相談の種類（reason）は、記録から決める。文面（人に見せる文）は読まない:
+ * - PR を作ることが答えの相談（pr_failed。止めた操作が PR の作成だけの open_pr）: そのまま答えになる
+ * - 分身が書いた確認（agent）: 何を聞いているか分からないので、答えの代わりに押すボタンとして出す（replaces）
+ * - ほかの相談（マージ、作業用のコピーの汚れ、許可の依頼など）と、許可の記録があるものは出さない（許可の申し出を捨てないため）
  */
-export function recoverBlocker(
+export function recoverOffer(
   ticket: Ticket,
   owner: string,
-): string | undefined {
-  if (ticket.author !== owner) return '本人が作った Issue ではありません';
-  if (ticket.state === 'closed') return 'Issue は閉じています';
-  if (!ticket.needsHuman) return 'いまは本人の返答待ちではありません';
+  ask: RecoverAsk,
+): { offer: OpenPrOffer } | { blocker: string } {
+  if (ticket.author !== owner)
+    return { blocker: '本人が作った Issue ではありません' };
+  if (ticket.state === 'closed') return { blocker: 'Issue は閉じています' };
+  if (!ticket.needsHuman)
+    return { blocker: 'いまは本人の返答待ちではありません' };
   if (ticket.stage !== 'implementation')
-    return '実装の段階の返答待ちのチケットだけ、PR を作って続けられます';
-  return undefined;
+    return {
+      blocker: '実装の段階の返答待ちのチケットだけ、PR を作って続けられます',
+    };
+  if (ask.reason === undefined)
+    return { blocker: 'いまの確認の記録が、この Mac にありません' };
+  if (ask.hasPermitRecord)
+    return {
+      blocker:
+        'いまの確認には、許可の記録があります。確認に答えてください（PR を作ると、許可の申し出が消えます）',
+    };
+  // open_pr の相談は、止めた操作が PR の作成だけのときだけ。外部への送信などが一緒に止められていれば、PR を作っても答えにならない
+  if (ask.reason === 'open_pr')
+    return ask.kinds?.length && ask.kinds.every((k) => k === 'open_pr')
+      ? { offer: 'answer' }
+      : {
+          blocker:
+            'いまの確認には、PR の作成のほかに止めた操作があります。確認に答えてください',
+        };
+  if (PR_ANSWER_REASONS.includes(ask.reason)) return { offer: 'answer' };
+  if (ask.reason === AGENT_WRITTEN_REASON) return { offer: 'replaces' };
+  return {
+    blocker: `いまの確認（${ask.reason}）は、PR を作ることでは答えになりません`,
+  };
 }
 
 /** 「PR を作って続ける」を押したあとに、本人の返答として Issue に書く文 */

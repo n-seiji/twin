@@ -6,7 +6,12 @@ import {
 import type { AskGroup } from '../shared/ask-group';
 import type { RecordedOperation } from '../shared/operations';
 import { permitKey, type PermitOffer } from '../shared/permit';
-import type { PullRequest, TicketComment, TicketDetail } from '../shared/types';
+import type {
+  OpenPullRequestOffer,
+  PullRequest,
+  TicketComment,
+  TicketDetail,
+} from '../shared/types';
 import { blockedSentence, explanationRows } from './escalation-view';
 
 // まとめた相談の答えを 1 件ずつ送る直前の確かめ。本人が読んだものにしか答えない、という約束をここで守る。
@@ -24,8 +29,8 @@ export interface ConsultDetail {
   permit?: PermitOffer;
   /** いまの確認が見せた操作の全文（コアの記録から。公開コメントにはコマンドの文字が無い） */
   operations?: RecordedOperation[];
-  /** 実装の段階で返答待ちで、ブランチは GitHub にあるのに PR が無い（core が確かめた値）。「PR を作って続ける」を出す */
-  canOpenPullRequest?: boolean;
+  /** 「PR を作って続ける」を出すときの意味（core が GitHub と相談の記録から決めた値） */
+  canOpenPullRequest?: OpenPullRequestOffer;
 }
 
 /** カードに出した選択肢のうち、答えの中身を決めるところ（これが、送る直前の確認と食い違ったら送らない） */

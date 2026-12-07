@@ -164,7 +164,7 @@ function validDenial(r: Partial<DenialRecord> | undefined): r is DenialRecord {
 }
 
 /** 本人のコメントで確認の印があり、分身の本体が出した確認の記録（consultations）に同じコメントがあるとき、その記録 */
-function trustedConsultation(
+export function trustedConsultation(
   home: TwinHome,
   ticket: string,
   comment: TicketComment | undefined,

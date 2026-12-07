@@ -205,6 +205,9 @@ export interface PullRequest {
   updatedAt: string;
 }
 
+/** 「PR を作って続ける」の意味。answer: 相談への答えが「PR を作る」こと。replaces: 相談には答えず、PR を作って先へ進める */
+export type OpenPullRequestOffer = 'answer' | 'replaces';
+
 export interface TicketDetail {
   ticket: Ticket;
   comments: TicketComment[];
@@ -216,8 +219,12 @@ export interface TicketDetail {
   permit?: PermitOffer;
   /** いまの確認が見せた操作の全文。コアが相談と一緒に残した記録から作る（公開コメントにはコマンドの文字が無い）。記録が無ければ出せない */
   operations?: RecordedOperation[];
-  /** 実装の段階で本人の返答待ちで、open の PR が無く、GitHub の作業ブランチがベースより先にあるとき true。「PR を作って続ける」を出してよい（コアが GitHub から確かめた値） */
-  canOpenPullRequest?: boolean;
+  /**
+   * 「PR を作って続ける」を出してよいとき、その意味（コアが GitHub と相談の記録から決めた値。相談の文面は読まない）。
+   * 実装の段階で本人の返答待ちで、PR が（閉じたものやマージ済みも含めて）無く、GitHub の作業ブランチがベースより先にあるときだけ付く。
+   * answer: 相談への答えが「PR を作る」こと（PR を作れなかった確認など）。replaces: 分身が自分で書いた確認で、PR の作成は答えの代わり（相談には答えない）
+   */
+  canOpenPullRequest?: OpenPullRequestOffer;
 }
 
 /** config.yaml（仕様書 5.2） */

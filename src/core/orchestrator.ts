@@ -89,9 +89,12 @@ import {
   type VerifiedRecord,
 } from './landing';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
+import { sanitizeLine, sanitizeProse } from './public-text';
 import { ghCli, type GhApi, type Tracker } from './tracker';
 import {
   ensurePullRequestWithRetry,
+  prClosedEscalation,
+  refreshPullText,
   parsePullProposal,
   plainGitHubError,
   prFailedEscalation,
@@ -517,6 +520,7 @@ async function runTicketOnce(
       ref,
       branch,
       baseBranch: config.defaults.base_branch,
+      autonomy: config.autonomy,
       owner,
       comments: await getComments(),
       tracker,
@@ -757,7 +761,12 @@ async function runTicketOnce(
     /** 相談の記録に足す値（分身が先に許可を求めた依頼の SHA-256、上限で聞かなかった依頼、「この操作なしで続ける」の番号、アプリが全文を出すための入力） */
     extra?: Pick<
       ConsultationRecord,
-      'stage' | 'requested' | 'skipped' | 'declineOption' | 'operations'
+      | 'stage'
+      | 'requested'
+      | 'skipped'
+      | 'declineOption'
+      | 'operations'
+      | 'kinds'
     >,
   ) => {
     // 確認の文は、分身が書いたものも、分身の文を引用して組んだものも、公開の場に書く前に無害化する
@@ -781,7 +790,17 @@ async function runTicketOnce(
         };
     const posted = await tracker.comment(
       ref,
-      escalationComment(escalationId, reason, shown, details, attrs),
+      escalationComment(
+        escalationId,
+        reason,
+        shown,
+        // 止めた操作の詳細も、宛先など、エージェントの入力から取った文字を含むので無害化する
+        details && {
+          summary: sanitizeLine(details.summary, { repo: ref.repo }),
+          body: sanitizeProse(details.body, { repo: ref.repo }),
+        },
+        attrs,
+      ),
     );
     // 確認の印は本人のアカウントで誰でも書けるので、分身の本体が出したことを記録する。マージの確認は、この記録にあるものだけを読む
     home.appendJsonl('state/consultations.jsonl', {
@@ -834,20 +853,29 @@ async function runTicketOnce(
    * 作れなければ、1 回やり直してから、本人に聞く（「PR を手で作る」案は出さない）。聞いたときだけ、その return を返す
    */
   let prKnown = false;
-  const ensurePr = async (proposal?: PullProposal) => {
-    if (!autoPr || prKnown) return undefined;
+  /** この作業ブランチの open の PR の番号（ensurePr で分かったもの） */
+  let prNumber: number | undefined;
+  const prContext = (proposal?: PullProposal) => {
     const t = ticket as Ticket;
+    return {
+      tracker,
+      repo: ref.repo,
+      branch,
+      baseBranch: config.defaults.base_branch,
+      ticket: { number: t.number, title: t.title, kind: t.kind },
+      proposal,
+      secrets,
+      creators,
+    };
+  };
+  const ensurePr = async (
+    proposal?: PullProposal,
+    /** 閉じた PR を、聞かずに通す（実装の最初で、本人が閉じた PR の確認に答えたあと。実装をやり直してから、もう一度聞く） */
+    closedOk = false,
+  ) => {
+    if (!autoPr || prKnown) return undefined;
     const result = await ensurePullRequestWithRetry(
-      {
-        tracker,
-        repo: ref.repo,
-        branch,
-        baseBranch: config.defaults.base_branch,
-        ticket: { number: t.number, title: t.title, kind: t.kind },
-        proposal,
-        secrets,
-        creators,
-      },
+      prContext(proposal),
       deps.sleep,
       (error) =>
         log(
@@ -858,9 +886,20 @@ async function runTicketOnce(
     switch (result.kind) {
       case 'exists':
         prKnown = true;
+        prNumber = result.number;
         return undefined;
+      case 'merged':
+        // マージ済みの PR がある。作るものは無い（あとの手順が、マージ済みとして扱う）
+        prKnown = true;
+        log('info', `PR #${result.number} はマージ済みです。PR は作りません`);
+        return undefined;
+      case 'closed':
+        // 閉じた PR は、本人が断ったものかもしれない。作り直さず、本人に聞く
+        if (closedOk) return undefined;
+        return escalate('pr_closed', prClosedEscalation(result));
       case 'created':
         prKnown = true;
+        prNumber = result.number;
         log(
           'info',
           `draft の PR #${result.number} を作りました（${
@@ -885,6 +924,27 @@ async function runTicketOnce(
           ),
         );
     }
+  };
+
+  /**
+   * 実装の提案（title、body）で、すでにある PR の文を更新する。再実行では、PR を実装の前に既定の文で作るので、
+   * 提案は実装が終わってからでないと使えない。本人が編集した PR は、書き換えない（pull-request.ts の refreshPullText）
+   */
+  const refreshPr = async (proposal: PullProposal | undefined) => {
+    if (!autoPr || !proposal || prNumber === undefined) return;
+    const result = await refreshPullText(prContext(proposal), prNumber);
+    if (result === 'updated')
+      log(
+        'info',
+        `PR #${prNumber} のタイトルと本文を、実装が書いた文に更新しました`,
+      );
+    else if (result === 'edited')
+      log(
+        'info',
+        `PR #${prNumber} は編集されている（またはエージェントが作った）ので、タイトルと本文は書き換えません`,
+      );
+    else if (result === 'failed')
+      log('error', `PR #${prNumber} のタイトルと本文を更新できませんでした`);
   };
 
   /** 調査はコミットも push もしない決まり。ガードをすり抜けた分を、git で確かめて記録する */
@@ -996,7 +1056,15 @@ async function runTicketOnce(
               c.marker.attrs.stage === 'implementation',
           )))
     ) {
-      const asked = await ensurePr();
+      // 本人が「閉じた PR がある」確認に答えたあとの実装の最初は、聞き直さない（方針を書いた答えなら、実装をやり直す。やり直しのあとで、また聞く）
+      const lastAsk = comments.findLast(
+        (c) => c.author === owner && c.marker?.kind === 'escalation',
+      );
+      const asked = await ensurePr(
+        undefined,
+        stage === 'implementation' &&
+          lastAsk?.marker?.attrs.reason === 'pr_closed',
+      );
       if (asked) return asked;
     }
 
@@ -1167,20 +1235,6 @@ async function runTicketOnce(
             )
             .join('\n')}`
         : '';
-      // エージェントの PR の作成をガードが止めても、ブランチが GitHub にあってベースより先なら、PR は分身の本体が作る。
-      // 止めた判定は変えず（止めたまま）、相談にしない。ほかの止めた操作は、いつもどおり相談にする
-      const prDenied = lead.blocked.some((b) => b.kind === 'open_pr');
-      const prByProgram =
-        prDenied &&
-        autoPr &&
-        stage === 'implementation' &&
-        (await tracker
-          .branchAhead(ref.repo, config.defaults.base_branch, branch)
-          .then((a) => a.exists && a.ahead > 0)
-          .catch(() => false));
-      const prDenialNote = prByProgram
-        ? '\n\n（分身の本体が書いた記録: エージェントの PR の作成はガードが止めました。作業ブランチは push 済みなので、PR は分身の本体が作ります）'
-        : '';
       await tracker.comment(
         ref,
         stageComment(
@@ -1192,8 +1246,7 @@ async function runTicketOnce(
             (requests.note || !capNote
               ? capNote
               : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`) +
-            prDenialNote,
-          ref.repo,
+            ref.repo,
         ),
       );
       if (
@@ -1235,7 +1288,7 @@ async function runTicketOnce(
         ...attachReports(
           lead.blocked,
           parseBlockedReports(out.blocked_actions),
-        ).filter((k) => !(prByProgram && k.op.kind === 'open_pr')),
+        ),
         ...asks,
       ];
       const written = isEscalation(out.escalation) ? out.escalation : undefined;
@@ -1277,6 +1330,7 @@ async function runTicketOnce(
             ...(skippedShas.length ? { skipped: skippedShas } : {}),
             declineOption: permitCalls ? 2 : 1,
             operations: storedOperations(consult.map((k) => k.op)),
+            kinds: consult.map((k) => k.op.kind),
           },
         );
       }
@@ -1293,6 +1347,7 @@ async function runTicketOnce(
             skipped: skippedShas,
             declineOption: 1,
             operations: storedOperations(ops),
+            kinds: ops.map((o) => o.kind),
           },
         );
       }
@@ -1358,8 +1413,11 @@ async function runTicketOnce(
 
     // 実装が push して終わったら、PR が無ければ作る（エージェントが作っていればそれを使う）。作れなければ本人に聞く
     if (stage === 'implementation' && route.includes('implementation')) {
+      const hadPr = prKnown;
       const asked = await ensurePr(pullProposal);
       if (asked) return asked;
+      // 作ったばかりの PR は、すでに提案の文で作ってある。前からある PR だけ、文を更新する
+      if (hadPr) await refreshPr(pullProposal);
     }
 
     // AI レビュー（10 章）
@@ -1502,6 +1560,22 @@ async function runTicketOnce(
         reviewComment(stage, r, pastRounds + 1, reviewedHead, ref.repo),
       );
       // コメントの印は本人のアカウントで書けるので、承認は、分身の本体が書いたことの記録と突き合わせて読む
+      // 承認は、いまある PR の番号にも結びつける（閉じた PR の承認が、同じコミットの別の PR に移らないように）。PR がまだ無いときは結びつけない
+      const approvedPr =
+        stage === 'review'
+          ? (prNumber ??
+            (await tracker
+              .findBranchPulls(ref.repo, branch)
+              .then((ps) => ps.find((p) => p.state === 'open')?.number)
+              .catch((error: unknown) => {
+                // 番号を結べないまま記録する。assist 以外では、結べていない承認は着地で使われず、本人に聞く
+                log(
+                  'error',
+                  `承認に結びつける PR の番号を読めませんでした: ${String(error)}`,
+                );
+                return undefined;
+              })))
+          : undefined;
       home.appendJsonl('state/approvals.jsonl', {
         ticket: id,
         commentId: posted.id,
@@ -1509,6 +1583,7 @@ async function runTicketOnce(
         verdict: r.verdict,
         head: reviewedHead,
         human_review: r.human_review,
+        ...(approvedPr !== undefined ? { pr: approvedPr } : {}),
       } satisfies ApprovalRecord);
       if (r.verdict === 'escalate') {
         return escalate(

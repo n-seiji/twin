@@ -82,6 +82,8 @@ export function landingEnv() {
         verdict: 'approve',
         head: HEAD_SHA,
         human_review: 'not_needed',
+        // 承認したときの PR の番号（openPull の既定）。分身の本体は、承認の記録に PR の番号を結びつける
+        pr: 7,
         ...over,
       });
     },

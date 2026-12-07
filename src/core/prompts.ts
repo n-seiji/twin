@@ -12,7 +12,7 @@ import {
 import { EXPLAIN_CAVEAT } from '../shared/escalation';
 import { escapeForDisplay } from '../shared/printable';
 import { marker } from './domain';
-import { sanitizeLine, sanitizeProse } from './public-text';
+import { isSameRepoUrl, sanitizeLine, sanitizeProse } from './public-text';
 
 /**
  * 各ステージの進め方（仕様書 6.3、9 章）と、エージェントの出力の形。
@@ -596,12 +596,11 @@ export function sanitizeEscalation(e: Escalation, repo?: string): Escalation {
   const prose = (t: string) =>
     sanitizeProse(t, { repo, escalation: true, max: 4000 });
   const line = (t: string) => sanitizeLine(t, { repo, max: 400 });
-  const sameRepoUrl = (url: string) =>
-    repo !== undefined &&
-    url.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/`);
+  // 無害化のあとで文字を足し引きしない（`@*x` から * を除くと通知になるなど）。除く文字と長さの上限は、無害化の前にかける
+  const headline = (t: string) => line(clipHeadline(t));
   return {
     ...e,
-    headline: line(e.headline),
+    headline: headline(e.headline),
     background: prose(e.background),
     question: prose(e.question),
     options: e.options.map((o) => ({
@@ -613,14 +612,16 @@ export function sanitizeEscalation(e: Escalation, repo?: string): Escalation {
     ...(e.recommended_reason !== undefined
       ? { recommended_reason: prose(e.recommended_reason) }
       : {}),
-    // 見てほしいもの: 同じ repo の github.com だけ。ほかは、書き手が選んだ宛先に本人を連れていくだけになる
+    // 見てほしいもの: 同じ repo の github.com だけ（public-text の isSameRepoUrl。パスを抜ける形、別の repo は通さない）。
+    // ラベルの [ ] は、無害化の前に除く（無害化が足す `[:]` を、あとから崩さないため）
     look_at: e.look_at
-      .filter((l) => sameRepoUrl(l.url))
-      .map((l) => ({ ...l, title: line(l.title) })),
+      .filter((l) => isSameRepoUrl(l.url, repo))
+      .map((l) => ({ ...l, title: line(l.title.replace(/[[\]]/g, '')) })),
     ...(e.explanations
       ? {
           explanations: e.explanations.map((x) => ({
             ...x,
+            action: line(x.action),
             purpose: line(x.purpose),
             ...(x.instead !== undefined ? { instead: line(x.instead) } : {}),
             ...(x.without !== undefined ? { without: line(x.without) } : {}),
@@ -871,6 +872,16 @@ const withoutSignature = (text: string): string =>
     .replace(/\s*<sub>[^<]*分身（twin）が書きました[^<]*<\/sub>\s*/g, '\n')
     .trim();
 
+/**
+ * 分身の本体が書く記録（許可した操作、許可を求めた依頼、上限）。定型の文だが、依頼の呼び名や拒否の理由に、
+ * エージェントの入力から取った文字が入りうるので、行ごとに無害化する（行の並びと空行は変えない）
+ */
+const recordNote = (note: string, repo?: string): string =>
+  note
+    .split('\n')
+    .map((l) => (l.trim() ? sanitizeLine(l, { repo, max: 600 }) : l))
+    .join('\n');
+
 export function stageComment(
   stage: Stage,
   out: StageOutput,
@@ -888,7 +899,7 @@ export function stageComment(
   return `${marker('stage', { stage, run, outcome: out.outcome })}
 ### ${STAGE_LABEL[stage]}
 
-${scope}${prose(withoutSignature(out.summary_markdown))}${out.pr_url ? `\n\nPR: ${sanitizeLine(out.pr_url, { repo })}` : ''}${note}${FOOTER}`;
+${scope}${prose(withoutSignature(out.summary_markdown))}${out.pr_url ? `\n\nPR: ${sanitizeLine(out.pr_url, { repo })}` : ''}${recordNote(note, repo)}${FOOTER}`;
 }
 
 /**
@@ -965,7 +976,7 @@ export function reviewComment(
   const places = (r.look_at ?? [])
     .map(
       (p) =>
-        `- \`${p.file}${p.lines ? `:${p.lines}` : ''}\`: ${sanitizeLine(p.why, { repo })}`,
+        `- \`${sanitizeLine(`${p.file}${p.lines ? `:${p.lines}` : ''}`, { repo, max: 200 }).replace(/`/g, "'")}\`: ${sanitizeLine(p.why, { repo })}`,
     )
     .join('\n');
   // 分身が読み戻す正本は印の隣の 1 行（URL エンコードして、--> などで切れないようにする）。下の節は人が読む用
@@ -1062,7 +1073,12 @@ export function escalationComment(
     )
     .join('\n');
   const links = e.look_at
-    .map((l) => `- [${l.title.replace(/[[\]]/g, '')}](${l.url})`)
+    .map(
+      (l) =>
+        // 見てほしいもの（sanitizeEscalation を通ったもの）。ラベルの括弧は、削らずに \ で打ち消す（削ると `[:]` が崩れる）。
+        // URL の & は文字参照に使えないよう &amp; にする（`&#46;` で `.` を作れない）
+        `- [${l.title.replace(/[[\]]/g, '\\$&')}](${l.url.replace(/&/g, '&amp;')})`,
+    )
     .join('\n');
   return `${marker('escalation', { id, reason, ...attrs })}
 ### 判断をお願いします

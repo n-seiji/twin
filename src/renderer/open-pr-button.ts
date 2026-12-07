@@ -1,22 +1,35 @@
+import type { OpenPullRequestOffer } from '../shared/types';
 import { el, errorText } from './dom';
 
 /** 「PR を作って続ける」を出すときの文。ボタンの名前と、押したあとに起きること */
 export const OPEN_PR_LABEL = 'PR を作って続ける';
+/** 相談への答えが「PR を作る」ことではないときのボタン。押すと、いまの相談には答えずに先へ進むことを、名前で伝える */
+export const OPEN_PR_REPLACES_LABEL =
+  'この相談には答えず、PR を作って先へ進める';
 const OPEN_PR_NOTE =
   '分身の本体が draft の PR を作り、続きを進めます（PR を手で作る必要はありません）';
+const OPEN_PR_REPLACES_NOTE =
+  '上の相談は答えたことになりません。分身が聞いていることが PR の作成ではないときは、選択肢に答えてください';
 
 /**
  * 実装の段階で止まっていて、ブランチは GitHub にあるのに PR が無いチケットのボタン。
- * 渡すのはチケットの id だけ。状態・ブランチ・PR は core が GitHub から確かめる。
- * 成功すると実行が始まり、画面は onRunState で描き直される。失敗したときだけ、理由を出して操作を戻す
+ * 渡すのはチケットの id だけ。状態・ブランチ・PR・相談の種類は core が確かめる。
+ * 成功すると実行が始まり、画面は onRunState で描き直される。失敗したときだけ、理由を出して操作を戻す。
+ * replaces のときは、選択肢の答えではないことが分かるよう、控えめなボタン（secondary）で、名前を変えて出す
  */
 export function openPrButton(
   ticketId: string,
   /** 失敗を出す場所に使うクラス（ボタンのすぐ下に出す） */
   after?: () => void,
+  offer: OpenPullRequestOffer = 'answer',
 ): HTMLElement {
+  const label = offer === 'replaces' ? OPEN_PR_REPLACES_LABEL : OPEN_PR_LABEL;
   const status = el('p', { class: 'answer-error', role: 'alert' }, '');
-  const button = el('button', { type: 'button' }, OPEN_PR_LABEL);
+  const button = el(
+    'button',
+    { type: 'button', ...(offer === 'replaces' ? { class: 'secondary' } : {}) },
+    label,
+  );
   button.addEventListener('click', () => {
     if (button.disabled) return;
     button.disabled = true;
@@ -28,7 +41,7 @@ export function openPrButton(
       .catch((e: unknown) => {
         status.textContent = errorText(e);
         button.disabled = false;
-        button.textContent = OPEN_PR_LABEL;
+        button.textContent = label;
       });
   });
   return el(
@@ -38,7 +51,11 @@ export function openPrButton(
       'div',
       { class: 'row' },
       button,
-      el('span', { class: 'muted' }, OPEN_PR_NOTE),
+      el(
+        'span',
+        { class: 'muted' },
+        offer === 'replaces' ? OPEN_PR_REPLACES_NOTE : OPEN_PR_NOTE,
+      ),
     ),
     status,
   );

@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Autonomy, PullRequest, TicketComment } from '../shared/types';
 import { isLandingReason, type LandingReason } from '../shared/ask-group';
 import { marker, ticketId, type TicketRef } from './domain';
+import { sanitizeLine } from './public-text';
 import {
   FOOTER,
   parseReviewDetail,
@@ -204,6 +205,8 @@ export interface ConsultationRecord {
   declineOption?: number;
   /** 相談が見せた操作の入力（正規化した JSON）。公開コメントにはコマンドの文字を書かないので、アプリは全文をここから出す */
   operations?: { n: number; tool: string; input: string; sha256: string }[];
+  /** 止めた操作の種類（ガードの判定。止めた操作を見せる相談だけ）。「PR を作って続ける」が、PR の作成だけの相談かを見分けるのに使う */
+  kinds?: string[];
 }
 
 /**
@@ -240,7 +243,20 @@ export interface ApprovalRecord {
   verdict: string;
   head?: string;
   human_review?: string;
+  /** 承認したときにあった PR の番号。結びついた承認は、ほかの番号の PR には使わない（閉じた PR の承認が、同じコミットの新しい PR に移らない）。PR がまだ無かったときは無い */
+  pr?: number;
 }
+
+/**
+ * 承認の記録が、この PR に使えるか。PR の番号に結びついた記録は、同じ番号の PR にだけ使える。
+ * 結びついていない記録（承認のときに PR が無かった）は、assist だけ使える（assist は、承認のあとに PR を出すため）。
+ * assist 以外は、承認のときに PR があるので、結びついていない記録は使わない
+ */
+const approvalFitsPr = (
+  r: ApprovalRecord,
+  pr: number,
+  autonomy: Autonomy,
+): boolean => (r.pr === undefined ? autonomy === 'assist' : r.pr === pr);
 
 interface ReviewInfo {
   head?: string;
@@ -357,6 +373,8 @@ function approvedReview(
   approvals: ApprovalRecord[],
   ticket: string,
   log: LandingContext['log'],
+  pr: number,
+  autonomy: Autonomy,
 ): { review?: ReviewInfo; unrecorded: number } {
   const marked = comments.filter(
     (x) =>
@@ -365,7 +383,9 @@ function approvedReview(
       x.marker.attrs.gate === 'review',
   );
   const recorded = marked.filter((x) =>
-    approvals.some((r) => recordMatches(r, x, ticket)),
+    approvals.some(
+      (r) => recordMatches(r, x, ticket) && approvalFitsPr(r, pr, autonomy),
+    ),
   );
   const unrecorded = marked.length - recorded.length;
   for (const x of marked)
@@ -581,6 +601,8 @@ export async function landPullRequest(
     c.approvals,
     ticketId(ref),
     log,
+    pr.number,
+    c.autonomy,
   );
   // 承認は、あのコミットに対するもの。確認で本人が「マージする」と答えたときは、確認が見せたコミットに対するもの
   const approved =
@@ -756,6 +778,7 @@ export async function landPullRequest(
     await tracker.comment(
       ref,
       mergedComment(pr, approved, {
+        repo: ref.repo,
         byOwner: confirmed,
         reviewReason: review?.reason ?? '',
         stat: {
@@ -828,7 +851,9 @@ function mergedComment(
   pr: Pick<PullRequest, 'number' | 'url'>,
   sha: string,
   why: {
+    repo: string;
     byOwner: boolean;
+    /** レビュアー（エージェント）が書いた理由。コメントの印から読み戻した、無害化していない値 */
     reviewReason: string;
     stat: DiffStat;
     verified: string;
@@ -836,7 +861,7 @@ function mergedComment(
 ): string {
   const reason = why.byOwner
     ? 'あなたの返答（マージする）に従いました。'
-    : `人の確認は要らないと判断しました。AI レビュアー: ${why.reviewReason}。変更は ${why.stat.lines} 行・${why.stat.files} ファイルで、人が見る決まりのパスには当たりません。確認: ${why.verified}。`;
+    : `人の確認は要らないと判断しました。AI レビュアー: ${sanitizeLine(why.reviewReason, { repo: why.repo, max: 400 })}。変更は ${why.stat.lines} 行・${why.stat.files} ファイルで、人が見る決まりのパスには当たりません。確認: ${why.verified}。`;
   return `${marker('merged', { pr: pr.number, sha })}
 ### マージしました
 
@@ -859,9 +884,13 @@ async function cleanup(
 
 /** その sha のマージを、分身が本人の許可のもとで行ったと言える記録があるか。承認の記録か、アプリで答えたマージの確認 */
 function mergeRecorded(
-  c: Pick<LandingContext, 'approvals' | 'consultations' | 'answers'>,
+  c: Pick<
+    LandingContext,
+    'approvals' | 'consultations' | 'answers' | 'autonomy'
+  >,
   ticket: string,
   sha: string,
+  pr: number,
 ): boolean {
   if (
     c.approvals.some(
@@ -869,7 +898,8 @@ function mergeRecorded(
         r.ticket === ticket &&
         r.gate === 'review' &&
         r.verdict === 'approve' &&
-        r.head === sha,
+        r.head === sha &&
+        approvalFitsPr(r, pr, c.autonomy),
     )
   )
     return true;
@@ -904,6 +934,7 @@ export async function recordMergeIfMissed(
     | 'workspaces'
     | 'exec'
     | 'approvals'
+    | 'autonomy'
     | 'consultations'
     | 'answers'
     | 'log'
@@ -922,7 +953,10 @@ export async function recordMergeIfMissed(
   const pr = pullRequests.find((p) => p.state === 'merged');
   if (!pr) return 'none';
   const { head, base } = await c.tracker.getPull(c.ref.repo, pr.number);
-  if (base !== c.baseBranch || !mergeRecorded(c, ticketId(c.ref), head)) {
+  if (
+    base !== c.baseBranch ||
+    !mergeRecorded(c, ticketId(c.ref), head, pr.number)
+  ) {
     c.log(
       'info',
       `PR #${pr.number} はマージ済みですが、分身のマージとは確かめられません（マージ先 ${base}、コミット ${short(head)}${base === c.baseBranch ? '、承認とマージの確認の記録が無い' : `、設定のベースブランチは ${c.baseBranch}`}）。人が別の場所でマージしたものとして、マージの印は書きません`,

@@ -8,7 +8,10 @@ import {
   prFailedEscalation,
   prRetryRequested,
   pullCreators,
-  recoverBlocker,
+  prClosedEscalation,
+  recoverOffer,
+  refreshPullText,
+  isUntouchedProgramPull,
 } from '../src/core/pull-request';
 import { Tracker } from '../src/core/tracker';
 import { escalationComment } from '../src/core/prompts';
@@ -38,7 +41,9 @@ describe('buildPullRequest', () => {
       ...base,
       proposal: { body: 'fixes #7\nResolves other/repo#3\nCloses #8' },
     });
-    expect(body.match(/\bcloses\b/gi)).toHaveLength(1);
+    // 閉じる語として働くのは、プログラムが書く 1 行だけ（エージェントの文は「→」で参照から離れる）
+    expect(body.match(/\bcloses\s+#\d+/gi)).toEqual(['Closes #7']);
+    expect(body.match(/\b(?:fixes|resolves|closes)\s*→/gi)).toHaveLength(3);
     expect(body).toContain('\n\nCloses #7\n');
   });
   it('提案が無ければ、種類と Issue の題から作る（バグは fix:）', () => {
@@ -233,7 +238,7 @@ describe('prRetryRequested', () => {
   });
 });
 
-describe('recoverBlocker', () => {
+describe('recoverOffer（相談の記録から決める。文面は読まない）', () => {
   const t = (over: Partial<Ticket> = {}): Ticket =>
     ({
       id: 'me/app#1',
@@ -245,13 +250,235 @@ describe('recoverBlocker', () => {
       stage: 'implementation',
       ...over,
     }) as Ticket;
+  const ask = (
+    reason: string | undefined,
+    hasPermitRecord = false,
+    kinds?: string[],
+  ) => ({ reason, hasPermitRecord, kinds });
   it('実装の段階で返答待ちの、本人の Issue だけ受ける', () => {
-    expect(recoverBlocker(t(), 'me')).toBeUndefined();
-    expect(recoverBlocker(t({ author: 'mallory' }), 'me')).toMatch(/本人/);
-    expect(recoverBlocker(t({ state: 'closed' }), 'me')).toMatch(/閉じて/);
-    expect(recoverBlocker(t({ needsHuman: false }), 'me')).toMatch(
-      /返答待ちではありません/,
+    expect(recoverOffer(t(), 'me', ask('agent'))).toEqual({
+      offer: 'replaces',
+    });
+    const blocker = (over: Partial<Ticket>) =>
+      (recoverOffer(t(over), 'me', ask('agent')) as { blocker: string })
+        .blocker;
+    expect(blocker({ author: 'mallory' })).toMatch(/本人/);
+    expect(blocker({ state: 'closed' })).toMatch(/閉じて/);
+    expect(blocker({ needsHuman: false })).toMatch(/返答待ちではありません/);
+    expect(blocker({ stage: 'review' })).toMatch(/実装の段階/);
+  });
+  it('PR を作ることが答えの相談（pr_failed、open_pr）は answer。分身が書いた確認（agent）は replaces', () => {
+    expect(recoverOffer(t(), 'me', ask('pr_failed'))).toEqual({
+      offer: 'answer',
+    });
+    expect(recoverOffer(t(), 'me', ask('open_pr', false, ['open_pr']))).toEqual(
+      { offer: 'answer' },
     );
-    expect(recoverBlocker(t({ stage: 'review' }), 'me')).toMatch(/実装の段階/);
+    expect(recoverOffer(t(), 'me', ask('agent'))).toEqual({
+      offer: 'replaces',
+    });
+  });
+  it.each([
+    'merge',
+    'merge_head',
+    'merge_blocked',
+    'review_blocked',
+    'external_send',
+    'request_cap',
+    'pr_closed',
+    'wontdo',
+  ])('%s の相談は、PR を作ることでは答えにならない', (reason) => {
+    expect(recoverOffer(t(), 'me', ask(reason))).toHaveProperty('blocker');
+  });
+  it('open_pr の相談でも、PR の作成のほかに止めた操作がある、または種類の記録が無いときは出さない', () => {
+    for (const kinds of [['open_pr', 'external_send'], [], undefined])
+      expect(
+        recoverOffer(t(), 'me', ask('open_pr', false, kinds)),
+      ).toHaveProperty('blocker');
+  });
+  it('許可の記録があれば、reason が何でも出さない。記録の無い（reason が分からない）相談も出さない', () => {
+    for (const reason of ['agent', 'open_pr', 'pr_failed'])
+      expect(
+        recoverOffer(t(), 'me', ask(reason, true, ['open_pr'])),
+      ).toHaveProperty('blocker');
+    expect(recoverOffer(t(), 'me', ask(undefined))).toHaveProperty('blocker');
+  });
+});
+
+describe('PR の印（本人の編集を見分ける）', () => {
+  const base = {
+    repo: 'me/app',
+    ticket: { number: 7, title: '題', kind: 'bug' as const },
+  };
+  it('プログラムが書いたままなら合い、タイトルか本文を編集すると合わない。印が無い PR は、プログラムのものではない', () => {
+    const built = buildPullRequest(base);
+    expect(isUntouchedProgramPull(built)).toBe(true);
+    expect(isUntouchedProgramPull({ ...built, title: `${built.title}!` })).toBe(
+      false,
+    );
+    expect(
+      isUntouchedProgramPull({ ...built, body: `追記\n${built.body}` }),
+    ).toBe(false);
+    expect(
+      isUntouchedProgramPull({
+        ...built,
+        body: built.body.replace(/\n<!-- twin:pr .*-->$/, ''),
+      }),
+    ).toBe(false);
+    expect(
+      isUntouchedProgramPull({ title: 't', body: 'エージェントが書いた' }),
+    ).toBe(false);
+  });
+  it('エージェントが印を偽造しても、ハッシュが合わなければ合わない', () => {
+    expect(
+      isUntouchedProgramPull({
+        title: 'x',
+        body: 'y\n<!-- twin:pr hash=0123456789abcdef -->',
+      }),
+    ).toBe(false);
+  });
+  it('印は、エージェントの文には入らない（< を無害化する）', () => {
+    const { body } = buildPullRequest({
+      ...base,
+      proposal: { body: '<!-- twin:pr hash=0123456789abcdef -->' },
+    });
+    expect(body.match(/<!-- twin:pr /g)).toHaveLength(1);
+  });
+});
+
+describe('閉じた PR、マージ済みの PR があるときは、新しい PR を作らない', () => {
+  const ctx = (g: ReturnType<typeof fakeGitHub>, extra = {}) => {
+    const tracker = new Tracker(g.gh);
+    return {
+      tracker,
+      repo: 'me/app',
+      branch: 'twin/app-1',
+      baseBranch: 'main',
+      ticket: { number: 1, title: '題' },
+      secrets: [],
+      creators: pullCreators({
+        owner: tracker,
+        repo: 'me/app',
+        mint: async () => {
+          throw new Error('使わない');
+        },
+        ghFor: () => g.gh,
+      }),
+      ...extra,
+    };
+  };
+  it('本人が閉じた PR（マージされていない）: closed。作らない', async () => {
+    const g = fakeGitHub();
+    g.state.branchAhead = 1;
+    g.openPull({ number: 5, state: 'closed' });
+    const r = await ensurePullRequest(ctx(g));
+    expect(r).toMatchObject({ kind: 'closed', number: 5 });
+    expect(g.created).toHaveLength(0);
+  });
+  it('マージ済みの PR: merged。作らない', async () => {
+    const g = fakeGitHub();
+    g.state.branchAhead = 1;
+    g.openPull({ number: 5, state: 'closed', merged: true });
+    expect(await ensurePullRequest(ctx(g))).toMatchObject({
+      kind: 'merged',
+      number: 5,
+    });
+    expect(g.created).toHaveLength(0);
+  });
+  it('open の PR があれば、閉じた古い PR があっても exists（open を優先）', async () => {
+    const g = fakeGitHub();
+    g.state.branchAhead = 1;
+    g.openPull({ number: 5, state: 'closed' });
+    g.openPull({ number: 6 });
+    expect(await ensurePullRequest(ctx(g))).toMatchObject({
+      kind: 'exists',
+      number: 6,
+    });
+  });
+  it('閉じた PR の確認の選択肢は「再オープンした」と「方針を書く」だけ。新しい PR を作る案は無い', () => {
+    const e = prClosedEscalation({
+      number: 5,
+      url: 'https://github.com/me/app/pull/5',
+    });
+    expect(e.options.map((o) => o.label)).toEqual([
+      'PR を再オープンした',
+      '方針を書いて指示する',
+    ]);
+  });
+});
+
+describe('refreshPullText（再実行で、実装の提案を既定の文の PR に反映する）', () => {
+  const setup = () => {
+    const g = fakeGitHub();
+    g.state.branchAhead = 1;
+    const tracker = new Tracker(g.gh);
+    const c = {
+      tracker,
+      repo: 'me/app',
+      branch: 'twin/app-1',
+      baseBranch: 'main',
+      ticket: { number: 1, title: '題' },
+      secrets: [],
+      creators: pullCreators({
+        owner: tracker,
+        repo: 'me/app',
+        mint: async () => {
+          throw new Error('使わない');
+        },
+        ghFor: () => g.gh,
+      }),
+    };
+    return { g, c };
+  };
+  const proposal = {
+    title: 'feat: 実装が書いた題',
+    body: '## 理由\n実装が書いた本文 @octocat',
+  };
+
+  it('プログラムが既定の文で作った PR は、提案の題と本文（無害化、Closes は 1 行）に更新する', async () => {
+    const { g, c } = setup();
+    const made = await ensurePullRequest(c);
+    expect(made.kind).toBe('created');
+    const n = (made as { number: number }).number;
+    expect(await refreshPullText({ ...c, proposal }, n)).toBe('updated');
+    expect(g.patches).toHaveLength(1);
+    const pull = g.pulls.find((p) => p.number === n)!;
+    expect(pull.title).toBe('feat: 実装が書いた題');
+    expect(pull.body).toContain('実装が書いた本文 ＠octocat');
+    expect(pull.body.match(/\bcloses\s+#\d+/gi)).toEqual(['Closes #1']);
+    expect(isUntouchedProgramPull(pull)).toBe(true);
+    // もう一度やっても、同じ文なので更新しない
+    expect(await refreshPullText({ ...c, proposal }, n)).toBe('unchanged');
+    expect(g.patches).toHaveLength(1);
+  });
+
+  it('本人がタイトルか本文を編集した PR は、書き換えない', async () => {
+    for (const edit of ['title', 'body'] as const) {
+      const { g, c } = setup();
+      const made = await ensurePullRequest(c);
+      const pull = g.pulls.find(
+        (p) => p.number === (made as { number: number }).number,
+      )!;
+      pull[edit] = `${pull[edit]}（本人の編集）`;
+      expect(await refreshPullText({ ...c, proposal }, pull.number)).toBe(
+        'edited',
+      );
+      expect(g.patches).toHaveLength(0);
+    }
+  });
+
+  it('エージェントが自分で作った PR（印が無い）は、書き換えない', async () => {
+    const { g, c } = setup();
+    g.openPull({ number: 9, title: '自分の題', body: '自分の本文' });
+    expect(await refreshPullText({ ...c, proposal }, 9)).toBe('edited');
+    expect(g.patches).toHaveLength(0);
+  });
+
+  it('閉じた PR は更新しない。提案が無ければ何もしない', async () => {
+    const { g, c } = setup();
+    g.openPull({ number: 9, state: 'closed' });
+    expect(await refreshPullText({ ...c, proposal }, 9)).toBe('closed');
+    expect(await refreshPullText(c, 9)).toBe('unchanged');
+    expect(g.patches).toHaveLength(0);
   });
 });

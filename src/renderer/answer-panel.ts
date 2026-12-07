@@ -1,4 +1,5 @@
 import type {
+  OpenPullRequestOffer,
   PullRequest,
   RunState,
   Ticket,
@@ -319,8 +320,8 @@ export function answerPanel(
   pullRequests: PullRequest[],
   permit?: PermitOffer,
   operations?: RecordedOperation[],
-  /** 実装の段階で返答待ちで、ブランチは GitHub にあるのに PR が無い（core が確かめた値） */
-  canOpenPullRequest?: boolean,
+  /** 「PR を作って続ける」を出すときの意味（core が確かめた値） */
+  canOpenPullRequest?: OpenPullRequestOffer,
 ): HTMLElement {
   const escalation = currentEscalation(comments);
   const parsed = escalation ? parseEscalation(escalation.body) : undefined;
@@ -497,7 +498,9 @@ export function answerPanel(
         )
       : null,
     permitHidden ? el('p', { class: 'muted' }, PERMIT_UNAVAILABLE) : null,
-    canOpenPullRequest ? openPrButton(t.id) : null,
+    canOpenPullRequest
+      ? openPrButton(t.id, undefined, canOpenPullRequest)
+      : null,
     prSection(pullRequests),
     // 勧める案が無いときの「勧めない理由」は、決める助けにならないので出さない
     parsed?.recommendedReason && options.some((o) => o.recommended)

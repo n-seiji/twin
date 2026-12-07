@@ -70,6 +70,8 @@ export const REASON_POLICY = {
   investigation_widen: 'never',
   // PR をアプリが作れなかった。1 件ごとに、GitHub のエラーが違う
   pr_failed: 'never',
+  // 本人が閉じた PR がある。新しい PR は作らず、再オープンか方針かを本人が決める
+  pr_closed: 'never',
   // 分身が許可を求めた回数の上限に達した。1 件ごとに、頼んだ操作が違う
   request_cap: 'never',
 } as const satisfies Record<string, 'bundle' | 'never'>;

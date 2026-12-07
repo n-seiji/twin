@@ -10,6 +10,7 @@ import {
   type RunState,
   type Ticket,
   type TicketAsk,
+  type TicketComment,
   type TicketDetail,
   type TicketKind,
   type TwinConfig,
@@ -42,7 +43,9 @@ import {
   permitOfferFor,
   recordedOperationsFor,
   readGrants,
+  trustedConsultation,
   trustedDenial,
+  DENIALS_FILE,
   type DenialRecord,
 } from './grants';
 import { mintAgentToken } from './agent-identity';
@@ -51,7 +54,8 @@ import {
   ensurePullRequestWithRetry,
   plainGitHubError,
   pullCreators,
-  recoverBlocker,
+  recoverOffer,
+  type RecoverAsk,
   recoveredReply,
 } from './pull-request';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
@@ -158,11 +162,17 @@ export class TwinService implements CoreRpc {
     const pullRequests = prs.pullRequests.filter((pr) =>
       belongsToTicket(pr, ref),
     );
-    // 「PR を作って続ける」を出すか: 実装の段階で本人の返答待ちで、open の PR が無く、GitHub の作業ブランチがベースより先にあるとき
+    // 「PR を作って続ける」を出すか: 実装の段階で本人の返答待ちで、相談の記録が「PR を作ること」を答えにできる種類で（recoverOffer）、
+    // この作業ブランチの PR が（閉じたもの、マージ済みも含めて）無く、GitHub の作業ブランチがベースより先にあるとき
+    const recover = recoverOffer(
+      ticket,
+      owner,
+      this.recoverAsk(id, current, owner),
+    );
     const canOpenPullRequest =
-      recoverBlocker(ticket, owner) === undefined &&
+      'offer' in recover &&
       !prs.errors.length &&
-      !pullRequests.some((pr) => pr.state === 'open' || pr.state === 'draft') &&
+      !pullRequests.length &&
       (await this.tracker
         .branchAhead(
           ref.repo,
@@ -170,7 +180,9 @@ export class TwinService implements CoreRpc {
           branchName(ref, defaults.branch_prefix),
         )
         .then((a) => a.exists && a.ahead > 0)
-        .catch(() => false));
+        .catch(() => false))
+        ? recover.offer
+        : undefined;
     return {
       ticket,
       comments,
@@ -182,9 +194,31 @@ export class TwinService implements CoreRpc {
     };
   }
 
+  /** いまの確認について、コアの記録から分かること（文面は読まない）。recoverOffer に渡す */
+  private recoverAsk(
+    id: string,
+    comment: TicketComment | undefined,
+    owner: string,
+  ): RecoverAsk {
+    const record = trustedConsultation(this.home, id, comment, owner);
+    return {
+      reason: record?.reason,
+      hasPermitRecord:
+        !!comment &&
+        (this.home
+          .readJsonl<{ ticket: string; commentId: number }>(DENIALS_FILE)
+          .some((r) => r.ticket === id && r.commentId === comment.id) ||
+          !!record?.requested?.length),
+      kinds: record?.kinds,
+    };
+  }
+
   /**
    * 「PR を作って続ける」。実装の段階で本人の返答待ちのチケットに、分身の本体が draft の PR を作り（orchestrator の実装の終わりと同じ手順）、
-   * 作れたら、本人の返答として PR を知らせて続ける。受け取るのはチケットの id だけで、チケットの状態、作業ブランチ、PR は、すべて GitHub から確かめる
+   * 作れたら、本人の返答として PR を知らせて続ける。受け取るのはチケットの id だけで、チケットの状態、いまの相談の種類、作業ブランチ、PR は、
+   * すべて GitHub と core の記録から確かめる。
+   * 実行の枠（this.current）を先に取り、PR を作る間も持つ（二重に押しても、別の実行が走っていても、PR の作成と実行が交ざらない）。
+   * 作れたら枠を空けてすぐに answerTicket を呼ぶ（同じ tick のうちに枠を取り直すので、間に別の実行は入らない）
    */
   async openPullRequestAndContinue(
     id: string,
@@ -196,17 +230,40 @@ export class TwinService implements CoreRpc {
       );
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
+    this.current = { ticket: id, abort: new AbortController() };
+    let answer: { text: string; consultationId: number };
+    try {
+      answer = await this.openPullRequest(id, ref, auth);
+    } catch (error) {
+      this.current = undefined;
+      throw error;
+    }
+    this.current = undefined;
+    return this.answerTicket(id, answer.text, auth, answer.consultationId);
+  }
+
+  /** 枠を持ったまま、条件を確かめて PR を作る。作れたら、本人の返答として書く文と、答える相談の id を返す */
+  private async openPullRequest(
+    id: string,
+    ref: TicketRef,
+    auth: AuthCredentials,
+  ): Promise<{ text: string; consultationId: number }> {
     const config = this.home.loadConfig();
     const [ticket, comments, owner] = await Promise.all([
       this.tracker.getTicket(ref),
       this.tracker.getComments(ref),
       this.tracker.viewer(),
     ]);
-    const blocker = recoverBlocker(ticket, owner);
-    if (blocker) throw new Error(`PR を作って続けられません: ${blocker}`);
     const asked = comments.findLast(
       (c) => c.author === owner && c.marker?.kind === 'escalation',
     );
+    const recover = recoverOffer(
+      ticket,
+      owner,
+      this.recoverAsk(id, asked, owner),
+    );
+    if ('blocker' in recover)
+      throw new Error(`PR を作って続けられません: ${recover.blocker}`);
     if (!asked)
       throw new Error(
         'PR を作って続けられません: 本人への確認が見つかりません',
@@ -247,6 +304,14 @@ export class TwinService implements CoreRpc {
         throw new Error(
           `PR はすでにあります（#${result.number}）。返答して、続きを進めてください`,
         );
+      case 'closed':
+        throw new Error(
+          `この作業ブランチの PR #${result.number} は閉じられています。新しい PR は作りません（再オープンするか、方針を書いて答えてください）`,
+        );
+      case 'merged':
+        throw new Error(
+          `この作業ブランチの PR #${result.number} はマージ済みです。PR は作りません`,
+        );
       case 'no_branch':
         throw new Error('作業ブランチが GitHub に無いので、PR は作れません');
       case 'not_ahead':
@@ -266,12 +331,10 @@ export class TwinService implements CoreRpc {
               : `本人の gh の身元。${result.fallback ?? '分身用の GitHub App が設定されていないため'}`
           }）: ${result.url}`,
         );
-        return this.answerTicket(
-          id,
-          recoveredReply(result.number, result.url),
-          auth,
-          asked.id,
-        );
+        return {
+          text: recoveredReply(result.number, result.url),
+          consultationId: asked.id,
+        };
     }
   }
 

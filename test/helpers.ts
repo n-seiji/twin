@@ -67,6 +67,8 @@ export function fakeGitHub() {
   };
   /** POST pulls の記録（作った PR のリクエストの本文、作った身元のトークン） */
   const created: { body: Record<string, unknown> }[] = [];
+  /** PATCH pulls/{n}（タイトルと本文の更新）の記録 */
+  const patches: { number: number; body: Record<string, unknown> }[] = [];
   /** PUT contents/{path}（ベースブランチへのコミット）の記録 */
   const puts: { path: string; body: Record<string, unknown> }[] = [];
   const blobSha = (text: string) =>
@@ -243,6 +245,16 @@ export function fakeGitHub() {
     const compare = /^repos\/me\/app\/compare\/main\.\.\.(.+)$/.exec(p);
     if (method === 'GET' && compare)
       return { ahead_by: state.branchAhead ?? 0, status: 'ahead' };
+    if (
+      method === 'PATCH' &&
+      pull &&
+      p === `repos/me/app/pulls/${pull.number}`
+    ) {
+      if (typeof b?.title === 'string') pull.title = b.title;
+      if (typeof b?.body === 'string') pull.body = b.body;
+      patches.push({ number: pull.number, body: b ?? {} });
+      return pull;
+    }
     if (method === 'POST' && p === 'repos/me/app/pulls') {
       const failure = state.createErrors.shift();
       if (failure) throw new Error(`gh api POST ${p}: ${failure}`);
@@ -298,6 +310,7 @@ export function fakeGitHub() {
     pulls,
     openPull,
     created,
+    patches,
     merges,
     checkRuns,
     runsBySha,

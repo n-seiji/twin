@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TwinHome } from '../src/core/home';
+import { TwinService } from '../src/core/service';
 import { runTicket } from '../src/core/orchestrator';
 import { stageComment, type StageOutput } from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
@@ -117,7 +118,10 @@ describe('実装が終わったとき、PR が無ければプログラムが dra
     const text = String(body.body);
     expect(text).toContain('## 理由');
     expect(text.match(/Closes #\d+/gi)).toEqual(['Closes #1']);
-    expect(text).toContain('`#99`');
+    expect(text).not.toMatch(
+      /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[\s:]+#99/i,
+    );
+    expect(text).toContain('#99');
     expect(text).toContain('分身（twin）が書きました');
     expect(
       events.some((e) => /draft の PR #101 を作りました/.test(e.text)),
@@ -152,7 +156,7 @@ describe('実装が終わったとき、PR が無ければプログラムが dra
     expect([...String(made.title)].length).toBeLessThanOrEqual(120);
     expect(String(made.title)).not.toContain('\n');
     const text = String(made.body);
-    expect(text).toContain('`@octocat`');
+    expect(text).toContain('＠octocat');
     expect(text).not.toContain('![x]');
     expect([...text].length).toBeLessThan(4000 + 200);
   });
@@ -442,60 +446,272 @@ describe('PR を作れないまま止まった、古いチケットを再実行�
   });
 });
 
-describe('エージェントの PR の作成をガードが止めたとき', () => {
+/** 実装の段階で止まって本人が返答した古いチケット（再実行の最初に PR を既定の文で作る）を用意する */
+function rerunAfterAnswer(g: ReturnType<typeof fakeGitHub>) {
+  g.state.branchAhead = 1;
+  g.issue.labels = [
+    { name: 'twin' },
+    { name: 'twin:kind/feature' },
+    { name: 'twin:implementation' },
+    { name: 'twin:needs-human' },
+  ];
+  const old: StageOutput = {
+    summary_markdown: '実装した',
+    outcome: 'escalate',
+  };
+  g.comments.push({
+    id: 1,
+    body: stageComment('implementation', old, 'r1'),
+    html_url: 'u#1',
+    created_at: '2026-11-30T00:00:01Z',
+    user: { login: 'me' },
+  });
+  g.comments.push({
+    id: 2,
+    body: '<!-- twin:escalation id=e-me-app-1-1 reason=agent -->\n### 判断をお願いします\n\n**どうする**\n\n#### 質問\nどうする？\n\n#### 選択肢\n1. 続ける（推奨）\n2. 方針を書く\n\n<sub>🤖 このコメントは分身（twin）が書きました</sub>',
+    html_url: 'u#2',
+    created_at: '2026-11-30T00:00:02Z',
+    user: { login: 'me' },
+  });
+  g.reply('続けて');
+}
+
+const proposal = {
+  title: 'feat: 実装が書いた題',
+  body: '## 理由\n実装が書いた本文\n\nCloses #99',
+};
+
+describe('再実行で、実装の提案を PR の文に反映する', () => {
+  it('プログラムが既定の文で作った PR は、実装が終わったあとに、提案の題と本文に更新する（Closes は 1 行のまま）', async () => {
+    const g = fakeGitHub();
+    rerunAfterAnswer(g);
+    const { agent } = scriptedAgent([
+      advance('実装した', { pull_request: proposal }),
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    const events: RunEvent[] = [];
+    await runWith(g.gh, agent, {}, events);
+    // 既定の文で 1 回作り、更新は 1 回
+    expect(g.created).toHaveLength(1);
+    expect(g.patches).toHaveLength(1);
+    const pull = g.pulls.find((p) => p.number === 101)!;
+    expect(pull.title).toBe('feat: 実装が書いた題');
+    expect(pull.body).toContain('実装が書いた本文');
+    expect(pull.body.match(/\bcloses\s+#\d+/gi)).toEqual(['Closes #1']);
+    expect(events.some((e) => /PR #101 のタイトルと本文を/.test(e.text))).toBe(
+      true,
+    );
+  });
+
+  it('本人が PR を編集していたら、書き換えない', async () => {
+    const g = fakeGitHub();
+    rerunAfterAnswer(g);
+    const { agent } = scriptedAgent([
+      () => {
+        // 実装の実行中に、本人が PR のタイトルを直した
+        g.pulls.find((p) => p.number === 101)!.title = '本人が直した題';
+        return { output: advance('実装した', { pull_request: proposal }) };
+      },
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    const events: RunEvent[] = [];
+    await runWith(g.gh, agent, {}, events);
+    expect(g.patches).toHaveLength(0);
+    expect(g.pulls.find((p) => p.number === 101)!.title).toBe('本人が直した題');
+    expect(events.some((e) => /書き換えません/.test(e.text))).toBe(true);
+  });
+
+  it('提案が無ければ、更新しない', async () => {
+    const g = fakeGitHub();
+    rerunAfterAnswer(g);
+    const { agent } = scriptedAgent([
+      advance('実装した'),
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    await runWith(g.gh, agent);
+    expect(g.patches).toHaveLength(0);
+  });
+
+  it('レビューの承認の記録は、そのときの PR の番号に結びつく', async () => {
+    const g = fakeGitHub();
+    rerunAfterAnswer(g);
+    const { agent } = scriptedAgent([
+      advance('実装した'),
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    await runWith(g.gh, agent);
+    const records = home.readJsonl<{ gate: string; pr?: number }>(
+      'state/approvals.jsonl',
+    );
+    expect(records.find((r) => r.gate === 'review')?.pr).toBe(101);
+  });
+});
+
+describe('閉じた PR、マージ済みの PR がある作業ブランチ', () => {
+  it('閉じた PR（本人が断ったもの）があれば、新しい PR は作らず、再オープンか方針かを本人に聞く', async () => {
+    const g = fakeGitHub();
+    rerunAfterAnswer(g);
+    g.openPull({ number: 5, state: 'closed' });
+    const { agent } = scriptedAgent([advance('実装した')]);
+    expect(await runWith(g.gh, agent)).toBe('escalated');
+    expect(g.created).toHaveLength(0);
+    const ask = lastComment(g);
+    expect(ask).toContain('reason=pr_closed');
+    expect(ask).toContain('PR を再オープンした');
+    expect(ask).toContain('方針を書いて指示する');
+    expect(ask).not.toContain('PR を作る');
+  });
+
+  it('実装が終わったあとに閉じられていても、作らずに聞く', async () => {
+    const g = fakeGitHub();
+    g.state.branchAhead = 1;
+    const { agent } = scriptedAgent(
+      script(() => {
+        g.openPull({ number: 5, state: 'closed' });
+        return { output: advance('実装した') };
+      }),
+    );
+    expect(await runWith(g.gh, agent)).toBe('escalated');
+    expect(g.created).toHaveLength(0);
+    expect(lastComment(g)).toContain('reason=pr_closed');
+  });
+
+  /** 実装が終わったあとで PR が閉じられていて、本人に聞いたところ */
+  const askedAboutClosedPull = async () => {
+    const g = fakeGitHub();
+    g.state.branchAhead = 1;
+    const pull = g.openPull({ number: 5, state: 'closed' });
+    const { agent } = scriptedAgent(script(advance('実装した')));
+    expect(await runWith(g.gh, agent)).toBe('escalated');
+    expect(lastComment(g)).toContain('reason=pr_closed');
+    return { g, pull };
+  };
+
+  it('「PR を再オープンした」と答えたら、実装をやり直さず、レビューに進む（新しい PR は作らない）', async () => {
+    const { g, pull } = await askedAboutClosedPull();
+    pull.state = 'open';
+    g.reply('1. PR を再オープンした');
+    const second = scriptedAgent([
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    await runWith(g.gh, second.agent);
+    expect(second.calls[0]!.prompt).toContain('今のステージ: ⑤ レビュー');
+    expect(g.created).toHaveLength(0);
+  });
+
+  it('再オープンしていないのに「再オープンした」と答えたら、また聞く（実装は動かさない）', async () => {
+    const { g } = await askedAboutClosedPull();
+    g.reply('1. PR を再オープンした');
+    const second = scriptedAgent([]);
+    expect(await runWith(g.gh, second.agent)).toBe('escalated');
+    expect(second.calls).toHaveLength(0);
+    expect(g.created).toHaveLength(0);
+    expect(
+      g.comments.filter((c) => c.body.includes('reason=pr_closed')),
+    ).toHaveLength(2);
+  });
+
+  it('「方針を書いて指示する」と答えたら、実装をやり直し（方針は実装に渡る）、そのあとでまた聞く。新しい PR は作らない', async () => {
+    const { g } = await askedAboutClosedPull();
+    g.reply('2. 方針を書いて指示する\nテストを足してから');
+    const second = scriptedAgent([advance('直した')]);
+    expect(await runWith(g.gh, second.agent)).toBe('escalated');
+    expect(second.calls).toHaveLength(1);
+    expect(second.calls[0]!.prompt).toContain('今のステージ: ④ 実装');
+    expect(second.calls[0]!.prompt).toContain('テストを足してから');
+    expect(g.created).toHaveLength(0);
+    expect(
+      g.comments.filter((c) => c.body.includes('reason=pr_closed')),
+    ).toHaveLength(2);
+  });
+
+  it('マージ済みの PR があれば、作らない（聞かない）', async () => {
+    const g = fakeGitHub();
+    rerunAfterAnswer(g);
+    g.openPull({ number: 5, state: 'closed', merged: true });
+    const { agent } = scriptedAgent([
+      advance('実装した'),
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    const events: RunEvent[] = [];
+    // 新しい PR は作らず、聞かずに最後まで進み、着地が「マージ済み」として終える
+    expect(await runWith(g.gh, agent, {}, events)).toBe('done');
+    expect(events.some((e) => /PR #5 はマージ済みです/.test(e.text))).toBe(
+      true,
+    );
+    expect(g.created).toHaveLength(0);
+    expect(g.comments.some((c) => c.body.includes('reason=pr_closed'))).toBe(
+      false,
+    );
+  });
+});
+
+describe('エージェントの PR の作成をガードが止めたとき（ガードは変えない。いつもどおり本人に聞く）', () => {
   const openPr = {
     kind: 'open_pr' as const,
     reason: 'PR を出す前に本人の確認が必要です',
     command: 'Bash gh pr create --draft',
   };
-  const external = {
-    kind: 'external_send' as const,
-    reason: '外部への送信は本人の確認が必要です',
-    command: 'Bash curl -X POST https://example.com',
-  };
-
-  it('ブランチが push されていれば、相談にしない（止めたままにして、ステージのコメントに記録する）。PR はプログラムが作る', async () => {
+  it('ブランチが push されていても、相談にする（PR の作成を止めたときは、本人に聞く。アプリが代わりに作って相談を消すことはしない）', async () => {
     const g = fakeGitHub();
     g.state.branchAhead = 1;
-    const { agent } = scriptedAgent(
-      script(() => ({ output: advance('実装した'), blocked: [openPr] })),
-    );
-    await runWith(g.gh, agent);
-    expect(g.comments.some((c) => c.body.includes('reason=open_pr'))).toBe(
-      false,
-    );
-    expect(
-      g.comments.some(
-        (c) =>
-          c.body.includes('stage=implementation') &&
-          c.body.includes('PR の作成はガードが止めました'),
-      ),
-    ).toBe(true);
-    expect(g.created).toHaveLength(1);
-  });
-
-  it('ブランチが GitHub に無ければ、今までどおり相談にする', async () => {
-    const g = fakeGitHub();
     const { agent } = scriptedAgent(
       script(() => ({ output: advance('実装した'), blocked: [openPr] })),
     );
     expect(await runWith(g.gh, agent)).toBe('escalated');
     expect(lastComment(g)).toContain('reason=open_pr');
+    expect(g.created).toHaveLength(0);
   });
 
-  it('ほかの止めた操作は、PR の作成と一緒でも相談にする（open_pr だけが対象）', async () => {
+  /** 実際に止めて出した相談（コアが残す記録つき）を、画面が読むのと同じ経路（getTicket）で読む */
+  const offerAfterBlock = async (blocked: (typeof openPr)[]) => {
+    home.saveConfig({ ...home.loadConfig(), autonomy: 'assist' });
     const g = fakeGitHub();
     g.state.branchAhead = 1;
     const { agent } = scriptedAgent(
-      script(() => ({
-        output: advance('実装した'),
-        blocked: [openPr, external],
-      })),
+      script(() => ({ output: advance('実装した'), blocked })),
     );
     expect(await runWith(g.gh, agent)).toBe('escalated');
-    const body = lastComment(g);
-    expect(body).toContain('reason=external_send');
-    expect(body).not.toContain('reason=open_pr');
+    expect(lastComment(g)).toContain('reason=open_pr');
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      {
+        tracker: new Tracker(g.gh),
+        workspaces,
+        run: { agent, exec: fakeExec().exec, sleep: async () => {} },
+      },
+    );
+    return (await service.getTicket('me/app#1')).canOpenPullRequest;
+  };
+
+  it('PR の作成だけが止められた相談には、「PR を作って続ける」を答えとして出す（実際の相談の記録で）', async () => {
+    expect(await offerAfterBlock([openPr])).toBe('answer');
+  });
+
+  it('PR の作成と外部への送信が一緒に止められた相談（reason は open_pr のまま）には、出さない', async () => {
+    expect(
+      await offerAfterBlock([
+        openPr,
+        {
+          kind: 'external_send' as never,
+          reason: '外部への送信は本人の確認が必要です',
+          command: 'Bash curl -X POST https://example.com',
+        },
+      ]),
+    ).toBeUndefined();
   });
 
   it('assist では、PR の作成の止めは相談のまま（アプリも作らない）', async () => {
@@ -544,7 +760,8 @@ describe('公開の場に書く分身の文章の無害化（Issue のコメン�
     for (const body of [stage, ask]) {
       expect(body).not.toMatch(/!\[p\]/);
       expect(body).not.toMatch(/\]\(https:\/\/evil/);
-      expect(body).toContain('`@octocat`');
+      expect(body).toContain('＠octocat');
+      expect(body).not.toMatch(/@octocat/);
     }
     expect(stage).not.toMatch(/^#### 成果$/m);
     const { parseEscalation } = await import('../src/shared/escalation');

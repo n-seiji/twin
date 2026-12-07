@@ -480,6 +480,7 @@ describe('I7: 承認の記録（承認の印だけでは、承認にしない）
         verdict: 'approve',
         head: HEAD_SHA,
         human_review: 'not_needed',
+        pr: 7,
       },
     ]);
     expect(
@@ -523,6 +524,73 @@ describe('I7: 承認の記録（承認の印だけでは、承認にしない）
     g.openPull();
     expect(await run(g.gh)).toBe('escalated');
     expect(g.merges).toHaveLength(0);
+  });
+});
+
+describe('承認は、承認したときの PR の番号にだけ使える', () => {
+  it('閉じた PR（#6）の承認は、同じコミットの別の PR（#7）には移らない。マージせずに聞く', async () => {
+    setAutonomy('dark');
+    const g = atLanding(approve, HEAD_SHA, false);
+    env.record(g.comments.length - 1, { pr: 6 });
+    g.openPull({ number: 7 });
+    expect(await run(g.gh)).toBe('escalated');
+    expect(g.merges).toHaveLength(0);
+    expect(lastBody(g)).toContain('reason=merge_head');
+  });
+
+  it('PR の番号に結びついていない承認の記録は、assist 以外では使わない（承認のときに PR はある）。assist では使う（PR は承認のあとに出す）', async () => {
+    for (const [autonomy, reason] of [
+      ['dark', 'merge_head'],
+      ['assist', 'merge'],
+    ] as const) {
+      setAutonomy(autonomy);
+      const g = atLanding(approve, HEAD_SHA, false);
+      env.record(g.comments.length - 1, { pr: undefined });
+      g.openPull({ number: 7 });
+      expect(await run(g.gh)).toBe('escalated');
+      expect(g.merges).toHaveLength(0);
+      expect(lastBody(g)).toContain(`reason=${reason}`);
+    }
+  });
+
+  it('同じ番号の PR なら、承認として使える', async () => {
+    setAutonomy('dark');
+    const g = atLanding(approve, HEAD_SHA, false);
+    env.record(g.comments.length - 1, { pr: 7 });
+    g.openPull({ number: 7 });
+    expect(await run(g.gh)).toBe('done');
+    expect(g.merges).toHaveLength(1);
+  });
+
+  it('マージ済みの PR の印の書き直しも、別の番号の承認では、分身のマージと認めない', async () => {
+    setAutonomy('dark');
+    const g = atLanding(approve, HEAD_SHA, false);
+    env.record(g.comments.length - 1, { pr: 6 });
+    g.openPull({ number: 7, merged: true, state: 'closed', draft: false });
+    g.issue.state = 'closed';
+    await run(g.gh);
+    expect(
+      g.comments.filter((c) => c.body.includes('twin:merged')),
+    ).toHaveLength(0);
+  });
+});
+
+describe('マージの記録に引用するレビュアーの理由は、無害化して書く', () => {
+  it('印から読み戻した理由の @、画像、HTML、閉じる語は、そのままは書かない', async () => {
+    setAutonomy('dark');
+    const hostile = {
+      ...approve,
+      human_review_reason:
+        '理由 @octocat ![x](https://evil.example/a.png) <img src=x> closes octocat/Hello-World#1',
+    };
+    const g = atLanding(hostile);
+    g.openPull();
+    expect(await run(g.gh)).toBe('done');
+    const merged = g.comments.find((c) => c.body.includes('twin:merged'))!.body;
+    expect(merged).toContain('＠octocat');
+    for (const bad of ['@octocat', '![x]', '<img', 'evil.example/a.png'])
+      expect(merged).not.toContain(bad);
+    expect(merged).not.toMatch(/closes\s+octocat/i);
   });
 });
 

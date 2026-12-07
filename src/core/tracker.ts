@@ -242,6 +242,16 @@ function toComment(c: RawComment, viewer: string): TicketComment {
   };
 }
 
+/** 作業ブランチを head にした PR（状態を問わない） */
+export interface BranchPull {
+  number: number;
+  url: string;
+  base: string;
+  state: 'open' | 'closed' | 'merged';
+  title: string;
+  body: string;
+}
+
 export class Tracker {
   private readonly labelsReady = new Set<string>();
   private viewerLogin?: Promise<string>;
@@ -366,17 +376,14 @@ export class Tracker {
   }
 
   /**
-   * 作業ブランチを head にした open の PR（draft を含む。base は問わない）。
+   * 作業ブランチを head にした PR を、状態を問わずすべて（draft を含む。base は問わない）。
    * head で絞れていない応答でも、別のブランチ・別の repo（fork）の PR は数えない
    */
-  async findOpenPulls(
-    repo: string,
-    branch: string,
-  ): Promise<{ number: number; url: string; base: string }[]> {
+  async findBranchPulls(repo: string, branch: string): Promise<BranchPull[]> {
     const owner = repo.split('/')[0];
     const listed = (await this.gh(
       'GET',
-      `repos/${repo}/pulls?head=${owner}:${branch}&state=open&per_page=100`,
+      `repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=100`,
     )) as { number: number }[];
     const details = await Promise.all(
       listed.map(
@@ -386,16 +393,25 @@ export class Tracker {
     );
     return details
       .filter(
-        (pr) =>
-          pr.state === 'open' &&
-          pr.head.ref === branch &&
-          pr.head.repo?.full_name === repo,
+        (pr) => pr.head.ref === branch && pr.head.repo?.full_name === repo,
       )
       .map((pr) => ({
         number: pr.number,
         url: pr.html_url,
         base: pr.base.ref,
+        state: pr.merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open',
+        title: pr.title,
+        body: pr.body ?? '',
       }));
+  }
+
+  /** PR のタイトルと本文を書き換える（それ以外は触らない） */
+  async updatePull(
+    repo: string,
+    number: number,
+    text: { title: string; body: string },
+  ): Promise<void> {
+    await this.gh('PATCH', `repos/${repo}/pulls/${number}`, text);
   }
 
   /**

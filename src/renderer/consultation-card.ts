@@ -433,7 +433,7 @@ export function consultationCard(
         )
       : null,
     !bundle && first?.canOpenPullRequest
-      ? openPrButton(c.tickets[0]!.id, deps.refresh)
+      ? openPrButton(c.tickets[0]!.id, deps.refresh, first.canOpenPullRequest)
       : null,
     el(
       'div',
