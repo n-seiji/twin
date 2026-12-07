@@ -96,6 +96,7 @@ export function fakeGitHub() {
     html_url: 'https://github.com/me/app/issues/1',
     state: 'open',
     updated_at: '2026-12-01T00:00:00Z',
+    user: { login: 'me' },
     // 既定は種類が決まっているチケット（振り分けは各テストで確かめる）
     labels: [{ name: 'twin' }, { name: 'twin:kind/feature' }] as {
       name: string;

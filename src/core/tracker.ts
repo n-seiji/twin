@@ -113,6 +113,7 @@ interface RawIssue {
   html_url: string;
   state: string;
   updated_at: string;
+  user: { login: string } | null;
   labels: ({ name: string } | string)[];
   pull_request?: unknown;
 }
@@ -210,6 +211,7 @@ function toTicket(repo: string, issue: RawIssue): Ticket {
     number: issue.number,
     title: issue.title,
     body: issue.body ?? '',
+    author: issue.user?.login ?? '',
     url: issue.html_url,
     state: issue.state === 'closed' ? 'closed' : 'open',
     labels,

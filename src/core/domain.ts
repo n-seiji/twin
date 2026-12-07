@@ -237,3 +237,7 @@ export function belongsToTicket(
   const reference = new RegExp(`(?<![\\w./-])${escaped}#${ref.number}(?!\\d)`);
   return reference.test(`${pr.title}\n${pr.body}`);
 }
+
+/** 公開リポジトリでは他人も Issue を立てられ、本文は後から書き換えられるので、本人の Issue だけを扱う */
+export const NOT_OWNER_ISSUE =
+  'この Issue は本人以外が作成したものなので、分身は扱いません（本文を後から書き換えられるため）。内容を写した Issue を本人が作り直してください';

@@ -339,3 +339,32 @@ describe('TwinService.setTicketKind', () => {
     expect(log.kinds).toEqual(['investigation']);
   });
 });
+
+describe('TwinService.adoptTicket', () => {
+  const adoptWith = (author: string) => {
+    const adopted: unknown[] = [];
+    const tracker = {
+      viewer: async () => 'me',
+      getTicket: async () => ({ author }),
+      adopt: async (ref: unknown) => {
+        adopted.push(ref);
+        return { author };
+      },
+    } as unknown as Tracker;
+    return { service: make(tracker), adopted };
+  };
+
+  it('本人以外が作った Issue は、ラベルを付けずに断る', async () => {
+    const { service, adopted } = adoptWith('stranger');
+    await expect(service.adoptTicket('me/app#1')).rejects.toThrow(
+      'この Issue は本人以外が作成したものなので、分身は扱いません（本文を後から書き換えられるため）。内容を写した Issue を本人が作り直してください',
+    );
+    expect(adopted).toHaveLength(0);
+  });
+
+  it('本人が作った Issue は引き受ける', async () => {
+    const { service, adopted } = adoptWith('me');
+    await service.adoptTicket('me/app#1');
+    expect(adopted).toHaveLength(1);
+  });
+});

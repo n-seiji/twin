@@ -143,6 +143,8 @@ export interface Ticket {
   number: number;
   title: string;
   body: string;
+  /** Issue を作った人の login */
+  author: string;
   url: string;
   state: 'open' | 'closed';
   labels: string[];

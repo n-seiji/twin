@@ -18,6 +18,7 @@ import {
   branchName,
   parseTicketId,
   type TicketRef,
+  NOT_OWNER_ISSUE,
 } from './domain';
 import { escalationHeadline } from '../shared/escalation';
 import { buildAgentEnv } from './env';
@@ -126,6 +127,11 @@ export class TwinService implements CoreRpc {
   async adoptTicket(id: string): Promise<Ticket> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
+    const [ticket, owner] = await Promise.all([
+      this.tracker.getTicket(ref),
+      this.tracker.viewer(),
+    ]);
+    if (ticket.author !== owner) throw new Error(NOT_OWNER_ISSUE);
     return this.tracker.adopt(ref);
   }
 

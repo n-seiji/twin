@@ -21,6 +21,7 @@ import {
   ticketId,
   widenKind,
   type TicketRef,
+  NOT_OWNER_ISSUE,
 } from './domain';
 import { augmentedPath } from './env';
 import {
@@ -329,19 +330,26 @@ export async function runTicket(
   }
 
   ticket = await tracker.getTicket(ref);
+  const owner = await tracker.viewer();
+  if (ticket.author !== owner) {
+    log('error', NOT_OWNER_ISSUE);
+    return 'failed';
+  }
+  // 他人のコメントはプロンプトに入れない。印と返答は元から本人のものだけを信じているので、ここで落としても判定は変わらない
+  const getComments = async () =>
+    (await tracker.getComments(ref)).filter((c) => c.author === owner);
   const branch = branchName(ref, config.defaults.branch_prefix);
   // マージのあとで落ちたとき（印を書く前、done にする前）に、記録を直す。Issue は PR のマージ（Closes #N）で閉じる
   if (
     (ticket.state === 'closed' || ticket.stage === 'report') &&
     routeFor(ticket.kind).includes('implementation')
   ) {
-    const owner = await tracker.viewer();
     const recovered = await recordMergeIfMissed({
       ref,
       branch,
       baseBranch: config.defaults.base_branch,
       owner,
-      comments: await tracker.getComments(ref),
+      comments: await getComments(),
       tracker,
       workspaces,
       exec,
@@ -375,9 +383,8 @@ export async function runTicket(
     return 'done';
   }
 
-  let comments = await tracker.getComments(ref);
+  let comments = await getComments();
   let notes: string[] = [];
-  const owner = await tracker.viewer();
 
   // エスカレーション中なら、本人の返答を待つ（11.2）
   if (ticket.needsHuman) {
@@ -535,7 +542,7 @@ export async function runTicket(
       );
       ticket = await tracker.setKind(ticket, triage.output.kind);
       ticket = await tracker.setStage(ticket, route[0] as Stage);
-      comments = await tracker.getComments(ref);
+      comments = await getComments();
       log(
         'info',
         `種類: ${KIND_NAME[triage.output.kind]}（${triage.output.reason}）`,
@@ -857,14 +864,14 @@ export async function runTicket(
         const moved = await goTo(to);
         if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
         ticket = moved;
-        comments = await tracker.getComments(ref);
+        comments = await getComments();
         continue;
       }
     }
 
     // AI レビュー（10 章）
     if ((stage === 'selection' || stage === 'review') && !resumed?.approved) {
-      comments = await tracker.getComments(ref);
+      comments = await getComments();
       // 承認は、レビュアーが見たコミットに対するもの。マージの前に、PR の先頭と突き合わせる
       let reviewedHead: string | undefined;
       if (stage === 'review') {
@@ -908,7 +915,7 @@ export async function runTicket(
                 noRouteEscalation(stage, 'implementation'),
               );
             ticket = moved;
-            comments = await tracker.getComments(ref);
+            comments = await getComments();
             continue;
           }
           if (base.kind === 'dirty') {
@@ -930,7 +937,7 @@ export async function runTicket(
                 noRouteEscalation(stage, 'implementation'),
               );
             ticket = moved;
-            comments = await tracker.getComments(ref);
+            comments = await getComments();
             continue;
           }
         } catch (error) {
@@ -1028,7 +1035,7 @@ export async function runTicket(
         const moved = await goTo(to);
         if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
         ticket = moved;
-        comments = await tracker.getComments(ref);
+        comments = await getComments();
         continue;
       }
     }
@@ -1086,13 +1093,13 @@ export async function runTicket(
         const moved = await goTo(to);
         if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
         ticket = moved;
-        comments = await tracker.getComments(ref);
+        comments = await getComments();
         continue;
       }
       landedNote = landing.note;
     }
     ticket = await tracker.setStage(ticket, next);
-    comments = await tracker.getComments(ref);
+    comments = await getComments();
   }
   log(
     'info',
