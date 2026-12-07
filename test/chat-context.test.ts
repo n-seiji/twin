@@ -11,6 +11,7 @@ import { comment, ESCALATION_BODY, event, ticket } from './chat-fixtures';
 const base = (over: Partial<ChatContextInput> = {}): ChatContextInput => ({
   now: new Date('2026-12-07T09:00:00Z'),
   viewer: 'me',
+  timeZone: 'UTC',
   tickets: [],
   mentioned: [],
   comments: new Map(),
@@ -53,14 +54,17 @@ describe('buildChatContext: どのチケットのどの項目を渡すか', () =
         state: 'closed',
       }),
     ];
-    const text = buildChatContext(base({ tickets, runningId: 'me/app#3' }));
+    const text = buildChatContext(
+      base({ tickets, runningId: 'me/app#3', timeZone: 'Asia/Tokyo' }),
+    );
     expect(text).toContain(
       'me/app#12 / 「ログインを楽にする」 / 種類: 機能 / 段階: レビュー / 状態: あなたの判断待ち',
     );
     expect(text).toMatch(/me\/app#3 .*状態: 実行中/);
     expect(text).toMatch(/me\/app#4 .*状態: 止まっている/);
     expect(text).toMatch(/me\/app#5 .*段階: 完了 \/ 状態: 完了/);
-    expect(text).toContain('現在時刻: 2026-12-07T09:00:00.000Z');
+    expect(text).toContain('現在時刻: 2026-12-07 18:00（Asia/Tokyo）');
+    expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:/);
   });
 
   it('判断待ちは、聞かれていること・おすすめ・相談の種類を添える', () => {
@@ -90,7 +94,7 @@ describe('buildChatContext: どのチケットのどの項目を渡すか', () =
     expect(listOnly).not.toContain('Bash ls');
     expect(listOnly).not.toContain('一番古い');
     expect(listOnly).toContain('最新');
-    expect(listOnly).toContain('2026-12-07T00:03:00Z');
+    expect(listOnly).toContain('2026-12-07 00:03');
 
     const detailed = buildChatContext(
       base({ tickets: [t], mentioned: [t], runLogs: new Map([[t.id, log]]) }),
@@ -240,8 +244,8 @@ describe('buildChatContext: 大きさの上限', () => {
         updatedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
       }),
     );
-    const text = buildChatContext(base({ tickets, maxChars: 2500 }));
-    expect(text.length).toBeLessThan(2500 + 200);
+    const text = buildChatContext(base({ tickets, maxChars: 2000 }));
+    expect(text.length).toBeLessThan(2000 + 200);
     expect(text).toContain('me/app#30');
     expect(text).not.toContain('me/app#1 ');
     expect(text).toContain('省きました');

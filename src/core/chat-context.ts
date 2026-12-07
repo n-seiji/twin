@@ -43,8 +43,21 @@ export const listedTickets = (tickets: readonly Ticket[]): Ticket[] =>
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, CHAT_MAX_TICKETS);
 
+/** 分身は時刻を読み替えられないので、本人の時計に合わせた形で渡す（UTC のままだと「今日」がずれる） */
+const localStamp = (at: string | Date, timeZone: string): string => {
+  const d = typeof at === 'string' ? new Date(at) : at;
+  if (Number.isNaN(d.getTime())) return String(at);
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone,
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(d);
+};
+
 export interface ChatContextInput {
   now: Date;
+  /** 時刻を書くときのタイムゾーン。省くと、動いている Mac の設定 */
+  timeZone?: string;
   /** gh のログインユーザー */
   viewer: string;
   /** 実行中のチケットの id */
@@ -209,14 +222,37 @@ function detailEntry(i: ChatContextInput, t: Ticket): string {
  * 材料の文。長すぎるときは、優先の低いほう（一覧の後ろ）から省く。
  * 並びは、前書き、質問が触れたチケットの詳細、全チケットの一覧（更新が新しい順）
  */
-export function buildChatContext(input: ChatContextInput): string {
+export function buildChatContext(raw: ChatContextInput): string {
+  const zone = raw.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const local = <T extends { updatedAt: string }>(t: T): T => ({
+    ...t,
+    updatedAt: localStamp(t.updatedAt, zone),
+  });
+  const input: ChatContextInput = {
+    ...raw,
+    tickets: raw.tickets.map(local),
+    mentioned: raw.mentioned.map(local),
+    comments: new Map(
+      [...raw.comments].map(([id, list]) => [
+        id,
+        list.map((c) => ({ ...c, createdAt: localStamp(c.createdAt, zone) })),
+      ]),
+    ),
+    runLogs: new Map(
+      [...raw.runLogs].map(([id, list]) => [
+        id,
+        list.map((e) => ({ ...e, at: localStamp(e.at, zone) })),
+      ]),
+    ),
+  };
   const max = input.maxChars ?? CHAT_CONTEXT_MAX_CHARS;
   const known = input.tickets;
   const listed = listedTickets(known);
   const mentioned = input.mentioned.slice(0, CHAT_MAX_MENTIONED);
 
   const head = [
-    `現在時刻: ${input.now.toISOString()}`,
+    `現在時刻: ${localStamp(input.now, zone)}（${zone}）`,
+    `以下の時刻はすべて ${zone} の時刻`,
     `本人: ${input.viewer}`,
     `実行中: ${input.runningId ?? 'なし'}`,
     `アプリが知っているチケット: ${known.length} 件`,
