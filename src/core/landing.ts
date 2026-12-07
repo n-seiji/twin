@@ -8,6 +8,7 @@ import {
   type Escalation,
   type LookAtPlace,
 } from './prompts';
+import type { SandboxedStep } from './sandboxed-command';
 import type { PullStatus, Tracker } from './tracker';
 import type { Workflow } from './workflow';
 import { uncommittedPaths } from './workspace-checks';
@@ -157,8 +158,11 @@ export interface LandingContext {
   /** gh、hop を呼ぶ。git は git を通す */
   exec: Exec;
   git: Gits;
-  /** WORKFLOW.md の merge.verify を動かす（承認した sha をチェックアウトした、きれいな場所で） */
-  runScript: (script: string, cwd: string) => Promise<string>;
+  /**
+   * verify のチェックアウト（承認した sha、つまりエージェントが書いたコードが入っている）で、after_create と merge.verify を
+   * サンドボックスの中で順に動かす。同じ scratch を共有する
+   */
+  runSandboxed: (steps: SandboxedStep[], cwd: string) => Promise<string>;
   /** 確認用のコピーを作る親のディレクトリ（TWIN_HOME の下）。一時ディレクトリは、サンドボックスのエージェントも書ける */
   verifyRoot: string;
   /** 分身の本体が、レビューのコメントと一緒に残した承認の記録（TWIN_HOME の state/approvals.jsonl） */
@@ -455,10 +459,16 @@ async function verifyInCleanCheckout(
   const dir = fs.mkdtempSync(path.join(c.verifyRoot, 'v-'));
   try {
     await c.git.root(['worktree', 'add', '--detach', dir, sha]);
-    // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）
-    if (c.workflow.hooks.after_create)
-      await c.runScript(c.workflow.hooks.after_create, dir);
-    return await c.runScript(verify, dir);
+    // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）。
+    // 承認したコミットの package.json などを読むので、verify と同じサンドボックスで動かす
+    const after = c.workflow.hooks.after_create;
+    return await c.runSandboxed(
+      [
+        ...(after ? [{ script: after, name: 'after_create' }] : []),
+        { script: verify },
+      ],
+      dir,
+    );
   } finally {
     await c.git
       .root(['worktree', 'remove', '--force', dir])

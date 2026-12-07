@@ -16,6 +16,7 @@ import {
   advance,
   approve,
   fakeExec,
+  fakeSandboxSpawn,
   fakeGitHub,
   fakeWorkspaces,
   scriptedAgent,
@@ -27,6 +28,8 @@ export function landingEnv() {
     home: undefined as unknown as TwinHome,
     workspace: '',
     github: undefined as unknown as ReturnType<typeof fakeGitHub>,
+    /** サンドボックス越しに起動したコマンド */
+    sandbox: undefined as unknown as ReturnType<typeof fakeSandboxSpawn>,
     /** 本物と同じく `gh pr ready` で draft が外れる exec */
     exec: (
       state: Parameters<typeof fakeExec>[0] & { workflow?: string } = {},
@@ -65,6 +68,7 @@ export function landingEnv() {
           emit: (e) => events.push(e),
           agent,
           exec,
+          sandboxSpawn: env.sandbox.spawn,
           sleep: async () => {},
         },
       );
@@ -124,6 +128,7 @@ export function landingEnv() {
     env.home.ensure();
     env.workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-land-ws-'));
     env.github = fakeGitHub();
+    env.sandbox = fakeSandboxSpawn();
   });
   return env;
 }

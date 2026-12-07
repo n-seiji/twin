@@ -48,6 +48,12 @@ import {
 } from './escalation-fallbacks';
 import type { TwinHome } from './home';
 import {
+  runSandboxedScript,
+  runSandboxedScripts,
+  SandboxUnavailableError,
+  type SandboxSpawn,
+} from './sandboxed-command';
+import {
   TRIAGE_SCHEMA,
   decisionComment,
   escalationComment,
@@ -119,6 +125,8 @@ export interface OrchestratorDeps {
   mintAgentToken?: (
     o: Omit<MintOptions, 'fetch' | 'now'>,
   ) => Promise<AgentToken>;
+  /** テスト用に差し替えられる、サンドボックス越しにコマンド（before_run と merge.verify）を起動する関数 */
+  sandboxSpawn?: SandboxSpawn;
   /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -286,6 +294,18 @@ export async function runTicket(
   const { tracker, workspaces, home, signal } = deps;
   const agent = deps.agent ?? runAgent;
   const exec = deps.exec ?? execTool;
+  // エージェントが書いたコードを動かすコマンド。使えないときは失敗させ、サンドボックスの外では動かさない
+  const sandboxed = (
+    script: string,
+    cwd: string,
+    env?: Record<string, string>,
+  ) =>
+    runSandboxedScript(script, cwd, {
+      twinHome: home.dir,
+      env,
+      spawn: deps.sandboxSpawn,
+      signal,
+    });
   // 取れなければ渡さない（gh にログインしていない環境では、もともと gh は使えない）
   const ownerToken = await exec('gh', ['auth', 'token'], {})
     .then((out) => out.trim() || undefined)
@@ -504,13 +524,35 @@ export async function runTicket(
     });
     if (workflow.hooks.after_create) {
       log('info', '作業用のコピーの準備コマンドを実行しています');
-      await runHook(workflow.hooks.after_create, workspace, git.hookEnv());
+      // ベースブランチから作った直後（ベースより先のコミットが無い）なら、エージェントが書いたものはまだ無く、
+      // WORKFLOW.md も GitHub のベースから読む。依存の入れ直し（mise install など）が本人の環境に頼ることも多いので、外で動かす。
+      // ブランチが既にある（別の Mac で続きから、前に push 済み）と、エージェントが書いたコードが入っている。
+      // 数えられないときも、サンドボックスに入れる
+      const base = config.defaults.base_branch;
+      const fresh = await git
+        .ticket(['rev-list', '--count', `origin/${base}..HEAD`])
+        .then((n) => n.trim() === '0')
+        .catch(() => false);
+      if (fresh)
+        await runHook(workflow.hooks.after_create, workspace, git.hookEnv());
+      else
+        await sandboxed(workflow.hooks.after_create, workspace, git.hookEnv());
     }
   }
-  if (workflow.hooks.before_run)
-    await runHook(workflow.hooks.before_run, workspace, git.hookEnv()).catch(
-      (e) => log('error', `before_run: ${String(e)}`),
-    );
+  if (workflow.hooks.before_run) {
+    try {
+      await sandboxed(workflow.hooks.before_run, workspace, git.hookEnv());
+    } catch (e) {
+      if (e instanceof SandboxUnavailableError) {
+        log(
+          'error',
+          `サンドボックスを起動できないため、before_run を動かさず、実行を止めました: ${e.message}`,
+        );
+        return 'failed';
+      }
+      log('error', `before_run: ${String(e)}`);
+    }
+  }
   log('info', '作業用のコピーを用意しました', {
     workspace,
     workflow: workflow.source,
@@ -1114,7 +1156,12 @@ export async function runTicket(
           workspaces,
           exec,
           git,
-          runScript: runHook,
+          runSandboxed: (steps, cwd) =>
+            runSandboxedScripts(steps, cwd, {
+              twinHome: home.dir,
+              spawn: deps.sandboxSpawn,
+              signal,
+            }),
           verifyRoot: home.file('state/verify'),
           verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
           onVerified: (record) =>

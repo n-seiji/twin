@@ -5,8 +5,10 @@ import type {
   TriageOutput,
 } from '../src/core/prompts';
 import type { GhApi } from '../src/core/tracker';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { SandboxSpawn } from '../src/core/sandboxed-command';
 import type { Exec, GitTrust, Workspaces } from '../src/core/workspace';
 
 /** 作業用のコピーの HEAD、レビューが承認したコミット、PR の先頭（既定は全部同じ） */
@@ -376,3 +378,32 @@ export const fakeWorkspaces = (workspace: () => string) =>
       };
     },
   }) as unknown as Workspaces;
+
+/**
+ * サンドボックス越しの起動の代わり。sandbox-exec の呼び出しを記録し、中のコマンド（/bin/sh -c ...）だけを
+ * サンドボックスなしで動かす（本物の sandbox-exec は test/sandboxed-command.test.ts で確かめる。入れ子では動かない）
+ */
+export function fakeSandboxSpawn() {
+  const calls: {
+    file: string;
+    args: string[];
+    cwd: string;
+    env: Record<string, string>;
+  }[] = [];
+  const spawn: SandboxSpawn = (file, args, o) => {
+    // 起動前の確かめ（/usr/bin/true）は、コマンドの呼び出しに数えない
+    if (args.slice(2).join(' ') === '/usr/bin/true') return Promise.resolve('');
+    calls.push({ file, args, cwd: o.cwd, env: o.env });
+    const [cmd, ...rest] = args.slice(2);
+    return new Promise((resolve, reject) =>
+      execFile(
+        cmd as string,
+        rest,
+        { cwd: o.cwd, env: o.env },
+        (error, stdout, stderr) =>
+          error ? reject(new Error(stderr || error.message)) : resolve(stdout),
+      ),
+    );
+  };
+  return { spawn, calls };
+}

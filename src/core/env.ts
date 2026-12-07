@@ -57,7 +57,9 @@ const CREDENTIAL_ENV_NAME =
   /^(?:GH|GITHUB)_|(?:TOKEN|PAT|SECRET|PASSWORD|PASSWD|CREDENTIALS?|_KEY)$/i;
 
 /** 本人の資格情報（SSH エージェント、askpass、トークンらしい環境変数）に、エージェントのシェルが届かないようにする */
-function stripOwnerCredentials(env: Record<string, string | undefined>): void {
+export function stripOwnerCredentials(
+  env: Record<string, string | undefined>,
+): void {
   for (const key of ['SSH_AUTH_SOCK', 'GIT_ASKPASS', 'SSH_ASKPASS'])
     delete env[key];
   for (const key of Object.keys(env))
@@ -78,6 +80,28 @@ function applyAppGit(
     env[`GIT_CONFIG_VALUE_${start + i}`] = value;
   });
   env.GIT_CONFIG_COUNT = String(start + APP_GIT_CONFIG.length);
+}
+
+/**
+ * 共有のキャッシュは、コマンドに書かせない（毒を入れると、本体が後で動かす pnpm install が実行してしまう）。
+ * 書き込みは、この実行だけの場所に向ける。共有のものは読める（取得済みのものは使えず、pnpm は取り直す）。
+ * pnpm 11 以降は pnpm_config_ を、それ以前は npm_config_ を読むので、両方を渡す
+ */
+export function applyPrivateCaches(
+  env: Record<string, string | undefined>,
+  dir: string,
+): void {
+  env.npm_config_store_dir = env.pnpm_config_store_dir = path.join(
+    dir,
+    'pnpm-store',
+  );
+  env.npm_config_cache = path.join(dir, 'npm-cache');
+  env.pnpm_config_cache_dir = path.join(dir, 'pnpm-cache');
+  env.XDG_CACHE_HOME = path.join(dir, 'cache');
+  env.XDG_STATE_HOME = path.join(dir, 'state');
+  // gh は起動時に ~/.config/gh/hosts.yml を読む。サンドボックスはそこを読ませないので、
+  // 設定の場所を書ける場所に向ける（認証は GH_TOKEN で足りる）
+  env.GH_CONFIG_DIR = path.join(dir, 'gh');
 }
 
 /**
@@ -112,22 +136,6 @@ export function buildAgentEnv(
   // サンドボックスの中の gh は macOS のキーチェーンを読めず、認証できない。本体が取ったトークンを渡す
   // App が無いときも同じ形で渡す: サンドボックスは ~/.ssh を読ませないので、origin が SSH だと push できない
   if (extra.ghToken) applyAppGit(env, extra.ghToken);
-  const dir = extra.runDir;
-  if (dir) {
-    // 共有のキャッシュは、エージェントに書かせない（毒を入れると、本体が後で動かす pnpm install が実行してしまう）。
-    // 書き込みは、この実行だけの場所に向ける。共有のものは読める（取得済みのものは使えず、pnpm は取り直す）。
-    // pnpm 11 以降は pnpm_config_ を、それ以前は npm_config_ を読むので、両方を渡す
-    env.npm_config_store_dir = env.pnpm_config_store_dir = path.join(
-      dir,
-      'pnpm-store',
-    );
-    env.npm_config_cache = path.join(dir, 'npm-cache');
-    env.pnpm_config_cache_dir = path.join(dir, 'pnpm-cache');
-    env.XDG_CACHE_HOME = path.join(dir, 'cache');
-    env.XDG_STATE_HOME = path.join(dir, 'state');
-    // gh は起動時に ~/.config/gh/hosts.yml を読む。サンドボックスはそこを読ませないので、
-    // 設定の場所を書ける場所に向ける（認証は GH_TOKEN で足りる）
-    env.GH_CONFIG_DIR = path.join(dir, 'gh');
-  }
+  if (extra.runDir) applyPrivateCaches(env, extra.runDir);
   return env;
 }
