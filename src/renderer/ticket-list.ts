@@ -6,11 +6,11 @@ import { el } from './dom';
 export function repoSquare(repo: string): HTMLElement {
   return el('i', {
     class: 'repo-square',
-    style: `background:hsl(${repoHue(repo)} 36% 52%)`,
+    style: `background:hsl(${repoHue(repo)} 24% 56%)`,
   });
 }
 
-/** 左の一覧。repo を小さな見出しにして、その下にチケットを字下げして並べる。完了したものは repo ごとに畳む */
+/** 左の一覧。repo を小さな見出しにして、その下にチケットを 1 行ずつ並べる。完了したものは repo ごとに畳む */
 
 export function ticketGroups(args: {
   tickets: Ticket[];
@@ -25,30 +25,28 @@ export function ticketGroups(args: {
   const { tickets, selected, runningId, headlineOf, openDone, select } = args;
   const waitingOf = (t: Ticket) => t.needsHuman && runningId !== t.id;
 
-  const line = (t: Ticket) =>
-    el(
+  const line = (t: Ticket) => {
+    const waiting = waitingOf(t);
+    const running = runningId === t.id;
+    const ask = waiting ? headlineOf(t) : undefined;
+    return el(
       'li',
       {
-        class: `ticket${t.id === selected ? ' selected' : ''}${waitingOf(t) ? ' waiting' : ''}`,
-        title: `${t.repo}#${t.number} ${t.title}`,
+        class: `ticket${t.id === selected ? ' selected' : ''}${waiting ? ' waiting' : ''}`,
+        title: `${t.repo}#${t.number} ${t.title}${ask ? `\n${ask}` : ''}`,
         onclick: () => select(t.id),
       },
-      runningId === t.id
-        ? el('i', { class: 'live-dot' })
-        : el('span', {
-            class: `glyph${t.stage === 'done' ? ' done' : ''}`,
-            'aria-hidden': 'true',
-          }),
-      el(
-        'span',
-        { class: 'ticket-text' },
-        el('span', { class: 'ticket-name' }, `#${t.number} ${t.title}`),
-        waitingOf(t) ? el('span', { class: 'flag' }, '判断待ち') : null,
-        waitingOf(t) && headlineOf(t)
-          ? el('span', { class: 'ticket-ask muted' }, headlineOf(t)!)
-          : null,
-      ),
+      el('span', { class: 'ticket-num' }, `#${t.number}`),
+      el('span', { class: 'ticket-name' }, t.title),
+      waiting || running
+        ? el('i', {
+            class: `ticket-dot ${waiting ? 'waiting' : 'running'}`,
+            role: 'img',
+            'aria-label': waiting ? '判断待ち' : '実行中',
+          })
+        : null,
     );
+  };
 
   return groupByRepo(tickets).map(({ repo, active, done }) => {
     const waiting = active.filter(waitingOf).length;
@@ -61,7 +59,13 @@ export function ticketGroups(args: {
         { title: repo },
         repoSquare(repo),
         el('span', { class: 'repo-name' }, repoName(repo)),
-        waiting ? el('span', { class: 'flag' }, `判断待ち ${waiting}`) : null,
+        waiting
+          ? el(
+              'span',
+              { class: 'count yours', title: `判断待ち ${waiting}` },
+              String(waiting),
+            )
+          : null,
         running ? el('span', { class: 'count' }, `実行中 ${running}`) : null,
       ),
       el('ul', { class: 'tickets' }, ...active.map(line)),

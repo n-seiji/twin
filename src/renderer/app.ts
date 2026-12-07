@@ -12,7 +12,7 @@ import type {
   LoginEvent,
 } from '../shared/types';
 
-// 画面の枠: 上に名前と「設定」、左にチケットの一覧、右に選んだチケット（または設定の画面）。
+// 画面の枠: 左に名前とチケットの一覧と「設定」、右に選んだチケット（または設定の画面）。
 
 const CHECKS: { id: CheckId; title: string }[] = [
   { id: 'tools', title: 'mise で入れたツールを見つけられるか' },
@@ -32,13 +32,15 @@ const STATUS_LABEL: Record<CheckResult['status'], string> = {
 
 const app = document.getElementById('app') as HTMLDivElement;
 app.innerHTML = `
-  <header class="topbar">
-    <h1>twin</h1>
-    <span class="spacer"></span>
-    <button type="button" id="settingsButton" class="secondary">設定</button>
-  </header>
   <div class="layout">
-  <aside class="sidebar" id="sidebar"></aside>
+  <aside class="side">
+    <h1 class="brand">twin</h1>
+    <div class="sidebar" id="sidebar"></div>
+    <div class="side-foot">
+      <span id="overview" class="muted"></span>
+      <button type="button" id="settingsButton" class="secondary">設定</button>
+    </div>
+  </aside>
   <main class="main" id="main">
   <div class="readiness" id="readiness" role="status" hidden>
     <span id="readinessText"></span>
@@ -105,7 +107,6 @@ app.innerHTML = `
   </div>
   </main>
   </div>
-  <footer class="statusbar"><span id="overview" class="muted"></span></footer>
 `;
 
 // ---- 設定の画面（メインの領域を差し替える） ----

@@ -24,6 +24,14 @@ const EXAMPLES = (tickets: Ticket[]): string[] => {
   ];
 };
 
+/** 「12:44」。読めない時刻は空にする */
+function timeLabel(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? ''
+    : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 export function mountChat(args: {
   tickets: () => Ticket[];
   open: (id: string) => void;
@@ -40,7 +48,7 @@ export function mountChat(args: {
   const errorBox = el('p', { class: 'chat-error', role: 'alert' });
   const input = el('textarea', {
     class: 'chat-input',
-    rows: '3',
+    rows: '1',
     placeholder: '例: #12 はなぜ止まった？',
     'aria-label': '分身への質問',
   });
@@ -48,16 +56,11 @@ export function mountChat(args: {
   const form = el(
     'form',
     { class: 'chat-form' },
-    input,
+    el('div', { class: 'chat-ask' }, input, send),
     el(
-      'div',
-      { class: 'chat-actions' },
-      el(
-        'span',
-        { class: 'muted chat-hint' },
-        'Enter で送る・Shift+Enter で改行',
-      ),
-      send,
+      'span',
+      { class: 'muted chat-hint' },
+      'Enter で送る・Shift+Enter で改行',
     ),
   );
   const root = el(
@@ -97,7 +100,11 @@ export function mountChat(args: {
     return el(
       'div',
       { class: `chat-msg ${m.role}` },
-      el('span', { class: 'chat-who' }, m.role === 'user' ? 'あなた' : '分身'),
+      el(
+        'span',
+        { class: 'chat-who' },
+        m.role === 'user' ? 'あなた' : `分身 ${timeLabel(m.at)}`,
+      ),
       body,
     );
   };

@@ -39,7 +39,7 @@ const STATUS_TEXT: Record<RowStatus, string> = {
   idle: '止まっています',
 };
 
-/** 行は 2 行。1 行目は番号、題、repo（色の四角と名前）と種類、段階の点と線、いまの段階の名前。2 行目は ask。行ぜんたいが、そのチケットを開くボタン */
+/** 行は 2 行。1 行目は題、2 行目は番号、repo の色の四角と種類（種類が無ければ repo 名）、ask。右に段階の点と線、いまの段階の名前。行ぜんたいが、そのチケットを開くボタン */
 function row(
   t: Ticket,
   status: RowStatus,
@@ -55,21 +55,27 @@ function row(
     },
     el(
       'span',
-      { class: 'row-main' },
-      el('span', { class: 'row-num' }, `#${t.number}`),
-      el('span', { class: 'row-title' }, t.title),
+      { class: 'row-body' },
+      el('span', { class: 'row-title', title: t.title }, t.title),
       el(
         'span',
-        { class: 'row-repo' },
-        repoSquare(t.repo),
-        t.kind
-          ? `${repoName(t.repo)} · ${KIND_NAME[t.kind]}`
-          : repoName(t.repo),
+        { class: 'row-sub' },
+        el('span', { class: 'row-num' }, `#${t.number}`),
+        el(
+          'span',
+          { class: 'row-repo', title: t.repo },
+          repoSquare(t.repo),
+          t.kind ? KIND_NAME[t.kind] : repoName(t.repo),
+        ),
+        el('span', { class: 'row-ask' }, ...ask),
       ),
+    ),
+    el(
+      'span',
+      { class: 'row-side' },
       track(t, status),
       el('span', { class: 'row-stage' }, stageNow(t)),
     ),
-    el('span', { class: 'row-ask' }, ...ask),
   );
 }
 
@@ -78,9 +84,14 @@ function waitingRow(r: WaitingRow, open: (id: string) => void): HTMLElement {
     r.ticket,
     'waiting',
     [
-      el('span', { class: 'ask-headline' }, r.headline),
+      el('span', { class: 'ask-headline', title: r.headline }, r.headline),
       r.recommended
-        ? el('span', { class: 'ask-reco' }, `おすすめ: ${r.recommended}`)
+        ? el(
+            'span',
+            { class: 'ask-reco', title: r.recommended },
+            el('span', { class: 'ask-label' }, 'おすすめ'),
+            ` ${r.recommended}`,
+          )
         : null,
     ],
     open,
@@ -108,6 +119,14 @@ function group(
 
 const summaryItem = (label: string, n: number, mod: string) =>
   el('span', { class: `summary-item ${mod}` }, label, el('b', {}, String(n)));
+
+/** 「12 月 7 日 12:44」。見出しの上に小さく添える */
+function whenLabel(d: Date): string {
+  const hhmm = [d.getHours(), d.getMinutes()]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':');
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${hhmm}`;
+}
 
 export function homeView(args: {
   tickets: Ticket[];
@@ -139,10 +158,25 @@ export function homeView(args: {
     { class: 'home' },
     el(
       'header',
-      { class: 'home-summary' },
-      summaryItem('あなたの番', counts.yours, 'yours'),
-      summaryItem('実行中', counts.running, 'running'),
-      summaryItem('完了', counts.done, ''),
+      { class: 'home-hero' },
+      el(
+        'div',
+        {},
+        el('div', { class: 'home-when' }, whenLabel(new Date())),
+        el(
+          'h2',
+          { class: 'home-headline' },
+          counts.yours
+            ? `決めてほしいことが ${counts.yours} 件あります`
+            : '決めてほしいことはありません',
+        ),
+      ),
+      el(
+        'div',
+        { class: 'home-summary' },
+        summaryItem('実行中', counts.running, 'running'),
+        summaryItem('完了', counts.done, ''),
+      ),
     ),
     ...yours.map((g) =>
       group(
