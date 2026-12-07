@@ -327,7 +327,7 @@ describe('M4: 見えない文字は、表示で \\u{XXXX} にする', () => {
     expect(isPlainText(shown)).toBe(true);
   });
 
-  it('GitHub のコメントの details にも、隠れた文字を書かない', () => {
+  it('GitHub のコメントの details には、コマンドの文字（隠れた文字を含む）を書かない', () => {
     const body = escalationComment(
       'e-1',
       'external_send',
@@ -343,8 +343,9 @@ describe('M4: 見えない文字は、表示で \\u{XXXX} にする', () => {
         { kind: 'external_send', reason: 'x', command: `Bash ${BIDI}` },
       ]),
     );
-    expect(body).toContain('\\u{202E}');
+    expect(body).not.toContain('202E');
     expect(body).not.toMatch(/[‮‬]/);
+    expect(body).not.toContain('elpmaxe');
   });
 
   it('describeBlocked: ASCII 以外のホストは「外部」とせず、そう言う。非許可の形は文の末尾で伝える', () => {

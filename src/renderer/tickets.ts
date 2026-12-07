@@ -166,6 +166,7 @@ export function mountTickets(
               parsed: parseEscalation(escalation.body),
               pullRequests: d.pullRequests,
               permit: d.permit,
+              operations: d.operations,
             });
             drawList();
           })
@@ -699,7 +700,13 @@ export function mountTickets(
         ),
       ),
       answering
-        ? answerPanel(t, detail.comments, detail.pullRequests, detail.permit)
+        ? answerPanel(
+            t,
+            detail.comments,
+            detail.pullRequests,
+            detail.permit,
+            detail.operations,
+          )
         : null,
       requestSection(t.body),
       // 相談に答えるときは、PR は相談の中に出している

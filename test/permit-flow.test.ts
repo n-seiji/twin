@@ -105,8 +105,9 @@ describe('許可できる止め方の相談', () => {
       'この操作なしで続ける',
       '方針を書いて指示する',
     ]);
-    expect(parsed.options[0]!.consequence).toContain('1 回だけ');
-    expect(parsed.options[0]!.consequence).toContain('また止まって確認します');
+    expect(parsed.options[0]!.consequence).toBe(
+      'この 1 回だけ、上の操作をそのまま分身が実行して続けます',
+    );
     expect(body).not.toContain('自分で実行');
     expect(body).not.toContain('本人が実行');
     expect(parsed.options.map((o) => o.recommended)).toEqual([
@@ -222,7 +223,8 @@ describe('許可できる止め方の相談', () => {
     // 分身の文章は説明としてだけ残る。日本語は読める形のまま
     const note = parsed.explanations?.find((x) => x.note)?.note ?? '';
     expect(note).toContain('README 追記の PR をどう作るか');
-    expect(body).toContain('## 理由');
+    // コマンドの文字は公開コメントに無い
+    expect(body).not.toContain('## 理由');
     expect(body).not.toContain('\\u{7406}');
   });
 

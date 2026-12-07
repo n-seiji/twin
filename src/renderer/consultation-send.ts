@@ -4,6 +4,7 @@ import {
   type Escalation,
 } from './escalation-view';
 import type { AskGroup } from '../shared/ask-group';
+import type { RecordedOperation } from '../shared/operations';
 import { permitKey, type PermitOffer } from '../shared/permit';
 import type { PullRequest, TicketComment, TicketDetail } from '../shared/types';
 import { blockedSentence, explanationRows } from './escalation-view';
@@ -21,6 +22,8 @@ export interface ConsultDetail {
   pullRequests: PullRequest[];
   /** 許可の選択肢があるとき、その中身（コアの記録から。見せる全文と、許可が指す入力の印） */
   permit?: PermitOffer;
+  /** いまの確認が見せた操作の全文（コアの記録から。公開コメントにはコマンドの文字が無い） */
+  operations?: RecordedOperation[];
 }
 
 /** カードに出した選択肢のうち、答えの中身を決めるところ（これが、送る直前の確認と食い違ったら送らない） */

@@ -145,6 +145,7 @@ describe('TwinService.answerTicket の記録（I-1b）', () => {
           id: 55,
           author: 'me',
           byTwin: true,
+          body: '',
           marker: { kind: 'escalation', attrs: { reason: 'merge' } },
           createdAt: '2026-12-01T00:00:01Z',
         },
@@ -207,12 +208,14 @@ describe('TwinService.answerTicket は、最新でない確認への答えを断
       id: 55,
       author: 'me',
       byTwin: true,
+      body: '',
       marker: { kind: 'escalation', attrs: { reason: 'agent' } },
     },
     {
       id: 60,
       author: 'me',
       byTwin: true,
+      body: '',
       marker: { kind: 'escalation', attrs: { reason: 'merge' } },
     },
   ];

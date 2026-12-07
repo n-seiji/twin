@@ -1,4 +1,5 @@
 import { describeBlocked } from './blocked';
+import { parseOperationLines, type OperationSummary } from './operations';
 import { HEADLINE_MAX, type TicketAsk, type TicketComment } from './types';
 
 /**
@@ -24,8 +25,18 @@ export interface Escalation {
   }[];
   recommendedReason: string;
   lookAt: { title: string; url: string }[];
-  /** 分身が止めた操作。summary は 1 文の説明（古いコメントでは固定の見出し）、command は生のコマンド */
-  blocked?: { summary: string; command: string };
+  /**
+   * 分身が止めた操作、または先に許可を求めた操作。summary は 1 文の説明（古いコメントでは固定の見出し）。
+   * operations は照合用の控え（道具、宛先、入力の長さと SHA-256。コマンドの文字は無い）。
+   * 古いコメントは控えの代わりに生のコマンドが入っていて、command にそれが入る（operations は無い）
+   */
+  blocked?: {
+    summary: string;
+    command: string;
+    operations?: OperationSummary[];
+  };
+  /** 「## 背景」などの見出しを持つ、いまの形のコメントか（古い形式や手書きの確認は false） */
+  structured: boolean;
   /** 分身の説明。止めた操作ごとに、何をしたかったか・代わりにしたこと・（要るなら）無しで進めると何が起きるか。古いコメントには無い */
   explanations?: {
     action: string;
@@ -47,6 +58,9 @@ const LINK = /^- \[(.*)\]\((\S+)\)$/;
 const EXPLAIN_ITEM = /^- (.+)$/;
 const EXPLAIN_FIELD =
   /^\s+-\s+(したかったこと|代わりにしたこと|操作なしで進めると|分身の文):\s*(.*)$/;
+/** 分身の説明の末尾の 1 行（prompts.ts が書く）。目的と理由はプログラムが確かめていない、と伝える */
+export const EXPLAIN_CAVEAT =
+  '目的と理由は分身が書いた文で、アプリは確かめていません';
 const RECOMMENDED = '（推奨）';
 const TWIN_RECOMMENDED = '（分身のおすすめ）';
 
@@ -147,7 +161,8 @@ export function parseEscalation(body: string): Escalation {
     const last = explanations.at(-1);
     if (f && last) {
       if (f[1] === 'したかったこと') last.purpose = f[2]!.trim();
-      else if (f[1] === '代わりにしたこと') last.instead = f[2]!.trim();
+      else if (f[1] === '代わりにしたこと')
+        last.instead = f[2]!.trim() === 'なし' ? '' : f[2]!.trim();
       else if (f[1] === '分身の文') last.note = f[2]!.trim();
       else last.without = f[2]!.trim();
       continue;
@@ -177,10 +192,17 @@ export function parseEscalation(body: string): Escalation {
       ? {
           summary: unescapeDetails(details[1]!),
           command: unescapeDetails(details[3]!),
+          ...operationsOf(unescapeDetails(details[3]!)),
         }
       : undefined,
+    structured,
   };
 }
+
+const operationsOf = (body: string) => {
+  const operations = parseOperationLines(body);
+  return operations ? { operations } : {};
+};
 
 /** 見出しの無い古いコメント: 質問の最初の 1 文を、30 文字で切る */
 function headlineFromQuestion(question: string): string {

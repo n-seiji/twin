@@ -1,6 +1,7 @@
 // main・core・renderer で共有する型。
 
 import type { ChatMessage, ChatTurn } from './chat';
+import type { RecordedOperation } from './operations';
 import type { PermitOffer } from './permit';
 import type { ChatProposal } from './route-change';
 
@@ -213,6 +214,8 @@ export interface TicketDetail {
   pullRequestErrors: string[];
   /** いまの確認で「許可する」を選べるとき、その中身（見せる全文）。コアの記録から作る。無ければ許可は出せない */
   permit?: PermitOffer;
+  /** いまの確認が見せた操作の全文。コアが相談と一緒に残した記録から作る（公開コメントにはコマンドの文字が無い）。記録が無ければ出せない */
+  operations?: RecordedOperation[];
 }
 
 /** config.yaml（仕様書 5.2） */

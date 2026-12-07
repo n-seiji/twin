@@ -422,9 +422,9 @@ describe('runTicket', () => {
       'ベースブランチにマージまたは push しようとしました',
     );
     expect(text).toContain('https://github.com/me/app/pull/2');
-    // 生のコマンドは折りたたみの中にだけある
-    expect(text.slice(0, text.indexOf('<details>'))).not.toContain('git push');
-    expect(text.slice(text.indexOf('<details>'))).toContain(command);
+    // 公開コメントには、コマンドの文字をどこにも書かない。折りたたみの中は、道具・宛先・入力の長さ・SHA-256 だけ
+    expect(text).not.toContain('git push');
+    expect(text.slice(text.indexOf('<details>'))).toContain('操作 1: Bash');
   });
 
   it('確信度が low の判断は、選んだ案と他の候補を挙げて本人に聞く', async () => {
@@ -446,7 +446,9 @@ describe('runTicket', () => {
     expect(body).toContain('案 A（見送った理由: 手間）');
     expect(body).toContain('1. 案 B: パスキー（推奨）');
     expect(body).toContain('2. 案 A');
-    expect(body).toContain('開いて確認するものは特にありません');
+    // 見てほしいものが無いときは、その節ごと書かない
+    expect(body).not.toContain('見てほしいもの');
+    expect(body).not.toContain('開いて確認するものは特にありません');
   });
 
   it('1 回の実行の予算に達したら止める', async () => {
@@ -773,9 +775,8 @@ describe('runTicket: 他人の偽の印と止めた操作', () => {
     expect(await run(g.gh, agent)).toBe('escalated');
     const body = g.comments.at(-1)!.body;
     expect(body).toContain('背景です');
-    expect(body.slice(body.indexOf('<details>'))).toContain(
-      'git push origin main',
-    );
+    expect(body).not.toContain('git push origin main');
+    expect(body.slice(body.indexOf('<details>'))).toContain('操作 1: ');
   });
 });
 

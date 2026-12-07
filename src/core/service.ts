@@ -22,7 +22,7 @@ import {
   NOT_OWNER_ISSUE,
 } from './domain';
 import type { ChatMessage } from '../shared/chat';
-import { escalationAsk } from '../shared/escalation';
+import { escalationAsk, parseEscalation } from '../shared/escalation';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
 import { loadChat } from './chat-store';
@@ -40,6 +40,7 @@ import {
   createGrant,
   expireGrants,
   permitOfferFor,
+  recordedOperationsFor,
   readGrants,
   trustedDenial,
   type DenialRecord,
@@ -125,15 +126,16 @@ export class TwinService implements CoreRpc {
       this.tracker.viewer(),
     ]);
     // 許可の有無と見せる全文は、コアの記録から決める（コメントの文面は使わない）
-    const permit = ticket.needsHuman
-      ? permitOfferFor(
-          this.home,
-          id,
-          comments.findLast(
-            (c) => c.author === owner && c.marker?.kind === 'escalation',
-          ),
-          owner,
+    const current = ticket.needsHuman
+      ? comments.findLast(
+          (c) => c.author === owner && c.marker?.kind === 'escalation',
         )
+      : undefined;
+    const permit = current
+      ? permitOfferFor(this.home, id, current, owner)
+      : undefined;
+    const operations = current
+      ? recordedOperationsFor(this.home, id, current, owner)
       : undefined;
     return {
       ticket,
@@ -141,6 +143,7 @@ export class TwinService implements CoreRpc {
       pullRequests: prs.pullRequests.filter((pr) => belongsToTicket(pr, ref)),
       pullRequestErrors: prs.errors,
       ...(permit ? { permit } : {}),
+      ...(operations ? { operations } : {}),
     };
   }
 
@@ -334,8 +337,19 @@ export class TwinService implements CoreRpc {
       });
       // コメントの id は投稿のあとでしか分からない。投稿で落ちて id の記録が残らなくても、返答を読めるように、先に途中の記録を書く
       const pendingId = randomUUID();
+      // 選んだ選択肢の番号は、いまの確認の選択肢の行（「N. 文」）に、答えが一致したときだけ記録する（文の一部を探すのではない）
+      const option = escalation
+        ? parseEscalation(escalation.body).options.find(
+            (o) =>
+              answer === `${o.number}. ${o.text}` ||
+              answer.startsWith(`${o.number}. ${o.text}\n`),
+          )?.number
+        : undefined;
       const consultation = escalation
-        ? { consultationCommentId: escalation.id }
+        ? {
+            consultationCommentId: escalation.id,
+            ...(option !== undefined ? { option } : {}),
+          }
         : {};
       this.home.appendJsonl('state/answers.jsonl', {
         ticket: id,

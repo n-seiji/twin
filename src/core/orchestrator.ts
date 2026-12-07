@@ -90,13 +90,15 @@ import {
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import type { Tracker } from './tracker';
 import { redact } from './redact';
+import { operationLabel, storedOperations } from './operation-summary';
 import { attachReports, parseBlockedReports } from './blocked-decision';
 import {
   MAX_REQUESTED_CONSULTATIONS,
   classifyRequests,
+  droppedRequestText,
   earlierRequests,
   parsePermissionRequests,
-  requestedConsultations,
+  requestBudget,
 } from './permission-requests';
 import {
   DENIALS_FILE,
@@ -722,8 +724,11 @@ async function runTicketOnce(
     attrs?: Record<string, string>,
     /** 許可できる操作の記録（止めた時点の入力）。許可の選択肢を出す確認だけに渡す */
     permit?: { stage: Stage; calls: DeniedCall[] },
-    /** 分身が先に許可を求めた操作を含む確認のとき、そのステージと依頼ごとの入力の SHA-256（上限と聞き直さない規則の根拠） */
-    asked?: { stage: Stage; shas: string[] },
+    /** 相談の記録に足す値（分身が先に許可を求めた依頼の SHA-256、上限で聞かなかった依頼、「この操作なしで続ける」の番号、アプリが全文を出すための入力） */
+    extra?: Pick<
+      ConsultationRecord,
+      'stage' | 'requested' | 'skipped' | 'declineOption' | 'operations'
+    >,
   ) => {
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
@@ -752,9 +757,7 @@ async function runTicketOnce(
       commentId: posted.id,
       reason,
       ...(attrs?.head ? { head: attrs.head } : {}),
-      ...(asked?.shas.length
-        ? { stage: asked.stage, requested: asked.shas }
-        : {}),
+      ...extra,
     } satisfies ConsultationRecord);
     if (permit) {
       home.appendJsonl(DENIALS_FILE, {
@@ -1025,16 +1028,40 @@ async function runTicketOnce(
         {
           ctx: { ...leadGuard, twinHome: home.dir },
           denied: lead.blocked,
-          earlier: earlierRequests(home, id, stage),
+          earlier: earlierRequests(home, id),
         },
       );
+      // 依頼を理由にした相談は、1 つのチケットで MAX_REQUESTED_CONSULTATIONS 回まで。超えた分は聞かない。
+      // 聞かなかった依頼は、本人に 1 回だけ伝える（上限の相談、または、ほかの相談に載せる）。伝えたあとの依頼は、本人には聞かず、分身にだけ伝えて落とす
+      const budget = requestBudget(home, id);
+      const overCap = budget.reached ? requests.asks : [];
+      const asks = budget.reached ? [] : requests.asks;
+      const silent = overCap.length > 0 && budget.notified;
+      const settled = [
+        ...requests.settled,
+        ...(silent
+          ? overCap.map((a) => droppedRequestText(String(a.op.input?.command)))
+          : []),
+      ];
+      const capNote = overCap.length
+        ? `\n${overCap
+            .map(
+              (a) =>
+                `- 依頼（${operationLabel(a.op)}）: 許可を求められる回数の上限（${MAX_REQUESTED_CONSULTATIONS} 回）に達したため、${silent ? '聞かずに落としました' : '聞いていません'}`,
+            )
+            .join('\n')}`
+        : '';
       await tracker.comment(
         ref,
         stageComment(
           stage,
           out,
           `r${step + 1}`,
-          grantNote(grantReport) + requests.note,
+          grantNote(grantReport) +
+            requests.note +
+            (requests.note || !capNote
+              ? capNote
+              : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`),
         ),
       );
       if (
@@ -1056,22 +1083,21 @@ async function runTicketOnce(
 
       // 止めた操作があれば、分身が何と報告しても本人に回す（9.3）。分身の説明は、本人に見せる情報として付けるだけ。
       // AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
-      // 依頼を理由にした相談は、1 つのステージで MAX_REQUESTED_CONSULTATIONS 回まで。超えたら聞かず、本人の番で止まる
-      const capped =
-        requests.asks.length > 0 &&
-        requestedConsultations(home, id, stage) >= MAX_REQUESTED_CONSULTATIONS;
-      const asks = capped ? [] : requests.asks;
       const refused = [
         ...requests.refused,
-        ...(capped
-          ? requests.asks.map((a) => ({
+        ...(overCap.length && !silent
+          ? overCap.map((a) => ({
               command: String(a.op.input?.command ?? ''),
+              label: operationLabel(a.op),
               purpose: a.report?.purpose ?? '',
               without: a.report?.without ?? '',
               reason: `許可を求められる回数の上限（${MAX_REQUESTED_CONSULTATIONS} 回）に達したため、聞いていません`,
             }))
           : []),
       ];
+      const skippedShas = silent
+        ? []
+        : overCap.map((a) => sha256Hex(canonicalJson(a.op.input)));
       const consult = [
         ...attachReports(
           lead.blocked,
@@ -1108,23 +1134,43 @@ async function runTicketOnce(
           permitCalls ? { stage, calls: permitCalls } : undefined,
           {
             stage,
-            shas: asks.map((a) => sha256Hex(canonicalJson(a.op.input))),
+            ...(asks.length
+              ? {
+                  requested: asks.map((a) =>
+                    sha256Hex(canonicalJson(a.op.input)),
+                  ),
+                }
+              : {}),
+            ...(skippedShas.length ? { skipped: skippedShas } : {}),
+            declineOption: permitCalls ? 2 : 1,
+            operations: storedOperations(consult.map((k) => k.op)),
           },
         );
       }
-      if (capped)
+      if (overCap.length && !silent) {
+        const ops = overCap.map((a) => a.op);
         return escalate(
           'request_cap',
           requestCapEscalation(stage, MAX_REQUESTED_CONSULTATIONS),
+          blockedDetails(ops),
+          { skipped: '1' },
+          undefined,
+          {
+            stage,
+            skipped: skippedShas,
+            declineOption: 1,
+            operations: storedOperations(ops),
+          },
         );
+      }
       // 聞かずに決まった依頼（許可は要らない、本人が答えた）は、次の実行で分身に伝えて、同じステージをやり直す。1 回の実行で 1 回まで
       if (
-        requests.settled.length &&
+        settled.length &&
         out.outcome === 'escalate' &&
         !rerunForRequests.has(stage)
       ) {
         rerunForRequests.add(stage);
-        notes = requests.settled;
+        notes = settled;
         log(
           'stage',
           `${STAGE_LABEL[stage]}を、依頼への答えを伝えてやり直します`,

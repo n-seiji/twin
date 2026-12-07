@@ -198,6 +198,12 @@ export interface ConsultationRecord {
   /** 分身が先に許可を求めた操作を含む確認のとき、そのステージと、依頼ごとの入力の SHA-256（core/permission-requests.ts） */
   stage?: string;
   requested?: string[];
+  /** 依頼の上限のため聞かなかった依頼の入力の SHA-256。「この操作なしで続ける」と答えたら、断った扱いにする */
+  skipped?: string[];
+  /** 「この操作なしで続ける」の選択肢の番号。本人の答え（AnswerRecord.option）がこの番号なら、断ったことになる */
+  declineOption?: number;
+  /** 相談が見せた操作の入力（正規化した JSON）。公開コメントにはコマンドの文字を書かないので、アプリは全文をここから出す */
+  operations?: { n: number; tool: string; input: string; sha256: string }[];
 }
 
 /**
@@ -209,6 +215,8 @@ export interface AnswerRecord {
   ticket: string;
   commentId?: number;
   consultationCommentId?: number;
+  /** 本人が答えた選択肢の番号（その相談の選択肢の行に答えた文が一致したとき）。方針を書いた答えなどには無い */
+  option?: number;
   pendingId?: string;
   text?: string;
   at?: string;

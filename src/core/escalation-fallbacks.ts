@@ -1,4 +1,4 @@
-import { describeBlocked } from '../shared/blocked';
+import { KIND_WORDS, describeBlocked } from '../shared/blocked';
 import { parseSelfContained } from './self-contained';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { escapeHiddenChars } from '../shared/printable';
@@ -10,6 +10,7 @@ import {
 } from '../shared/types';
 import { agentText, type BlockedItem } from './blocked-decision';
 import type { BlockedOperation } from './guard';
+import { operationLines, summarizeOperation } from './operation-summary';
 import type { RefusedRequest } from './permission-requests';
 import type { Escalation, StageOutput } from './prompts';
 
@@ -21,9 +22,6 @@ import type { Escalation, StageOutput } from './prompts';
  */
 
 const name = (stage: Stage) => STAGE_LABEL[stage];
-
-/** 分身が先に許可を求めた相談の見出し（30 文字以内） */
-export const REQUEST_HEADLINE = '分身が、次の操作の許可を求めています';
 
 const INSTRUCT: Escalation['options'][number] = {
   label: '方針を指示する（返信に書く）',
@@ -52,10 +50,14 @@ export function describeOp(op: BlockedOperation): string {
   );
 }
 
-/** 止めた操作の、本文に出さない詳細。見出しは説明の文（複数ならつなぐ）、中身は生のコマンド（折りたたんで末尾に置く） */
+/**
+ * 止めた操作の、本文に出さない詳細（折りたたんで末尾に置く）。見出しは説明の文（複数ならつなぐ）。
+ * 中身は、操作ごとの道具・宛先・入力の長さと SHA-256 だけで、コマンドの文字は書かない（公開コメントなので。
+ * 全文は、core の記録を持つこの Mac のアプリが出す）
+ */
 export const blockedDetails = (ops: BlockedOperation[]) => ({
   summary: ops.map(describeOp).join('。'),
-  body: ops.map((b) => b.command).join('\n'),
+  body: operationLines(ops),
 });
 
 /**
@@ -76,10 +78,7 @@ function blockedRecommendation(
         recommended: without,
         recommended_reason: `${name(stage)}の作業はこの操作を除いて終わっているので、操作なしで続けても支障がないと見ています。`,
       }
-    : {
-        recommended_reason:
-          '作業がまだ途中で、この操作が要るかどうか分身の出力から分からないため、勧める案はありません。',
-      };
+    : {};
   const reports = items.map((i) => i.report);
   if (reports.some((r) => !r)) return fallback;
   const rs = reports as NonNullable<(typeof reports)[number]>[];
@@ -96,17 +95,9 @@ function blockedRecommendation(
         ? `分身の見立てです。${why}`.trim()
         : '分身の見立てです。分身は、この操作はもう要らないと報告しています。ただし、止めた操作は分身が何と報告しても、本人に確認する決まりです。',
     };
-  return {
-    recommended_reason:
-      `分身はこの操作が要ると報告していますが、操作なしで続けてよいとは示していません。勧める案はありません。${why}`.trim(),
-  };
+  // 勧める案が無いときは、理由も書かない（「勧めない理由」は、本人が決める助けにならない）
+  return {};
 }
-
-/** 許可の選択肢が見せる、道具の名前（Bash、mcp__...）。同じものは 1 つにまとめる */
-const toolNames = (items: BlockedItem[]) =>
-  [...new Set(items.map((i) => i.op.tool ?? i.op.command.split(' ')[0]))].join(
-    '、',
-  );
 
 /**
  * ガードが止めた操作のうち、本人に聞くもの。分身の説明（したかったこと・代わりにしたこと）があれば、先頭に出す。
@@ -145,7 +136,7 @@ export function blockedEscalation(
   };
   const permitOption: Escalation['options'][number] = {
     label: PERMIT_OPTION_TEXT,
-    consequence: `アプリに全文を出した${items.length > 1 ? ` ${items.length} 件の` : ''}操作（${toolNames(items)}）を、分身がそのまま 1 回だけ実行して続けます。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。この許可が通すのは、その 1 回の呼び出しだけです。分身が、ほかの方法で外にデータを送ることを防ぐものではありません。`,
+    consequence: 'この 1 回だけ、上の操作をそのまま分身が実行して続けます',
   };
   const explained: NonNullable<Escalation['explanations']> = items.flatMap(
     (i, idx) =>
@@ -154,7 +145,7 @@ export function blockedEscalation(
             {
               action: sentences[idx] as string,
               purpose: i.report.purpose,
-              ...(i.report.instead ? { instead: i.report.instead } : {}),
+              instead: i.report.instead ?? '',
               ...(i.report.needed && i.report.without
                 ? { without: i.report.without }
                 : {}),
@@ -164,7 +155,7 @@ export function blockedEscalation(
   );
   for (const r of refused)
     explained.push({
-      action: `分身が頼んだが、決まりで実行できない操作: ${agentText(r.command, 160)}（理由: ${r.reason}）`,
+      action: `分身が頼んだが、決まりで実行できない操作: ${r.label}（理由: ${r.reason}）`,
       purpose: r.purpose,
       without: r.without,
     });
@@ -173,7 +164,8 @@ export function blockedEscalation(
     !permit && alone.length > 0 && alone.length < items.length
       ? `止めた操作のうち、操作 ${alone.join('・')} は単独なら許可の対象にできる形でしたが、許可は止めた操作を全部まとめて 1 回ずつ通すもので、許可できない操作が混ざるときは 1 件も通さない決まりなので、許可の選択肢は出していません。`
       : '';
-  if (opts.written)
+  // 分身が先に許可を求めた相談では、分身の文と同じことを、依頼の目的と理由が言っている。止められた操作だけの相談で書く
+  if (opts.written && denied.length > 0)
     explained.push({
       action:
         '分身が自分で書いた確認の文（参考です。この文の選択肢は使いません）',
@@ -185,24 +177,32 @@ export function blockedEscalation(
         ),
       ),
     });
-  const stopped = `${name(stage)}の作業中に、分身が${denied.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。`;
-  const asking = `この種類の操作は、本人の確認なしには実行しない決まりなので、分身は試す前に確認を求めています（止められたのではなく、まだ実行していません）。`;
+  const stopped = `${name(stage)}の作業中に、分身が${denied.join('。また、')}。止めたので、実行されていません。`;
+  const kinds = [
+    ...new Set(items.map((i) => KIND_WORDS[i.op.kind] ?? '操作')),
+  ].join('・');
+  const hosts = [
+    ...new Set(items.flatMap((i, n) => summarizeOperation(i.op, n + 1).hosts)),
+  ];
   return {
     headline: allRequested
-      ? REQUEST_HEADLINE
+      ? `${name(stage)}: ${kinds}の許可${hosts.length ? `（送り先 ${hosts.join('、')}）` : ''}`
       : permit
         ? `${name(stage)}: この操作を許可してよいか`
         : `${name(stage)}: この操作なしで続けてよいか`,
     background: `${
       allRequested
-        ? `${name(stage)}の作業で、分身は${asked.join('。また、')}。${asking}`
+        ? ''
         : asked.length
           ? `${stopped}また、分身は試す前に確認を求めている操作もあります: ${asked.join('。また、')}（まだ実行していません）。`
           : stopped
-    }${permit ? '許可すると、分身は全文を見せた操作だけを、そのまま 1 回だけ実行します。' : ''}${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}${partial}${refused.length ? `分身が頼んだが、決まりで実行できない操作が ${refused.length} 件あります（許可は出せません。理由は「分身の説明」に書きました）。` : ''}`,
-    question: permit
-      ? `分身が${sentences.join('。また、')}。アプリに全文を出した操作を、分身が 1 回だけ実行してよいですか？`
-      : `分身が${sentences.join('。また、')}。この操作なしで続けますか、それともあなたが実行してから続けますか？`,
+    }${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}${partial}${refused.length ? `分身が頼んだが、決まりで実行できない操作が ${refused.length} 件あります（許可は出せません。理由は「分身の説明」に書きました）。` : ''}`,
+    // 先に許可を求めた相談は、見出しが聞いていることそのもの。質問は重ねない
+    question: allRequested
+      ? ''
+      : permit
+        ? `分身が${sentences.join('。また、')}。アプリに全文を出した操作を、分身が 1 回だけ実行してよいですか？`
+        : `分身が${sentences.join('。また、')}。この操作なしで続けますか、それともあなたが実行してから続けますか？`,
     options: permit
       ? [permitOption, withoutOption, writeOption]
       : [
@@ -220,24 +220,26 @@ export function blockedEscalation(
   };
 }
 
-/** 分身が先に許可を求めた相談が、1 つのステージの上限に達した。聞かずに止まる */
+/**
+ * 分身が先に許可を求めた相談が、1 つのチケットの上限に達した。本人に伝えるのは、チケットにつきこの 1 回だけ。
+ * 聞かなかった依頼は、「この操作なしで続ける」と答えれば断った扱いになり、それ以降の依頼は本人には聞かない
+ */
 export function requestCapEscalation(stage: Stage, cap: number): Escalation {
   return {
     headline: `${name(stage)}: 許可の確認が上限に達した`,
-    background: `${name(stage)}の作業で、分身が実行前に許可を求めた回数が上限（${cap} 回）に達しました。これ以上は、聞かずに止めています。操作はどれも実行されていません。`,
+    background: `このチケットで、分身が実行前に許可を求めた回数が上限（${cap} 回）に達しました。聞かなかった依頼は、どれも実行されていません。これ以降の依頼は、あなたには聞きません。`,
     question: 'どう進めますか？',
     options: [
       {
         label: 'この操作なしで続ける',
-        consequence: '分身は、許可を求めた操作をせずに続きから進めます。',
+        consequence:
+          '聞かなかった依頼は断った扱いにして、分身は、その操作をせずに続きから進めます。',
       },
       {
         label: '方針を書いて指示する',
         consequence: '下の欄に書いた方針で、分身が同じ段階をやり直します。',
       },
     ],
-    recommended_reason:
-      '分身が何を頼もうとしたかはステージのコメントに残っていますが、聞かずに止めたので、勧める案はありません。',
     look_at: [],
   };
 }

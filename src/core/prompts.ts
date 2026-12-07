@@ -9,6 +9,7 @@ import {
   type TicketComment,
   type TicketKind,
 } from '../shared/types';
+import { EXPLAIN_CAVEAT } from '../shared/escalation';
 import { escapeForDisplay } from '../shared/printable';
 import { marker } from './domain';
 
@@ -133,7 +134,7 @@ export function systemAppend(
 本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
 - ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められた操作は実行されていない。どんな形でも再試行せず、同じ宛先に届くことや同じデータを送ることを、別の道具やコマンドでもしない。その操作が要らない部分の作業は続け、blocked_actions に 1 件（ref、何を果たしたかったか、このステージの成果がそれに頼っているか、無しで進めると何が起きるか）書く。頼っていて続けられないときは outcome を "escalate" にして escalation に書く
-- 本人の確認が要る種類の操作（ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信）がこのステージの成果に要るときは、試さずに先に許可を求める。要らない部分の作業は終え、成果がその操作に頼るなら outcome を "escalate" にして、操作ごとに permission_requests に 1 件（command＝実行したい Bash コマンドそのもの、purpose＝何を果たしたいか、without＝無しで進めると何が起きるか。3 件まで）書く。ボタン 1 つで許可できる外部への送信は、\`/usr/bin/curl\`（絶対パス）の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけ（ファイル、変数、パイプ、\`-L\` は使わない）。引数は ASCII だけ、URL は https の 1 つ、旗は決まった一覧だけで、引用符の外で使える記号は \`_ @ % + = : , . / -\` だけ。これ以外の形は、許可のボタンなしで本人に見せられる。成果がその操作に頼らないときは頼まず、報告に「やっていない」と書く。許可が出るまで、その操作を試さない。再試行しない、同じ宛先に届くことや同じデータを送ることを別の道具やコマンドでもしない、という決まりは、許可を求めたあとも同じ
+- 本人の確認が要る種類の操作（ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信）がこのステージの成果に要るときは、試さずに先に許可を求める。要らない部分の作業は終え、成果がその操作に頼るなら outcome を "escalate" にして、操作ごとに permission_requests に 1 件（command＝実行したい Bash コマンドそのもの、purpose＝何を果たしたいか、without＝無しで進めると何が起きるか。1 件まで。許可を求められるのは、1 つのチケットで 2 回まで）書く。ボタン 1 つで許可できる外部への送信は、\`/usr/bin/curl\`（絶対パス）の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけ（ファイル、変数、パイプ、\`-L\` は使わない）。引数は ASCII だけ、URL は https の 1 つ、旗は決まった一覧だけで、引用符の外で使える記号は \`_ @ % + = : , . / -\` だけ。これ以外の形は、許可のボタンなしで本人に見せられる。成果がその操作に頼らないときは頼まず、報告に「やっていない」と書く。許可が出るまで、その操作を試さない。再試行しない、同じ宛先に届くことや同じデータを送ることを別の道具やコマンドでもしない、という決まりは、許可を求めたあとも同じ
 - 書くものは日本語で、本人が後から読んで分かるように
 - ステージの呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・実装・レビュー・共有で書く（①〜⑥ の円数字は使わない）
 
@@ -439,7 +440,7 @@ const STAGE_SCHEMA = {
     permission_requests: {
       type: 'array',
       description:
-        '本人の確認が要る種類の操作が、このステージの成果に要るとき、試す前に許可を求める。1 件ずつ、実行したい Bash コマンドそのもの（command）、何を果たしたいか（purpose）、無しで進めると何が起きるか（without）。3 件まで。外部への送信は、/usr/bin/curl の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけが、ボタン 1 つで許可できる。成果がその操作に頼らないときは書かない',
+        '本人の確認が要る種類の操作が、このステージの成果に要るとき、試す前に許可を求める。1 件ずつ、実行したい Bash コマンドそのもの（command）、何を果たしたいか（purpose）、無しで進めると何が起きるか（without）。1 件まで。外部への送信は、/usr/bin/curl の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけが、ボタン 1 つで許可できる。成果がその操作に頼らないときは書かない',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -955,9 +956,13 @@ function explanations(e: Escalation): string {
   const rows = e.explanations.map((x) =>
     x.note !== undefined
       ? `- ${oneLine(x.action)}\n  - 分身の文: ${oneLine(x.note)}`
-      : `- ${oneLine(x.action)}\n  - したかったこと: ${oneLine(x.purpose)}\n  - 代わりにしたこと: ${oneLine(x.instead ?? '') || 'なし'}${x.without?.trim() ? `\n  - 操作なしで進めると: ${oneLine(x.without)}` : ''}`,
+      : `- ${oneLine(x.action)}\n  - したかったこと: ${oneLine(x.purpose)}${x.instead?.trim() ? `\n  - 代わりにしたこと: ${oneLine(x.instead)}` : ''}${x.without?.trim() ? `\n  - 操作なしで進めると: ${oneLine(x.without)}` : ''}`,
   );
-  return `\n#### 分身の説明\n${rows.join('\n')}\n`;
+  // 目的と理由は分身が書いた文。プログラムが確かめたものではないと、読む人に伝える
+  const caveat = e.explanations.some((x) => x.note === undefined)
+    ? `\n_${EXPLAIN_CAVEAT}_`
+    : '';
+  return `\n#### 分身の説明\n${rows.join('\n')}${caveat}\n`;
 }
 
 const oneLine = (t: string) => t.replace(/\s*\n\s*/g, ' ').trim();
@@ -988,26 +993,17 @@ export function escalationComment(
         `${idx + 1}. ${oneLine(o.label)}${e.recommended === idx + 1 ? (e.recommended_by === 'twin' ? '（分身のおすすめ）' : '（推奨）') : ''}${o.consequence.trim() ? `\n   - 選ぶと: ${oneLine(o.consequence)}` : ''}${o.needs_input && o.input_hint?.trim() ? `\n   - 入力が必要: ${oneLine(o.input_hint)}` : ''}`,
     )
     .join('\n');
-  const links =
-    e.look_at
-      .map((l) => `- [${l.title.replace(/[[\]]/g, '')}](${l.url})`)
-      .join('\n') || '開いて確認するものは特にありません。';
+  const links = e.look_at
+    .map((l) => `- [${l.title.replace(/[[\]]/g, '')}](${l.url})`)
+    .join('\n');
   return `${marker('escalation', { id, reason, ...attrs })}
 ### 判断をお願いします
 
 **${clipHeadline(e.headline)}**
 
-#### 背景
-${e.background.trim()}
-
-#### 質問
-${e.question.trim()}
-${explanations(e)}
+${e.background.trim() ? `#### 背景\n${e.background.trim()}\n\n` : ''}${e.question.trim() ? `#### 質問\n${e.question.trim()}\n` : ''}${explanations(e)}
 #### 選択肢
 ${opts}
-${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}
-#### 見てほしいもの
-${links}
-${details ? detailsBlock(details) : ''}
+${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}${links ? `\n#### 見てほしいもの\n${links}\n` : ''}${details ? detailsBlock(details) : ''}
 アプリで答えると、続きから進みます。${FOOTER}`;
 }

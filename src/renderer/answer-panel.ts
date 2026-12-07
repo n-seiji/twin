@@ -5,7 +5,8 @@ import type {
   TicketComment,
 } from '../shared/types';
 import { PR_EXCERPT_LINES, commentBody, pullRequestCard } from './body-view';
-import { recommendWords } from '../shared/escalation';
+import { EXPLAIN_CAVEAT, recommendWords } from '../shared/escalation';
+import type { OperationSummary, RecordedOperation } from '../shared/operations';
 import type { PermitOffer } from '../shared/permit';
 import { escapeForDisplay } from '../shared/printable';
 import { el, errorText } from './dom';
@@ -124,9 +125,13 @@ export function submitAnswer(
     });
 }
 
-/** 分身の説明: 止めた操作ごとに、したかったことと代わりにしたこと。質問のすぐ下、一般的な背景より先に出す */
+/**
+ * 分身の説明: 操作ごとに、目的（したかったこと）と、無しで進めると何が起きるか（代わりにしたことは、報告があるときだけ）。
+ * 質問のすぐ下、一般的な背景より先に出す。先に許可を求めた相談は、見出しが操作の種類と送り先を言っているので、1 文の言い直し（action）は出さない
+ */
 export function explanationBlock(
   items: NonNullable<Escalation['explanations']>,
+  showAction = true,
 ): HTMLElement {
   return el(
     'section',
@@ -136,77 +141,114 @@ export function explanationBlock(
       el(
         'div',
         { class: 'answer-explain-item' },
-        el('p', {}, x.action),
+        showAction ? el('p', {}, x.action) : null,
         el('ul', {}, ...explanationRows(x).map((r) => el('li', {}, r))),
       ),
     ),
+    items.some((x) => !x.note)
+      ? el('p', { class: 'muted' }, EXPLAIN_CAVEAT)
+      : null,
   );
 }
 
-/** 先に許可を求められた操作の見出し。「止めた操作」ではない（まだ試していない） */
-export const REQUESTED_LABEL = '分身が実行前に確認しています';
+/** 操作の全文を出す節の種類。requested: 分身が先に許可を求めた、skipped: 上限のため聞かなかった依頼、denied: ガードが止めた */
+export type OperationMode = 'requested' | 'skipped' | 'denied';
 
-/** 分身が止めた操作。説明の 1 文を見せ、生のコマンドは開いたときだけ */
-export function blockedBlock(
-  blocked: NonNullable<Escalation['blocked']>,
-  kind: string | undefined,
-  /** 分身が試す前に確認を求めた操作。止めた操作ではない（確認の印の requested） */
-  requested = false,
-): HTMLElement {
-  return el(
-    'section',
-    { class: 'answer-section answer-blocked' },
-    el(
-      'h4',
-      { class: 'answer-label' },
-      requested ? REQUESTED_LABEL : '止めた操作',
-    ),
-    commentBody(blockedSentence(blocked, kind)),
-    el(
-      'details',
-      { class: 'blocked-raw' },
-      el('summary', {}, '実際のコマンド'),
-      el('pre', {}, escapeForDisplay(blocked.command)),
-    ),
-  );
-}
+/** 確認の印から、操作の節の種類を決める */
+export const operationMode = (
+  attrs: Record<string, string> | undefined,
+): OperationMode =>
+  attrs?.requested === '1'
+    ? 'requested'
+    : attrs?.skipped === '1'
+      ? 'skipped'
+      : 'denied';
+
+/** コマンドの全文が公開コメントに無いとき、全文を出せない理由 */
+export const OPERATION_UNAVAILABLE =
+  'この操作の全文は、この Mac では確認できません（別の Mac で出した相談か、古い記録です）。許可は出せません。';
+
+const shortSha = (sha: string) => `${sha.slice(0, 12)}…`;
+
+/** 公開コメントの控え（道具、宛先、入力の長さと SHA-256）の 1 行。全文が出せないときに、せめて何の依頼かを伝える */
+const summaryLine = (o: OperationSummary) =>
+  `操作 ${o.n}: ${o.tool}、宛先 ${o.hosts.join('、') || 'なし'}${o.length !== undefined && o.sha256 ? `、入力 ${o.length} 文字、SHA-256 ${shortSha(o.sha256)}` : ''}`;
 
 /**
- * 許可する操作の全文。折りたたまず、切らず、選択肢のすぐ上に出す（本人が全文を見て決める）。
- * 分身が実行するのは、ここに出した呼び出しそのままの 1 回だけ。値はコアの記録から来る（確認のコメントの文面ではない）
+ * 操作の全文。折りたたまず、切らず、選択肢のすぐ上に出す（本人が全文を見て決める）。分身が実行するのは、許可を出したときは、
+ * ここに出した呼び出しそのままの 1 回だけ。値はコアの記録から来る（確認のコメントの文面ではない。コメントにはコマンドの文字が無い）。
+ * 記録の全文が無いとき: 古いコメントなら、コメントに書かれているコマンドを折りたたんで出す。いまの形のコメントなら、出せないと言う
  */
-export function permitBlock(
-  permit: PermitOffer,
-  blocked: Escalation['blocked'] | undefined,
-  kind: string | undefined,
-  /** 分身が試す前に確認を求めた操作（確認の印の requested） */
-  requested = false,
-): HTMLElement {
+export function operationBlock(src: {
+  permit?: PermitOffer;
+  operations?: RecordedOperation[];
+  blocked?: Escalation['blocked'];
+  kind: string | undefined;
+  mode: OperationMode;
+}): HTMLElement | null {
+  const { permit, operations, blocked, kind, mode } = src;
+  const calls = permit?.calls ?? operations;
+  const label =
+    mode === 'skipped'
+      ? '聞かなかった依頼'
+      : mode === 'requested'
+        ? permit
+          ? '実行する操作'
+          : '依頼された操作'
+        : permit
+          ? '許可すると、分身が実行する操作'
+          : '止めた操作';
+  const body: (HTMLElement | null)[] = [];
+  if (mode !== 'requested' && blocked)
+    body.push(commentBody(blockedSentence(blocked, kind)));
+  if (calls?.length) {
+    for (const c of calls)
+      body.push(
+        el(
+          'div',
+          { class: 'permit-call' },
+          calls.length > 1
+            ? el(
+                'span',
+                { class: 'permit-call-label' },
+                `操作 ${c.n}: ${c.tool}`,
+              )
+            : null,
+          el('pre', { class: 'permit-raw' }, escapeForDisplay(c.display)),
+          // 古い core（再起動前）が返す許可には長さが無い。あるときだけ、公開コメントの控えと見比べる値を出す
+          typeof c.length === 'number'
+            ? el(
+                'p',
+                { class: 'muted' },
+                `入力 ${c.length} 文字 / SHA-256 ${shortSha(c.sha256)}`,
+              )
+            : null,
+        ),
+      );
+  } else if (blocked?.operations) {
+    body.push(
+      el('p', { class: 'muted' }, OPERATION_UNAVAILABLE),
+      el(
+        'ul',
+        { class: 'muted' },
+        ...blocked.operations.map((o) => el('li', {}, summaryLine(o))),
+      ),
+    );
+  } else if (blocked) {
+    body.push(
+      el(
+        'details',
+        { class: 'blocked-raw' },
+        el('summary', {}, '実際のコマンド'),
+        el('pre', {}, escapeForDisplay(blocked.command)),
+      ),
+    );
+  } else return null;
   return el(
     'section',
     { class: 'answer-section answer-permit' },
-    el(
-      'h4',
-      { class: 'answer-label' },
-      requested ? REQUESTED_LABEL : '許可すると、分身が実行する操作',
-    ),
-    requested
-      ? el('p', { class: 'muted' }, '許可すると、分身が下の操作を実行します。')
-      : null,
-    blocked ? commentBody(blockedSentence(blocked, kind)) : null,
-    el(
-      'p',
-      { class: 'muted' },
-      '実行するのは、下の呼び出しそのままの 1 回だけです。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。',
-    ),
-    ...permit.calls.map((c) =>
-      el(
-        'div',
-        { class: 'permit-call' },
-        el('span', { class: 'permit-call-label' }, `操作 ${c.n}: ${c.tool}`),
-        el('pre', { class: 'permit-raw' }, escapeForDisplay(c.display)),
-      ),
-    ),
+    el('h4', { class: 'answer-label' }, label),
+    ...body,
   );
 }
 
@@ -232,8 +274,6 @@ function lookAtList(
   items: Escalation['lookAt'],
   prs: PullRequest[],
 ): HTMLElement {
-  if (!items.length)
-    return el('p', { class: 'muted' }, '開いて確認するものは特にありません。');
   return el(
     'ul',
     { class: 'answer-links' },
@@ -277,6 +317,7 @@ export function answerPanel(
   comments: TicketComment[],
   pullRequests: PullRequest[],
   permit?: PermitOffer,
+  operations?: RecordedOperation[],
 ): HTMLElement {
   const escalation = currentEscalation(comments);
   const parsed = escalation ? parseEscalation(escalation.body) : undefined;
@@ -286,6 +327,7 @@ export function answerPanel(
     escalation?.id,
   );
   const permitShown = options.some(isPermitOption);
+  const requested = escalation?.marker?.attrs.requested === '1';
   const choice = choices.get(t.id);
   let selected = options.find(
     (o) =>
@@ -412,26 +454,34 @@ export function answerPanel(
       : parsed?.headline
         ? el('p', { class: 'answer-headline' }, parsed.headline)
         : null,
-    parsed?.explanations ? explanationBlock(parsed.explanations) : null,
-    parsed?.background
+    parsed?.explanations?.length
+      ? explanationBlock(
+          requested
+            ? parsed.explanations.filter((x) => !x.note)
+            : parsed.explanations,
+          !requested,
+        )
+      : null,
+    parsed?.background && !requested
       ? section(
           '背景',
           el('p', { class: 'answer-background' }, parsed.background),
         )
       : null,
-    parsed?.blocked && !permitShown
-      ? blockedBlock(parsed.blocked, escalation?.marker?.attrs.reason)
-      : null,
-    !parsed?.question && escalation
+    !parsed?.structured && !parsed?.question && escalation
       ? el(
           'div',
           { class: 'answer-raw' },
           commentBody(stripMarkers(escalation.body)),
         )
       : null,
-    permit && permitShown
-      ? permitBlock(permit, parsed?.blocked, escalation?.marker?.attrs.reason)
-      : null,
+    operationBlock({
+      ...(permit && permitShown ? { permit } : {}),
+      operations,
+      blocked: parsed?.blocked,
+      kind: escalation?.marker?.attrs.reason,
+      mode: operationMode(escalation?.marker?.attrs),
+    }),
     cards.length
       ? el(
           'div',
@@ -445,16 +495,15 @@ export function answerPanel(
       : null,
     permitHidden ? el('p', { class: 'muted' }, PERMIT_UNAVAILABLE) : null,
     prSection(pullRequests),
-    parsed?.recommendedReason
+    // 勧める案が無いときの「勧めない理由」は、決める助けにならないので出さない
+    parsed?.recommendedReason && options.some((o) => o.recommended)
       ? section(
-          options.some((o) => o.recommended)
-            ? recommendWords(options.find((o) => o.recommended)?.recommendedBy)
-                .reason
-            : 'おすすめを付けない理由',
+          recommendWords(options.find((o) => o.recommended)?.recommendedBy)
+            .reason,
           el('p', { class: 'answer-reason' }, parsed.recommendedReason),
         )
       : null,
-    parsed?.question
+    parsed?.lookAt.length
       ? section('見てほしいもの', lookAtList(parsed.lookAt, pullRequests))
       : null,
     pasteBox,

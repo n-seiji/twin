@@ -62,17 +62,18 @@ describe('parseEscalation', () => {
       ],
       recommendedReason: '更新しないと将来困るため',
       lookAt: [{ title: 'PR #2', url: 'https://github.com/me/app/pull/2' }],
+      structured: true,
     });
   });
 
-  it('見てほしいものが無ければ、コメントにその旨が書かれ、読み戻しは空になる', () => {
+  it('見てほしいものが無ければ、その節ごと書かず、読み戻しは空になる', () => {
     const body = escalationComment('e-2', 'agent', {
       ...full,
       look_at: [],
       recommended: undefined,
       recommended_reason: undefined,
     });
-    expect(body).toContain('開いて確認するものは特にありません');
+    expect(body).not.toContain('見てほしいもの');
     const r = parseEscalation(body);
     expect(r.lookAt).toEqual([]);
     expect(r.recommendedReason).toBe('');
@@ -501,17 +502,25 @@ describe('分身の説明（したかったこと・代わりにしたこと）'
     expect(r.options.map((o) => o.number)).toEqual([1, 2, 3]);
   });
 
-  it('代わりにしたことが無ければ「なし」と読み戻す', () => {
+  it('代わりにしたことが無ければ書かず、空と読み戻す。古い「なし」も空と読む', () => {
     const r = parseEscalation(
       escalationComment('e-1', 'external_send', {
         ...withExplain,
         explanations: [{ action: 'a', purpose: 'p' }],
       }),
     );
-    expect(r.explanations?.[0]).toMatchObject({
-      purpose: 'p',
-      instead: 'なし',
-    });
+    expect(r.explanations?.[0]).toMatchObject({ purpose: 'p', instead: '' });
+    expect(
+      escalationComment('e-1', 'external_send', {
+        ...withExplain,
+        explanations: [{ action: 'a', purpose: 'p' }],
+      }),
+    ).not.toContain('代わりにしたこと');
+    expect(
+      parseEscalation(
+        '#### 分身の説明\n- a\n  - したかったこと: p\n  - 代わりにしたこと: なし\n',
+      ).explanations?.[0]?.instead,
+    ).toBe('');
   });
 
   it('説明の無い古いコメントは、explanations 無しで今までどおり読める', () => {

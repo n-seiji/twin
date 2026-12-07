@@ -2,11 +2,11 @@ import type { AskGroup } from '../shared/ask-group';
 import type { Ticket, TicketDetail } from '../shared/types';
 import {
   PERMIT_UNAVAILABLE,
-  blockedBlock,
   explanationBlock,
   offeredOptions,
+  operationBlock,
+  operationMode,
   optionCard,
-  permitBlock,
   submitAnswer,
 } from './answer-panel';
 import {
@@ -201,6 +201,7 @@ export function consultationCard(
   const options = backed.filter((o) => !needsTicketScreen(o));
   const ticketOnly = backed.filter(needsTicketScreen);
   const permitShown = options.some(isPermitOption);
+  const requested = first?.escalation.marker?.attrs.requested === '1';
   let selected = options.find((o) => o.number === state.pick);
 
   const submit = el('button', { type: 'button' }, '');
@@ -377,30 +378,31 @@ export function consultationCard(
             ? '相談の中身を読めませんでした。チケットを開いて確かめてください'
             : '相談の中身を読み込んでいます…',
         ),
-    !bundle && parsed?.explanations
-      ? explanationBlock(parsed.explanations)
+    !bundle && parsed?.explanations?.length
+      ? explanationBlock(
+          requested
+            ? parsed.explanations.filter((x) => !x.note)
+            : parsed.explanations,
+          !requested,
+        )
       : null,
-    background ? section('背景', background, 'answer-background') : null,
+    background && !requested
+      ? section('背景', background, 'answer-background')
+      : null,
     // 題が聞かれていることそのものなら、出さない。違うときだけ、見出しなしで
     question && question !== title
       ? el('p', { class: 'answer-background' }, question)
       : null,
-    !bundle && parsed?.blocked && !permitShown
-      ? blockedBlock(
-          parsed.blocked,
-          first?.escalation.marker?.attrs.reason,
-          first?.escalation.marker?.attrs.requested === '1',
-        )
-      : null,
-    // 許可の選択肢があるときは、操作の全文を、選択肢のすぐ上に開いて出す（まとめた相談では、全件が同じ操作）
-    first?.permit && permitShown
-      ? permitBlock(
-          first.permit,
-          parsed?.blocked,
-          first.escalation.marker?.attrs.reason,
-          first.escalation.marker?.attrs.requested === '1',
-        )
-      : null,
+    // 操作の全文は、選択肢のすぐ上に開いて出す（まとめた相談では、全件が同じ操作）
+    bundle
+      ? null
+      : operationBlock({
+          ...(first?.permit && permitShown ? { permit: first.permit } : {}),
+          operations: first?.operations,
+          blocked: parsed?.blocked,
+          kind: first?.escalation.marker?.attrs.reason,
+          mode: operationMode(first?.escalation.marker?.attrs),
+        }),
     cards.length
       ? el(
           'div',
@@ -420,12 +422,11 @@ export function consultationCard(
           `${ticketOnly.map((o) => `「${o.text}」`).join('')}は、チケットを開くと答えられます。`,
         )
       : null,
-    reason
+    // 勧める案が無いときの「勧めない理由」は、決める助けにならないので出さない
+    reason && options.some((o) => o.recommended)
       ? section(
-          options.some((o) => o.recommended)
-            ? recommendWords(options.find((o) => o.recommended)?.recommendedBy)
-                .reason
-            : 'おすすめを付けない理由',
+          recommendWords(options.find((o) => o.recommended)?.recommendedBy)
+            .reason,
           reason,
           'answer-reason',
         )

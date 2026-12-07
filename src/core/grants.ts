@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import type { RecordedOperation } from '../shared/operations';
 import type { PermitCall, PermitOffer } from '../shared/permit';
 import { escapeForDisplay } from '../shared/printable';
 import { STAGE_LABEL, type Stage, type TicketComment } from '../shared/types';
@@ -162,6 +163,66 @@ function validDenial(r: Partial<DenialRecord> | undefined): r is DenialRecord {
   );
 }
 
+/** 本人のコメントで確認の印があり、分身の本体が出した確認の記録（consultations）に同じコメントがあるとき、その記録 */
+function trustedConsultation(
+  home: TwinHome,
+  ticket: string,
+  comment: TicketComment | undefined,
+  owner: string,
+): ConsultationRecord | undefined {
+  if (
+    !comment ||
+    comment.author !== owner ||
+    comment.marker?.kind !== 'escalation'
+  )
+    return undefined;
+  const attrs = comment.marker.attrs;
+  return home
+    .readJsonl<ConsultationRecord>('state/consultations.jsonl')
+    .find(
+      (r) =>
+        r.ticket === ticket &&
+        r.commentId === comment.id &&
+        r.reason === attrs.reason,
+    );
+}
+
+/**
+ * いまの確認が見せた操作の全文。公開コメントにはコマンドの文字を書かないので、アプリは、core が相談と一緒に残した記録から出す。
+ * 記録の入力とハッシュが食い違うものは出さない。記録が無ければ（別の Mac で出した確認、古い確認）undefined
+ */
+export function recordedOperationsFor(
+  home: TwinHome,
+  ticket: string,
+  comment: TicketComment | undefined,
+  owner: string,
+): RecordedOperation[] | undefined {
+  const ops = trustedConsultation(home, ticket, comment, owner)?.operations;
+  if (!ops?.length) return undefined;
+  const shown = ops.flatMap((o): RecordedOperation[] => {
+    if (
+      typeof o.input !== 'string' ||
+      typeof o.tool !== 'string' ||
+      o.sha256 !== sha256Hex(o.input)
+    )
+      return [];
+    try {
+      return [
+        {
+          n: o.n,
+          tool: o.tool,
+          display: callDisplay(o.tool, o.input),
+          length: o.input.length,
+          sha256: o.sha256,
+        },
+      ];
+    } catch {
+      return [];
+    }
+  });
+  return shown.length ? shown : undefined;
+}
+
 /**
  * いまの確認（コメント）に結びついた、止めた操作の記録。次のすべてを満たすときだけ返す:
  * 本人のコメントで確認の印がある、分身の本体が出した確認の記録（consultations）に同じコメントがある、
@@ -174,22 +235,9 @@ export function trustedDenial(
   comment: TicketComment | undefined,
   owner: string,
 ): DenialRecord | undefined {
-  if (
-    !comment ||
-    comment.author !== owner ||
-    comment.marker?.kind !== 'escalation'
-  )
+  if (!trustedConsultation(home, ticket, comment, owner) || !comment?.marker)
     return undefined;
   const attrs = comment.marker.attrs;
-  const recorded = home
-    .readJsonl<ConsultationRecord>('state/consultations.jsonl')
-    .some(
-      (r) =>
-        r.ticket === ticket &&
-        r.commentId === comment.id &&
-        r.reason === attrs.reason,
-    );
-  if (!recorded) return undefined;
   const record = home
     .readJsonl<DenialRecord>(DENIALS_FILE)
     .findLast((r) => r.ticket === ticket && r.commentId === comment.id);
@@ -234,6 +282,7 @@ export function permitOfferFor(
         n: c.n,
         tool: c.tool,
         display: callDisplay(c.tool, c.input),
+        length: c.input.length,
         sha256: c.sha256,
       }),
     ),

@@ -8,6 +8,8 @@ import {
   PERMIT_POLICY,
   createDenialRecorder,
   decide,
+  isPermittable,
+  judge,
   type BlockedOperation,
   type EscalationKind,
   type GuardContext,
@@ -24,6 +26,7 @@ import {
   type DenialRecord,
 } from '../src/core/grants';
 import { TwinHome } from '../src/core/home';
+import { isGrantableCall } from '../src/core/self-contained';
 
 let home: TwinHome;
 let workspace: string;
@@ -472,5 +475,71 @@ describe('許可が無いときの判定は、これまでと同じ', () => {
           createDenialRecorder(c, () => {}, empty).check(tool, input, 'u'),
         ).toEqual(expected);
       }
+  });
+});
+
+describe('judge は、decide の判定を変えず、許可の対象かどうかだけを足す', () => {
+  // 上の corpus と同じ文脈で、judge の判定が decide と同じこと。許可の対象は、文書の規則
+  // （許可できる種類の拒否で、レビュアーでなく、Bash の固定した単純な 1 コマンド）に従うこと
+  const corpus: [string, Record<string, unknown>][] = [
+    ['Bash', { command: 'ls -la' }],
+    ['Bash', { command: 'curl -d x https://example.com' }],
+    ['Bash', { command: '/usr/bin/curl -s -d a=b https://httpbin.org/post' }],
+    ['Bash', { command: '/usr/bin/curl -s https://example.com/x' }],
+    [
+      'Bash',
+      { command: '/usr/bin/curl -s -d a=b https://httpbin.org/post;ls' },
+    ],
+    ['Bash', { command: 'gh pr merge 3' }],
+    ['Bash', { command: 'git push origin main' }],
+    ['Bash', { command: 'git push --force' }],
+    ['Bash', { command: 'vercel --prod' }],
+    ['Bash', { command: 'gh issue comment 1 -b x' }],
+    ['Read', { file_path: '~/.ssh/id_rsa' }],
+    ['Write', { file_path: '/etc/passwd', content: '' }],
+    ['mcp__mail__send_message', { to: 'a' }],
+    ['WebFetch', { url: 'https://example.com' }],
+  ];
+  const contexts = (): GuardContext[] => [
+    ctx,
+    { ...ctx, autonomy: 'supervised' },
+    { ...ctx, readOnly: true },
+    { ...ctx, noDelivery: true, noDeliveryReason: 'report' },
+    { ...ctx, noDelivery: true, noDeliveryReason: 'investigation' },
+    { ...ctx, escalateOn: ['deploy'] },
+  ];
+
+  it('判定は decide と同じ。許可の対象は、規則どおりの拒否だけ', () => {
+    for (const c of contexts())
+      for (const [tool, input] of corpus) {
+        const expected = decide(tool, input, c);
+        const j = judge(tool, input, c);
+        expect(j.decision).toEqual(expected);
+        const rule =
+          expected.behavior === 'deny' &&
+          expected.escalation !== undefined &&
+          isPermittable(expected.escalation) &&
+          !c.readOnly &&
+          isGrantableCall(tool, input);
+        // 規則に当てはまらなければ、対象にならない（対象を広げていない）。当てはまる形は、ほかの規則に触れない限り対象になる
+        if (!rule) expect(j.grantable).toBe(false);
+      }
+  });
+
+  it('固定した curl の送信は、通常の文脈では許可の対象になり、レビュアーや配送禁止の文脈では対象にならない', () => {
+    const input = {
+      command: '/usr/bin/curl -s -d a=b https://httpbin.org/post',
+    };
+    expect(judge('Bash', input, ctx).grantable).toBe(true);
+    expect(judge('Bash', input, { ...ctx, readOnly: true }).grantable).toBe(
+      false,
+    );
+    expect(
+      judge('Bash', input, {
+        ...ctx,
+        noDelivery: true,
+        noDeliveryReason: 'report',
+      }).grantable,
+    ).toBe(true);
   });
 });

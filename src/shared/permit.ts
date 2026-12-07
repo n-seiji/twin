@@ -16,6 +16,8 @@ export interface PermitCall {
   n: number;
   tool: string;
   display: string;
+  /** 正規化した入力の文字数（公開コメントの控えと見比べる） */
+  length: number;
   /** 正規化した入力の SHA-256。許可が指す入力の同一性の印 */
   sha256: string;
 }

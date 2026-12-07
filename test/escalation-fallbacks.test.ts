@@ -107,11 +107,15 @@ describe('blockedEscalation', () => {
     expect(back.recommended_reason?.trim()).not.toBe('');
   });
 
-  it('詳細（折りたたむ側）の見出しは 1 文の説明で、本文はコマンドそのまま', () => {
-    expect(blockedDetails([curl])).toEqual({
-      summary: '`curl` で raw.githubusercontent.com にアクセスしようとしました',
-      body: curl.command,
-    });
+  it('詳細（折りたたむ側）の見出しは 1 文の説明で、本文は道具・宛先・入力の記録だけ（コマンドの文字は無い）', () => {
+    const d = blockedDetails([curl]);
+    expect(d.summary).toBe(
+      '`curl` で raw.githubusercontent.com にアクセスしようとしました',
+    );
+    expect(d.body).toBe(
+      '操作 1: Bash / 宛先: raw.githubusercontent.com / 入力は記録できませんでした',
+    );
+    expect(d.body).not.toContain('grep');
   });
 });
 
@@ -151,7 +155,8 @@ describe('blockedEscalation: 分身の説明があるとき', () => {
       );
     expect(pick('without').recommended).toBe(1);
     expect(pick().recommended).toBeUndefined();
-    expect(pick().recommended_reason).toContain('示していません');
+    // 勧める案が無いときは、勧めない理由も書かない
+    expect(pick().recommended_reason).toBeUndefined();
   });
 
   it('説明が無い操作が混ざるときは、説明を付けず、従来の勧め方に戻る', () => {
@@ -179,7 +184,10 @@ describe('blockedEscalation: 分身の説明があるとき', () => {
     expect(e.question).toContain('raw.githubusercontent.com');
     expect(e.question).toContain('デプロイまたは公開しようとしました');
     expect(blockedDetails([curl, deploy]).body).toBe(
-      `${curl.command}\n${deploy.command}`,
+      [
+        '操作 1: Bash / 宛先: raw.githubusercontent.com / 入力は記録できませんでした',
+        '操作 2: Bash / 宛先: なし / 入力は記録できませんでした',
+      ].join('\n'),
     );
   });
 });

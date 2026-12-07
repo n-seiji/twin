@@ -50,6 +50,16 @@ const WARNINGS: [RegExp, string][] = [
   ],
 ];
 
+/** 操作の種類の名前（許可を求める相談の見出しに使う） */
+export const KIND_WORDS: Record<string, string> = {
+  open_pr: 'PR の作成',
+  merge_to_base: 'ベースブランチへのマージ',
+  deploy: 'デプロイ',
+  payment: '課金',
+  data_deletion: 'データの削除',
+  external_send: '外部への送信',
+};
+
 const ACTION: Record<string, string> = {
   open_pr: 'PR を作ろうとしました',
   merge_to_base: 'ベースブランチにマージまたは push しようとしました',
@@ -233,6 +243,24 @@ export function describeBlocked(
   return notes.length ? `${sentence}（注意: ${notes.join('、')}）` : sentence;
 }
 
+/**
+ * コマンドの宛先（ホスト名）。説明の 1 文（describeBlocked）と、公開コメントの詳細（コマンドの文字を出さずに宛先だけを伝える）が
+ * 同じこの 1 つを使う。acceptedUrl があれば、宛先はそのホストだけ
+ */
+export function destinationHosts(
+  command: string,
+  acceptedUrl?: string,
+): string[] {
+  const accepted = acceptedUrl && URL_HOST.exec(acceptedUrl)?.[1];
+  return accepted
+    ? [hostLabel(accepted)]
+    : [
+        ...new Set(
+          [...command.matchAll(URL_HOSTS)].map((m) => hostLabel(m[1]!)),
+        ),
+      ];
+}
+
 function describeCore(
   command: string,
   kind?: string,
@@ -250,10 +278,7 @@ function describeCore(
   }
   if (tool !== 'Bash') return action;
   // 宛先が 2 つ以上あるときは、どれが本当の宛先か決められない。1 つに決めず、見つけた宛先を全部挙げる
-  const accepted = acceptedUrl && URL_HOST.exec(acceptedUrl)?.[1];
-  const hosts = accepted
-    ? [hostLabel(accepted)]
-    : [...new Set([...input.matchAll(URL_HOSTS)].map((m) => hostLabel(m[1]!)))];
+  const hosts = destinationHosts(input, acceptedUrl);
   const host =
     hosts.length <= 1 ? hosts[0] : `複数の宛先（${hosts.join('、')}）`;
   // `a && curl URL | grep` のようにつないであるときは、URL に触れるコマンドの名前を挙げる

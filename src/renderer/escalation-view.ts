@@ -47,7 +47,8 @@ export function explanationRows(
   if (x.note) return [`分身の文: ${x.note}`];
   return [
     `したかったこと: ${x.purpose}`,
-    `代わりにしたこと: ${x.instead || 'なし'}`,
+    // 報告があるときだけ（古いコメントは「なし」と書いてある）
+    ...(x.instead ? [`代わりにしたこと: ${x.instead}`] : []),
     ...(x.without ? [`操作なしで進めると: ${x.without}`] : []),
   ];
 }
