@@ -155,6 +155,15 @@ describe('lineFacts（何に答えるのかを、チケットごとに見せる�
     expect(f[0]!.agree).toBe('デプロイを実行しようとしました');
   });
 
+  it('許可の確認に分身の説明があれば、したかったことと代わりにしたことを添える。無ければ添えない', () => {
+    const text = `${body('x')}\n#### 分身の説明\n- 操作\n  - したかったこと: 見出しの確認\n  - 代わりにしたこと: API で確かめた\n`;
+    const f = lineFacts('permission', [detail(text), detail(body('x'))]);
+    expect(f[0]!.explained).toBe(
+      'したかったこと: 見出しの確認 / 代わりにしたこと: API で確かめた',
+    );
+    expect(f[1]!.explained).toBeUndefined();
+  });
+
   it('背景は、チケットごとに違うときだけ出す', () => {
     const same = lineFacts('merge', [detail(body('x')), detail(body('x'))]);
     expect(same.map((x) => x.background)).toEqual([undefined, undefined]);

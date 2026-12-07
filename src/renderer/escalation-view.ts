@@ -38,6 +38,17 @@ export function isOpenableUrl(url: string): boolean {
 export const sendFailure = (error: string): string =>
   `送れませんでした: ${error}`;
 
+/** 1 件の説明の行（画面とまとめた相談の両方が使う） */
+export function explanationRows(
+  x: NonNullable<Escalation['explanations']>[number],
+): string[] {
+  return [
+    `したかったこと: ${x.purpose}`,
+    `代わりにしたこと: ${x.instead || 'なし'}`,
+    ...(x.without ? [`操作なしで進めると: ${x.without}`] : []),
+  ];
+}
+
 type Option = Escalation['options'][number];
 
 /** 貼った文字を囲むコードの囲み。貼った文字の中の ``` より長くして、囲みを閉じさせない */

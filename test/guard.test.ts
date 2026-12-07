@@ -277,6 +277,20 @@ describe('MCP の道具', () => {
     expect(r.blocked[0]?.command).toContain('a@example.com');
   });
 
+  it('確認に回す拒否には 1 から番号を振り、同じ tool_use id は同じ番号。確認に回さない拒否と許可には振らない', () => {
+    const r = createDenialRecorder(ctx, () => {});
+    r.check('mcp__gmail__send_message', { to: 'a@example.com' }, 'toolu_1');
+    r.check('mcp__gmail__send_message', { to: 'b@example.com' }, 'toolu_2');
+    r.check('mcp__gmail__send_message', { to: 'a@example.com' }, 'toolu_1');
+    r.check('Read', { file_path: ctx.workspace + '/x' }, 'toolu_3');
+    expect(r.blocked).toHaveLength(2);
+    expect([1, 2, 3].map((n) => r.numberOf(`toolu_${n}`))).toEqual([
+      1,
+      2,
+      undefined,
+    ]);
+  });
+
   it('レビュアーは読み取りだけ通し、書き込みは確認に回さず断る', () => {
     const ro = { ...ctx, readOnly: true };
     expect(decide('mcp__gmail__get_message', {}, ro).behavior).toBe('allow');

@@ -1,6 +1,11 @@
 import type { AskGroup } from '../shared/ask-group';
 import type { Ticket, TicketDetail } from '../shared/types';
-import { blockedBlock, optionCard, submitAnswer } from './answer-panel';
+import {
+  blockedBlock,
+  explanationBlock,
+  optionCard,
+  submitAnswer,
+} from './answer-panel';
 import {
   SkipSend,
   applyInOrder,
@@ -335,6 +340,9 @@ export function consultationCard(
             ? '相談の中身を読めませんでした。チケットを開いて確かめてください'
             : '相談の中身を読み込んでいます…',
         ),
+    !bundle && parsed?.explanations
+      ? explanationBlock(parsed.explanations)
+      : null,
     background ? section('背景', background, 'answer-background') : null,
     // 題が聞かれていることそのものなら、出さない。違うときだけ、見出しなしで
     question && question !== title

@@ -131,7 +131,7 @@ export function systemAppend(
 # あなたは「分身（twin）」
 本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
-- ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められたら同じ操作を繰り返さず、できる作業を終えて outcome を "escalate" にし、何をしたかったか・なぜかを escalation に書く
+- ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められたら同じ操作を繰り返さず、許された範囲で別の手段があればそれで済ませる。そのうえで、止められた操作ごとに blocked_actions に何をしたかったか・代わりに何をしたか・まだ要るかを書く。要るのに済ませられないときは outcome を "escalate" にして escalation に書く
 - 書くものは日本語で、本人が後から読んで分かるように
 - ステージの呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・実装・レビュー・共有で書く（①〜⑥ の円数字は使わない）
 
@@ -368,6 +368,48 @@ const STAGE_SCHEMA = {
         },
       },
     },
+    blocked_actions: {
+      type: 'array',
+      description:
+        'ガードに止められた操作（本人の確認が要る種類）ごとに 1 件。止められたときに伝えられた番号を ref に書く。止められていなければ書かない',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ref', 'purpose', 'needed'],
+        properties: {
+          ref: {
+            type: 'integer',
+            description: '止められたときに伝えられた操作の番号',
+          },
+          purpose: {
+            type: 'string',
+            description:
+              'その操作で何を果たしたかったか。平易な日本語で 1 文。コマンドは書かない',
+          },
+          instead: {
+            type: 'string',
+            description:
+              '代わりにしたこと（許された範囲の別の手段）。何もしていなければ書かない',
+          },
+          needed: {
+            type: 'boolean',
+            description:
+              'このステージの成果が、止められた操作に今も頼っているか。代わりの手段で目的を果たせていれば false',
+          },
+          without: {
+            type: 'string',
+            description:
+              'needed が true のとき、この操作なしで進めると何が起きるか',
+          },
+          recommend: {
+            type: 'string',
+            enum: ['without', 'owner_runs'],
+            description:
+              'needed が true のとき、勧める案。without: 操作なしで続ける / owner_runs: 本人が実行してから続ける',
+          },
+        },
+      },
+    },
     pr_url: { type: 'string' },
   },
 } as const;
@@ -471,6 +513,13 @@ export interface Escalation {
   recommended?: number;
   recommended_reason?: string;
   look_at: { title: string; url: string }[];
+  /** 止めた操作ごとの、したかったことと代わりにしたこと（アプリが組み立てる確認だけが付ける。本文は分身の文章を 1 行に整えたもの） */
+  explanations?: {
+    action: string;
+    purpose: string;
+    instead?: string;
+    without?: string;
+  }[];
 }
 
 const isText = (v: unknown): v is string =>
@@ -524,6 +573,8 @@ export interface StageOutput {
   goal?: string;
   smallest_change?: string;
   escalation?: Escalation;
+  /** 止められた操作ごとの分身の説明。外から来るデータなので、読むときは parseBlockedReports を通す */
+  blocked_actions?: unknown;
   pr_url?: string;
 }
 
@@ -711,6 +762,8 @@ export function stageComment(
   stage: Stage,
   out: StageOutput,
   run: string,
+  /** アプリが書き足す注記（聞かずに済ませた止めた操作など）。分身の文章を含むときは agentText を通したものを渡す */
+  note = '',
 ): string {
   const scope =
     isText(out.goal) && isText(out.smallest_change)
@@ -719,7 +772,7 @@ export function stageComment(
   return `${marker('stage', { stage, run, outcome: out.outcome })}
 ### ${STAGE_LABEL[stage]}
 
-${scope}${withoutSignature(out.summary_markdown)}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
+${scope}${withoutSignature(out.summary_markdown)}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${note ? `\n\n${note}` : ''}${FOOTER}`;
 }
 
 /**
@@ -838,6 +891,16 @@ function detailsBlock(d: { summary: string; body: string }): string {
   return `\n<details><summary>${d.summary}</summary>\n\n${fence}\n${safe}\n${fence}\n\n</details>\n`;
 }
 
+/** 止めた操作ごとの説明。アプリが読み戻す（shared/escalation.ts の EXPLAIN_*）ので、形を変えるときは両方を直す */
+function explanations(e: Escalation): string {
+  if (!e.explanations?.length) return '';
+  const rows = e.explanations.map(
+    (x) =>
+      `- ${oneLine(x.action)}\n  - したかったこと: ${oneLine(x.purpose)}\n  - 代わりにしたこと: ${oneLine(x.instead ?? '') || 'なし'}${x.without?.trim() ? `\n  - 操作なしで進めると: ${oneLine(x.without)}` : ''}`,
+  );
+  return `\n#### 分身の説明\n${rows.join('\n')}\n`;
+}
+
 const oneLine = (t: string) => t.replace(/\s*\n\s*/g, ' ').trim();
 
 /** 見出しは 1 行、30 文字まで。長いときは切る。「**」は見出しの目印と紛れるので除く */
@@ -880,7 +943,7 @@ ${e.background.trim()}
 
 #### 質問
 ${e.question.trim()}
-
+${explanations(e)}
 #### 選択肢
 ${opts}
 ${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}

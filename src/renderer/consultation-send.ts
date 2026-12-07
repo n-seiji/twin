@@ -5,7 +5,7 @@ import {
 } from './escalation-view';
 import type { AskGroup } from '../shared/ask-group';
 import type { PullRequest, TicketComment, TicketDetail } from '../shared/types';
-import { blockedSentence } from './escalation-view';
+import { blockedSentence, explanationRows } from './escalation-view';
 
 // まとめた相談の答えを 1 件ずつ送る直前の確かめ。本人が読んだものにしか答えない、という約束をここで守る。
 // DOM にも通信にも依存しない純粋な関数。
@@ -70,6 +70,8 @@ const parseOptions = (c: TicketComment): Option[] =>
 export interface LineFacts {
   /** マージの確認なら PR の番号と変更の大きさ、許可の確認なら止めた操作の 1 文 */
   agree?: string;
+  /** 分身の説明（したかったことと代わりにしたこと）。許可の確認で、本人が何に「はい」と言うのかの理由になる */
+  explained?: string;
   /** そのチケットの背景。チケットごとに違うときだけ */
   background?: string;
 }
@@ -105,6 +107,13 @@ export function lineFacts(
     }
     return {
       ...(agree ? { agree } : {}),
+      ...(d?.parsed.explanations?.length
+        ? {
+            explained: d.parsed.explanations
+              .flatMap(explanationRows)
+              .join(' / '),
+          }
+        : {}),
       ...(differ && backgrounds[i] ? { background: backgrounds[i] } : {}),
     };
   });

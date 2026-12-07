@@ -657,6 +657,8 @@ export function createDenialRecorder(
 ) {
   const blocked: BlockedOperation[] = [];
   const seen = new Set<string>();
+  /** 本人の確認が要る拒否の番号（1 始まり）。分身に伝え、最後の出力で説明を結びつけてもらう */
+  const numbers = new Map<string, number>();
   const check = (
     tool: string,
     input: Record<string, unknown>,
@@ -666,13 +668,19 @@ export function createDenialRecorder(
     if (d.behavior === 'allow' || seen.has(toolUseId)) return d;
     seen.add(toolUseId);
     onDenied(tool, input, d);
-    if (d.escalation)
+    if (d.escalation) {
       blocked.push({
         kind: d.escalation,
         reason: d.reason,
         command: summarizeInput(tool, input),
       });
+      numbers.set(toolUseId, blocked.length);
+    }
     return d;
   };
-  return { check, blocked };
+  return {
+    check,
+    blocked,
+    numberOf: (toolUseId: string) => numbers.get(toolUseId),
+  };
 }

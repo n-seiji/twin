@@ -33,6 +33,7 @@ import {
   type TicketRef,
   NOT_OWNER_ISSUE,
 } from './domain';
+import { describeBlocked } from '../shared/blocked';
 import { augmentedPath } from './env';
 import {
   blockedDetails,
@@ -89,6 +90,11 @@ import {
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import type { Tracker } from './tracker';
 import { redact } from './redact';
+import {
+  decideBlocked,
+  parseBlockedReports,
+  skippedNote,
+} from './blocked-decision';
 import {
   githubWorkflowReader,
   loadWorkflow,
@@ -897,7 +903,26 @@ export async function runTicket(
       const out: StageOutput = lead.output;
       notes = [];
 
-      await tracker.comment(ref, stageComment(stage, out, `r${step + 1}`));
+      // 止めた操作は、分身が「もう要らない」と報告したものだけ聞かずに済ませる（コメントに残す）。残りは本人に聞く
+      const { consult, skipped } = decideBlocked(
+        lead.blocked,
+        parseBlockedReports(out.blocked_actions),
+        out.outcome,
+      );
+      for (const k of skipped)
+        log(
+          'info',
+          `止めた操作は不要と報告されたので、相談は出しません: ${describeBlocked(k.op.command, k.op.kind)}（目的: ${k.report?.purpose ?? ''}）`,
+        );
+      await tracker.comment(
+        ref,
+        stageComment(
+          stage,
+          out,
+          `r${step + 1}`,
+          skipped.length ? skippedNote(skipped) : '',
+        ),
+      );
       if (
         out.decision &&
         out.decision.alternatives.length > 0 &&
@@ -916,19 +941,19 @@ export async function runTicket(
       }
 
       // 止めた操作があれば本人に回す（9.3）。AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
-      const blocked = lead.blocked[0];
       const written = isEscalation(out.escalation) ? out.escalation : undefined;
       if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo'))
         return escalate(
-          blocked?.kind ?? (out.outcome === 'wontdo' ? 'wontdo' : 'agent'),
+          consult[0]?.op.kind ??
+            (out.outcome === 'wontdo' ? 'wontdo' : 'agent'),
           written,
-          blocked && blockedDetails(blocked),
+          consult.length ? blockedDetails(consult.map((k) => k.op)) : undefined,
         );
-      if (blocked)
+      if (consult.length)
         return escalate(
-          blocked.kind,
-          blockedEscalation(stage, blocked, out),
-          blockedDetails(blocked),
+          consult[0]!.op.kind,
+          blockedEscalation(stage, consult, out),
+          blockedDetails(consult.map((k) => k.op)),
         );
       if (
         out.outcome === 'escalate' ||

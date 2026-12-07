@@ -5,6 +5,7 @@ import {
   type Stage,
   type TicketKind,
 } from '../shared/types';
+import type { BlockedItem } from './blocked-decision';
 import type { BlockedOperation } from './guard';
 import type { Escalation, StageOutput } from './prompts';
 
@@ -27,23 +28,83 @@ const clip = (t: string, n = 600) =>
 const prLink = (out: StageOutput): Escalation['look_at'] =>
   out.pr_url ? [{ title: 'PR', url: out.pr_url }] : [];
 
-/** 止めた操作の、本文に出さない詳細。見出しは 1 文の説明、中身は生のコマンド（折りたたんで末尾に置く） */
-export const blockedDetails = (b: BlockedOperation) => ({
-  summary: describeBlocked(b.command, b.kind),
-  body: b.command,
+/** 止めた操作の、本文に出さない詳細。見出しは説明の文（複数ならつなぐ）、中身は生のコマンド（折りたたんで末尾に置く） */
+export const blockedDetails = (ops: BlockedOperation[]) => ({
+  summary: ops.map((b) => describeBlocked(b.command, b.kind)).join('。'),
+  body: ops.map((b) => b.command).join('\n'),
 });
 
+const OPTION_OF = { without: 1, owner_runs: 2 } as const;
+
+/** 勧める案とその理由。分身の説明があればそれを使い、無ければステージの出力から分かることだけで決める */
+function blockedRecommendation(
+  stage: Stage,
+  items: BlockedItem[],
+  finished: boolean,
+): Pick<Escalation, 'recommended' | 'recommended_reason'> {
+  const fallback = finished
+    ? {
+        recommended: 1,
+        recommended_reason: `${name(stage)}の作業はこの操作を除いて終わっているので、操作なしで続けても支障がないと見ています。`,
+      }
+    : {
+        recommended_reason:
+          '作業がまだ途中で、この操作が要るかどうか分身の出力から分からないため、勧める案はありません。',
+      };
+  const reports = items.map((i) => i.report);
+  if (reports.some((r) => !r)) return fallback;
+  const needed = (reports as NonNullable<(typeof reports)[number]>[]).filter(
+    (r) => r.needed,
+  );
+  if (needed.length === 0)
+    return {
+      recommended: 1,
+      recommended_reason:
+        '分身は、この操作の目的を代わりの手段で果たしたと報告しています。この種類の操作は、要らなくなったときも本人に知らせる決まりなので、確認しています。',
+    };
+  const picks = new Set(needed.map((r) => r.recommend));
+  const pick = picks.size === 1 ? [...picks][0] : undefined;
+  const why = needed
+    .map((r) => r.without)
+    .filter(Boolean)
+    .join(' ');
+  return pick
+    ? {
+        recommended: OPTION_OF[pick],
+        recommended_reason: `分身の見立てです。${why}`.trim(),
+      }
+    : {
+        recommended_reason:
+          `分身はこの操作が要ると報告していますが、どの案がよいかは示していません。${why}`.trim(),
+      };
+}
+
+/** ガードが止めた操作のうち、本人に聞くもの。分身の説明（したかったこと・代わりにしたこと）があれば、先頭に出す */
 export function blockedEscalation(
   stage: Stage,
-  b: BlockedOperation,
+  items: BlockedItem[],
   out: StageOutput,
 ): Escalation {
   const finished = out.outcome === 'advance';
+  const sentences = items.map((i) => describeBlocked(i.op.command, i.op.kind));
+  const explained = items.flatMap((i, idx) =>
+    i.report
+      ? [
+          {
+            action: sentences[idx] as string,
+            purpose: i.report.purpose,
+            ...(i.report.instead ? { instead: i.report.instead } : {}),
+            ...(i.report.needed && i.report.without
+              ? { without: i.report.without }
+              : {}),
+          },
+        ]
+      : [],
+  );
   return {
     headline: `${name(stage)}: この操作なしで続けてよいか`,
-    background: `${name(stage)}の作業中に、分身が${describeBlocked(b.command, b.kind)}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました。${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}`,
-    question:
-      'この操作なしで続けますか、それともあなたが実行してから続けますか？',
+    background: `${name(stage)}の作業中に、分身が${sentences.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}`,
+    question: `分身が${sentences.join('。また、')}。この操作なしで続けますか、それともあなたが実行してから続けますか？`,
     options: [
       {
         label: 'この操作なしで続けさせる',
@@ -59,16 +120,9 @@ export function blockedEscalation(
         consequence: '下の欄に書いた方針で、分身が同じ段階をやり直します。',
       },
     ],
-    ...(finished
-      ? {
-          recommended: 1,
-          recommended_reason: `${name(stage)}の作業はこの操作を除いて終わっているので、操作なしで続けても支障がないと見ています。`,
-        }
-      : {
-          recommended_reason:
-            '作業がまだ途中で、この操作が要るかどうか分身の出力から分からないため、勧める案はありません。',
-        }),
+    ...blockedRecommendation(stage, items, finished),
     look_at: prLink(out),
+    ...(explained.length ? { explanations: explained } : {}),
   };
 }
 

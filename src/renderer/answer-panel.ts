@@ -9,6 +9,7 @@ import { el, errorText } from './dom';
 import {
   answerText,
   blockedSentence,
+  explanationRows,
   currentEscalation,
   isOpenableUrl,
   lookAtTitle,
@@ -99,6 +100,25 @@ export function submitAnswer(
     choices.delete(t.id);
     return s;
   });
+}
+
+/** 分身の説明: 止めた操作ごとに、したかったことと代わりにしたこと。質問のすぐ下、一般的な背景より先に出す */
+export function explanationBlock(
+  items: NonNullable<Escalation['explanations']>,
+): HTMLElement {
+  return el(
+    'section',
+    { class: 'answer-section answer-explain' },
+    el('h4', { class: 'answer-label' }, '分身の説明'),
+    ...items.map((x) =>
+      el(
+        'div',
+        { class: 'answer-explain-item' },
+        el('p', {}, x.action),
+        el('ul', {}, ...explanationRows(x).map((r) => el('li', {}, r))),
+      ),
+    ),
+  );
 }
 
 /** 分身が止めた操作。説明の 1 文を見せ、生のコマンドは開いたときだけ */
@@ -293,6 +313,7 @@ export function answerPanel(
       : parsed?.headline
         ? el('p', { class: 'answer-headline' }, parsed.headline)
         : null,
+    parsed?.explanations ? explanationBlock(parsed.explanations) : null,
     parsed?.background
       ? section(
           '背景',

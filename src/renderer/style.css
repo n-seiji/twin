@@ -1481,6 +1481,19 @@ ol {
   gap: 4px;
 }
 
+.answer-explain p,
+.answer-explain ul {
+  margin: 0;
+}
+
+.answer-explain ul {
+  padding-left: 18px;
+}
+
+.answer-explain-item + .answer-explain-item {
+  margin-top: 8px;
+}
+
 .answer-blocked pre {
   margin: 4px 0 0;
 }

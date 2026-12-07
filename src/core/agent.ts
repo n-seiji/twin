@@ -79,15 +79,20 @@ export interface AgentRunResult {
 /** 本人の確認が要る操作で止めたとき、AI が繰り返し試さず、本人に伝わる説明を残すように促す */
 export function denialMessage(
   d: Extract<GuardDecision, { behavior: 'deny' }>,
+  /** 止めた操作の番号（blocked_actions の ref に書いてもらう） */
+  n?: number,
 ): string {
   if (!d.escalation) return d.reason;
   return `${d.reason}
 
-この操作は実行されません。同じ操作や、同じ結果になる別の手段は試さないでください。ここまでにできる作業を終えたら、最後の JSON で outcome を "escalate" にして、escalation に次のことを書いてください。読むのはこの作業を追っていない本人です。
-- background: 何をしようとしていたか、なぜその操作が要るのか（平易な日本語で。コマンドは書かない）
-- question と options: 本人に決めてほしいことと、選択肢ごとに選んだら何が起きるか
-- recommended と recommended_reason: 勧める案とその理由
-- look_at: 本人が開くとよいもの（PR など）`;
+この操作は実行されません。同じ操作や、同じ結果になる別の手段（コマンドの言い換え、別の道具での同じ送信）は試さないでください。
+- 許された範囲に別の手段があれば（例: 読み取りだけの API で確かめる）、それで続ける
+- 最後の JSON の blocked_actions に、この操作を 1 件書く${n ? `（ref は ${n}）` : ''}。purpose: 何を果たしたかったか（平易な日本語で 1 文。コマンドは書かない）、instead: 代わりにしたこと、needed: 成果がこの操作に今も頼っているか、needed が true なら without（操作なしで進めると何が起きるか）と recommend（without か owner_runs）
+- 成果がこの操作に頼っていて済ませられないときは、できる作業を終えて outcome を "escalate" にし、escalation に書く。読むのはこの作業を追っていない本人です
+  - background: 何をしようとしていたか、なぜその操作が要るのか（平易な日本語で。コマンドは書かない）
+  - question と options: 本人に決めてほしいことと、選択肢ごとに選んだら何が起きるか
+  - recommended と recommended_reason: 勧める案とその理由
+  - look_at: 本人が開くとよいもの（PR など）`;
 }
 
 const spellings = (p: string): string[] => {
@@ -205,7 +210,7 @@ function sandboxUnavailable(m: {
 }
 
 export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
-  const { check, blocked } = createDenialRecorder(
+  const { check, blocked, numberOf } = createDenialRecorder(
     { ...o.guard, twinHome: o.twinHome },
     (tool, input, d) =>
       o.onEvent({
@@ -222,7 +227,10 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
     const d = check(tool, input, options.toolUseID);
     return d.behavior === 'allow'
       ? { behavior: 'allow', updatedInput: input }
-      : { behavior: 'deny', message: denialMessage(d) };
+      : {
+          behavior: 'deny',
+          message: denialMessage(d, numberOf(options.toolUseID)),
+        };
   };
 
   const preToolUse: HookCallback = async (input) => {
@@ -245,7 +253,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: denialMessage(d),
+        permissionDecisionReason: denialMessage(d, numberOf(input.tool_use_id)),
       },
     };
   };

@@ -302,6 +302,14 @@ describe('相談の書き方の決まり', () => {
     expect(esc.properties.options.items.required).not.toContain('needs_input');
   });
 
+  it('スキーマは blocked_actions を任意にし、ref・purpose・needed を必須にする', () => {
+    const schema = stageSchema('implementation');
+    expect(schema.required).not.toContain('blocked_actions');
+    const item = schema.properties.blocked_actions.items;
+    expect(item.required).toEqual(['ref', 'purpose', 'needed']);
+    expect(item.properties.recommend.enum).toEqual(['without', 'owner_runs']);
+  });
+
   it('isEscalation は headline と、貼る欄の指定を確かめる', () => {
     expect(isEscalation(valid)).toBe(true);
     expect(isEscalation({ ...valid, headline: undefined })).toBe(false);

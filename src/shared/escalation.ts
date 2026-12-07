@@ -24,14 +24,25 @@ export interface Escalation {
   lookAt: { title: string; url: string }[];
   /** 分身が止めた操作。summary は 1 文の説明（古いコメントでは固定の見出し）、command は生のコマンド */
   blocked?: { summary: string; command: string };
+  /** 分身の説明。止めた操作ごとに、何をしたかったか・代わりにしたこと・（要るなら）無しで進めると何が起きるか。古いコメントには無い */
+  explanations?: {
+    action: string;
+    purpose: string;
+    instead: string;
+    without?: string;
+  }[];
 }
 
-const SECTION = /^#### (背景|質問|選択肢|推奨の理由|見てほしいもの)\s*$/;
+const SECTION =
+  /^#### (背景|質問|分身の説明|選択肢|推奨の理由|見てほしいもの)\s*$/;
 const OPTION = /^(\d+)\.\s+(.*)$/;
 const CONSEQUENCE = /^\s+-\s+選ぶと:\s*(.*)$/;
 const INPUT_NEEDED = /^\s+-\s+入力が必要:\s*(.*)$/;
 const HEADLINE = /^\*\*(.+)\*\*$/;
 const LINK = /^- \[(.*)\]\((\S+)\)$/;
+const EXPLAIN_ITEM = /^- (.+)$/;
+const EXPLAIN_FIELD =
+  /^\s+-\s+(したかったこと|代わりにしたこと|操作なしで進めると):\s*(.*)$/;
 const RECOMMENDED = '（推奨）';
 
 // prompts.ts の detailsBlock が書く形。コマンドの中の </details> と <!-- は書くときに <\\ と <\\! に変えてある
@@ -105,6 +116,21 @@ export function parseEscalation(body: string): Escalation {
     return m ? [{ title: m[1]!, url: m[2]! }] : [];
   });
 
+  const explanations: NonNullable<Escalation['explanations']> = [];
+  for (const line of sections['分身の説明'] ?? []) {
+    const f = EXPLAIN_FIELD.exec(line);
+    const last = explanations.at(-1);
+    if (f && last) {
+      if (f[1] === 'したかったこと') last.purpose = f[2]!.trim();
+      else if (f[1] === '代わりにしたこと') last.instead = f[2]!.trim();
+      else last.without = f[2]!.trim();
+      continue;
+    }
+    const item = EXPLAIN_ITEM.exec(line);
+    if (item)
+      explanations.push({ action: item[1]!.trim(), purpose: '', instead: '' });
+  }
+
   if (legacy) options.push(...legacy.options);
 
   const question = legacy ? legacy.question : text('質問');
@@ -118,6 +144,9 @@ export function parseEscalation(body: string): Escalation {
     options,
     recommendedReason: text('推奨の理由'),
     lookAt,
+    ...(explanations.some((x) => x.purpose)
+      ? { explanations: explanations.filter((x) => x.purpose) }
+      : {}),
     blocked: details
       ? {
           summary: unescapeDetails(details[1]!),
