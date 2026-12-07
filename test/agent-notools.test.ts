@@ -89,4 +89,73 @@ describe('runAgent の noTools（道具を渡さずに答えさせる）', () =>
       schema: { type: 'object' },
     });
   });
+
+  it('noTools で、開始のメッセージにツールか MCP サーバーがあれば、答えを使わずに中止する', async () => {
+    for (const init of [
+      { tools: ['Bash'], mcp_servers: [] },
+      { tools: [], mcp_servers: [{ name: 'slack', status: 'connected' }] },
+    ]) {
+      sdk.messages = [
+        { type: 'system', subtype: 'init', ...init },
+        ...sdk.messages.slice(-1),
+      ];
+      const r = await run({ noTools: true });
+      expect(r.ok).toBe(false);
+      expect(r.text).toBeUndefined();
+      expect(r.error).toContain('道具が有効');
+    }
+  });
+
+  it('noTools で、開始のメッセージのツールと MCP サーバーが空なら、そのまま答える', async () => {
+    sdk.messages = [
+      { type: 'system', subtype: 'init', tools: [], mcp_servers: [] },
+      ...sdk.messages,
+    ];
+    expect(await run({ noTools: true })).toMatchObject({
+      ok: true,
+      text: '答え',
+    });
+  });
+
+  it('noTools でない呼び出しは、開始のメッセージに道具があっても止めない', async () => {
+    sdk.messages = [
+      { type: 'system', subtype: 'init', tools: ['Bash'], mcp_servers: [] },
+      ...sdk.messages,
+    ];
+    expect(await run({})).toMatchObject({ ok: true });
+  });
+
+  it('noTools でない呼び出し（チケットの実行）が SDK に渡す options は、これまでと同じ（キーと値を固定）', async () => {
+    await run({ twinHome: '/tmp/home' });
+    const o = sdk.options ?? {};
+    expect(Object.keys(o).sort()).toEqual(
+      [
+        'abortController',
+        'canUseTool',
+        'cwd',
+        'env',
+        'hooks',
+        'maxBudgetUsd',
+        'maxTurns',
+        'model',
+        'permissionMode',
+        'sandbox',
+        'settingSources',
+        'systemPrompt',
+      ].sort(),
+    );
+    expect(o).toMatchObject({
+      cwd: '/tmp/x',
+      maxTurns: 1,
+      permissionMode: 'default',
+      settingSources: ['user', 'project', 'local'],
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: 'S' },
+    });
+    expect(o.sandbox).toMatchObject({
+      enabled: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+      autoAllowBashIfSandboxed: false,
+    });
+  });
 });

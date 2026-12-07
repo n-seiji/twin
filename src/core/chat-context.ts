@@ -1,4 +1,5 @@
 import {
+  blockedSentence,
   currentEscalation,
   escalationAsk,
   parseEscalation,
@@ -35,6 +36,12 @@ const BODY_CHARS = 1000;
 const COMMENT_CHARS = 800;
 const DETAIL_COMMENTS = 6;
 const TITLE_CHARS = 120;
+
+/** 一覧に載せるチケット（更新が新しい順の先頭 CHAT_MAX_TICKETS 件） */
+export const listedTickets = (tickets: readonly Ticket[]): Ticket[] =>
+  [...tickets]
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, CHAT_MAX_TICKETS);
 
 export interface ChatContextInput {
   now: Date;
@@ -90,16 +97,32 @@ const ownComments = (
   viewer: string,
 ): TicketComment[] => (all ?? []).filter((c) => c.author === viewer);
 
+/**
+ * 実行の記録のうち、材料に入れてよい種類。文が、本体の確かな値だけで組まれているものに限る:
+ * - stage（「<段階>を進めています」など）と done: 段階の名前と固定の文
+ * - escalated: 文は「本人に確認: <見出し>」で、見出しはエージェントの文。ここでは固定の文に置き換える
+ *   （判断待ちの相談の見出しは、本人のアカウントのコメントから別に渡している）
+ * agent（エージェントの自由な文。Web ページや他人の PR の文を引くことがある）、error（コマンドの出力）、
+ * info（作業場所や WORKFLOW 由来の文）、tool、denied（生のコマンド）は入れない
+ */
+const LOG_TEXT: Partial<Record<RunEvent['kind'], (text: string) => string>> = {
+  stage: (t) => t,
+  done: (t) => t,
+  escalated: () => '本人に確認を求めました',
+};
+
 function logLines(
   events: RunEvent[] | undefined,
   lines: number,
   chars: number,
 ): string[] {
-  // 道具の呼び出しは細かすぎて答えの材料にならず、止めた操作（denied）の文は生のコマンドを含む
   return (events ?? [])
-    .filter((e) => e.kind !== 'tool' && e.kind !== 'denied')
+    .flatMap((e) => {
+      const text = LOG_TEXT[e.kind];
+      return text ? [{ e, text: text(e.text) }] : [];
+    })
     .slice(-lines)
-    .map((e) => `    - ${e.at} [${e.kind}] ${clip(e.text, chars)}`);
+    .map(({ e, text }) => `    - ${e.at} [${e.kind}] ${clip(text, chars)}`);
 }
 
 function ticketHead(t: Ticket, status: Status, own: boolean): string {
@@ -157,9 +180,11 @@ function detailEntry(i: ChatContextInput, t: Ticket): string {
       );
     if (e.recommendedReason)
       lines.push(`  推奨の理由: ${clip(e.recommendedReason, FIELD_CHARS)}`);
-    // 止めた操作の生のコマンドは渡さない（説明の 1 文だけ）
+    // 止めた操作の生のコマンドは渡さない（説明の 1 文だけ。古い形式のコメントは、見出しが固定の文なので作り直す）
     if (e.blocked)
-      lines.push(`  止めた操作: ${clip(e.blocked.summary, FIELD_CHARS)}`);
+      lines.push(
+        `  止めた操作: ${clip(blockedSentence(e.blocked, esc.marker?.attrs.reason), FIELD_CHARS)}`,
+      );
   }
 
   const recent = comments.slice(-DETAIL_COMMENTS);
@@ -186,10 +211,8 @@ function detailEntry(i: ChatContextInput, t: Ticket): string {
  */
 export function buildChatContext(input: ChatContextInput): string {
   const max = input.maxChars ?? CHAT_CONTEXT_MAX_CHARS;
-  const known = [...input.tickets].sort((a, b) =>
-    b.updatedAt.localeCompare(a.updatedAt),
-  );
-  const listed = known.slice(0, CHAT_MAX_TICKETS);
+  const known = input.tickets;
+  const listed = listedTickets(known);
   const mentioned = input.mentioned.slice(0, CHAT_MAX_MENTIONED);
 
   const head = [
@@ -218,6 +241,11 @@ export function buildChatContext(input: ChatContextInput): string {
   }
   if (known.length > listed.length)
     out.push(`（一覧には新しい ${listed.length} 件だけを載せています）`);
+  const unloaded = mentioned.filter((t) => !listed.some((l) => l.id === t.id));
+  if (unloaded.length)
+    out.push(
+      `（一覧の新しい ${listed.length} 件より古いため、実行の記録を読み込んでいないチケット: ${unloaded.map((t) => t.id).join(', ')}）`,
+    );
   if (input.unreadable?.length)
     out.push(
       `（GitHub のコメントを読めなかったため、相談と成果が材料に無いチケット: ${input.unreadable.join(', ')}）`,

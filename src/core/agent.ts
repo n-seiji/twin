@@ -298,6 +298,23 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
       },
     });
     for await (const m of q) {
+      // 道具なしの呼び出しで、セッションが道具か MCP サーバーを持っていたら、答えを使わずに止める（二重の備え）
+      if (o.noTools && m.type === 'system' && m.subtype === 'init') {
+        const loaded = [
+          ...m.tools,
+          ...m.mcp_servers.map((s) => `mcp:${s.name}`),
+        ];
+        if (loaded.length) {
+          abortController.abort();
+          return {
+            ok: false,
+            error: `道具を渡さない呼び出しで、道具が有効になっていたため、答えを使いません（${loaded.slice(0, 5).join(', ')}）`,
+            costUsd,
+            turns,
+            blocked,
+          };
+        }
+      }
       if (m.type === 'assistant') {
         for (const block of m.message.content) {
           if (block.type === 'text' && block.text.trim())

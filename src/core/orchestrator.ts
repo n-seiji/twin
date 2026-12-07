@@ -131,15 +131,18 @@ export interface OrchestratorDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-interface RunRecord {
+/** runs.jsonl の 1 行。費用を数える monthSpend が読むのは at と costUsd だけ */
+export type RunRecord = {
   ticket: string;
-  stage: Stage;
-  role: 'lead' | 'reviewer' | 'triage';
   ok: boolean;
   costUsd: number;
   turns: number;
   at: string;
-}
+} & (
+  | { stage: Stage; role: 'lead' | 'reviewer' | 'triage' }
+  /** 「分身に聞く」の質問。チケットの実行ではないので、段階が無い */
+  | { stage?: undefined; role: 'chat' }
+);
 
 const MAX_STEPS = 14;
 /** 振り分けは種類を決めるだけなので、短く切り上げる */
@@ -343,7 +346,11 @@ export async function runTicket(
       ...extra,
     });
   };
-  const record = (stage: Stage, role: RunRecord['role'], r: AgentRunResult) =>
+  const record = (
+    stage: Stage,
+    role: 'lead' | 'reviewer' | 'triage',
+    r: AgentRunResult,
+  ) =>
     home.appendJsonl('runs.jsonl', {
       ticket: id,
       stage,

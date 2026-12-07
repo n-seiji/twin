@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
 import { monthSpend } from '../src/core/orchestrator';
 import { TwinHome } from '../src/core/home';
 import { TwinService } from '../src/core/service';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
+import { CHAT_TIMEOUT_MESSAGE } from '../src/core/chat';
 import { CHAT_HISTORY_MAX_TURNS } from '../src/shared/chat';
 import { ESCALATION_BODY } from './chat-fixtures';
 
@@ -37,6 +38,7 @@ function setup(
     spent?: number;
     listFails?: boolean;
     failComments?: boolean;
+    agent?: (o: AgentRunOptions) => Promise<AgentRunResult>;
   } = {},
 ) {
   const writes: string[] = [];
@@ -111,17 +113,19 @@ function setup(
       at: new Date().toISOString(),
     });
   const calls: AgentRunOptions[] = [];
-  const agent = async (o: AgentRunOptions): Promise<AgentRunResult> => {
-    calls.push(o);
-    return {
-      ok: true,
-      text: '#1 はあなたの判断待ちです。',
-      costUsd: 0.03,
-      turns: 1,
-      blocked: [],
-      ...opts.reply,
-    };
-  };
+  const agent =
+    opts.agent ??
+    (async (o: AgentRunOptions): Promise<AgentRunResult> => {
+      calls.push(o);
+      return {
+        ok: true,
+        text: '#1 はあなたの判断待ちです。',
+        costUsd: 0.03,
+        turns: 1,
+        blocked: [],
+        ...opts.reply,
+      };
+    });
   const service = new TwinService(
     home,
     { onRunEvent: () => {}, onRunState: () => {} },
@@ -273,7 +277,7 @@ describe('askTwin（分身に聞く）', () => {
     });
     home.appendJsonl('logs/2026-12-07.jsonl', {
       ticket: 'me/app#2',
-      event: 'agent',
+      event: 'stage',
       text: '作業しています',
       at: '2026-12-07T02:01:00Z',
     });
@@ -309,5 +313,102 @@ describe('askTwin（分身に聞く）', () => {
     await expect(service.askTwin('b', [], auth)).rejects.toThrow('途中');
     await first;
     await expect(service.askTwin('c', [], auth)).resolves.toBeDefined();
+  });
+
+  it('実行の記録は、チケットの数によらず logs を 1 度だけ読む', async () => {
+    const { service, home } = setup();
+    home.appendJsonl('logs/2026-12-07.jsonl', {
+      ticket: 'me/app#2',
+      event: 'stage',
+      text: '実装を進めています',
+      at: new Date().toISOString(),
+    });
+    const spy = vi.spyOn(home, 'readJsonl');
+    await service.askTwin('いま何してる？', [], auth);
+    const logReads = spy.mock.calls.filter(([f]) => f.startsWith('logs/'));
+    expect(logReads).toHaveLength(1);
+  });
+
+  it('runs.jsonl に残す記録は、チケットの実行の記録と同じ形（ok・費用・turns・時刻）で、役割が chat', async () => {
+    const { service, home } = setup();
+    await service.askTwin('q', [], auth);
+    expect(home.readJsonl('runs.jsonl').at(-1)).toEqual({
+      ticket: 'chat',
+      role: 'chat',
+      ok: true,
+      costUsd: 0.03,
+      turns: 1,
+      at: expect.any(String),
+    });
+  });
+});
+
+describe('askTwin: モデルの呼び出しが返ってこないとき', () => {
+  it('120 秒で中止して分かる言葉で返し、費用を記録し、次の質問を受け付ける', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let signal: AbortSignal | undefined;
+      const { service, home } = setup({
+        agent: (o) => {
+          signal = o.signal;
+          return new Promise((resolve) =>
+            o.signal.addEventListener('abort', () =>
+              resolve({
+                ok: false,
+                error: '中止しました',
+                costUsd: 0.04,
+                turns: 1,
+                blocked: [],
+              }),
+            ),
+          );
+        },
+      });
+      const asked = service.askTwin('q', [], auth);
+      const failed = expect(asked).rejects.toThrow(CHAT_TIMEOUT_MESSAGE);
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await failed;
+      expect(signal?.aborted).toBe(true);
+      expect(monthSpend(home)).toBeCloseTo(0.04);
+      expect(await service.chatHistory()).toEqual([]);
+      // busy が戻っている（「前の質問に答えている途中です」にならない）
+      const next = setup({ spent: 0 });
+      await expect(next.service.askTwin('次', [], auth)).resolves.toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('中止に応えず返ってこない呼び出しでも、待ち続けず、busy を戻す', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let calls = 0;
+      const { service } = setup({
+        agent: () => {
+          calls++;
+          return calls === 1
+            ? new Promise(() => {})
+            : Promise.resolve({
+                ok: true,
+                text: '答え',
+                costUsd: 0,
+                turns: 1,
+                blocked: [],
+              });
+        },
+      });
+      const first = expect(service.askTwin('q', [], auth)).rejects.toThrow(
+        CHAT_TIMEOUT_MESSAGE,
+      );
+      await vi.advanceTimersByTimeAsync(130_000);
+      await first;
+      await expect(
+        service.askTwin('もう一度', [], auth),
+      ).resolves.toMatchObject({ text: '答え' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

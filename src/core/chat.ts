@@ -14,17 +14,17 @@ import type {
   Ticket,
   TicketComment,
 } from '../shared/types';
-import { runAgent } from './agent';
+import { runAgent, type AgentRunResult } from './agent';
 import {
   buildChatContext,
   CHAT_MAX_MENTIONED,
-  CHAT_MAX_TICKETS,
+  listedTickets,
 } from './chat-context';
 import { appendChat } from './chat-store';
 import type { TwinHome } from './home';
-import { monthSpend } from './orchestrator';
+import { monthSpend, type RunRecord } from './orchestrator';
 import { redact } from './redact';
-import { readRunLog } from './run-log';
+import { readRunLogs } from './run-log';
 import type { Tracker } from './tracker';
 
 /**
@@ -37,6 +37,12 @@ import type { Tracker } from './tracker';
 export const CHAT_MAX_BUDGET_USD = 0.5;
 /** 道具が無いので 1 ターンで終わる */
 const CHAT_MAX_TURNS = 1;
+/** モデルの呼び出しを待つ上限。これを過ぎたら中止して、質問を受け付けられる状態に戻す */
+export const CHAT_TIMEOUT_MS = 120_000;
+/** 中止してから、モデルの呼び出しが結果（費用）を返すのを待つ上限 */
+const CHAT_ABORT_GRACE_MS = 5_000;
+export const CHAT_TIMEOUT_MESSAGE =
+  '答えが返ってきませんでした。もう一度聞いてください';
 /** 判断待ちの相談の見出しを読みに行く、チケットの数の上限（コメントを 1 件ずつ読むため） */
 const MAX_ASK_READS = 20;
 
@@ -159,9 +165,13 @@ export async function askTwin(
     }),
   );
 
+  // ログは 1 度だけ読み、一覧に載せる本人のチケットの分を取り出す
+  const allLogs = readRunLogs(home, now());
   const runLogs = new Map<string, RunEvent[]>();
-  for (const t of tickets.slice(0, CHAT_MAX_TICKETS))
-    if (own(t)) runLogs.set(t.id, readRunLog(home, t.id, now()));
+  for (const t of listedTickets(tickets)) {
+    const events = allLogs.get(t.id);
+    if (own(t) && events) runLogs.set(t.id, events);
+  }
 
   const context = buildChatContext({
     now: now(),
@@ -177,9 +187,25 @@ export async function askTwin(
   const agent = deps.agent ?? runAgent;
   // 道具が無いので作業用のコピーは要らない。空の一時ディレクトリを、cwd として渡すだけ
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-chat-'));
-  let result;
+  const abort = new AbortController();
+  let timedOut = false;
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+      resolve('timeout');
+    }, CHAT_TIMEOUT_MS);
+  });
+  let result: AgentRunResult = {
+    ok: false,
+    error: CHAT_TIMEOUT_MESSAGE,
+    costUsd: 0,
+    turns: 0,
+    blocked: [],
+  };
   try {
-    result = await agent({
+    const running = agent({
       prompt: chatPrompt(context, history, question),
       systemAppend: CHAT_SYSTEM_PROMPT,
       cwd,
@@ -194,10 +220,24 @@ export async function askTwin(
       maxTurns: CHAT_MAX_TURNS,
       model: config.claude.model,
       maxBudgetUsd: Math.min(CHAT_MAX_BUDGET_USD, remaining),
-      signal: new AbortController().signal,
+      signal: abort.signal,
       onEvent: () => {},
     });
+    const first = await Promise.race([running, timeout]);
+    if (first !== 'timeout') result = first;
+    else {
+      // 中止に応えて返ってくれば、使った費用を記録できる。返ってこなければ待たずに諦める
+      const grace = new Promise<undefined>((r) =>
+        setTimeout(r, CHAT_ABORT_GRACE_MS, undefined).unref(),
+      );
+      const settled = await Promise.race([
+        running.catch(() => undefined),
+        grace,
+      ]);
+      if (settled) result = { ...settled, ok: false };
+    }
   } finally {
+    clearTimeout(timer);
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 
@@ -208,8 +248,9 @@ export async function askTwin(
     costUsd: result.costUsd,
     turns: result.turns,
     at: now().toISOString(),
-  });
+  } satisfies RunRecord);
 
+  if (timedOut) throw new Error(CHAT_TIMEOUT_MESSAGE);
   if (!result.ok) throw new Error(chatErrorMessage(result.error));
   const answer = redact(result.text?.trim() ?? '');
   if (!answer)
