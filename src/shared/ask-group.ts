@@ -36,3 +36,41 @@ export function askGroupOf(reason: string | undefined): AskGroup {
   if (reason && PERMISSION_REASONS.includes(reason)) return 'permission';
   return 'stuck';
 }
+
+/**
+ * 相談の印の reason ごとに、ホームで 1 つにまとめてよいかを決める。core が相談を出す reason の全部がここにある
+ * （orchestrator.ts の escalate と landing.ts が出すもの。test/ask-group.test.ts が、ソースから拾った reason と突き合わせる）。
+ * 新しい reason を足したら、ここで「まとめてよい」か「まとめない」かを決めないとテストが落ちる。
+ * - bundle: 文面が決まった形（着地の確認）か、ガードが止めた操作の許可。許可は止めた操作が同じものだけ、さらに絞ってまとめる（consultation-queue.ts）
+ * - never: 文面をモデルが書く、または 1 件ごとに中身が違う。本人は 1 件ずつ読んで答える
+ * ここに無い reason は、まとめない側に倒す
+ */
+export const REASON_POLICY = {
+  merge: 'bundle',
+  merge_head: 'bundle',
+  open_pr: 'bundle',
+  merge_to_base: 'bundle',
+  deploy: 'bundle',
+  payment: 'bundle',
+  data_deletion: 'bundle',
+  external_send: 'bundle',
+  // 直してほしい点を書いてもらう（おすすめも無い）
+  merge_blocked: 'never',
+  // 文面をモデルが書く
+  agent: 'never',
+  low_confidence: 'never',
+  wontdo: 'never',
+  // 1 件ごとに、止まった理由（指摘、衝突、予算の使い切り方）が違う
+  review_gap: 'never',
+  review_blocked: 'never',
+  reviewer: 'never',
+  disagreement: 'never',
+  max_turns: 'never',
+  no_route: 'never',
+  investigation_widen: 'never',
+} as const satisfies Record<string, 'bundle' | 'never'>;
+
+export const isBundlableReason = (r: string | undefined): boolean =>
+  r !== undefined &&
+  Object.hasOwn(REASON_POLICY, r) &&
+  REASON_POLICY[r as keyof typeof REASON_POLICY] === 'bundle';

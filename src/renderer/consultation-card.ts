@@ -1,12 +1,20 @@
 import type { AskGroup } from '../shared/ask-group';
-import type { RunState, Ticket, TicketComment } from '../shared/types';
+import type { Ticket, TicketDetail } from '../shared/types';
 import { blockedBlock, optionCard, submitAnswer } from './answer-panel';
 import {
+  SkipSend,
   applyInOrder,
   summarizeApply,
+  type ApplyDeps,
   type ApplyProgress,
   type ItemState,
 } from './bundle-apply';
+import {
+  checkSend,
+  lineFacts,
+  type ConsultDetail,
+  type LineFacts,
+} from './consultation-send';
 import type { Consultation } from './consultation-queue';
 import { el, errorText } from './dom';
 import { needsTicketScreen, type Escalation } from './escalation-view';
@@ -18,11 +26,7 @@ import { track } from './track-view';
  * まとめた相談の答えは、チケットごとに、そのチケット自身の確認へ 1 件ずつ送る。値は必ず textContent で入れる
  */
 
-/** 読み込んだ相談の中身（チケットごと） */
-export interface ConsultDetail {
-  escalation: TicketComment;
-  parsed: Escalation;
-}
+export type { ConsultDetail };
 
 export interface CardDeps {
   detailOf: (t: Ticket) => ConsultDetail | undefined;
@@ -34,15 +38,29 @@ export interface CardDeps {
   leaveOut: (tickets: Ticket[]) => void;
   /** 状態が変わったので、ホームを描き直す */
   redraw: () => void;
-  /** 実行が終わるのを待つ。終わったときの実行の状態を返す */
-  waitIdle: () => Promise<RunState>;
+  /** 答えを送る順番と、答えが始めた実行を待つ道具 */
+  apply: ApplyDeps;
+  /** 送る直前に、そのチケットを読み直す */
+  reread: (t: Ticket) => Promise<TicketDetail>;
+  /** 相談の中身を読めなかった理由（読めていれば undefined） */
+  errorOf: (t: Ticket) => string | undefined;
   /** 一覧を読み直す */
   refresh: () => void;
 }
 
-// 描き直しで消さないよう、画面を開いているあいだだけ、ここに持つ
-const unchecked = new Set<string>();
-const picks = new Map<string, number>();
+// 描き直しで消さないよう、画面を開いているあいだだけ、ここに持つ。
+// 相談ごとの状態（外したチェックと選んだ番号）は、いま出している相談のものだけ。相談のチケットが変われば（入れ替わる、更新される）捨てる
+interface ConsultView {
+  key: string;
+  unchecked: Set<string>;
+  pick?: number;
+}
+let view: ConsultView = { key: '', unchecked: new Set() };
+const viewOf = (c: Consultation): ConsultView => {
+  const key = c.tickets.map((t) => `${t.id}@${t.updatedAt}`).join(' ');
+  if (view.key !== key) view = { key, unchecked: new Set() };
+  return view;
+};
 let applying: ApplyProgress[] | undefined;
 let report: string[] | undefined;
 
@@ -57,6 +75,8 @@ const ITEM_STATE_TEXT: Record<ItemState, string> = {
   running: '答えています',
   done: '答えました',
   failed: '答えられませんでした',
+  skipped: '答えませんでした（相談に残ります）',
+  timeout: '実行がまだ終わっていません',
   untried: 'まだ答えていません',
 };
 
@@ -64,7 +84,7 @@ const ITEM_STATE_TEXT: Record<ItemState, string> = {
 function ticketLine(
   t: Ticket,
   lead: Node | null,
-  note: string | undefined,
+  notes: (string | undefined)[],
 ): HTMLElement {
   return el(
     'li',
@@ -79,7 +99,9 @@ function ticketLine(
         el('span', { class: 'row-num' }, `#${t.number}`),
         el('span', { class: 'consult-ticket-title', title: t.title }, t.title),
       ),
-      note ? el('span', { class: 'consult-ticket-note' }, note) : null,
+      ...notes
+        .filter((n): n is string => Boolean(n))
+        .map((n) => el('span', { class: 'consult-ticket-note' }, n)),
     ),
     el(
       'span',
@@ -105,7 +127,7 @@ function progressCard(progress: ApplyProgress[]): HTMLElement {
       'ul',
       { class: 'consult-tickets' },
       ...progress.map((p) =>
-        ticketLine(p.ticket, null, ITEM_STATE_TEXT[p.state]),
+        ticketLine(p.ticket, null, [ITEM_STATE_TEXT[p.state]]),
       ),
     ),
   );
@@ -147,17 +169,18 @@ export function consultationCard(
   const details = c.tickets.map((t) => deps.detailOf(t));
   const first = details[0];
   const parsed = first?.parsed;
-  const key = c.id;
+  const state = viewOf(c);
+  const facts: LineFacts[] = lineFacts(c.group, details);
 
   // 答えられる選択肢（貼る欄や書く欄が要るものは、チケットを開いて答える）
   const options = (parsed?.options ?? []).filter((o) => !needsTicketScreen(o));
   const ticketOnly = (parsed?.options ?? []).filter(needsTicketScreen);
-  const pickedNumber = picks.get(key);
-  let selected = options.find((o) => o.number === pickedNumber);
+  let selected = options.find((o) => o.number === state.pick);
 
   const submit = el('button', { type: 'button' }, '');
   const why = el('span', { class: 'muted' });
-  const checkedTickets = () => c.tickets.filter((t) => !unchecked.has(t.id));
+  const checkedTickets = () =>
+    c.tickets.filter((t) => !state.unchecked.has(t.id));
 
   const sync = () => {
     const n = checkedTickets().length;
@@ -178,36 +201,44 @@ export function consultationCard(
   };
 
   const answer = () => {
-    if (!selected || submit.disabled) return;
+    // 答えている最中に、もう一度押されても、2 回目は送らない
+    if (applying || !selected || submit.disabled) return;
     const pick = selected;
+    const shown = {
+      number: pick.number,
+      text: pick.text,
+      consequence: pick.consequence,
+      needsInput: pick.needsInput,
+    };
     const chosen = checkedTickets();
-    const left = c.tickets.filter((t) => unchecked.has(t.id));
+    const left = c.tickets.filter((t) => state.unchecked.has(t.id));
     if (left.length) deps.leaveOut(left);
-    for (const t of left) unchecked.delete(t.id);
     report = undefined;
     const items = chosen.map((t) => ({
       ticket: t,
-      send: () => {
-        const d = deps.detailOf(t);
-        // そのチケット自身の確認と、その確認の中の同じ選択肢で答える（承認は、そのチケットの記録に結びつく）
-        const own = d?.parsed.options.find(
-          (o) => o.number === pick.number && o.text === pick.text,
+      send: async () => {
+        const read = deps.detailOf(t);
+        if (!read)
+          throw new SkipSend('相談の中身を読めていないので、答えませんでした');
+        // 送る直前にそのチケットを読み直し、まだ本人の返答待ちで、読んだ確認と同じで、選択肢も見せたとおりのときだけ、
+        // そのチケット自身の確認と、その確認の中の選択肢で答える（承認は、そのチケットの記録に結びつく）
+        const check = checkSend(
+          read.escalation.id,
+          shown,
+          await deps.reread(t),
         );
-        if (!d || !own)
-          return Promise.reject(
-            new Error('いまの相談の選択肢と合わないので、答えませんでした'),
-          );
-        return submitAnswer(t, d.escalation, own);
+        if (!check.ok) throw new SkipSend(check.reason);
+        return submitAnswer(t, check.escalation, check.option);
       },
     }));
     applying = items.map((i) => ({ ticket: i.ticket, state: 'waiting' }));
+    view = { key: '', unchecked: new Set() };
     deps.redraw();
-    void applyInOrder(items, deps.waitIdle, (p) => {
+    void applyInOrder(items, deps.apply, (p) => {
       applying = p;
       deps.redraw();
     })
       .then((p) => {
-        picks.delete(key);
         report = p.every((i) => i.state === 'done')
           ? undefined
           : summarizeApply(p);
@@ -226,14 +257,18 @@ export function consultationCard(
   const cards = options.map((o) =>
     optionCard(o, 'consult-pick', o === selected, () => {
       selected = o;
-      picks.set(key, o.number);
+      state.pick = o.number;
       sync();
     }),
   );
 
+  // 題は、聞かれていることの全文（見出しは 30 文字で切れていて、何を聞かれているか分からないことがある）
   const title = bundle
     ? GROUP_TITLE[c.group](c.tickets.length)
-    : parsed?.headline || deps.headlineOf(c.tickets[0]!) || c.tickets[0]!.title;
+    : parsed?.question.trim() ||
+      parsed?.headline ||
+      deps.headlineOf(c.tickets[0]!) ||
+      c.tickets[0]!.title;
 
   // まとめた相談では、全部のチケットで同じ文のものだけ、共通の説明として出す
   const common = (pick: (e: Escalation) => string): string => {
@@ -257,19 +292,26 @@ export function consultationCard(
       ? el('input', {
           type: 'checkbox',
           'aria-label': `#${t.number} にも答える`,
-          checked: !unchecked.has(t.id),
+          checked: !state.unchecked.has(t.id),
           onchange: (e: Event) => {
-            if ((e.target as HTMLInputElement).checked) unchecked.delete(t.id);
-            else unchecked.add(t.id);
+            if ((e.target as HTMLInputElement).checked)
+              state.unchecked.delete(t.id);
+            else state.unchecked.add(t.id);
             sync();
           },
         })
       : null;
     const headline = details[i]?.parsed.headline ?? deps.headlineOf(t);
+    const failure = details[i] ? undefined : deps.errorOf(t);
     return ticketLine(
       t,
       box ? el('label', { class: 'consult-check' }, box) : null,
-      bundle ? headline : undefined,
+      [
+        bundle ? headline : undefined,
+        facts[i]?.agree,
+        facts[i]?.background,
+        failure ? `相談の中身を読めませんでした: ${failure}` : undefined,
+      ],
     );
   });
 
@@ -279,9 +321,17 @@ export function consultationCard(
     'section',
     { class: 'consult' },
     el('p', { class: 'consult-why' }, c.why),
-    el('h3', { class: 'consult-title' }, title),
+    el('h3', { class: 'consult-title', title }, title),
     el('ul', { class: 'consult-tickets' }, ...lines),
-    first ? null : el('p', { class: 'muted' }, '相談の中身を読み込んでいます…'),
+    first
+      ? null
+      : el(
+          'p',
+          { class: 'muted' },
+          c.tickets.some((t) => deps.errorOf(t))
+            ? '相談の中身を読めませんでした。チケットを開いて確かめてください'
+            : '相談の中身を読み込んでいます…',
+        ),
     background ? section('背景', background, 'answer-background') : null,
     question && question !== title
       ? section('質問', question, 'answer-background')

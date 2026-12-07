@@ -554,11 +554,6 @@ ol {
   white-space: nowrap;
 }
 
-.count.yours {
-  color: var(--accent);
-  font-weight: 500;
-}
-
 .tickets {
   display: flex;
   flex-direction: column;
@@ -612,7 +607,7 @@ ol {
   white-space: nowrap;
 }
 
-.ticket.waiting .ticket-name {
+.ticket.focus .ticket-name {
   color: var(--text);
   font-weight: 500;
 }
@@ -624,7 +619,19 @@ ol {
   border-radius: 50%;
 }
 
+/* 判断待ちは静かな輪。朱で塗るのは、ホームがいま出している相談のチケットだけ */
 .ticket-dot.waiting {
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--muted);
+  background: transparent;
+}
+
+.ticket-dot.waiting.focus {
+  width: 8px;
+  height: 8px;
+  border-color: var(--accent);
   background: var(--accent);
 }
 
@@ -751,6 +758,12 @@ ol {
   font-weight: 700;
   line-height: 1.5;
   overflow-wrap: anywhere;
+  /* 聞かれていることの全文。長いときは 3 行で切る（全文は title に入れてある） */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 
 .consult-lead {

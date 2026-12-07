@@ -18,21 +18,32 @@ export function ticketGroups(args: {
   runningId: RunState['running'];
   /** 判断待ちの相談の見出し（まだ読めていなければ undefined） */
   headlineOf: (t: Ticket) => string | undefined;
+  /** ホームがいま出している相談のチケット。判断待ちの中で、これだけ朱で示す（残りは静かな輪） */
+  focusIds: Set<string>;
   /** 「完了」を開いている repo。描き直しても開閉を保つ */
   openDone: Set<string>;
   select: (id: string) => void;
 }): HTMLElement[] {
-  const { tickets, selected, runningId, headlineOf, openDone, select } = args;
+  const {
+    tickets,
+    selected,
+    runningId,
+    headlineOf,
+    focusIds,
+    openDone,
+    select,
+  } = args;
   const waitingOf = (t: Ticket) => t.needsHuman && runningId !== t.id;
 
   const line = (t: Ticket) => {
     const waiting = waitingOf(t);
     const running = runningId === t.id;
     const ask = waiting ? headlineOf(t) : undefined;
+    const focus = waiting && focusIds.has(t.id);
     return el(
       'li',
       {
-        class: `ticket${t.id === selected ? ' selected' : ''}${waiting ? ' waiting' : ''}`,
+        class: `ticket${t.id === selected ? ' selected' : ''}${waiting ? ' waiting' : ''}${focus ? ' focus' : ''}`,
         title: `${t.repo}#${t.number} ${t.title}${ask ? `\n${ask}` : ''}`,
         onclick: () => select(t.id),
       },
@@ -40,7 +51,7 @@ export function ticketGroups(args: {
       el('span', { class: 'ticket-name' }, t.title),
       waiting || running
         ? el('i', {
-            class: `ticket-dot ${waiting ? 'waiting' : 'running'}`,
+            class: `ticket-dot ${waiting ? `waiting${focus ? ' focus' : ''}` : 'running'}`,
             role: 'img',
             'aria-label': waiting ? '判断待ち' : '実行中',
           })
@@ -49,7 +60,6 @@ export function ticketGroups(args: {
   };
 
   return groupByRepo(tickets).map(({ repo, active, done }) => {
-    const waiting = active.filter(waitingOf).length;
     const running = active.filter((t) => runningId === t.id).length;
     return el(
       'section',
@@ -59,13 +69,6 @@ export function ticketGroups(args: {
         { title: repo },
         repoSquare(repo),
         el('span', { class: 'repo-name' }, repoName(repo)),
-        waiting
-          ? el(
-              'span',
-              { class: 'count yours', title: `判断待ち ${waiting}` },
-              String(waiting),
-            )
-          : null,
         running ? el('span', { class: 'count' }, `実行中 ${running}`) : null,
       ),
       el('ul', { class: 'tickets' }, ...active.map(line)),

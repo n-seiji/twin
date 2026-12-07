@@ -8,7 +8,12 @@ import {
   type QueueAsk,
   type QueueEntry,
 } from '../src/renderer/consultation-queue';
+import { REASON_POLICY } from '../src/shared/ask-group';
 import type { Ticket, TicketKind } from '../src/shared/types';
+
+const REASONS_NEVER_BUNDLED = Object.entries(REASON_POLICY)
+  .filter(([, v]) => v === 'never')
+  .map(([k]) => k);
 
 const ticket = (n: number, over: Partial<Ticket> = {}): Ticket => ({
   id: `me/app#${n}`,
@@ -33,16 +38,19 @@ const opt = (
   text: string,
   recommended = false,
   needsInput = false,
-): AskOption => ({ number, text, recommended, needsInput });
+  consequence = '',
+): AskOption => ({ number, text, recommended, needsInput, consequence });
 
 const MERGE_OPTIONS = [opt(1, 'マージする', true), opt(2, 'マージしない')];
 
 const ask = (
   reason: string,
   options: AskOption[] = MERGE_OPTIONS,
+  blocked?: string,
 ): QueueAsk => ({
   reason,
   options,
+  ...(blocked === undefined ? {} : { blocked }),
 });
 
 const entry = (
@@ -339,5 +347,153 @@ describe('buildQueue: 順番の理由', () => {
     );
     const q = buildQueue(e, mem);
     expect(q.at(-1)!.why).toBe('あとに回していたものです');
+  });
+});
+
+describe('buildQueue: まとめる条件を絞る（読んでいないものに答えない）', () => {
+  const withConsequence = (c: string) => [
+    opt(1, 'マージする', true, false, c),
+    opt(2, 'マージしない'),
+  ];
+
+  it('「選ぶと」の文が違えば、番号と文が同じでもまとめない', () => {
+    const q = buildQueue(
+      [
+        entry(1, ask('merge', withConsequence('PR をマージする'))),
+        entry(2, ask('merge', withConsequence('全く別の結果になる'))),
+      ],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1], [2]]);
+  });
+
+  it('入力が要るかどうかが違えば、まとめない', () => {
+    const q = buildQueue(
+      [
+        entry(1, ask('merge', [opt(1, 'A', true), opt(2, 'B')])),
+        entry(2, ask('merge', [opt(1, 'A', true), opt(2, 'B', false, true)])),
+      ],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1], [2]]);
+  });
+
+  const perm = (blocked?: string, consequence = 'x') =>
+    ask(
+      'deploy',
+      [
+        opt(1, 'この操作なしで続けさせる', true, false, consequence),
+        opt(2, '自分で実行してから続けさせる'),
+      ],
+      blocked,
+    );
+
+  it('許可の確認は、止めた操作が同じものだけをまとめる', () => {
+    const q = buildQueue(
+      [
+        entry(1, perm('git push origin main')),
+        entry(2, perm('git push origin main')),
+        entry(3, perm('rm -rf build')),
+      ],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1, 2], [3]]);
+  });
+
+  it('許可の確認で、止めた操作を読めていなければ、まとめない', () => {
+    const q = buildQueue(
+      [entry(1, perm(undefined)), entry(2, perm(undefined))],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1], [2]]);
+  });
+
+  it('許可の確認で、止めた操作が同じでも「選ぶと」が違えば、まとめない（レビュアーが見つけた再現）', () => {
+    const q = buildQueue(
+      [
+        entry(1, perm('git push', 'A')),
+        entry(2, perm('git push', '全く別の結果')),
+      ],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1], [2]]);
+  });
+
+  it('文面をモデルが書く reason は、同じ形でもまとめない', () => {
+    for (const reason of REASONS_NEVER_BUNDLED) {
+      const a = ask(reason, [opt(1, 'A', true), opt(2, 'B')]);
+      const q = buildQueue([entry(1, a), entry(2, a)], EMPTY_MEMORY);
+      expect(numbers(q), reason).toEqual([[1], [2]]);
+    }
+  });
+
+  it('知らない reason は、まとめない側に倒す', () => {
+    const a = ask('brand_new_reason');
+    const q = buildQueue([entry(1, a), entry(2, a)], EMPTY_MEMORY);
+    expect(numbers(q)).toEqual([[1], [2]]);
+  });
+
+  it('読めない更新日時があっても、並びは入力の順によらず同じ', () => {
+    const e = (n: number, updatedAt: string) =>
+      entry(n, ask('agent', [opt(1, `A${n}`, true)]), { updatedAt });
+    const x = e(1, 'bad');
+    const y = e(2, '2026-12-01T00:00:00Z');
+    const z = e(3, '2026-11-01T00:00:00Z');
+    expect(numbers(buildQueue([x, y, z], EMPTY_MEMORY))).toEqual(
+      numbers(buildQueue([y, z, x], EMPTY_MEMORY)),
+    );
+  });
+});
+
+describe('buildQueue: 位置の理由は列ぜんたいで本当のものだけ', () => {
+  const stuck = (n: number, updatedAt: string) =>
+    entry(n, ask('agent', [opt(1, `A${n}`, true)]), { updatedAt });
+
+  it('次の相談より古くても、もっと古いものが後ろにあれば「いちばん長く待っています」とは言わない', () => {
+    // 件数が多いものが先なので、2 件のまとまりが 2 つ、そのあとに最も古い 1 件が来る
+    const deploy = (n: number, cmd: string, updatedAt: string) =>
+      entry(
+        n,
+        ask(
+          'deploy',
+          [opt(1, 'この操作なしで続けさせる', true), opt(2, '自分で実行する')],
+          cmd,
+        ),
+        { updatedAt },
+      );
+    const q = buildQueue(
+      [
+        deploy(1, 'X', '2026-12-05T00:00:00Z'),
+        deploy(2, 'X', '2026-12-05T00:00:00Z'),
+        deploy(3, 'Y', '2026-12-06T00:00:00Z'),
+        deploy(4, 'Y', '2026-12-06T00:00:00Z'),
+        deploy(5, 'Z', '2026-12-01T00:00:00Z'),
+      ],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1, 2], [3, 4], [5]]);
+    // 先頭は次より古いが、5 のほうがもっと古い。同じ件数の次があるので、件数も決め手ではない
+    expect(q[0]!.why).toBe('分身が許可を待っています');
+  });
+
+  it('同じ時刻のものと並ぶなら、いちばん長いとは言わず、種類の理由にする', () => {
+    const q = buildQueue(
+      [stuck(1, '2026-12-01T00:00:00Z'), stuck(2, '2026-12-01T00:00:00Z')],
+      EMPTY_MEMORY,
+    );
+    expect(q[0]!.why).toBe('分身が止まっています');
+  });
+
+  it('件数が決め手でなければ、「N 件まとめて」と言わない（同じ件数のものがほかにある）', () => {
+    const q = buildQueue(
+      [
+        entry(1, ask('merge')),
+        entry(2, ask('merge')),
+        entry(3, ask('merge', [opt(1, 'X', true)])),
+        entry(4, ask('merge', [opt(1, 'X', true)])),
+      ],
+      EMPTY_MEMORY,
+    );
+    expect(q[0]!.why).toBe('作業は終わっていて、あとは確認だけです');
   });
 });

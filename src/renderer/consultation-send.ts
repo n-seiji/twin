@@ -1,0 +1,111 @@
+import {
+  currentEscalation,
+  parseEscalation,
+  type Escalation,
+} from './escalation-view';
+import type { AskGroup } from '../shared/ask-group';
+import type { PullRequest, TicketComment, TicketDetail } from '../shared/types';
+import { blockedSentence } from './escalation-view';
+
+// まとめた相談の答えを 1 件ずつ送る直前の確かめ。本人が読んだものにしか答えない、という約束をここで守る。
+// DOM にも通信にも依存しない純粋な関数。
+
+type Option = Escalation['options'][number];
+
+/** 読み込んだ相談の中身（チケットごと） */
+export interface ConsultDetail {
+  escalation: TicketComment;
+  parsed: Escalation;
+  /** 作業ブランチの PR（読めたもの）。マージの確認で、どの PR か、どれだけの変更かを見せるのに使う */
+  pullRequests: PullRequest[];
+}
+
+/** カードに出した選択肢のうち、答えの中身を決めるところ（これが、送る直前の確認と食い違ったら送らない） */
+export interface ShownOption {
+  number: number;
+  text: string;
+  consequence: string;
+  needsInput: boolean;
+}
+
+export type SendCheck =
+  | { ok: true; escalation: TicketComment; option: Option }
+  | { ok: false; reason: string };
+
+const skip = (reason: string): SendCheck => ({ ok: false, reason });
+
+/**
+ * 送る直前に読み直したチケット（fresh）で、その 1 件に答えてよいかを決める。
+ * - まだ本人の返答待ちで、いまの確認が、カードを描いたときの確認（shownEscalationId）と同じであること
+ * - 本人が選んだ番号の選択肢が、そのチケット自身の確認の中にあり、文も「選ぶと」も、カードに出したものと同じであること
+ * 送ってはいけないときは、理由を言葉で返す。そのチケットは相談に残り、あとで 1 件ずつ出てくる
+ */
+export function checkSend(
+  shownEscalationId: number,
+  shown: ShownOption,
+  fresh: Pick<TicketDetail, 'comments'> & {
+    ticket: Pick<TicketDetail['ticket'], 'needsHuman'>;
+  },
+): SendCheck {
+  if (!fresh.ticket.needsHuman) return skip('もう本人の返答待ちではありません');
+  const escalation = currentEscalation(fresh.comments);
+  if (!escalation) return skip('相談のコメントが見つかりません');
+  if (escalation.id !== shownEscalationId)
+    return skip('相談が新しくなっています（読んだものと違います）');
+  const own = parseOptions(escalation).find((o) => o.number === shown.number);
+  if (!own) return skip(`${shown.number} の選択肢が相談に見つかりません`);
+  if (own.text !== shown.text)
+    return skip(`${shown.number} の選択肢の文が、見せたものと違います`);
+  if (own.consequence !== shown.consequence)
+    return skip(`${shown.number} の「選ぶと」が、見せたものと違います`);
+  if (own.needsInput !== shown.needsInput)
+    return skip(`${shown.number} の入力欄の有無が、見せたものと違います`);
+  return { ok: true, escalation, option: own };
+}
+
+const parseOptions = (c: TicketComment): Option[] =>
+  parseEscalation(c.body).options;
+
+/** まとめた相談の 1 件ごとに、本人が何に「はい」と言うのかを見せるための文 */
+export interface LineFacts {
+  /** マージの確認なら PR の番号と変更の大きさ、許可の確認なら止めた操作の 1 文 */
+  agree?: string;
+  /** そのチケットの背景。チケットごとに違うときだけ */
+  background?: string;
+}
+
+/** 確認が見せている PR。見てほしいものの URL に合う PR、無ければ開いている PR が 1 つだけのとき、それ */
+function pullRequestOf(d: ConsultDetail): PullRequest | undefined {
+  const linked = d.pullRequests.find((p) =>
+    d.parsed.lookAt.some((l) => l.url === p.url),
+  );
+  if (linked) return linked;
+  const open = d.pullRequests.filter(
+    (p) => p.state === 'open' || p.state === 'draft',
+  );
+  return open.length === 1 ? open[0] : undefined;
+}
+
+export function lineFacts(
+  group: AskGroup,
+  details: (ConsultDetail | undefined)[],
+): LineFacts[] {
+  const backgrounds = details.map((d) => d?.parsed.background.trim() ?? '');
+  const differ = backgrounds.some((b) => b !== backgrounds[0]);
+  return details.map((d, i) => {
+    let agree: string | undefined;
+    if (d && group === 'merge') {
+      const pr = pullRequestOf(d);
+      if (pr) agree = `PR #${pr.number}（+${pr.additions} / −${pr.deletions}）`;
+    } else if (d && group === 'permission' && d.parsed.blocked) {
+      agree = blockedSentence(
+        d.parsed.blocked,
+        d.escalation.marker?.attrs.reason,
+      );
+    }
+    return {
+      ...(agree ? { agree } : {}),
+      ...(differ && backgrounds[i] ? { background: backgrounds[i] } : {}),
+    };
+  });
+}

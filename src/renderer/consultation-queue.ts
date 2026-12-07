@@ -1,4 +1,8 @@
-import { askGroupOf, type AskGroup } from '../shared/ask-group';
+import {
+  askGroupOf,
+  isBundlableReason,
+  type AskGroup,
+} from '../shared/ask-group';
 import type { Ticket } from '../shared/types';
 
 // 本人の判断待ちのチケットを、1 つずつ来る相談の列にする。DOM にも通信にも依存しない純粋な関数。
@@ -8,6 +12,8 @@ import type { Ticket } from '../shared/types';
 export interface AskOption {
   number: number;
   text: string;
+  /** 「選ぶと」の文。選ぶとどうなるか */
+  consequence: string;
   recommended: boolean;
   /** 本人に手を動かして貼ってもらう、書いてもらう案。まとめた相談では選べない */
   needsInput: boolean;
@@ -17,6 +23,8 @@ export interface AskOption {
 export interface QueueAsk {
   reason?: string;
   options?: AskOption[];
+  /** ガードが止めた操作の生のコマンド（許可の確認だけ） */
+  blocked?: string;
 }
 
 export interface QueueEntry {
@@ -88,23 +96,31 @@ const markIndex = (marks: Mark[], t: Ticket): number =>
   marks.findIndex((m) => m.id === t.id && m.updatedAt === t.updatedAt);
 
 /**
- * まとめてよい条件。本人が同じ理由で同じ答えを出すものだけを、1 つにする。変えるときはここだけ直す。
- * 同じ: 相談の種類の組、reason、チケットの種類、選択肢の集まり（番号と文）、おすすめの選択肢。
- * まとめない: 相談を読めていない、reason が無い、おすすめが無い、おすすめが貼る欄を要る案。
+ * まとめてよい条件。本人が同じものを読んで同じ答えを出すものだけを、1 つにする。変えるときはここだけ直す。
+ * 同じ: 相談の種類の組、reason、チケットの種類、選択肢のすべて（番号、文、「選ぶと」、入力が要るか）、おすすめの選択肢。
+ * 許可の確認は、止めた操作の生のコマンドも同じであること。
+ * まとめない: 相談を読めていない、reason が無い、reason がまとめてよい側でない（REASON_POLICY。文面をモデルが書くもの）、
+ * おすすめが無い、おすすめが貼る欄を要る案、許可の確認で止めた操作を読めていない。
  * （貼る欄や書く欄が要る案は、まとめた相談では選べないだけで、まとめることは妨げない。例: マージの確認の「直してほしい点を書く」）
  * 戻り値は、まとめてよいもの同士なら同じになる鍵。まとめない場合は undefined
  */
 export function bundleKey(e: QueueEntry): string | undefined {
   const { ask, ticket } = e;
-  if (!ask?.reason || !ask.options?.length) return undefined;
+  if (!ask?.reason || !isBundlableReason(ask.reason) || !ask.options?.length)
+    return undefined;
   const recommended = ask.options.find((o) => o.recommended);
   if (!recommended || recommended.needsInput) return undefined;
+  const group = askGroupOf(ask.reason);
+  if (group === 'permission' && !ask.blocked) return undefined;
   return JSON.stringify([
-    askGroupOf(ask.reason),
+    group,
     ask.reason,
     ticket.kind ?? null,
-    ask.options.map((o) => `${o.number}.${o.text}`).sort(),
-    `${recommended.number}.${recommended.text}`,
+    [...ask.options]
+      .sort((a, b) => a.number - b.number)
+      .map((o) => [o.number, o.text, o.consequence, o.needsInput]),
+    recommended.number,
+    group === 'permission' ? ask.blocked : null,
   ]);
 }
 
@@ -143,12 +159,16 @@ function comesBefore(a: Draft, b: Draft): number {
   return (
     askClass(a.group) - askClass(b.group) ||
     b.tickets.length - a.tickets.length ||
-    a.since - b.since
+    (a.since < b.since ? -1 : a.since > b.since ? 1 : 0)
   );
 }
 
-/** a が次の相談より前にいる理由。最初に違った基準を言い、どれも同じなら種類の理由 */
-function whyBefore(a: Draft, next: Draft | undefined): string {
+/**
+ * a がこの位置にいる理由。列ぜんたいで本当のものだけを言う。
+ * 「N 件まとめて」は、あとに続くどの相談（あとでにしていないもの）よりも件数が多いとき、
+ * 「いちばん長く待っています」は、ほかのどの相談（あとでにしていないもの）よりも待たせているとき。どちらでもなければ種類の理由
+ */
+function whyBefore(a: Draft, all: Draft[], index: number): string {
   if (a.deferredAt >= 0) return WHY.deferred;
   const own =
     a.group === 'merge'
@@ -156,11 +176,18 @@ function whyBefore(a: Draft, next: Draft | undefined): string {
       : a.group === 'permission'
         ? WHY.permission
         : WHY.stuck;
-  if (!next || next.deferredAt >= 0) return own;
-  if (askClass(a.group) !== askClass(next.group)) return own;
-  if (a.tickets.length !== next.tickets.length)
+  const later = all.slice(index + 1).filter((d) => d.deferredAt < 0);
+  const sameClass = later.filter(
+    (d) => askClass(d.group) === askClass(a.group),
+  );
+  if (
+    sameClass.length &&
+    sameClass.every((d) => a.tickets.length > d.tickets.length)
+  )
     return WHY.bundle(a.tickets.length);
-  if (a.since !== next.since) return WHY.oldest;
+  const others = all.filter((d) => d !== a && d.deferredAt < 0);
+  if (others.length && others.every((d) => a.since < d.since))
+    return WHY.oldest;
   return own;
 }
 
@@ -177,7 +204,8 @@ export function buildQueue(
       markIndex(mem.separate, e.ticket) >= 0 ? undefined : bundleKey(e);
     const slot = key === undefined ? undefined : `${deferIdx >= 0}:${key}`;
     const existing = slot === undefined ? undefined : byKey.get(slot);
-    const since = Date.parse(e.ticket.updatedAt);
+    // 読めない日時は、いちばん新しい（待たせていない）ものとして並べる（比較が崩れないように）
+    const since = Date.parse(e.ticket.updatedAt) || Number.POSITIVE_INFINITY;
     if (existing) {
       existing.tickets.push(e.ticket);
       existing.since = Math.min(existing.since, since);
@@ -203,7 +231,7 @@ export function buildQueue(
     tickets: d.tickets,
     group: d.group,
     options: d.options,
-    why: whyBefore(d, drafts[i + 1]),
+    why: whyBefore(d, drafts, i),
     deferred: d.deferredAt >= 0,
   }));
 }
