@@ -4,6 +4,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions } from '../src/core/agent';
 import {
+  GrantSession,
   armGrant,
   canonicalJson,
   createGrant,
@@ -41,7 +42,7 @@ beforeEach(() => {
 });
 
 const SEND = {
-  command: 'curl -s -d @payload.json https://hooks.example.com/notify',
+  command: 'curl -s -d report=ready https://hooks.example.com/notify',
   description: 'notify the hook',
 };
 
@@ -276,7 +277,7 @@ describe('本人が許可を答える', () => {
     // GitHub のコメントの details（止めた操作）と本文を書き換える
     comment.body = comment.body
       .replace('hooks.example.com', 'evil.example.net')
-      .replace('payload.json', '.env');
+      .replace('report=ready', '.env');
     const service = serviceFor(g, scriptedAgent([advance('続き')]).agent);
     await service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
     await finished();
@@ -395,6 +396,60 @@ describe('本人が許可を答える', () => {
     expect(calls[0]!.prompt).not.toContain('本人が許可した操作');
   });
 
+  it('同じ確認への 2 回目の許可は、1 回目が使われて実行が失敗したあとでも断る。同じ呼び出しは止まる', async () => {
+    const { g, comment } = await raise();
+    const seen: string[] = [];
+    const attempt = (tag: string) => (o: AgentRunOptions) => {
+      const guard = createDenialRecorder(
+        { ...o.guard, twinHome: home.dir },
+        () => {},
+        o.grants,
+      );
+      seen.push(`${tag}:${guard.check('Bash', SEND, `tu-${tag}`).behavior}`);
+      return { ok: false, error: 'error_during_execution', output: undefined };
+    };
+    const service = serviceFor(
+      g,
+      scriptedAgent([attempt('first') as never, attempt('second') as never])
+        .agent,
+    );
+    await service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
+    await finished();
+    expect(seen).toEqual(['first:allow']);
+    states.length = 0;
+    await expect(
+      service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1),
+    ).rejects.toThrow('すでに許可を出しています');
+    // 断った答えは、返答も、2 つ目の許可も、実行も作らない
+    expect(readGrants(home)).toHaveLength(1);
+    expect(seen).toEqual(['first:allow']);
+    expect(g.comments.filter((c) => c.body === PERMIT_REPLY)).toHaveLength(1);
+    // 新しい実行の門番は、同じ呼び出しを通さない
+    const retry = createDenialRecorder(
+      { workspace, baseBranch: 'main', twinHome: home.dir, autonomy: 'assist' },
+      () => {},
+      GrantSession.open(
+        home,
+        ID,
+        'implementation',
+        () => true,
+        () => {},
+      ),
+    );
+    expect(retry.check('Bash', SEND, 'tu-replay').behavior).toBe('deny');
+  });
+
+  it('許可は、いま本人の返答待ちの確認にだけ出せる', async () => {
+    const { g, comment } = await raise();
+    g.issue.labels = g.issue.labels.filter(
+      (l: { name: string }) => l.name !== 'twin:needs-human',
+    );
+    await expect(
+      serviceFor(g).answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1),
+    ).rejects.toThrow('返答待ちではありません');
+    expect(readGrants(home)).toEqual([]);
+  });
+
   it('返答の投稿に失敗したら、作った許可は失効させる', async () => {
     const { g, comment } = await raise();
     const inner = g.gh;
@@ -447,7 +502,7 @@ describe('本人が許可を答える', () => {
         seen.push(
           guard.check('Bash', SEND, 'a').behavior,
           guard.check('Bash', SEND, 'b').behavior,
-          guard.check('Bash', { ...SEND, command: `${SEND.command} --x` }, 'c')
+          guard.check('Bash', { ...SEND, command: `${SEND.command}x` }, 'c')
             .behavior,
         );
         return {
@@ -516,7 +571,7 @@ describe('本人が許可を答える', () => {
         .join('\n');
       expect(logs).toContain('許可');
       expect(logs).not.toContain('hooks.example.com');
-      expect(logs).not.toContain('payload.json');
+      expect(logs).not.toContain('report=ready');
     });
   });
 });

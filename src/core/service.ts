@@ -40,6 +40,7 @@ import {
   createGrant,
   expireGrants,
   permitOfferFor,
+  readGrants,
   trustedDenial,
   type DenialRecord,
 } from './grants';
@@ -292,6 +293,23 @@ export class TwinService implements CoreRpc {
         )
           throw new Error(
             'この確認には、許可して実行できる操作の記録がありません（古い確認や、別の Mac で出した確認です）。「この操作なしで続ける」を選ぶか、方針を書いてください',
+          );
+        // 許可は 1 つの確認につき 1 回だけ。作ったあとの状態（使った、失効した、失敗した）にかかわらず、同じ確認への 2 回目は断る
+        if (
+          readGrants(this.home).some(
+            (g) =>
+              g.ticket === id &&
+              g.escalationId === denial!.escalationId &&
+              g.commentId === denial!.commentId,
+          )
+        )
+          throw new Error(
+            'この確認には、すでに許可を出しています（許可は 1 つの確認につき 1 回だけです）。同じ操作をもう一度通したいときは、分身がまた止まって新しい確認が出るのを待ってください',
+          );
+        // 許可は、いま本人の返答待ちの確認にだけ出せる（返答待ちでなくなった確認への許可は、前の答えの再送）
+        if (!(await this.tracker.getTicket(ref)).needsHuman)
+          throw new Error(
+            'このチケットは、いま本人の返答待ちではありません。画面を開き直してください',
           );
         if (answer !== `${permitOption}. ${PERMIT_OPTION_TEXT}`)
           throw new Error(

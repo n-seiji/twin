@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Autonomy } from '../shared/types';
+import { isGrantableCall } from './self-contained';
 
 /**
  * 分身の道具の使い方を決める（仕様書 8.2、9.3、18 章）。
@@ -652,7 +653,8 @@ function decideWith(
         behavior: 'deny',
         reason: `${toolName} は読み取りと判断できないため使えません`,
       };
-    // 本人の確認が要る、というのが唯一の拒否の理由なので、その確認を外す判定では通す
+    // 本人の確認が要る、というのが唯一の拒否の理由なので、その確認を外す判定では通す。
+    // ただし、許可の対象は Bash だけなので（isGrantableCall）、MCP の道具がここを通って許可されることはない
     if (skip === 'external_send') return { behavior: 'allow' };
     const reason =
       'MCP 経由の書き込み（送信・作成・更新・削除など）は本人の確認が必要です';
@@ -696,7 +698,7 @@ export interface BlockedOperation {
   tool?: string;
   input?: Record<string, unknown>;
   /**
-   * 許可の対象にできるか。許可できる種類で、かつ、その種類の規則を外した判定が allow になる（ほかの規則に触れない）ときだけ true
+   * 許可の対象にできるか。Bash の単純で完結した 1 コマンドで（isGrantableCall）、許可できる種類で、かつ、その種類の規則を外した判定が allow になる（ほかの規則に触れない）ときだけ true
    */
   grantable?: boolean;
 }
@@ -755,11 +757,13 @@ export function createDenialRecorder(
     // 通常の判定が「本人の確認が要る（許可できる種類）」という拒否のときだけ、許可を探す。ほかの拒否は変えない。
     // その種類の規則を外してもなお拒否なら（複合コマンドが別の規則にも触れる）、許可があっても通さない
     const copy = snapshot(input);
+    // 許可の対象は、Bash の単純で完結した 1 コマンドだけ。MCP とそのほかの道具は、種類が許可できても対象にしない
     const grantable =
       copy !== undefined &&
       kind !== undefined &&
       isPermittable(kind) &&
       !ctx.readOnly &&
+      isGrantableCall(tool, copy) &&
       decideIgnoring(tool, input, ctx, kind).behavior === 'allow';
     if (grantable && grants?.use({ tool, input, kind, toolUseId }))
       return { behavior: 'allow' };

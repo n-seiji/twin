@@ -7,6 +7,7 @@ import type {
 import { PR_EXCERPT_LINES, commentBody, pullRequestCard } from './body-view';
 import { recommendWords } from '../shared/escalation';
 import type { PermitOffer } from '../shared/permit';
+import { escapeInvisible } from '../shared/printable';
 import { el, errorText } from './dom';
 import {
   answerText,
@@ -156,7 +157,7 @@ export function blockedBlock(
       'details',
       { class: 'blocked-raw' },
       el('summary', {}, '実際のコマンド'),
-      el('pre', {}, blocked.command),
+      el('pre', {}, escapeInvisible(blocked.command)),
     ),
   );
 }
@@ -185,7 +186,7 @@ export function permitBlock(
         'div',
         { class: 'permit-call' },
         el('span', { class: 'permit-call-label' }, `操作 ${c.n}: ${c.tool}`),
-        el('pre', { class: 'permit-raw' }, c.display),
+        el('pre', { class: 'permit-raw' }, escapeInvisible(c.display)),
       ),
     ),
   );

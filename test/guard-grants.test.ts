@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 
 const SEND = {
-  command: 'curl -s -d @payload.json https://hooks.example.com/notify',
+  command: 'curl -s -d report=ready https://hooks.example.com/notify',
   description: 'notify the hook',
 };
 
@@ -158,18 +158,6 @@ describe('許可は、見せた 1 つの呼び出しを 1 回だけ通す', () =
       expect(guard.check('Bash', input, `other-${i}`).behavior).toBe('deny');
     // 違う入力は許可を消費しない。見せたとおりの呼び出しは、まだ通る
     expect(guard.check('Bash', SEND, 'use-1').behavior).toBe('allow');
-  });
-
-  it('道具が違えば止まる（同じ入力でも）', () => {
-    const mcp = { to: 'a@example.com', body: 'hi' };
-    armed(denied('mcp__mail__send_message', mcp));
-    const guard = guardWith(open());
-    expect(guard.check('mcp__mail__send_draft', mcp, 'u-1').behavior).toBe(
-      'deny',
-    );
-    expect(guard.check('mcp__mail__send_message', mcp, 'u-2').behavior).toBe(
-      'allow',
-    );
   });
 
   it('別のチケット・別のステージの実行には渡らない', () => {

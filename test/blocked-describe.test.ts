@@ -65,7 +65,7 @@ describe('describeBlocked: データを送るコマンドを「アクセス」�
       '`curl` で api.example にアクセスしようとしました',
     );
     expect(d('curl -H "X-Data: a" -o out.txt https://api.example/x')).toBe(
-      '`curl` で api.example にアクセスしようとしました',
+      '`curl` で api.example にアクセスしようとしました（注意: ファイルへの出力（> や -o）を含む）',
     );
   });
 

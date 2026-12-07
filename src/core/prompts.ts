@@ -9,6 +9,7 @@ import {
   type TicketComment,
   type TicketKind,
 } from '../shared/types';
+import { escapeInvisible } from '../shared/printable';
 import { marker } from './domain';
 
 /**
@@ -906,7 +907,8 @@ export function parseReviewDetail(
  * </details> や <!-- でアプリの読み戻し（コメントや details の除去）を途中で切らせず、フェンスも閉じさせない
  */
 function detailsBlock(d: { summary: string; body: string }): string {
-  const safe = d.body
+  // 見えない文字・向きを変える文字は、読む人から隠れないよう \u{XXXX} にして書く
+  const safe = escapeInvisible(d.body)
     .replace(/<(\/?)details/gi, '<\\$1details')
     .replace(/<!--/g, '<\\!--');
   const longest = Math.max(

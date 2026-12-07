@@ -108,7 +108,7 @@ export function blockedEscalation(
   };
   const permitOption: Escalation['options'][number] = {
     label: PERMIT_OPTION_TEXT,
-    consequence: `アプリに全文を出した${items.length > 1 ? ` ${items.length} 件の` : ''}操作（${toolNames(items)}）を、分身がそのまま 1 回だけ実行して続けます。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。`,
+    consequence: `アプリに全文を出した${items.length > 1 ? ` ${items.length} 件の` : ''}操作（${toolNames(items)}）を、分身がそのまま 1 回だけ実行して続けます。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。この許可が通すのは、その 1 回の呼び出しだけです。分身が、ほかの方法で外にデータを送ることを防ぐものではありません。`,
   };
   const explained = items.flatMap((i, idx) =>
     i.report

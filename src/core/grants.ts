@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import type { PermitCall, PermitOffer } from '../shared/permit';
+import { escapeInvisible } from '../shared/printable';
 import { STAGE_LABEL, type Stage, type TicketComment } from '../shared/types';
 import { marker } from './domain';
 import { FOOTER } from './prompts';
+import { isGrantableCall } from './self-contained';
 import {
   isPermittable,
   type BlockedOperation,
@@ -32,6 +34,9 @@ export const MAX_PERMIT_CALLS = 5;
 export const MAX_PERMIT_INPUT_CHARS = 4000;
 /** 許可の選択肢の番号。許可できる確認では、選択肢 1 が許可 */
 export const PERMIT_OPTION_NUMBER = 1;
+
+/** 記録（denials.jsonl、grants.jsonl）を残す日数。これより古い記録は、書き直すときに捨てる */
+export const RECORD_RETENTION_DAYS = 30;
 
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
 
@@ -88,7 +93,8 @@ export function deniedCallsFor(
       !isPermittable(op.kind) ||
       op.input === undefined ||
       typeof op.tool !== 'string' ||
-      !TOOL_NAME.test(op.tool)
+      !TOOL_NAME.test(op.tool) ||
+      !isGrantableCall(op.tool, op.input)
     )
       return undefined;
     let input: string;
@@ -129,7 +135,9 @@ function validCall(c: unknown, index: number): c is DeniedCall {
       parsed !== null &&
       typeof parsed === 'object' &&
       !Array.isArray(parsed) &&
-      canonicalJson(parsed) === x.input
+      canonicalJson(parsed) === x.input &&
+      // 偽造・書き換えの記録でも、Bash の単純で完結した 1 コマンド以外は許可の元にしない
+      isGrantableCall(x.tool, parsed as Record<string, unknown>)
     );
   } catch {
     return false;
@@ -194,13 +202,16 @@ export function trustedDenial(
 /** 本人に見せる、入力の全文。Bash はコマンドそのまま（ほかの指定があれば、その下に全部）、ほかの道具は入力の JSON */
 export function callDisplay(tool: string, inputJson: string): string {
   const input = JSON.parse(inputJson) as Record<string, unknown>;
+  // 見えない文字・向きを変える文字は、\u{XXXX} にして見える形で出す（許可の対象は印字できる ASCII だけだが、表示でも隠さない）
   if (tool === 'Bash' && typeof input.command === 'string') {
     const { command, ...rest } = input;
-    return Object.keys(rest).length
-      ? `${command}\n\n（このほかの指定）\n${JSON.stringify(rest, null, 2)}`
-      : command;
+    return escapeInvisible(
+      Object.keys(rest).length
+        ? `${command}\n\n（このほかの指定）\n${JSON.stringify(rest, null, 2)}`
+        : command,
+    );
   }
-  return JSON.stringify(input, null, 2);
+  return escapeInvisible(JSON.stringify(input, null, 2));
 }
 
 /** 画面に出す許可の中身。コアの記録から作り、コメントの文面からは作らない */
@@ -224,6 +235,68 @@ export function permitOfferFor(
       }),
     ),
   };
+}
+
+// ---- 記録の整理 ----
+
+/** 1 行ずつの記録を、keep が true の行だけ残して書き直す（一時ファイルに書いてから置き換える）。捨てた行数を返す */
+function rewriteJsonl(
+  home: TwinHome,
+  name: string,
+  keep: (record: Record<string, unknown>) => boolean,
+): number {
+  const file = home.file(name);
+  if (!fs.existsSync(file)) return 0;
+  const kept: string[] = [];
+  let dropped = 0;
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (!line) continue;
+    let record: Record<string, unknown> | undefined;
+    try {
+      record = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      // 読めない行は、整理で消さない（原因を調べられるように残す）
+    }
+    if (record === undefined || keep(record)) kept.push(line);
+    else dropped++;
+  }
+  if (!dropped) return 0;
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, kept.map((l) => `${l}\n`).join(''), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return dropped;
+}
+
+/**
+ * 古い記録を捨てる。止めた操作の記録は、書いてから RECORD_RETENTION_DAYS 日を過ぎたもの。
+ * 許可は、渡していない・使っていない分が残っている（outstanding）ものは、古くても捨てない。それ以外は、最後の事象から同じ日数を過ぎたら、事象ごと捨てる。
+ * 同期で、読んでから置き換えるまでに別の追記が入らない（同じプロセスの中で完結する）
+ */
+export function pruneRecords(
+  home: TwinHome,
+  nowMs: number = Date.now(),
+): { denials: number; grants: number } {
+  const cutoff = nowMs - RECORD_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const old = (r: Record<string, unknown>) => {
+    const t = typeof r.at === 'string' ? Date.parse(r.at) : NaN;
+    return Number.isFinite(t) && t < cutoff;
+  };
+  const denials = rewriteJsonl(home, DENIALS_FILE, (r) => !old(r));
+  const live = new Set(
+    readGrants(home)
+      .filter((g) => g.status === 'outstanding')
+      .map((g) => g.id),
+  );
+  // 許可ごとに、最後の事象の時刻を調べる。1 つでも新しい事象があれば、その許可は残す
+  const recent = new Set<string>();
+  for (const e of home.readJsonl<GrantEvent>(GRANTS_FILE))
+    if (!old(e)) recent.add(e.id);
+  const grants = rewriteJsonl(
+    home,
+    GRANTS_FILE,
+    (r) => live.has(r.id as string) || recent.has(r.id as string),
+  );
+  return { denials, grants };
 }
 
 // ---- 許可の記録（事象の追記） ----
@@ -434,6 +507,13 @@ export class GrantSession implements GrantGate {
     store: GrantStore = defaultStore(home),
   ): GrantSession {
     const entries: (GrantEntry & { grant: string })[] = [];
+    try {
+      pruneRecords(home);
+    } catch (error) {
+      notify(
+        `古い許可の記録の整理に失敗しました（記録はそのまま残します）: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     for (const g of readGrants(home).filter((x) => x.ticket === ticket)) {
       if (g.status !== 'outstanding') continue;
       const fresh = g.entries.every((e) => e.status !== 'handed');
@@ -483,6 +563,9 @@ export class GrantSession implements GrantGate {
     toolUseId: string;
   }): boolean {
     if (this.closed) return false;
+    // 呼び出しの id が無いものは、2 回目の確認（フックと canUseTool）と区別できないので、使わない（消費もしない）
+    if (typeof req.toolUseId !== 'string' || req.toolUseId === '') return false;
+    if (!isGrantableCall(req.tool, req.input)) return false;
     let json: string;
     try {
       json = canonicalJson(req.input);

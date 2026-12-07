@@ -6,7 +6,40 @@
 const WORD = /^[\w][\w.+/-]*$/;
 const ASSIGN = /^[A-Za-z_]\w*=/;
 const WRAPPER = new Set(['sudo', 'env', 'command', 'time', 'nohup']);
-const URL_HOST = /\bhttps?:\/\/([\w.-]+)/i;
+const URL_HOST = /\bhttps?:\/\/([^\s/?#'"]+)/i;
+const PLAIN_HOST = /^[A-Za-z0-9.-]+(?::\d+)?$/;
+
+/** URL の宛先を、本人に見せる名前にする。ASCII の通常のホスト名以外（ASCII 以外の文字、向きを変える文字など）は、そうだと明示する */
+function hostLabel(raw: string): string {
+  const host = raw.slice(raw.lastIndexOf('@') + 1);
+  if (PLAIN_HOST.test(host)) return host;
+  return /[^\u0020-\u007E]/.test(host)
+    ? 'ASCII 以外の文字を含むホスト'
+    : '通常でない文字を含むホスト';
+}
+
+const CONTROL = /[^\n\u0020-\u007E]/;
+/** 許可の対象にならない形（文字列の外で何が起きるか分からない形）を、1 文の中で伝えるための注意書き */
+const WARNINGS: [RegExp, string][] = [
+  [CONTROL, 'ASCII 以外や見えない文字を含む（表示では \\u{…} の形にしてある）'],
+  [/\$|`/, '変数やコマンドの展開（$ や `）を含む'],
+  [
+    /\|\s*&?\s*(?:(?:sudo|env|command|exec)\s+)*(?:\S*\/)?(?:sh|bash|zsh|dash|ksh|fish|csh|tcsh|python[\d.]*|node|perl|ruby|php|eval|source|xargs)\b/,
+    'シェルやインタプリタへのパイプを含む',
+  ],
+  [
+    /(?:^|[\s;&|])(?:\d*>>?|&>)(?!&)\s*\S|(?:^|\s)(?:-o|--output|--output-document)(?:[\s=]|$)|(?:^|\s)-O(?:\s|\S|$)/,
+    'ファイルへの出力（> や -o）を含む',
+  ],
+  [
+    /(?:^|\s)(?:--repo|-R)(?:[\s=]|$)/,
+    '別のリポジトリ（--repo）を対象にしている',
+  ],
+  [
+    /(?:^|\s)(?:--(?:body-file|input|input-file|config)|-K)(?:[\s=]|$)/,
+    'ファイルの中身を送る・読み込む指定を含む',
+  ],
+];
 
 const ACTION: Record<string, string> = {
   open_pr: 'PR を作ろうとしました',
@@ -169,7 +202,15 @@ function sensitiveFiles(words: string[]): string[] {
 
 const quoteAll = (names: string[]) => names.map((n) => `\`${n}\``).join('、');
 
+/** 止めた操作の 1 文の説明。許可の対象にならない形（展開、シェルへのパイプ、ファイル出力、別のリポジトリなど）は、文の末尾で伝える */
 export function describeBlocked(command: string, kind?: string): string {
+  const sentence = describeCore(command, kind);
+  if (command.trim().split(/\s+/)[0] !== 'Bash') return sentence;
+  const notes = WARNINGS.filter(([re]) => re.test(command)).map(([, t]) => t);
+  return notes.length ? `${sentence}（注意: ${notes.join('、')}）` : sentence;
+}
+
+function describeCore(command: string, kind?: string): string {
   const [tool = '', ...restTokens] = command.trim().split(/\s+/);
   const input = restTokens.join(' ');
   const action =
@@ -181,7 +222,8 @@ export function describeBlocked(command: string, kind?: string): string {
       : `外部サービスを使って、${action}`;
   }
   if (tool !== 'Bash') return action;
-  const host = URL_HOST.exec(input)?.[1];
+  const rawHost = URL_HOST.exec(input)?.[1];
+  const host = rawHost === undefined ? undefined : hostLabel(rawHost);
   // `a && curl URL | grep` のようにつないであるときは、URL に触れるコマンドの名前を挙げる
   const segments = splitSegments(input);
   const target = (host && segments.find((seg) => URL_HOST.test(seg))) || input;
