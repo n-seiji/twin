@@ -3,6 +3,8 @@ hooks:
   after_create: pnpm install
 merge:
   verify: pnpm typecheck && pnpm lint && pnpm test
+routes:
+  docs: [problem, implementation, review, report, done]
 ---
 
 このリポジトリ（twin 自身）で分身が作業するときの決まり。
