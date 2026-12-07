@@ -7,8 +7,9 @@ import { redact } from './redact';
 
 /**
  * 「分身に聞く」の会話の保存。TWIN_HOME の chat.jsonl に 1 行 1 件で足していく。
- * 秘密の値は伏せてから書く。ファイルが MAX_STORED を超えたら、新しい MAX_STORED / 2 件だけを残して書き直す
- * （足すだけだと際限なく大きくなるため。会話は GitHub の記録ではなく、画面を開き直したときの見直し用）
+ * 秘密の値は伏せてから書く。ファイルが MAX_STORED を超えたら、新しい MAX_STORED / 2 件に絞って書き直す
+ * （足すだけだと際限なく大きくなるため。会話は GitHub の記録ではなく、画面を開き直したときの見直し用）。
+ * ただし、待っているカード（pending）は古くても捨てない（本人がまだ押せるカードで、適用のあとに記録を更新できなくなるため）
  */
 
 const FILE = 'chat.jsonl';
@@ -16,8 +17,10 @@ export const CHAT_MAX_STORED = 400;
 export const CHAT_LOAD_MESSAGES = 100;
 
 const isStages = (v: unknown): boolean =>
-  Array.isArray(v) && v.every((s) => typeof s === 'string' && s in STAGE_LABEL);
+  Array.isArray(v) &&
+  v.every((s) => typeof s === 'string' && Object.hasOwn(STAGE_LABEL, s));
 
+const AUTONOMIES = ['assist', 'supervised', 'dark'];
 const STATUSES = ['pending', 'applied', 'cancelled', 'failed'];
 
 const isProposal = (p: unknown): p is ChatProposal => {
@@ -26,6 +29,8 @@ const isProposal = (p: unknown): p is ChatProposal => {
     !!r &&
     typeof r.id === 'string' &&
     typeof r.repo === 'string' &&
+    typeof r.baseBranch === 'string' &&
+    AUTONOMIES.includes(r.autonomy as never) &&
     TICKET_KINDS.includes(r.kind as never) &&
     isStages(r.before) &&
     isStages(r.after) &&
@@ -90,7 +95,13 @@ export function appendChat(home: TwinHome, messages: ChatMessage[]): void {
   for (const m of messages) home.appendJsonl(FILE, serialize(m));
   const all = readAll(home);
   if (all.length <= CHAT_MAX_STORED) return;
-  writeAll(home, all.slice(-Math.floor(CHAT_MAX_STORED / 2)).map(serialize));
+  const keep = all.length - Math.floor(CHAT_MAX_STORED / 2);
+  writeAll(
+    home,
+    all
+      .filter((m, i) => i >= keep || m.proposal?.status === 'pending')
+      .map(serialize),
+  );
 }
 
 /** 保存した会話の中のカード。id は本体が付けたもの（画面から来た値は、ここで探すだけで、信じない） */

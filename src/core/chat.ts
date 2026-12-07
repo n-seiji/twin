@@ -12,6 +12,7 @@ import {
 import {
   PROPOSAL_CLOSE,
   PROPOSAL_OPEN,
+  neutralizeProposalMarks,
   parseAnswer,
   proposalNote,
   type ChatProposal,
@@ -91,7 +92,10 @@ export function chatPrompt(
         .map((t) => `${t.role === 'user' ? '本人' : '分身'}: ${t.text}`)
         .join('\n')}\n\n`
     : '';
-  return `# 材料（本体が集めた、いまの状態）\n${context}\n\n${past}# 質問\n${question}`;
+  // 材料と履歴には、チケットの本文のような他人の文字が入る。提案の記号をそのまま通すと、モデルが引用して提案に化ける
+  return neutralizeProposalMarks(
+    `# 材料（本体が集めた、いまの状態）\n${context}\n\n${past}# 質問\n${question}`,
+  );
 }
 
 export interface ChatDeps {
@@ -205,6 +209,18 @@ export async function askTwin(
     config.defaults.base_branch,
   );
 
+  // 読めなかった理由は、ほかのエラーと同じ logs に残す（材料には短い 1 行だけ入る）
+  for (const r of repoRoutes)
+    if (r.error) {
+      const at = now().toISOString();
+      home.appendJsonl(`logs/${at.slice(0, 10)}.jsonl`, {
+        ticket: 'chat',
+        event: 'error',
+        text: `${r.repo} の手順を読めませんでした: ${r.error}`,
+        at,
+      });
+    }
+
   const context = buildChatContext({
     now: now(),
     viewer,
@@ -310,6 +326,8 @@ export async function askTwin(
         kind: check.kind,
         before: check.before,
         after: check.after,
+        baseBranch: config.defaults.base_branch,
+        autonomy: config.autonomy,
         status: 'pending',
       };
     else note = check.reason;

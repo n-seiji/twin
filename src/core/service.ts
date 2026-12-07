@@ -53,7 +53,8 @@ export class TwinService implements CoreRpc {
   private lastStatus?: RunState['lastStatus'];
   private viewerLogin?: string;
   private asking = false;
-  private applying = false;
+  /** 手順の変更の適用ややめるを、1 つずつ順に動かすための列（同じカードの読み書きが重ならないように） */
+  private routeQueue: Promise<unknown> = Promise.resolve();
   private readonly agent?: typeof runAgent;
 
   constructor(
@@ -320,22 +321,20 @@ export class TwinService implements CoreRpc {
    * 書くのは、そのカードの repo のベースブランチの WORKFLOW.md の routes.<kind> だけ（route-apply.ts）
    */
   async applyRouteProposal(id: string): Promise<ChatProposal> {
-    if (this.applying)
-      throw new Error('別の手順の変更を書き込んでいる途中です');
-    this.applying = true;
-    try {
-      return await applyProposal(
-        { tracker: this.tracker, home: this.home },
-        id,
-      );
-    } finally {
-      this.applying = false;
-    }
+    return this.serializeRoute(() =>
+      applyProposal({ tracker: this.tracker, home: this.home }, id),
+    );
   }
 
-  /** カードの「やめる」。何も書かない */
+  /** カードの「やめる」。何も書かない。適用と同じ列に並ぶので、適用の途中のカードをやめたことにしたり、適用の結果を上書きしたりしない */
   async cancelRouteProposal(id: string): Promise<ChatProposal> {
-    return cancelProposal(this.home, id);
+    return this.serializeRoute(async () => cancelProposal(this.home, id));
+  }
+
+  private serializeRoute<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.routeQueue.then(task);
+    this.routeQueue = run.catch(() => undefined);
+    return run;
   }
 
   async stopRun(): Promise<RunState> {

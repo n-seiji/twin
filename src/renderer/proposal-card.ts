@@ -1,4 +1,5 @@
 import {
+  commitTargetLine,
   proposalTitle,
   routeConsequences,
   routeRows,
@@ -79,6 +80,9 @@ export function proposalCard(
         'p',
         { class: 'proposal-status ok' },
         '手順を変えました。',
+        p.note
+          ? el('span', { class: 'proposal-note-text' }, ` ${p.note} `)
+          : null,
         p.commitUrl && isOpenableUrl(p.commitUrl)
           ? el(
               'a',
@@ -114,13 +118,15 @@ export function proposalCard(
     el(
       'ul',
       { class: 'proposal-effects' },
-      ...routeConsequences(p.before, p.after).map((t) => el('li', {}, t)),
+      ...routeConsequences(p.before, p.after, p.autonomy).map((t) =>
+        el('li', {}, t),
+      ),
     ),
     p.status === 'pending'
       ? el(
           'p',
           { class: 'muted proposal-note' },
-          '次に動かすチケットから効きます',
+          `${commitTargetLine(p)}。次に動かすチケットから効きます`,
         )
       : null,
     status,

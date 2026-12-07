@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { appendChat, findProposal, loadChat } from '../src/core/chat-store';
+import {
+  appendChat,
+  CHAT_MAX_STORED,
+  findProposal,
+  loadChat,
+} from '../src/core/chat-store';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import { TwinHome } from '../src/core/home';
 import {
@@ -37,6 +42,8 @@ const proposal = (over: Partial<ChatProposal> = {}): ChatProposal => ({
   kind: 'docs',
   before: ['implementation', 'review', 'report', 'done'],
   after: ['report', 'done'],
+  baseBranch: 'main',
+  autonomy: 'supervised',
   status: 'pending',
   ...over,
 });
@@ -59,8 +66,11 @@ function setup(opts: { file?: string | undefined; card?: ChatProposal } = {}) {
     },
   ]);
   const writes: string[] = [];
-  const gh: GhApi = (method, p, body) => {
+  /** PUT の直前に動かすもの（書き込みの途中に、別の操作が割り込む場面を作る） */
+  const hooks: { beforePut?: () => Promise<void> | void } = {};
+  const gh: GhApi = async (method, p, body) => {
     if (method !== 'GET') writes.push(`${method} ${p}`);
+    if (method === 'PUT') await hooks.beforePut?.();
     return g.gh(method, p, body);
   };
   const service = new TwinService(
@@ -68,7 +78,7 @@ function setup(opts: { file?: string | undefined; card?: ChatProposal } = {}) {
     { onRunEvent: () => {}, onRunState: () => {} },
     { tracker: new Tracker(gh), workspaces: {} as Workspaces },
   );
-  return { g, home, service, writes };
+  return { g, home, service, writes, hooks };
 }
 
 describe('applyRouteProposal', () => {
@@ -286,5 +296,157 @@ describe('cancelRouteProposal', () => {
     expect(writes).toEqual([]);
     expect(g.contentRefs).toEqual([]);
     expect(() => cancelProposal(home, ID)).toThrow('もう動かせません');
+  });
+});
+
+describe('設定が変わったとき（カードが言ったことが嘘にならないように）', () => {
+  it('ベースブランチの設定がカードのときと違えば、書かずに失敗にする', async () => {
+    const { service, home, writes, g } = setup();
+    home.saveConfig({
+      ...home.loadConfig(),
+      defaults: { ...home.loadConfig().defaults, base_branch: 'develop' },
+    });
+    await expect(service.applyRouteProposal(ID)).rejects.toThrow(
+      'ベースブランチの設定が変わりました',
+    );
+    expect(writes).toEqual([]);
+    expect(g.contentRefs).toEqual([]);
+    expect(findProposal(home, ID)?.status).toBe('failed');
+  });
+
+  it('任せ方の設定がカードのときと違えば、書かずに失敗にする（PR のマージの文が変わるため）', async () => {
+    const { service, home, writes } = setup();
+    home.saveConfig({ ...home.loadConfig(), autonomy: 'dark' });
+    await expect(service.applyRouteProposal(ID)).rejects.toThrow(
+      '任せ方の設定が変わりました',
+    );
+    expect(writes).toEqual([]);
+    expect(findProposal(home, ID)?.status).toBe('failed');
+  });
+});
+
+describe('失敗した段階を言い分ける', () => {
+  // routes.docs の値にアンカーがあり、別のキーが別名で参照している。書き換えると別名の先も変わるので、書き換え後の確認が止める
+  const ALIASED =
+    '---\nroutes:\n  docs: &d [implementation, review, report]\n  bug: *d\n---\n';
+
+  it('書き換えを取りやめたときは、GitHub には何も書いていないと言う（GitHub の失敗として言わない）', async () => {
+    const { service, home, writes, g } = setup({ file: ALIASED });
+    await expect(service.applyRouteProposal(ID)).rejects.toThrow(
+      'GitHub には何も書いていません',
+    );
+    const card = findProposal(home, ID);
+    expect(card?.status).toBe('failed');
+    expect(card?.reason).toContain('routes 以外が変わってしまうため');
+    expect(card?.reason).not.toContain('GitHub に書けませんでした');
+    expect(writes).toEqual([]);
+    expect(g.puts).toEqual([]);
+    expect(g.files.get('WORKFLOW.md')).toBe(ALIASED);
+  });
+
+  it('PUT が断られたときは、GitHub に書けなかったと言う', async () => {
+    const { service, home, g } = setup();
+    g.state.putError = 'HTTP 500';
+    await expect(service.applyRouteProposal(ID)).rejects.toThrow(
+      'GitHub に書けませんでした',
+    );
+    expect(findProposal(home, ID)?.reason).not.toContain('何も書いていません');
+  });
+});
+
+describe('適用ややめるの同時の操作', () => {
+  /** PUT が終わるのを、テストが許すまで待たせる */
+  const gate = () => {
+    let open!: () => void;
+    const wait = new Promise<void>((r) => (open = r));
+    return { wait, open };
+  };
+
+  it('適用の途中でやめても、適用の結果を消さない。やめるは、適用が済んでから「もう動かせません」と断られる', async () => {
+    const { service, home, hooks, g } = setup();
+    const put = gate();
+    hooks.beforePut = () => put.wait;
+    const applying = service.applyRouteProposal(ID);
+    const cancelling = service.cancelRouteProposal(ID);
+    const outcome = cancelling.then(
+      () => 'cancelled',
+      (e: Error) => e.message,
+    );
+    // 適用が PUT を待っているあいだ、やめるは動いていない（カードはまだ待っているまま）
+    await new Promise((r) => setTimeout(r, 20));
+    expect(findProposal(home, ID)?.status).toBe('pending');
+    put.open();
+    expect(await applying).toMatchObject({ status: 'applied' });
+    expect(await outcome).toContain('適用済み');
+    expect(findProposal(home, ID)?.status).toBe('applied');
+    expect(g.puts).toHaveLength(1);
+  });
+
+  it('やめたあとに押された適用は、書かない', async () => {
+    const { service, home, g, writes } = setup();
+    const cancelling = service.cancelRouteProposal(ID);
+    const applying = service.applyRouteProposal(ID);
+    await cancelling;
+    await expect(applying).rejects.toThrow('やめたもの');
+    expect(findProposal(home, ID)?.status).toBe('cancelled');
+    expect(writes).toEqual([]);
+    expect(g.puts).toEqual([]);
+  });
+
+  it('同時に 2 回押された適用は、書き込みを 1 回だけにする（2 回目は、適用済みと断られる）', async () => {
+    const { service, g } = setup();
+    const results = await Promise.allSettled([
+      service.applyRouteProposal(ID),
+      service.applyRouteProposal(ID),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect(g.puts).toHaveLength(1);
+  });
+
+  it('前の操作が失敗しても、次の操作は動く', async () => {
+    const { service, g } = setup();
+    g.state.putError = 'HTTP 500';
+    await expect(service.applyRouteProposal(ID)).rejects.toThrow();
+    await expect(service.cancelRouteProposal(ID)).rejects.toThrow(
+      '失敗したもの',
+    );
+  });
+});
+
+describe('コミットのあとのカードの更新', () => {
+  it('書き込みの途中で会話が長くなって古い側が削られても、待っているカードは残り、適用済みになる', async () => {
+    const { service, home, hooks, g } = setup();
+    hooks.beforePut = () =>
+      appendChat(
+        home,
+        Array.from({ length: CHAT_MAX_STORED + 50 }, (_, i) => ({
+          role: 'user' as const,
+          text: `m${i}`,
+          at: '2026-12-07T00:00:00Z',
+        })),
+      );
+    const done = await service.applyRouteProposal(ID);
+    expect(done).toMatchObject({ status: 'applied' });
+    expect(done.note).toBeUndefined();
+    expect(findProposal(home, ID)).toMatchObject({
+      status: 'applied',
+      commitUrl: 'https://github.com/me/app/commit/c0ffee',
+    });
+    expect(g.puts).toHaveLength(1);
+  });
+
+  it('コミットは済んだのにカードを更新できなかったら、エラーにせず、コミットの結果と注意を返す', async () => {
+    const { service, home, hooks, g } = setup();
+    hooks.beforePut = () => {
+      fs.rmSync(home.file('chat.jsonl'));
+    };
+    const done = await service.applyRouteProposal(ID);
+    expect(g.puts).toHaveLength(1);
+    expect(done).toMatchObject({
+      status: 'applied',
+      commitUrl: 'https://github.com/me/app/commit/c0ffee',
+    });
+    expect(done.note).toContain('コミットは済んでいます');
+    expect(done.note).toContain('カードの記録を更新できませんでした');
   });
 });

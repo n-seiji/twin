@@ -6,9 +6,15 @@ import { validateRoute, withDone, type Routes } from './domain';
 /**
  * 「分身に聞く」が出した手順の変更の提案を、カードにしてよいか決める（純粋な関数）。
  * モデルの文は信じない。repo・種類・ステージが本体の知っているものか、手順の決まり（domain.ts の validateRoute。
- * WORKFLOW.md の routes を読むときと同じもの）を守るか、いまの手順と違うかを確かめる。
+ * WORKFLOW.md の routes を読むときと同じもの）を守るか、本体が実際に動かせる手順か（done だけでない、調査に実装を入れない）、
+ * いまの手順と違うかを確かめる。
  * 使えなければ、本人に見せる理由を返す
  */
+
+/** 調査は、コミット・push・PR を出さない決まりで動く（orchestrator の noDelivery、guard の delivery）。実装は、そのどれかをするステージ */
+export const INVESTIGATION_NO_IMPLEMENTATION =
+  '調査は変更を届けない（コミット、push、PR を出さない）決まりで動くので、実装（④）は入れられません。コードを書く手順にしたいときは、種類を機能かバグにしてください';
+export const NEEDS_A_STAGE = 'done のほかに、実行するステージが 1 つは要ります';
 
 export type ProposalCheck =
   | {
@@ -47,6 +53,11 @@ export function validateProposal(
       reason: error instanceof Error ? error.message : String(error),
     };
   }
+  // チャットからの提案だけの決まり。WORKFLOW.md を読むときは、done だけの手順も受け付ける（今の動きを変えない）
+  if (after.every((s) => s === 'done'))
+    return { ok: false, reason: NEEDS_A_STAGE };
+  if (kind === 'investigation' && after.includes('implementation'))
+    return { ok: false, reason: INVESTIGATION_NO_IMPLEMENTATION };
   const before = routes[kind];
   if (routeEquals(before, after))
     return {

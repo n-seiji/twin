@@ -82,11 +82,24 @@ export async function applyProposal(
   const { tracker, home } = deps;
   const p = pendingProposal(home, rawId);
   const fail = (reason: string): never => {
-    updateProposal(home, p.id, { status: 'failed', reason });
+    try {
+      updateProposal(home, p.id, { status: 'failed', reason });
+    } catch {
+      // カードを失敗にできなくても、本人には失敗の理由を見せる（書き込みは起きていない）
+    }
     throw new Error(reason);
   };
   const config = home.loadConfig();
   const base = config.defaults.base_branch;
+  // カードが言ったこと（コミットの先、PR のマージの扱い）は、カードを出したときの設定のもの。変わっていれば、言ったことが嘘になる
+  if (base !== p.baseBranch)
+    return fail(
+      `ベースブランチの設定が変わりました（カード: ${p.baseBranch}、いま: ${base}）。変更していません。もう一度頼んでください`,
+    );
+  if (config.autonomy !== p.autonomy)
+    return fail(
+      `任せ方の設定が変わりました（カード: ${p.autonomy}、いま: ${config.autonomy}）。カードの「起きること」が合わなくなったので、変更していません。もう一度頼んでください`,
+    );
 
   let file: { text: string; sha: string } | undefined;
   try {
@@ -121,18 +134,37 @@ export async function applyProposal(
   );
   if (!check.ok) return fail(`この変更はできません: ${check.reason}`);
 
+  // 書き換えの失敗（GitHub には何も書いていない）と、GitHub の失敗は、別の手順として伝える
+  let text: string;
+  try {
+    text = editRoute(file?.text, p.kind, check.after);
+  } catch (error) {
+    return fail(
+      `${WORKFLOW_FILE} の routes を書き換えられなかったので、GitHub には何も書いていません: ${redact(error instanceof Error ? error.message : String(error))}`,
+    );
+  }
   let commitUrl: string;
   try {
     ({ commitUrl } = await tracker.putFile(p.repo, WORKFLOW_FILE, {
       branch: base,
       message: commitMessage(p, check.after),
-      text: editRoute(file?.text, p.kind, check.after),
+      text,
       sha: file?.sha,
     }));
   } catch (error) {
     return fail(applyErrorMessage(error, base));
   }
-  return updateProposal(home, p.id, { status: 'applied', commitUrl });
+  // コミットは済んだ。カードの記録を更新できなくても、済んだことは隠さず、コミットの結果を返す
+  try {
+    return updateProposal(home, p.id, { status: 'applied', commitUrl });
+  } catch (error) {
+    return {
+      ...p,
+      status: 'applied',
+      commitUrl,
+      note: `コミットは済んでいますが、カードの記録を更新できませんでした（${redact(error instanceof Error ? error.message : String(error))}）。開き直すと、このカードは待っている状態に見えますが、押さないでください`,
+    };
+  }
 }
 
 function commitMessage(p: ChatProposal, after: ChatProposal['after']): string {

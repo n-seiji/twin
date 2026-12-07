@@ -3,7 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CHAT_TURN_MAX_CHARS, type ChatMessage } from '../src/shared/chat';
-import { appendChat, CHAT_MAX_STORED, loadChat } from '../src/core/chat-store';
+import {
+  appendChat,
+  CHAT_MAX_STORED,
+  findProposal,
+  loadChat,
+  updateProposal,
+} from '../src/core/chat-store';
 import { TwinHome } from '../src/core/home';
 
 const home = () => {
@@ -71,5 +77,69 @@ describe('会話の保存', () => {
     appendChat(h, [msg(1)]);
     fs.appendFileSync(h.file('chat.jsonl'), 'not json\n{"role":"x"}\n');
     expect(loadChat(h)).toHaveLength(1);
+  });
+
+  describe('カード', () => {
+    const card = (id: string, status: 'pending' | 'applied' = 'pending') => ({
+      id,
+      repo: 'me/app',
+      kind: 'bug' as const,
+      before: [
+        'problem',
+        'implementation',
+        'review',
+        'report',
+        'done',
+      ] as never,
+      after: ['implementation', 'review', 'report', 'done'] as never,
+      baseBranch: 'main',
+      autonomy: 'supervised' as const,
+      status,
+    });
+
+    it('上限を超えて古い側を削っても、待っているカードは残す（適用のあとに更新できなくなるため）', () => {
+      const h = home();
+      appendChat(h, [
+        { ...msg(0, 'assistant'), proposal: card('p-pending') },
+        { ...msg(1, 'assistant'), proposal: card('p-applied', 'applied') },
+      ]);
+      appendChat(
+        h,
+        Array.from({ length: CHAT_MAX_STORED + 10 }, (_, i) => msg(i + 2)),
+      );
+      expect(findProposal(h, 'p-pending')?.status).toBe('pending');
+      // 待っていないカードは、ほかの古い文と同じく削られる
+      expect(findProposal(h, 'p-applied')).toBeUndefined();
+      expect(updateProposal(h, 'p-pending', { status: 'applied' }).status).toBe(
+        'applied',
+      );
+    });
+
+    it('ステージは Object.prototype のキーを受け付けない（toString、constructor、__proto__）', () => {
+      for (const bad of [
+        'toString',
+        'constructor',
+        '__proto__',
+        'hasOwnProperty',
+      ]) {
+        const h = home();
+        appendChat(h, [
+          {
+            ...msg(0, 'assistant'),
+            proposal: { ...card('p1'), after: [bad] as never },
+          },
+        ]);
+        expect(findProposal(h, 'p1')).toBeUndefined();
+        // 文は残る
+        expect(loadChat(h)).toHaveLength(1);
+      }
+    });
+
+    it('ベースブランチと任せ方の無い（形が古い）カードは、カードとして読まない', () => {
+      const h = home();
+      const { baseBranch: _b, ...old } = card('p1');
+      appendChat(h, [{ ...msg(0, 'assistant'), proposal: old as never }]);
+      expect(findProposal(h, 'p1')).toBeUndefined();
+    });
   });
 });

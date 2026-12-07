@@ -2,6 +2,8 @@ import type { ChatMessage } from '../shared/chat';
 import { routeLine } from '../shared/route-change';
 import { KIND_NAME, STAGE_LABEL, TICKET_KINDS } from '../shared/types';
 import { ROUTE_RULES, STAGES, type Routes } from './domain';
+import { NEEDS_A_STAGE } from './route-proposal';
+import { redact } from './redact';
 import { githubWorkflowReader, loadWorkflow } from './workflow';
 import type { Tracker } from './tracker';
 
@@ -18,7 +20,21 @@ export interface RepoRoutes {
   repo: string;
   /** 読めたときだけ */
   routes?: Routes;
+  /** 読めなかったときの原因（秘密は伏せ、1 行にしたもの） */
+  error?: string;
 }
+
+const ERROR_MAX_CHARS = 200;
+
+/** 原因の文を、材料とログに入れられる形にする（秘密を伏せ、改行を畳み、長さを切る） */
+const describeError = (error: unknown): string =>
+  [
+    ...redact(error instanceof Error ? error.message : String(error))
+      .replace(/\s+/g, ' ')
+      .trim(),
+  ]
+    .slice(0, ERROR_MAX_CHARS)
+    .join('');
 
 /** 設定の repos それぞれの、いまの手順。1 つの repo を読めなくても、ほかは読む */
 export async function readRepoRoutes(
@@ -33,8 +49,8 @@ export async function readRepoRoutes(
           githubWorkflowReader(tracker, repo, baseBranch),
         );
         return { repo, routes: workflow.routes };
-      } catch {
-        return { repo };
+      } catch (error) {
+        return { repo, error: describeError(error) };
       }
     }),
   );
@@ -56,12 +72,14 @@ export function routesContext(
     `  ・${ROUTE_RULES.endsWithDone}`,
     `  ・${ROUTE_RULES.implementationNeedsReview}`,
     '  ・新しいステージは作れない',
+    `  ・${NEEDS_A_STAGE}`,
+    '  ・調査（investigation）に実装（implementation）は入れられない（コミットも PR も出さない決まり）',
   ];
   for (const r of repos) {
     if (!r.routes) {
       out.push(
-        // 原因の文は入れない（GitHub の応答の文字を、材料に増やさない）
-        `- ${r.repo}: 手順を読めなかったので、変更の提案は付けない`,
+        // 原因は短く切り、秘密を伏せたものだけ。材料は全体で提案の記号を無くしてからモデルに渡す（chatPrompt）
+        `- ${r.repo}: 手順を読めなかったので、変更の提案は付けない\n  ${r.repo} の手順は読めませんでした: ${r.error ?? '原因不明'}`,
       );
       continue;
     }
