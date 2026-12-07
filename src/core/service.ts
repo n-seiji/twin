@@ -23,6 +23,7 @@ import {
 } from './domain';
 import type { ChatMessage } from '../shared/chat';
 import { escalationAsk } from '../shared/escalation';
+import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
 import { loadChat } from './chat-store';
 import type { runAgent } from './agent';
@@ -36,6 +37,7 @@ import {
 } from './landing';
 import { monthSpend, runTicket } from './orchestrator';
 import { redact } from './redact';
+import { applyProposal, cancelProposal } from './route-apply';
 import { readRunLog } from './run-log';
 import { Tracker, ghCli } from './tracker';
 import { Workspaces } from './workspace';
@@ -51,6 +53,7 @@ export class TwinService implements CoreRpc {
   private lastStatus?: RunState['lastStatus'];
   private viewerLogin?: string;
   private asking = false;
+  private applying = false;
   private readonly agent?: typeof runAgent;
 
   constructor(
@@ -310,6 +313,29 @@ export class TwinService implements CoreRpc {
     } finally {
       this.asking = false;
     }
+  }
+
+  /**
+   * 「分身に聞く」のカード「この手順に変える」。受け取るのはカードの id だけで、書く内容は会話に保存したカードから決める。
+   * 書くのは、そのカードの repo のベースブランチの WORKFLOW.md の routes.<kind> だけ（route-apply.ts）
+   */
+  async applyRouteProposal(id: string): Promise<ChatProposal> {
+    if (this.applying)
+      throw new Error('別の手順の変更を書き込んでいる途中です');
+    this.applying = true;
+    try {
+      return await applyProposal(
+        { tracker: this.tracker, home: this.home },
+        id,
+      );
+    } finally {
+      this.applying = false;
+    }
+  }
+
+  /** カードの「やめる」。何も書かない */
+  async cancelRouteProposal(id: string): Promise<ChatProposal> {
+    return cancelProposal(this.home, id);
   }
 
   async stopRun(): Promise<RunState> {

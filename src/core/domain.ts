@@ -25,19 +25,30 @@ export const DEFAULT_ROUTES: Routes = {
   investigation: ['problem', 'report', 'done'],
 };
 
+/** 手順の決まり（validateRoute が守らせるもの）。「分身に聞く」が、モデルに決まりを伝えるのにも使う */
+export const ROUTE_RULES = {
+  endsWithDone: '手順は done で終わります',
+  order: `ステージは ${STAGES.join(' → ')} の順に並べます`,
+  implementationNeedsReview: 'implementation を含む手順には review も要ります',
+} as const;
+
+/** WORKFLOW.md の routes は done を省いてよい（自動で付く）。parseWorkflow と提案の検証で同じ扱いにする */
+export const withDone = (route: Stage[]): Stage[] =>
+  route.at(-1) === 'done' ? route : [...route, 'done'];
+
 /** 手順の決まりを守っていなければ throw する。WORKFLOW.md の上書きにも使う */
 export function validateRoute(route: Stage[]): void {
   const unknown = route.find((s) => !STAGES.includes(s));
   if (unknown) throw new Error(`未知のステージ: ${String(unknown)}`);
-  if (route.at(-1) !== 'done') throw new Error('手順は done で終わります');
+  if (route.at(-1) !== 'done') throw new Error(ROUTE_RULES.endsWithDone);
   if (
     route.some(
       (s, i) => i > 0 && STAGES.indexOf(route[i - 1]!) >= STAGES.indexOf(s),
     )
   )
-    throw new Error(`ステージは ${STAGES.join(' → ')} の順に並べます`);
+    throw new Error(ROUTE_RULES.order);
   if (route.includes('implementation') && !route.includes('review'))
-    throw new Error('implementation を含む手順には review も要ります');
+    throw new Error(ROUTE_RULES.implementationNeedsReview);
 }
 
 for (const route of Object.values(DEFAULT_ROUTES)) validateRoute(route);

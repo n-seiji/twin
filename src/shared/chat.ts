@@ -1,3 +1,4 @@
+import type { ChatProposal } from './route-change';
 import type { Ticket } from './types';
 
 /**
@@ -11,6 +12,8 @@ export interface ChatMessage {
   text: string;
   /** ISO 8601 */
   at: string;
+  /** 手順の変更のカード（分身の答えだけ）。core が検証した値で、会話と一緒に保存する */
+  proposal?: ChatProposal;
 }
 
 /** 質問と一緒に送る、この会話のこれまでのやり取り（時刻は送らない） */

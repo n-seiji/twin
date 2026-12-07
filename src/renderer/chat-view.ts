@@ -3,8 +3,10 @@ import {
   splitTicketRefs,
   type ChatMessage,
 } from '../shared/chat';
+import type { ChatProposal } from '../shared/route-change';
 import type { Ticket } from '../shared/types';
 import { clear, el, errorText } from './dom';
+import { proposalCard } from './proposal-card';
 
 /**
  * ホームの右の列「分身に聞く」。質問を送って、答えを文字で見るだけ（読むだけ。ここから何かを動かさない）。
@@ -39,6 +41,8 @@ export function mountChat(args: {
   let messages: ChatMessage[] = [];
   let waiting = false;
   let error = '';
+  /** ボタンを押して、書き込みの返事を待っているカードの id */
+  let applying: string | undefined;
 
   const log = el('div', {
     class: 'chat-log',
@@ -70,7 +74,7 @@ export function mountChat(args: {
     el(
       'p',
       { class: 'muted chat-note' },
-      '読むだけです。決める・動かすときは、チケットのボタンを使ってください。',
+      '答えるだけです。決める・動かすときは、チケットのボタンを使ってください。手順（ステップ）の変更は、頼むとカードが出て、ボタンを押したときだけ変わります。',
     ),
     log,
     errorBox,
@@ -106,10 +110,46 @@ export function mountChat(args: {
         m.role === 'user' ? 'あなた' : `分身 ${timeLabel(m.at)}`,
       ),
       body,
+      m.proposal &&
+        proposalCard(m.proposal, {
+          busy: applying === m.proposal.id,
+          apply: () => void decide(m.proposal as ChatProposal, 'apply'),
+          cancel: () => void decide(m.proposal as ChatProposal, 'cancel'),
+        }),
     );
   };
 
-  const draw = (pin = false) => {
+  /** カードのボタン。押せるのは待っているカードだけで、書くのは core（カードの id だけを送る） */
+  const decide = async (p: ChatProposal, what: 'apply' | 'cancel') => {
+    if (applying) return;
+    applying = p.id;
+    error = '';
+    draw();
+    let next: ChatProposal | undefined;
+    try {
+      next = await (what === 'apply'
+        ? window.twin.applyRouteProposal(p.id)
+        : window.twin.cancelRouteProposal(p.id));
+    } catch (e) {
+      // core は失敗のカードを保存してから投げる。読み直して、理由をカードに出す
+      error = errorText(e);
+      try {
+        const saved = await window.twin.chatHistory();
+        next = saved.find((m) => m.proposal?.id === p.id)?.proposal;
+      } catch {
+        // 読み直せなくても、エラーは出ている
+      }
+    } finally {
+      applying = undefined;
+    }
+    if (next)
+      messages = messages.map((m) =>
+        m.proposal?.id === p.id ? { ...m, proposal: next } : m,
+      );
+    draw();
+  };
+
+  function draw(pin = false) {
     const stick =
       pin ||
       log.scrollHeight - log.scrollTop - log.clientHeight < 40 ||
@@ -151,7 +191,7 @@ export function mountChat(args: {
     send.disabled = waiting;
     send.textContent = waiting ? '答えを待っています…' : '送る';
     if (stick) log.scrollTop = log.scrollHeight;
-  };
+  }
 
   const submit = async () => {
     const question = input.value.trim();

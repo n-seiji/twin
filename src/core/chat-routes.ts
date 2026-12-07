@@ -1,0 +1,88 @@
+import type { ChatMessage } from '../shared/chat';
+import { routeLine } from '../shared/route-change';
+import { KIND_NAME, STAGE_LABEL, TICKET_KINDS } from '../shared/types';
+import { ROUTE_RULES, STAGES, type Routes } from './domain';
+import { githubWorkflowReader, loadWorkflow } from './workflow';
+import type { Tracker } from './tracker';
+
+/**
+ * 「分身に聞く」の材料のうち、手順（種類ごとのステージの並び）の部分。
+ * 手順は、実行が読むのと同じ読み方（GitHub のベースブランチの WORKFLOW.md。無ければ既定）で、本体が読む。
+ * モデルは手順の変更を提案できるが、変えるのはカードのボタンを押した本人だけ
+ */
+
+/** この会話で本人が承認した変更として材料に入れる件数（「さっきの変更を戻して」のため） */
+const APPLIED_LIMIT = 5;
+
+export interface RepoRoutes {
+  repo: string;
+  /** 読めたときだけ */
+  routes?: Routes;
+}
+
+/** 設定の repos それぞれの、いまの手順。1 つの repo を読めなくても、ほかは読む */
+export async function readRepoRoutes(
+  tracker: Pick<Tracker, 'getBranchSha' | 'getFile'>,
+  repos: readonly string[],
+  baseBranch: string,
+): Promise<RepoRoutes[]> {
+  return Promise.all(
+    repos.map(async (repo): Promise<RepoRoutes> => {
+      try {
+        const workflow = await loadWorkflow(
+          githubWorkflowReader(tracker, repo, baseBranch),
+        );
+        return { repo, routes: workflow.routes };
+      } catch {
+        return { repo };
+      }
+    }),
+  );
+}
+
+const stageName = (s: (typeof STAGES)[number]): string =>
+  `${STAGE_LABEL[s]}(${s})`;
+
+/** 材料の「手順」の欄 */
+export function routesContext(
+  repos: RepoRoutes[],
+  messages: ChatMessage[],
+): string {
+  const out = [
+    '## 種類ごとの手順（GitHub のベースブランチの WORKFLOW.md を読んだもの）',
+    `存在するステージ（この順）: ${STAGES.map(stageName).join(' → ')}`,
+    '手順の決まり（守らない変更は使えない）:',
+    `  ・${ROUTE_RULES.order}`,
+    `  ・${ROUTE_RULES.endsWithDone}`,
+    `  ・${ROUTE_RULES.implementationNeedsReview}`,
+    '  ・新しいステージは作れない',
+  ];
+  for (const r of repos) {
+    if (!r.routes) {
+      out.push(
+        // 原因の文は入れない（GitHub の応答の文字を、材料に増やさない）
+        `- ${r.repo}: 手順を読めなかったので、変更の提案は付けない`,
+      );
+      continue;
+    }
+    out.push(`- ${r.repo}`);
+    for (const kind of TICKET_KINDS)
+      out.push(
+        `    ${KIND_NAME[kind]}(${kind}): ${(r.routes[kind] ?? []).map(stageName).join(' → ')}`,
+      );
+  }
+  const applied = messages
+    .flatMap((m) => (m.proposal?.status === 'applied' ? [m.proposal] : []))
+    .slice(-APPLIED_LIMIT)
+    .reverse();
+  if (applied.length) {
+    out.push(
+      '## この会話で本人が承認して、手順を変えたもの（新しいものが先。「戻して」はこの before に戻す）',
+    );
+    for (const p of applied)
+      out.push(
+        `- ${p.repo} の ${KIND_NAME[p.kind]}(${p.kind}): before=${routeLine(p.before)}（${p.before.join(',')}） → after=${p.after.join(',')}`,
+      );
+  }
+  return out.join('\n');
+}

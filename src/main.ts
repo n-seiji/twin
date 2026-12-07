@@ -291,6 +291,12 @@ ipcMain.handle('twin:askTwin', async (_e, question: string, history: unknown) =>
   rpc('askTwin', question, history as never, await getAuthCredentials()),
 );
 ipcMain.handle('twin:chatHistory', () => rpc('chatHistory'));
+ipcMain.handle('twin:applyRouteProposal', (_e, id: string) =>
+  rpc('applyRouteProposal', String(id)),
+);
+ipcMain.handle('twin:cancelRouteProposal', (_e, id: string) =>
+  rpc('cancelRouteProposal', String(id)),
+);
 ipcMain.handle(
   'twin:createTicket',
   (_e, repo: string, title: string, body: string) =>

@@ -1,6 +1,7 @@
 // main・core・renderer で共有する型。
 
 import type { ChatMessage, ChatTurn } from './chat';
+import type { ChatProposal } from './route-change';
 
 /** Claude をどう認証するか */
 export type AuthMode = 'subscription' | 'apiKey';
@@ -293,6 +294,10 @@ export interface CoreRpc {
   ): Promise<ChatMessage>;
   /** 保存してある会話（新しい 100 件） */
   chatHistory(): Promise<ChatMessage[]>;
+  /** カードの「この手順に変える」。カードの id だけを受け取り、書く内容は保存したカードから決める */
+  applyRouteProposal(id: string): Promise<ChatProposal>;
+  /** カードの「やめる」。何も書かない */
+  cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
@@ -385,6 +390,10 @@ export interface TwinApi {
   /** 「分身に聞く」。会話のこれまでのやり取りを添えて送る。答えは文字として返るだけで、何も実行しない */
   askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
   chatHistory(): Promise<ChatMessage[]>;
+  /** 手順の変更のカードの「この手順に変える」。ベースブランチの WORKFLOW.md の routes を 1 つ、本人の名前でコミットする */
+  applyRouteProposal(id: string): Promise<ChatProposal>;
+  /** カードの「やめる」 */
+  cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */

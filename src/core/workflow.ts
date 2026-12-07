@@ -1,7 +1,7 @@
 import { Liquid } from 'liquidjs';
 import YAML from 'yaml';
 import { TICKET_KINDS, type Stage } from '../shared/types';
-import { DEFAULT_ROUTES, validateRoute, type Routes } from './domain';
+import { DEFAULT_ROUTES, validateRoute, withDone, type Routes } from './domain';
 import type { EscalationKind } from './guard';
 import type { Tracker } from './tracker';
 
@@ -121,8 +121,7 @@ function parseRoutes(raw: unknown): { routes: Routes; warnings: string[] } {
   const given = (raw ?? {}) as Record<string, unknown>;
   for (const kind of TICKET_KINDS) {
     if (!Array.isArray(given[kind])) continue;
-    const route = (given[kind] as unknown[]).map(String) as Stage[];
-    if (route.at(-1) !== 'done') route.push('done');
+    const route = withDone((given[kind] as unknown[]).map(String) as Stage[]);
     try {
       validateRoute(route);
       routes[kind] = route;
@@ -139,11 +138,12 @@ function parseRoutes(raw: unknown): { routes: Routes; warnings: string[] } {
 const positive = (v: unknown, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
 
+/** front matter と本文に分ける形。parseWorkflow と、routes だけを書き換える workflow-edit.ts で同じものを使う */
+export const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+
 export function parseWorkflow(text: string, source: string): Workflow {
   // BOM があると先頭が --- に合わず、front matter がまるごと黙って無視される
-  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(
-    text.replace(/^\uFEFF/, ''),
-  );
+  const m = FRONT_MATTER.exec(text.replace(/^\uFEFF/, ''));
   const front = (m ? YAML.parse(m[1] ?? '') : {}) as Record<string, any> | null;
   const body = m ? (m[2] ?? '') : text;
   const f = front ?? {};

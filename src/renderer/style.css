@@ -2090,3 +2090,97 @@ code {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+
+/* 分身に聞く: 手順の変更のカード */
+.proposal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.proposal-title {
+  margin: 0;
+  font-size: 14px;
+}
+
+.proposal-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.proposal-row-label {
+  flex: none;
+  width: 3.5em;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.proposal-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.proposal-stage {
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.proposal-stage.removed {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.proposal-stage.added {
+  border-color: var(--ok);
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.proposal-effects {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 1.2em;
+  font-size: 13px;
+}
+
+.proposal-note,
+.proposal-status {
+  margin: 0;
+  font-size: 13px;
+}
+
+.proposal-status.ok {
+  color: var(--ok);
+}
+
+.proposal-status.fail {
+  color: var(--fail);
+}
+
+.proposal-status a {
+  margin-left: 8px;
+}
+
+.proposal-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.proposal.applied,
+.proposal.cancelled {
+  opacity: 0.85;
+}

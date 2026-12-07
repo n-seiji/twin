@@ -6,6 +6,7 @@ import type {
 } from '../src/core/prompts';
 import type { GhApi } from '../src/core/tracker';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SandboxSpawn } from '../src/core/sandboxed-command';
@@ -56,7 +57,14 @@ export function fakeGitHub() {
   /** 従来の commit status API。GitHub と同じく、1 件も無ければ state は pending */
   const statusesBySha = new Map<string, { state: string }[]>();
   const readyHooks: ((pull: FakePull) => void)[] = [];
-  const state = { baseSha: BASE_SHA };
+  const state = {
+    baseSha: BASE_SHA,
+    putError: undefined as string | undefined,
+  };
+  /** PUT contents/{path}（ベースブランチへのコミット）の記録 */
+  const puts: { path: string; body: Record<string, unknown> }[] = [];
+  const blobSha = (text: string) =>
+    createHash('sha1').update(text).digest('hex');
   /** GET contents/{path}?ref=<sha> が返すファイル。無ければ 404 */
   const files = new Map<string, string>();
   /** contents を読んだときの ref（GitHub のベースブランチの先頭で読んでいるかの確認用） */
@@ -192,7 +200,32 @@ export function fakeGitHub() {
       return {
         type: 'file',
         encoding: 'base64',
+        sha: blobSha(text),
         content: Buffer.from(text).toString('base64'),
+      };
+    }
+    const put = /^repos\/me\/app\/contents\/([^?]+)$/.exec(p);
+    if (method === 'PUT' && put) {
+      const path = put[1] as string;
+      if (state.putError) throw new Error(`gh api PUT ${p}: ${state.putError}`);
+      const current = files.get(path);
+      // GitHub と同じく、ファイルがあるのに sha が無い、sha が今のファイルと違う、は断る
+      if (current !== undefined && b?.sha === undefined)
+        throw new Error(`gh api PUT ${p}: "sha" wasn't supplied. (HTTP 422)`);
+      if (current !== undefined && b?.sha !== blobSha(current))
+        throw new Error(
+          `gh api PUT ${p}: ${path} does not match ${String(b?.sha)} (HTTP 409)`,
+        );
+      puts.push({ path, body: b ?? {} });
+      files.set(
+        path,
+        Buffer.from(String(b?.content), 'base64').toString('utf8'),
+      );
+      return {
+        commit: {
+          sha: 'c0ffee',
+          html_url: 'https://github.com/me/app/commit/c0ffee',
+        },
       };
     }
     const branch = /^repos\/me\/app\/branches\/([^?]+)$/.exec(p);
@@ -242,6 +275,7 @@ export function fakeGitHub() {
     state,
     files,
     contentRefs,
+    puts,
     /** ベースブランチの WORKFLOW.md（GitHub にあるもの） */
     setWorkflow: (text: string | undefined) => {
       if (text === undefined) files.delete('WORKFLOW.md');

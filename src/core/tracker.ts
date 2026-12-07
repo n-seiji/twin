@@ -401,11 +401,39 @@ export class Tracker {
     file: string,
     sha: string,
   ): Promise<string | undefined> {
-    let raw: { type?: string; content?: string; encoding?: string };
+    return (await this.readFile(repo, file, sha))?.text;
+  }
+
+  /** getFile に加えて、ファイルの blob sha（書き換えの前提条件に使う）。応答に無ければ投げる */
+  async getFileWithSha(
+    repo: string,
+    file: string,
+    ref: string,
+  ): Promise<{ text: string; sha: string } | undefined> {
+    const read = await this.readFile(repo, file, ref);
+    if (!read) return undefined;
+    if (!read.sha)
+      throw new Error(
+        `${repo} の ${file} の sha を読めませんでした（応答の形が違います）`,
+      );
+    return { text: read.text, sha: read.sha };
+  }
+
+  private async readFile(
+    repo: string,
+    file: string,
+    ref: string,
+  ): Promise<{ text: string; sha?: string } | undefined> {
+    let raw: {
+      type?: string;
+      content?: string;
+      encoding?: string;
+      sha?: string;
+    };
     try {
       raw = (await this.gh(
         'GET',
-        `repos/${repo}/contents/${file}?ref=${sha}`,
+        `repos/${repo}/contents/${file}?ref=${ref}`,
       )) as typeof raw;
     } catch (error) {
       if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
@@ -415,7 +443,38 @@ export class Tracker {
       throw new Error(
         `${repo} の ${file} を読めませんでした（応答の形が違います）`,
       );
-    return Buffer.from(raw.content, 'base64').toString('utf8');
+    return {
+      text: Buffer.from(raw.content, 'base64').toString('utf8'),
+      sha: raw.sha,
+    };
+  }
+
+  /**
+   * ベースブランチのファイルを 1 つ、Contents API でコミットする（本人の gh の認証）。
+   * sha は、いま読んだファイルの blob sha（新しく作るときは無し）。ファイルがその後に変わっていれば、GitHub が断る（上書きしない）。
+   * 保護されたブランチなどで断られても、ほかの経路には切り替えず、そのまま投げる
+   */
+  async putFile(
+    repo: string,
+    file: string,
+    args: { branch: string; message: string; text: string; sha?: string },
+  ): Promise<{ commitUrl: string }> {
+    const res = (await this.gh('PUT', `repos/${repo}/contents/${file}`, {
+      message: args.message,
+      content: Buffer.from(args.text, 'utf8').toString('base64'),
+      branch: args.branch,
+      ...(args.sha ? { sha: args.sha } : {}),
+    })) as { commit?: { sha?: string; html_url?: string } } | undefined;
+    const sha = res?.commit?.sha;
+    const url = res?.commit?.html_url;
+    return {
+      commitUrl:
+        url && url.startsWith(`https://github.com/${repo}/`)
+          ? url
+          : sha
+            ? `https://github.com/${repo}/commit/${sha}`
+            : `https://github.com/${repo}/blob/${args.branch}/${file}`,
+    };
   }
 
   /**
