@@ -44,6 +44,7 @@ export const sendFailure = (error: string): string =>
 export function explanationRows(
   x: NonNullable<Escalation['explanations']>[number],
 ): string[] {
+  if (x.note) return [`分身の文: ${x.note}`];
   return [
     `したかったこと: ${x.purpose}`,
     `代わりにしたこと: ${x.instead || 'なし'}`,

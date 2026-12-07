@@ -1,12 +1,16 @@
+import { HIDDEN_CHARS } from './printable';
+
 /**
  * 止めた操作（guard が記録した「道具名 入力」の 1 行）を、本人向けの 1 文にする。
  * core（フォールバックの確認）と renderer（古いコメントの読み戻し）の両方が使うので、Node に依存させない
  */
 
-const WORD = /^[\w][\w.+/-]*$/;
+// 絶対パスの実行ファイル（/usr/bin/curl）も、名前として読む
+const WORD = /^\/?[\w][\w.+/-]*$/;
 const ASSIGN = /^[A-Za-z_]\w*=/;
 const WRAPPER = new Set(['sudo', 'env', 'command', 'time', 'nohup']);
 const URL_HOST = /\bhttps?:\/\/([^\s/?#'"]+)/i;
+const URL_HOSTS = /\bhttps?:\/\/([^\s/?#'"]+)/gi;
 const PLAIN_HOST = /^[A-Za-z0-9.-]+(?::\d+)?$/;
 
 /** URL の宛先を、本人に見せる名前にする。ASCII の通常のホスト名以外（ASCII 以外の文字、向きを変える文字など）は、そうだと明示する */
@@ -18,10 +22,15 @@ function hostLabel(raw: string): string {
     : '通常でない文字を含むホスト';
 }
 
-const CONTROL = /[^\n\u0020-\u007E]/;
+const NON_ASCII = /[^\n\u0020-\u007E]/;
+const HIDDEN = new RegExp(HIDDEN_CHARS.source, 'u');
 /** 許可の対象にならない形（文字列の外で何が起きるか分からない形）を、1 文の中で伝えるための注意書き */
 const WARNINGS: [RegExp, string][] = [
-  [CONTROL, 'ASCII 以外や見えない文字を含む（表示では \\u{…} の形にしてある）'],
+  [
+    HIDDEN,
+    '見えない文字や文字の並びを変える文字を含む（表示では \\u{…} の形にしてある）',
+  ],
+  [NON_ASCII, 'ASCII 以外の文字を含む（許可の対象にならない）'],
   [/\$|`/, '変数やコマンドの展開（$ や `）を含む'],
   [
     /\|\s*&?\s*(?:(?:sudo|env|command|exec)\s+)*(?:\S*\/)?(?:sh|bash|zsh|dash|ksh|fish|csh|tcsh|python[\d.]*|node|perl|ruby|php|eval|source|xargs)\b/,
@@ -222,8 +231,12 @@ function describeCore(command: string, kind?: string): string {
       : `外部サービスを使って、${action}`;
   }
   if (tool !== 'Bash') return action;
-  const rawHost = URL_HOST.exec(input)?.[1];
-  const host = rawHost === undefined ? undefined : hostLabel(rawHost);
+  // 宛先が 2 つ以上あるときは、どれが本当の宛先か決められない。1 つに決めず、見つけた宛先を全部挙げる
+  const hosts = [
+    ...new Set([...input.matchAll(URL_HOSTS)].map((m) => hostLabel(m[1]!))),
+  ];
+  const host =
+    hosts.length <= 1 ? hosts[0] : `複数の宛先（${hosts.join('、')}）`;
   // `a && curl URL | grep` のようにつないであるときは、URL に触れるコマンドの名前を挙げる
   const segments = splitSegments(input);
   const target = (host && segments.find((seg) => URL_HOST.test(seg))) || input;

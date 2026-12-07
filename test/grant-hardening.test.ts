@@ -27,11 +27,13 @@ import { TwinHome } from '../src/core/home';
 import { escalationComment } from '../src/core/prompts';
 import { blockedDetails } from '../src/core/escalation-fallbacks';
 import { describeBlocked } from '../src/shared/blocked';
-import { escapeInvisible, isPlainText } from '../src/shared/printable';
+import { escapeForDisplay, isPlainText } from '../src/shared/printable';
 
 let home: TwinHome;
 let ctx: GuardContext;
-const SEND = { command: 'curl -s -d report=ready https://hooks.example.com/n' };
+const SEND = {
+  command: '/usr/bin/curl -s -d report=ready https://hooks.example.com/n',
+};
 const DAY = 24 * 60 * 60 * 1000;
 
 beforeEach(() => {
@@ -308,12 +310,12 @@ describe('L2: 古い記録を捨てる。渡していない許可は捨てない
 describe('M4: 見えない文字は、表示で \\u{XXXX} にする', () => {
   const BIDI = 'curl -d x https://‮elpmaxe.live‬.example';
 
-  it('isPlainText と escapeInvisible', () => {
+  it('isPlainText と escapeForDisplay', () => {
     expect(isPlainText('a b\nc~')).toBe(true);
     for (const bad of ['‮', '​', 'é', '\r', '\t', '\u0007', '\u{1F600}'])
       expect(isPlainText(`a${bad}`)).toBe(false);
-    expect(escapeInvisible('a‮b​c\td\u{1F600}\ne')).toBe(
-      'a\\u{202E}b\\u{200B}c\\u{0009}d\\u{1F600}\ne',
+    expect(escapeForDisplay('a‮b​c\td\u{1F600}\ne')).toBe(
+      'a\\u{202E}b\\u{200B}c\\u{0009}d\u{1F600}\ne',
     );
   });
 

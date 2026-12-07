@@ -9,7 +9,7 @@ import {
   type TicketComment,
   type TicketKind,
 } from '../shared/types';
-import { escapeInvisible } from '../shared/printable';
+import { escapeForDisplay } from '../shared/printable';
 import { marker } from './domain';
 
 /**
@@ -546,6 +546,8 @@ export interface Escalation {
     purpose: string;
     instead?: string;
     without?: string;
+    /** 分身が自分で書いた確認の文（見出し・背景・質問）。説明として見せるだけで、その選択肢は使わない。purpose は空 */
+    note?: string;
   }[];
 }
 
@@ -908,7 +910,7 @@ export function parseReviewDetail(
  */
 function detailsBlock(d: { summary: string; body: string }): string {
   // 見えない文字・向きを変える文字は、読む人から隠れないよう \u{XXXX} にして書く
-  const safe = escapeInvisible(d.body)
+  const safe = escapeForDisplay(d.body)
     .replace(/<(\/?)details/gi, '<\\$1details')
     .replace(/<!--/g, '<\\!--');
   const longest = Math.max(
@@ -922,9 +924,10 @@ function detailsBlock(d: { summary: string; body: string }): string {
 /** 止めた操作ごとの説明。アプリが読み戻す（shared/escalation.ts の EXPLAIN_*）ので、形を変えるときは両方を直す */
 function explanations(e: Escalation): string {
   if (!e.explanations?.length) return '';
-  const rows = e.explanations.map(
-    (x) =>
-      `- ${oneLine(x.action)}\n  - したかったこと: ${oneLine(x.purpose)}\n  - 代わりにしたこと: ${oneLine(x.instead ?? '') || 'なし'}${x.without?.trim() ? `\n  - 操作なしで進めると: ${oneLine(x.without)}` : ''}`,
+  const rows = e.explanations.map((x) =>
+    x.note !== undefined
+      ? `- ${oneLine(x.action)}\n  - 分身の文: ${oneLine(x.note)}`
+      : `- ${oneLine(x.action)}\n  - したかったこと: ${oneLine(x.purpose)}\n  - 代わりにしたこと: ${oneLine(x.instead ?? '') || 'なし'}${x.without?.trim() ? `\n  - 操作なしで進めると: ${oneLine(x.without)}` : ''}`,
   );
   return `\n#### 分身の説明\n${rows.join('\n')}\n`;
 }

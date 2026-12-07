@@ -32,6 +32,8 @@ export interface Escalation {
     purpose: string;
     instead: string;
     without?: string;
+    /** 分身が自分で書いた確認の文。この文の選択肢は使われない（説明としてだけ見せる） */
+    note?: string;
   }[];
 }
 
@@ -44,7 +46,7 @@ const HEADLINE = /^\*\*(.+)\*\*$/;
 const LINK = /^- \[(.*)\]\((\S+)\)$/;
 const EXPLAIN_ITEM = /^- (.+)$/;
 const EXPLAIN_FIELD =
-  /^\s+-\s+(したかったこと|代わりにしたこと|操作なしで進めると):\s*(.*)$/;
+  /^\s+-\s+(したかったこと|代わりにしたこと|操作なしで進めると|分身の文):\s*(.*)$/;
 const RECOMMENDED = '（推奨）';
 const TWIN_RECOMMENDED = '（分身のおすすめ）';
 
@@ -146,6 +148,7 @@ export function parseEscalation(body: string): Escalation {
     if (f && last) {
       if (f[1] === 'したかったこと') last.purpose = f[2]!.trim();
       else if (f[1] === '代わりにしたこと') last.instead = f[2]!.trim();
+      else if (f[1] === '分身の文') last.note = f[2]!.trim();
       else last.without = f[2]!.trim();
       continue;
     }
@@ -167,8 +170,8 @@ export function parseEscalation(body: string): Escalation {
     options,
     recommendedReason: text('推奨の理由'),
     lookAt,
-    ...(explanations.some((x) => x.purpose)
-      ? { explanations: explanations.filter((x) => x.purpose) }
+    ...(explanations.some((x) => x.purpose || x.note)
+      ? { explanations: explanations.filter((x) => x.purpose || x.note) }
       : {}),
     blocked: details
       ? {

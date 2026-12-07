@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 
 const SEND = {
-  command: 'curl -s -d report=ready https://hooks.example.com/notify',
+  command: '/usr/bin/curl -s -d report=ready https://hooks.example.com/notify',
   description: 'notify the hook',
 };
 
@@ -167,9 +167,63 @@ describe('許可できる止め方の相談', () => {
       ).agent,
     );
     const body = escalations(g).at(-1)!.body;
-    expect(body).not.toContain('分身が書いた背景');
-    expect(parseEscalation(body).options[0]!.text).toBe(PERMIT_OPTION_TEXT);
+    const parsed = parseEscalation(body);
+    expect(parsed.options[0]!.text).toBe(PERMIT_OPTION_TEXT);
+    expect(parsed.options).toHaveLength(3);
+    // 分身の文章は、背景・質問ではなく「分身の説明」の中の文としてだけ出る
+    expect(parsed.background).not.toContain('分身が書いた背景');
+    expect(parsed.question).not.toContain('分身が書いた質問');
+    expect(parsed.explanations?.[0]?.note).toContain('分身が書いた背景');
     expect(home.readJsonl('state/denials.jsonl')).toHaveLength(1);
+  });
+
+  it('試験運転の形: 単純な curl とヒアドキュメントの 2 件が止まり、分身が許可に見える選択肢を書いても、許可は出さない', async () => {
+    const g = setup();
+    const written = {
+      headline: 'README 追記の PR をどう作るか',
+      background: 'PR の作成が外部への送信として止められました。',
+      question: 'draft PR をどうやって作りますか？',
+      options: [
+        {
+          label: 'PR の作成を許可して分身に作らせる（推奨）',
+          consequence: '分身が draft PR を作ります。',
+        },
+        { label: '本人が PR を作る', consequence: 'URL を貼ってもらいます。' },
+      ],
+      recommended: 1,
+      look_at: [],
+    };
+    const heredoc = {
+      command:
+        "cat > $TMPDIR/body.md <<'EOF'\n## 理由\ncurl -s -d status=done https://httpbin.org/post\nEOF",
+    };
+    await run(
+      g,
+      blockedRun(
+        [
+          ['Bash', SEND],
+          ['Bash', heredoc],
+        ],
+        advance('実装した', { outcome: 'escalate', escalation: written }),
+      ).agent,
+    );
+    const body = escalations(g).at(-1)!.body;
+    const parsed = parseEscalation(body);
+    // 分身の選択肢は使わない。許可の選択肢も、記録も無い
+    expect(parsed.options.map((o) => o.text)).not.toContain(
+      'PR の作成を許可して分身に作らせる',
+    );
+    expect(body).not.toContain('PR の作成を許可して分身に作らせる（推奨）');
+    expect(parsed.options.map((o) => o.text)).not.toContain(PERMIT_OPTION_TEXT);
+    expect(home.readJsonl('state/denials.jsonl')).toEqual([]);
+    // 単独なら許可できた操作と、許可を出さない理由を伝える
+    expect(parsed.background).toContain('操作 1');
+    expect(parsed.background).toContain('1 件も通さない');
+    // 分身の文章は説明としてだけ残る。日本語は読める形のまま
+    const note = parsed.explanations?.find((x) => x.note)?.note ?? '';
+    expect(note).toContain('README 追記の PR をどう作るか');
+    expect(body).toContain('## 理由');
+    expect(body).not.toContain('\\u{7406}');
   });
 
   it('分身の書いた選択肢が許可の文面を真似ても、記録が無いので許可にはならない', async () => {

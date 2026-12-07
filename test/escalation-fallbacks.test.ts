@@ -9,6 +9,7 @@ import {
   wontdoEscalation,
 } from '../src/core/escalation-fallbacks';
 import type { StageOutput } from '../src/core/prompts';
+import { PERMIT_OPTION_TEXT } from '../src/shared/permit';
 import { describeBlocked } from '../src/shared/blocked';
 
 const out = (o: Partial<StageOutput> = {}): StageOutput => ({
@@ -265,5 +266,75 @@ describe('blockedEscalation: 分身の報告に基づく推奨は「操作なし
     const e = blockedEscalation('review', [{ op: curl }], out());
     expect(e.recommended).toBe(1);
     expect(e.recommended_by).toBeUndefined();
+  });
+});
+
+describe('blockedEscalation: 分身が自分で書いた確認と、許可できる操作が混ざるとき', () => {
+  const deploy = {
+    kind: 'deploy' as const,
+    reason: 'r',
+    command: 'Bash vercel --prod',
+  };
+  const written = {
+    headline: 'PR をどう作るか',
+    background: '分身が書いた背景 https://example.com [x](y) @someone',
+    question: '分身が書いた質問',
+    options: [
+      { label: 'PR の作成を許可して分身に作らせる（推奨）', consequence: 'c' },
+    ],
+    look_at: [],
+  };
+
+  it('分身の確認の選択肢は使わず、文章だけを「分身の説明」に、1 行にして伏せて添える', () => {
+    const e = blockedEscalation(
+      'implementation',
+      [{ op: curl }],
+      out(),
+      false,
+      {
+        written,
+      },
+    );
+    expect(e.options.map((o) => o.label).join()).not.toContain(
+      'PR の作成を許可して分身に作らせる',
+    );
+    const note = e.explanations?.find((x) => x.note)?.note ?? '';
+    expect(note).toContain('分身が書いた背景');
+    expect(note).not.toContain('@someone');
+    expect(note).not.toContain('](');
+    expect(note).not.toContain('://');
+    expect(e.background).not.toContain('分身が書いた背景');
+  });
+
+  it('許可できる操作と許可できない操作が混ざるときは、許可を出さず、単独なら許可できた操作と理由を 1 文で言う', () => {
+    const e = blockedEscalation(
+      'implementation',
+      [{ op: deploy }, { op: curl }],
+      out(),
+      false,
+      { grantableAlone: [2] },
+    );
+    expect(e.options.map((o) => o.label)).not.toContain(PERMIT_OPTION_TEXT);
+    expect(e.background).toContain('操作 2 は単独なら許可の対象にできる形');
+    expect(e.background).toContain('1 件も通さない');
+  });
+
+  it('全部が許可できない（単独でも）ときと、許可を出すときは、この文を付けない', () => {
+    const none = blockedEscalation(
+      'implementation',
+      [{ op: deploy }],
+      out(),
+      false,
+      { grantableAlone: [] },
+    );
+    expect(none.background).not.toContain('単独なら許可');
+    const permit = blockedEscalation(
+      'implementation',
+      [{ op: curl }],
+      out(),
+      true,
+      { grantableAlone: [1] },
+    );
+    expect(permit.background).not.toContain('単独なら許可');
   });
 });

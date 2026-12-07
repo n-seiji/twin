@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import type { PermitCall, PermitOffer } from '../shared/permit';
-import { escapeInvisible } from '../shared/printable';
+import { escapeForDisplay } from '../shared/printable';
 import { STAGE_LABEL, type Stage, type TicketComment } from '../shared/types';
 import { marker } from './domain';
 import { FOOTER } from './prompts';
@@ -136,7 +136,7 @@ function validCall(c: unknown, index: number): c is DeniedCall {
       typeof parsed === 'object' &&
       !Array.isArray(parsed) &&
       canonicalJson(parsed) === x.input &&
-      // 偽造・書き換えの記録でも、Bash の単純で完結した 1 コマンド以外は許可の元にしない
+      // 偽造・書き換えの記録でも、Bash の単純で固定した 1 コマンド以外は許可の元にしない
       isGrantableCall(x.tool, parsed as Record<string, unknown>)
     );
   } catch {
@@ -205,13 +205,13 @@ export function callDisplay(tool: string, inputJson: string): string {
   // 見えない文字・向きを変える文字は、\u{XXXX} にして見える形で出す（許可の対象は印字できる ASCII だけだが、表示でも隠さない）
   if (tool === 'Bash' && typeof input.command === 'string') {
     const { command, ...rest } = input;
-    return escapeInvisible(
+    return escapeForDisplay(
       Object.keys(rest).length
         ? `${command}\n\n（このほかの指定）\n${JSON.stringify(rest, null, 2)}`
         : command,
     );
   }
-  return escapeInvisible(JSON.stringify(input, null, 2));
+  return escapeForDisplay(JSON.stringify(input, null, 2));
 }
 
 /** 画面に出す許可の中身。コアの記録から作り、コメントの文面からは作らない */

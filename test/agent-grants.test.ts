@@ -28,7 +28,7 @@ const { GrantSession, armGrant, createGrant, deniedCallsFor } =
 const { createDenialRecorder } = await import('../src/core/guard');
 const { TwinHome } = await import('../src/core/home');
 
-const SEND = { command: 'curl -d x https://hooks.example.com/n' };
+const SEND = { command: '/usr/bin/curl -d x https://hooks.example.com/n' };
 let home: InstanceType<typeof TwinHome>;
 let workspace: string;
 

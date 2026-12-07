@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 
 const SEND = {
-  command: 'curl -s -d report=ready https://hooks.example.com/notify',
+  command: '/usr/bin/curl -s -d report=ready https://hooks.example.com/notify',
   description: 'notify the hook',
 };
 
@@ -91,11 +91,11 @@ const guardWith = (session: GrantSession, c: GuardContext = ctx) =>
   createDenialRecorder(c, () => {}, session);
 
 describe('許可の対象になる種類', () => {
-  it('許可できるのは external_send と open_pr だけ。全部の種類について決めてある', () => {
+  it('許可できるのは external_send だけ（open_pr は、gh が PATH で決まり固定できないので対象外）。全部の種類について決めてある', () => {
     expect(Object.keys(PERMIT_POLICY).sort()).toEqual(
       [...ALL_ESCALATIONS].sort(),
     );
-    expect([...PERMITTABLE_KINDS].sort()).toEqual(['external_send', 'open_pr']);
+    expect([...PERMITTABLE_KINDS]).toEqual(['external_send']);
   });
 
   it('新しい種類を足して、許可するかを決めていないと、型検査で落ちる', () => {
@@ -180,12 +180,18 @@ describe('許可は、見せた 1 つの呼び出しを 1 回だけ通す', () =
     expect(readGrants(home)[0]!.entries[0]!.status).toBe('handed');
   });
 
-  it('許可は PR を出す操作（open_pr）にも使える', () => {
+  it('PR を出す操作（open_pr）は、許可の対象にならない（gh は PATH の shims で決まり、ワークスペースの設定で変わりうる）', () => {
     const pr = { command: 'gh pr create --title t --body b' };
     const ops = denied('Bash', pr);
     expect(ops[0]!.kind).toBe('open_pr');
-    armed(ops);
-    expect(guardWith(open()).check('Bash', pr, 'u').behavior).toBe('allow');
+    expect(ops[0]!.grantable).toBe(false);
+    expect(deniedCallsFor(ops)).toBeUndefined();
+  });
+
+  it('curl は絶対パス /usr/bin/curl で書いたものだけ対象になる。curl だけ（PATH で決まる）は対象にならない', () => {
+    const bare = { command: 'curl -s -d x https://hooks.example.com/n' };
+    expect(denied('Bash', bare)[0]!.grantable).toBe(false);
+    expect(denied('Bash', SEND)[0]!.grantable).toBe(true);
   });
 
   it('実行が終わると、使わなかった許可は失効し、次の実行には渡らない', () => {
@@ -224,7 +230,9 @@ describe('許可は、見せた 1 つの呼び出しを 1 回だけ通す', () =
 
   it('expireGrants は、チケットの未使用の許可をすべて失効させる', () => {
     armed(denied('Bash', SEND));
-    armed(denied('Bash', { command: 'curl -d x https://b.example.com' }));
+    armed(
+      denied('Bash', { command: '/usr/bin/curl -d x https://b.example.com' }),
+    );
     expireGrants(home, 'me/app#1', 'superseded');
     expect(readGrants(home).map((g) => g.status)).toEqual([
       'expired',

@@ -91,12 +91,14 @@ export const ALL_ESCALATIONS: EscalationKind[] = [
 /**
  * 本人の「許可」で通せる種類（仕様書 9.3.1）。本人が全文を見て 1 回だけ通す、という答えが成り立つものだけ。
  * 種類を足すと、ここで決めないと型検査が落ちる（test/guard-grants.test.ts が、一覧との突き合わせも行う）。
- * - open_pr、external_send: 許可できる（操作は 1 つのコマンドで、全文を見せられる）
+ * - external_send: 許可できる（操作は 1 つのコマンド（/usr/bin/curl）で、全文を見せられる）
+ * - open_pr: 許可できない。PR を出す操作は gh で、gh は PATH（mise の shims）で解決され、ワークスペースの設定で差し替わりうるので、
+ *   固定して許可できる呼び出しの文法（core/self-contained.ts）に入れていない。許可の対象になる呼び出しが無い種類は、選択肢にも出さない
  * - merge_to_base: 着地（landing.ts）が、記録した承認で決める
  * - deploy、payment、data_deletion: 今は、これまでの選択肢のまま
  */
 export const PERMIT_POLICY: Record<EscalationKind, boolean> = {
-  open_pr: true,
+  open_pr: false,
   merge_to_base: false,
   deploy: false,
   payment: false,
@@ -698,7 +700,7 @@ export interface BlockedOperation {
   tool?: string;
   input?: Record<string, unknown>;
   /**
-   * 許可の対象にできるか。Bash の単純で完結した 1 コマンドで（isGrantableCall）、許可できる種類で、かつ、その種類の規則を外した判定が allow になる（ほかの規則に触れない）ときだけ true
+   * 許可の対象にできるか。Bash の固定した単純な 1 コマンドで（isGrantableCall）、許可できる種類で、かつ、その種類の規則を外した判定が allow になる（ほかの規則に触れない）ときだけ true
    */
   grantable?: boolean;
 }
@@ -757,7 +759,7 @@ export function createDenialRecorder(
     // 通常の判定が「本人の確認が要る（許可できる種類）」という拒否のときだけ、許可を探す。ほかの拒否は変えない。
     // その種類の規則を外してもなお拒否なら（複合コマンドが別の規則にも触れる）、許可があっても通さない
     const copy = snapshot(input);
-    // 許可の対象は、Bash の単純で完結した 1 コマンドだけ。MCP とそのほかの道具は、種類が許可できても対象にしない
+    // 許可の対象は、Bash の固定した単純な 1 コマンドだけ。MCP とそのほかの道具は、種類が許可できても対象にしない
     const grantable =
       copy !== undefined &&
       kind !== undefined &&

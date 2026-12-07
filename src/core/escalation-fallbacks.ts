@@ -1,12 +1,13 @@
 import { describeBlocked } from '../shared/blocked';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
+import { escapeHiddenChars } from '../shared/printable';
 import {
   KIND_NAME,
   STAGE_LABEL,
   type Stage,
   type TicketKind,
 } from '../shared/types';
-import type { BlockedItem } from './blocked-decision';
+import { agentText, type BlockedItem } from './blocked-decision';
 import type { BlockedOperation } from './guard';
 import type { Escalation, StageOutput } from './prompts';
 
@@ -88,13 +89,17 @@ const toolNames = (items: BlockedItem[]) =>
 /**
  * ガードが止めた操作のうち、本人に聞くもの。分身の説明（したかったこと・代わりにしたこと）があれば、先頭に出す。
  * permit: 許可できる操作だけのとき（core が止めた操作の記録を残してあるとき）、選択肢の 1 を「許可する」にする。
- * 許可におすすめは付けない（分身の報告が勧められるのは「この操作なしで続ける」だけ）
+ * 許可におすすめは付けない（分身の報告が勧められるのは「この操作なしで続ける」だけ）。
+ * 止めた操作があるときの確認は、分身が自分で確認（escalation）を書いていても、必ずこの関数で組む。
+ * 分身の確認の選択肢は、許可に見えても許可を作らない（選んでも分身はまた止まる）ので使わず、文章だけを「分身の説明」として添える。
+ * grantableAlone: 単独なら許可できる操作の番号（1 始まり）。許可できないものが混ざって許可を出さないときに、本人に理由を伝える
  */
 export function blockedEscalation(
   stage: Stage,
   items: BlockedItem[],
   out: StageOutput,
   permit = false,
+  opts: { written?: Escalation; grantableAlone?: number[] } = {},
 ): Escalation {
   const finished = out.outcome === 'advance';
   const sentences = items.map((i) => describeBlocked(i.op.command, i.op.kind));
@@ -110,25 +115,43 @@ export function blockedEscalation(
     label: PERMIT_OPTION_TEXT,
     consequence: `アプリに全文を出した${items.length > 1 ? ` ${items.length} 件の` : ''}操作（${toolNames(items)}）を、分身がそのまま 1 回だけ実行して続けます。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。この許可が通すのは、その 1 回の呼び出しだけです。分身が、ほかの方法で外にデータを送ることを防ぐものではありません。`,
   };
-  const explained = items.flatMap((i, idx) =>
-    i.report
-      ? [
-          {
-            action: sentences[idx] as string,
-            purpose: i.report.purpose,
-            ...(i.report.instead ? { instead: i.report.instead } : {}),
-            ...(i.report.needed && i.report.without
-              ? { without: i.report.without }
-              : {}),
-          },
-        ]
-      : [],
+  const explained: NonNullable<Escalation['explanations']> = items.flatMap(
+    (i, idx) =>
+      i.report
+        ? [
+            {
+              action: sentences[idx] as string,
+              purpose: i.report.purpose,
+              ...(i.report.instead ? { instead: i.report.instead } : {}),
+              ...(i.report.needed && i.report.without
+                ? { without: i.report.without }
+                : {}),
+            },
+          ]
+        : [],
   );
+  const alone = opts.grantableAlone ?? [];
+  const partial =
+    !permit && alone.length > 0 && alone.length < items.length
+      ? `止めた操作のうち、操作 ${alone.join('・')} は単独なら許可の対象にできる形でしたが、許可は止めた操作を全部まとめて 1 回ずつ通すもので、許可できない操作が混ざるときは 1 件も通さない決まりなので、許可の選択肢は出していません。`
+      : '';
+  if (opts.written)
+    explained.push({
+      action:
+        '分身が自分で書いた確認の文（参考です。この文の選択肢は使いません）',
+      purpose: '',
+      note: escapeHiddenChars(
+        agentText(
+          `${opts.written.headline}。${opts.written.background} ${opts.written.question}`,
+          500,
+        ),
+      ),
+    });
   return {
     headline: permit
       ? `${name(stage)}: この操作を許可してよいか`
       : `${name(stage)}: この操作なしで続けてよいか`,
-    background: `${name(stage)}の作業中に、分身が${sentences.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。${permit ? '許可すると、分身は全文を見せた操作だけを、そのまま 1 回だけ実行します。' : ''}${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}`,
+    background: `${name(stage)}の作業中に、分身が${sentences.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。${permit ? '許可すると、分身は全文を見せた操作だけを、そのまま 1 回だけ実行します。' : ''}${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}${partial}`,
     question: permit
       ? `分身が${sentences.join('。また、')}。アプリに全文を出した操作を、分身が 1 回だけ実行してよいですか？`
       : `分身が${sentences.join('。また、')}。この操作なしで続けますか、それともあなたが実行してから続けますか？`,

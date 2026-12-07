@@ -1025,38 +1025,34 @@ async function runTicketOnce(
         parseBlockedReports(out.blocked_actions),
       );
       const written = isEscalation(out.escalation) ? out.escalation : undefined;
-      // 止めた操作が、全部「許可できる種類で、ほかの規則に触れない」ものなら、分身の文章ではなく、プログラムが組んだ相談で聞く。
-      // 許可の選択肢は、止めた時点の入力の記録（TWIN_HOME）がある相談にだけ付ける
-      const permitCalls = consult.length
-        ? deniedCallsFor(consult.map((k) => k.op))
-        : undefined;
-      if (permitCalls) {
+      // 止めた操作があるときの相談は、分身が確認を書いていても、必ずプログラムが組む。分身の確認の選択肢は、許可に見えても
+      // 許可を作らない（選んでも、分身はまた止まる）ので使わず、文章だけを「分身の説明」に添える。
+      // 許可の選択肢は、止めた操作が全部「許可できる種類で、ほかの規則に触れない」もので、止めた時点の入力の記録（TWIN_HOME）がある相談にだけ付ける
+      if (consult.length) {
+        const permitCalls = deniedCallsFor(consult.map((k) => k.op));
         if (written)
           log(
             'info',
-            '止めた操作を許可できるので、分身が書いた確認ではなく、操作の全文を見せる確認にします',
+            '止めた操作があるので、分身が書いた確認ではなく、止めた操作の全文を見せる確認にします（分身の確認は説明として添えます）',
           );
         return escalate(
           consult[0]!.op.kind,
-          blockedEscalation(stage, consult, out, true),
+          blockedEscalation(stage, consult, out, permitCalls !== undefined, {
+            written,
+            // 全部は許可できないときだけ、単独なら許可できた操作を本人に伝える
+            grantableAlone: permitCalls
+              ? []
+              : consult.flatMap((k, i) =>
+                  deniedCallsFor([k.op]) ? [i + 1] : [],
+                ),
+          }),
           blockedDetails(consult.map((k) => k.op)),
           undefined,
-          { stage, calls: permitCalls },
+          permitCalls ? { stage, calls: permitCalls } : undefined,
         );
       }
       if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo'))
-        return escalate(
-          consult[0]?.op.kind ??
-            (out.outcome === 'wontdo' ? 'wontdo' : 'agent'),
-          written,
-          consult.length ? blockedDetails(consult.map((k) => k.op)) : undefined,
-        );
-      if (consult.length)
-        return escalate(
-          consult[0]!.op.kind,
-          blockedEscalation(stage, consult, out),
-          blockedDetails(consult.map((k) => k.op)),
-        );
+        return escalate(out.outcome === 'wontdo' ? 'wontdo' : 'agent', written);
       if (
         out.outcome === 'escalate' ||
         (out.decision?.confidence === 'low' &&
