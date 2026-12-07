@@ -101,7 +101,7 @@ function ticketLine(
       ),
       ...notes
         .filter((n): n is string => Boolean(n))
-        .map((n) => el('span', { class: 'consult-ticket-note' }, n)),
+        .map((n) => el('span', { class: 'consult-ticket-note', title: n }, n)),
     ),
     el(
       'span',

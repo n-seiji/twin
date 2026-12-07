@@ -2082,3 +2082,11 @@ code {
 .chat-hint {
   font-size: 12px;
 }
+
+/* まとめた相談では 1 件ごとの背景が長く、カードが相談 1 つの大きさを超える。2 行で切り、全文は title とチケットの画面で読む */
+.consult-ticket-note {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
