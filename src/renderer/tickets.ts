@@ -1,3 +1,4 @@
+import { chatResizeHandle } from './chat-resize';
 import {
   KIND_NAME,
   TICKET_KINDS,
@@ -517,6 +518,7 @@ export function mountTickets(
 
   // 「分身に聞く」は 1 度だけ作る（ホームは読み直しのたびに描き直すので、入力と会話を持たせておく）
   const chat = mountChat({ tickets: () => tickets, open: (id) => show(id) });
+  const chatHandle = chatResizeHandle();
 
   const renderHome = () => {
     renderedId = undefined;
@@ -542,6 +544,7 @@ export function mountTickets(
             renderHome();
           },
         }),
+        chatHandle,
         chat.root,
       ),
     );

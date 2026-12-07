@@ -677,18 +677,41 @@ ol {
 /* ホームの左に状態ボード、右に「分身に聞く」。狭いときは、ボードの下に置く */
 .home-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 356px;
+  grid-template-columns: minmax(0, 1fr) 8px var(--chat-w, 356px);
   height: 100%;
 }
 
+/* 広いウィンドウで中身が左に寄らないよう、左右の余白で列の中央に置く（子の margin は各部品が自分で使っている） */
 .home {
   min-height: 0;
   overflow-y: auto;
-  padding: 28px 40px 48px;
+  padding: 28px max(40px, calc((100% - 880px) / 2)) 48px;
 }
 
-.home > * {
-  max-width: 880px;
+/* ホームと「分身に聞く」の境目。つかめる幅は 8px、見える線は 1px */
+.chat-resize {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.chat-resize::after {
+  content: '';
+  position: absolute;
+  inset: 0 3px 0 4px;
+  background: var(--line);
+  transition: background-color 150ms var(--ease);
+}
+
+.chat-resize:hover::after,
+.chat-resize:focus-visible::after,
+.chat-resize.dragging::after {
+  inset: 0 2px;
+  background: var(--line-strong);
+}
+
+.chat-resize:focus-visible {
+  outline: none;
 }
 
 @media (max-width: 1100px) {
@@ -1932,10 +1955,13 @@ code {
   min-width: 0;
   min-height: 0;
   background: var(--card);
-  border-left: 1px solid var(--line);
 }
 
 @media (max-width: 1100px) {
+  .chat-resize {
+    display: none;
+  }
+
   .chat {
     height: 560px;
     border-left: 0;
