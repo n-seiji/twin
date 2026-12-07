@@ -34,7 +34,8 @@ const app = document.getElementById('app') as HTMLDivElement;
 app.innerHTML = `
   <div class="layout">
   <aside class="side">
-    <h1 class="brand">twin</h1>
+    <h1 class="brand"><button type="button" id="brandButton" class="brand-button" aria-label="twin（ホームへ）">twin</button></h1>
+    <button type="button" id="homeButton" class="nav-home">ホーム</button>
     <div class="sidebar" id="sidebar"></div>
     <div class="side-foot">
       <span id="overview" class="muted"></span>
@@ -119,12 +120,22 @@ const settings = document.getElementById('settings') as HTMLDivElement;
 const settingsButton = document.getElementById(
   'settingsButton',
 ) as HTMLButtonElement;
+const homeButton = document.getElementById('homeButton') as HTMLButtonElement;
+// 「ホーム」を選んだ印は、設定を開いておらず、チケットも選んでいないとき
+let ticketOpen = false;
+function markHome(): void {
+  const on = settings.hidden && !ticketOpen;
+  homeButton.classList.toggle('active', on);
+  if (on) homeButton.setAttribute('aria-current', 'page');
+  else homeButton.removeAttribute('aria-current');
+}
 function showSettings(on: boolean): void {
   settings.hidden = !on;
   detail.hidden = on;
   readiness.hidden = on || !readinessText.textContent;
   settingsButton.classList.toggle('active', on);
   (document.getElementById('main') as HTMLElement).scrollTop = 0;
+  markHome();
 }
 settingsButton.addEventListener('click', () =>
   showSettings(Boolean(settings.hidden)),
@@ -133,7 +144,17 @@ settingsButton.addEventListener('click', () =>
   'click',
   () => showSettings(false),
 );
-window.addEventListener('twin:ticket-selected', () => showSettings(false));
+window.addEventListener('twin:ticket-selected', (event) => {
+  ticketOpen = Boolean((event as CustomEvent<{ id?: string }>).detail?.id);
+  showSettings(false);
+});
+// 「ホーム」と「twin」の名前は、どの画面からでもホームへ戻る
+for (const id of ['homeButton', 'brandButton'])
+  (document.getElementById(id) as HTMLButtonElement).addEventListener(
+    'click',
+    () => window.dispatchEvent(new CustomEvent('twin:go-home')),
+  );
+markHome();
 (
   document.getElementById('readinessButton') as HTMLButtonElement
 ).addEventListener('click', () => showSettings(true));

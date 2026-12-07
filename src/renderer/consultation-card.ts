@@ -191,12 +191,13 @@ export function consultationCard(
       : bundle
         ? `${selected.number} を選んで ${n} 件に答える`
         : `${selected.number} を選んで送る`;
-    const blocker = !selected
-      ? '選択肢を選ぶと答えられます'
-      : n === 0
+    // 選んでいないときの理由は、押せないボタンの名前（「選んで答える」）が言っている
+    const blocker =
+      selected && n === 0
         ? '答えるチケットを 1 件以上選んでください'
         : undefined;
-    submit.disabled = Boolean(blocker);
+    const unselected = !selected;
+    submit.disabled = unselected || Boolean(blocker);
     why.textContent = blocker ?? '';
   };
 
@@ -307,8 +308,10 @@ export function consultationCard(
       t,
       box ? el('label', { class: 'consult-check' }, box) : null,
       [
-        bundle ? headline : undefined,
-        facts[i]?.agree,
+        // 「何に答えるのか」の行があれば、見出しはそれの言い直しなので出さない
+        bundle && !facts[i]?.agree ? headline : undefined,
+        // 単独の許可の確認は、下の「止めた操作」と同じ文になる
+        bundle || c.group !== 'permission' ? facts[i]?.agree : undefined,
         facts[i]?.background,
         failure ? `相談の中身を読めませんでした: ${failure}` : undefined,
       ],
@@ -333,8 +336,9 @@ export function consultationCard(
             : '相談の中身を読み込んでいます…',
         ),
     background ? section('背景', background, 'answer-background') : null,
+    // 題が聞かれていることそのものなら、出さない。違うときだけ、見出しなしで
     question && question !== title
-      ? section('質問', question, 'answer-background')
+      ? el('p', { class: 'answer-background' }, question)
       : null,
     !bundle && parsed?.blocked
       ? blockedBlock(parsed.blocked, first?.escalation.marker?.attrs.reason)

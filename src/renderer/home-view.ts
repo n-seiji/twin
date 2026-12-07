@@ -106,14 +106,6 @@ function group(
 const summaryItem = (label: string, n: number, mod: string) =>
   el('span', { class: `summary-item ${mod}` }, label, el('b', {}, String(n)));
 
-/** 「12 月 7 日 12:44」。見出しの上に小さく添える */
-function whenLabel(d: Date): string {
-  const hhmm = [d.getHours(), d.getMinutes()]
-    .map((n) => String(n).padStart(2, '0'))
-    .join(':');
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${hhmm}`;
-}
-
 export function homeView(args: {
   tickets: Ticket[];
   runningId: string | undefined;
@@ -151,43 +143,22 @@ export function homeView(args: {
   );
   const current = queue[0];
   const applyingNow = isApplying();
+  const summary = [
+    counts.running ? summaryItem('実行中', counts.running, 'running') : null,
+    stopped.length ? summaryItem('止まっている', stopped.length, '') : null,
+  ].filter((n): n is HTMLElement => n !== null);
   return el(
     'div',
     { class: 'home' },
-    el(
-      'header',
-      { class: 'home-hero' },
-      el(
-        'div',
-        {},
-        el('div', { class: 'home-when' }, whenLabel(new Date())),
-        el(
-          'h2',
-          { class: 'home-headline' },
-          applyingNow
-            ? '答えています'
-            : current
-              ? '相談が 1 つあります'
-              : 'いま相談はありません',
-        ),
-        queue.length > 1 && !applyingNow
-          ? el(
-              'p',
-              { class: 'home-after' },
-              `このあとに ${queue.length - 1} 件`,
-            )
-          : null,
-      ),
-      el(
-        'div',
-        { class: 'home-summary' },
-        summaryItem('実行中', counts.running, 'running'),
-        summaryItem('止まっている', stopped.length, ''),
-        summaryItem('完了', counts.done, ''),
-      ),
-    ),
     reportNotice(card.redraw),
+    queue.length > 1 && !applyingNow
+      ? el('p', { class: 'home-after' }, `このあとに ${queue.length - 1} 件`)
+      : null,
     consultationCard(current, card, queue.length > 1),
+    !current && !applyingNow
+      ? el('p', { class: 'home-none' }, 'いま相談はありません')
+      : null,
+    summary.length ? el('div', { class: 'home-summary' }, ...summary) : null,
     counts.yours
       ? el(
           'section',

@@ -138,6 +138,43 @@ h3 {
   padding: 20px 24px 12px;
 }
 
+/* 見た目は文字のまま。押すとホームへ戻る */
+.brand-button {
+  height: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  border-radius: 4px;
+}
+
+/* 「ホーム」: 一覧の行と同じ高さの行。一覧が長くなっても、いつも見える所に置く */
+.nav-home {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 34px;
+  margin: 0 12px 8px;
+  padding: 0 12px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 400;
+  text-align: left;
+}
+
+.nav-home:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.nav-home.active {
+  background: var(--card);
+  color: var(--text);
+  font-weight: 500;
+}
+
 .sidebar {
   flex: 1;
   min-height: 0;
@@ -466,21 +503,6 @@ ol {
   white-space: nowrap;
 }
 
-/* 署名: あなたの番の印。朱の塗りに文字。答える欄の 1 か所だけで使う */
-.flag {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 4px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
 .live-dot {
   display: inline-block;
   width: 8px;
@@ -688,31 +710,10 @@ ol {
   }
 }
 
-.home-hero {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 8px 24px;
-  margin: 0 0 24px;
-}
-
-.home-when {
-  font: 12px/1.6 var(--mono);
-  color: var(--muted);
-}
-
-.home-headline {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 700;
-  line-height: 1.4;
-}
-
 .home-summary {
   display: flex;
   gap: 16px;
-  padding-bottom: 8px;
+  margin: 0 0 16px;
   font-size: 12px;
   color: var(--text-2);
 }
@@ -727,11 +728,16 @@ ol {
   color: var(--live);
 }
 
-/* 「このあとに N 件」は、静かに */
+/* 「このあとに N 件」は、相談のカードの真上に、静かに */
 .home-after {
-  margin: 0;
+  margin: 0 0 8px;
   font-size: 12px;
   color: var(--muted);
+}
+
+.home-none {
+  margin: 0 0 24px;
+  color: var(--text-2);
 }
 
 /* ---- ホームの相談のカード: 画面で 1 つだけ強いもの。面と墨の太い線、広い余白 ---- */
@@ -1208,11 +1214,6 @@ ol {
   gap: 12px;
 }
 
-.answer-hint {
-  font-size: 12px;
-  color: var(--text-2);
-}
-
 /* ---- ここまでの流れ ---- */
 .journey {
   margin-bottom: 24px;
@@ -1357,11 +1358,11 @@ ol {
 }
 
 .answer-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .answer-headline {
@@ -1403,15 +1404,6 @@ ol {
   margin: 0;
   line-height: 1.7;
   color: var(--text-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.answer-question {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -2077,10 +2069,6 @@ code {
 
 .chat-send {
   height: 34px;
-}
-
-.chat-hint {
-  font-size: 12px;
 }
 
 /* まとめた相談では 1 件ごとの背景が長く、カードが相談 1 つの大きさを超える。2 行で切り、全文は title とチケットの画面で読む */

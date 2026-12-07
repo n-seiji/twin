@@ -61,11 +61,6 @@ export function mountChat(args: {
     'form',
     { class: 'chat-form' },
     el('div', { class: 'chat-ask' }, input, send),
-    el(
-      'span',
-      { class: 'muted chat-hint' },
-      'Enter で送る・Shift+Enter で改行',
-    ),
   );
   const root = el(
     'aside',
@@ -74,7 +69,7 @@ export function mountChat(args: {
     el(
       'p',
       { class: 'muted chat-note' },
-      '答えるだけです。決める・動かすときは、チケットのボタンを使ってください。手順（ステップ）の変更は、頼むとカードが出て、ボタンを押したときだけ変わります。',
+      '操作はできません。手順の変更はカードのボタンで',
     ),
     log,
     errorBox,

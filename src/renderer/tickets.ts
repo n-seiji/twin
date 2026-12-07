@@ -244,8 +244,12 @@ export function mountTickets(
     if (!id) detailReq.cancel();
     drawList();
     void renderDetail();
-    window.dispatchEvent(new CustomEvent('twin:ticket-selected'));
+    window.dispatchEvent(
+      new CustomEvent('twin:ticket-selected', { detail: { id } }),
+    );
   };
+  // サイドバーの「ホーム」と名前。設定の画面を開いているときも、ホームが出る
+  window.addEventListener('twin:go-home', () => show());
 
   // ---- 一覧 ----
   const listStatus = el('span', { class: 'muted' });
@@ -659,11 +663,7 @@ export function mountTickets(
             : t.stage === 'done' || t.state === 'closed'
               ? null
               : answering
-                ? el(
-                    'span',
-                    { class: 'answer-hint' },
-                    '下の相談に答えると、続きから進みます',
-                  )
+                ? null
                 : (runButton = el(
                     'button',
                     {

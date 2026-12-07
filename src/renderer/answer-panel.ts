@@ -287,15 +287,12 @@ export function answerPanel(
   return el(
     'div',
     { class: 'answer-panel' },
-    el(
-      'h3',
-      { class: 'answer-title' },
-      el('span', { class: 'flag' }, 'あなたの番'),
-      '分身が判断を求めています',
-    ),
-    parsed?.headline
-      ? el('p', { class: 'answer-headline' }, parsed.headline)
-      : null,
+    // 見出しは聞かれていること。見出し（headline）は、その短い言い直しなので、質問があるときは出さない
+    parsed?.question
+      ? el('h3', { class: 'answer-title' }, parsed.question)
+      : parsed?.headline
+        ? el('p', { class: 'answer-headline' }, parsed.headline)
+        : null,
     parsed?.background
       ? section(
           '背景',
@@ -305,15 +302,13 @@ export function answerPanel(
     parsed?.blocked
       ? blockedBlock(parsed.blocked, escalation?.marker?.attrs.reason)
       : null,
-    parsed?.question
-      ? el('p', { class: 'answer-question' }, parsed.question)
-      : escalation
-        ? el(
-            'div',
-            { class: 'answer-raw' },
-            commentBody(stripMarkers(escalation.body)),
-          )
-        : null,
+    !parsed?.question && escalation
+      ? el(
+          'div',
+          { class: 'answer-raw' },
+          commentBody(stripMarkers(escalation.body)),
+        )
+      : null,
     cards.length
       ? el(
           'div',
