@@ -12,7 +12,22 @@ import {
 import { mountChat } from './chat-view';
 import { homeView } from './home-view';
 import { commentBody, pullRequestSection } from './body-view';
-import { headlineDue, localizeStages, routeSteps, stageLabel } from './home';
+import {
+  headlineDue,
+  isWaiting,
+  localizeStages,
+  routeSteps,
+  stageLabel,
+} from './home';
+import {
+  EMPTY_MEMORY,
+  buildQueue,
+  deferConsultation,
+  separateTickets,
+  type QueueEntry,
+} from './consultation-queue';
+import type { CardDeps, ConsultDetail } from './consultation-card';
+import { currentEscalation, parseEscalation } from './escalation-view';
 import { chevronLeft, clear, el, errorText } from './dom';
 import { answerPanel } from './answer-panel';
 import {
@@ -48,6 +63,8 @@ const STATUS_TEXT: Record<string, string> = {
 };
 
 const AUTO_REFRESH_MS = 60_000;
+const DETAIL_RETRY_MS = 5 * 60_000;
+const RUN_POLL_MS = 2_000;
 const events = new Map<string, RunEvent[]>();
 let runState: RunState = {};
 /** 実行中のチケットを画面が見始めた時刻（ISO）。アプリを開く前から動いていたものは、見始めた時刻になる */
@@ -114,6 +131,99 @@ export function mountTickets(
     }
   };
 
+  // 相談のカードに出す中身（背景、選択肢、確認のコメント）。判断待ちのものだけ、見出しのあとに 1 件ずつ読む。
+  // getTicket は PR や checks まで読むので、並べて呼ばず、更新日時が同じあいだは読み直さない
+  const details = new Map<string, ConsultDetail & { updatedAt: string }>();
+  const detailFailures = new Map<string, number>();
+  const detailsLoading = new Set<string>();
+  let detailChain: Promise<unknown> = Promise.resolve();
+  const detailOf = (t: Ticket): ConsultDetail | undefined => {
+    const d = details.get(t.id);
+    return d?.updatedAt === t.updatedAt ? d : undefined;
+  };
+  const loadDetails = () => {
+    for (const t of tickets) {
+      const failedAt = detailFailures.get(t.id);
+      if (
+        !isWaiting(t, runState.running) ||
+        detailOf(t) ||
+        detailsLoading.has(t.id) ||
+        (failedAt !== undefined && Date.now() - failedAt < DETAIL_RETRY_MS)
+      )
+        continue;
+      detailsLoading.add(t.id);
+      detailChain = detailChain.then(() =>
+        window.twin
+          .getTicket(t.id)
+          .then(
+            (d) => {
+              const escalation = currentEscalation(d.comments);
+              if (!escalation) throw new Error('相談のコメントがありません');
+              detailFailures.delete(t.id);
+              details.set(t.id, {
+                updatedAt: t.updatedAt,
+                escalation,
+                parsed: parseEscalation(escalation.body),
+              });
+              drawList();
+            },
+            // 読めなくても、その相談は中身なしで 1 件ずつ出る（まとめない）
+            () => detailFailures.set(t.id, Date.now()),
+          )
+          .catch(() => detailFailures.set(t.id, Date.now()))
+          .finally(() => detailsLoading.delete(t.id)),
+      );
+    }
+  };
+
+  // 画面を開いているあいだだけ覚える、あとでとまとめから外したもの
+  let queueMemory = EMPTY_MEMORY;
+  let showAllWaiting = false;
+  const queueNow = () => {
+    const entries: QueueEntry[] = tickets
+      .filter((t) => isWaiting(t, runState.running))
+      .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
+      .map((ticket) => {
+        const d = detailOf(ticket);
+        const reason =
+          d?.escalation.marker?.attrs.reason ?? askOf(ticket)?.reason;
+        return {
+          ticket,
+          ask: d
+            ? { reason, options: d.parsed.options }
+            : askOf(ticket)
+              ? { reason }
+              : undefined,
+        };
+      });
+    return buildQueue(entries, queueMemory);
+  };
+  // 答えると続けて実行が始まり、同時に動かせるのは 1 つだけなので、終わるまで待ってから次を答える
+  const waitIdle = async (): Promise<RunState> => {
+    for (;;) {
+      const s = await window.twin.runState();
+      if (!s.running) return s;
+      await new Promise((r) => setTimeout(r, RUN_POLL_MS));
+    }
+  };
+  const cardDeps: CardDeps = {
+    detailOf,
+    headlineOf: (t) => askOf(t)?.headline || undefined,
+    open: (id) => show(id),
+    defer: (c) => {
+      queueMemory = deferConsultation(queueMemory, c);
+      renderHome();
+    },
+    leaveOut: (ts) => {
+      queueMemory = separateTickets(queueMemory, ts);
+    },
+    redraw: () => {
+      if (!selected) renderHome();
+    },
+    waitIdle,
+    refresh: () => void renderList(true),
+  };
+
   // 分身がもう動いた課題か（「始める」と「続きを進める」の出し分けと、空の案内に使う）
   let started = false;
 
@@ -176,6 +286,7 @@ export function mountTickets(
       tickets = fetched;
       drawList();
       loadHeadlines();
+      loadDetails();
       refreshButton.title = `最後に読み直した時刻: ${new Date().toLocaleTimeString()}`;
       listStatus.textContent = tickets.length
         ? ''
@@ -399,6 +510,13 @@ export function mountTickets(
           runningSince: (id) => runningSince.get(id),
           eventsOf: (id) => events.get(id) ?? [],
           open: show,
+          queue: queueNow(),
+          card: cardDeps,
+          showAll: showAllWaiting,
+          toggleShowAll: () => {
+            showAllWaiting = !showAllWaiting;
+            renderHome();
+          },
         }),
         chat.root,
       ),

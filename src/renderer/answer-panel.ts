@@ -1,4 +1,9 @@
-import type { PullRequest, Ticket, TicketComment } from '../shared/types';
+import type {
+  PullRequest,
+  RunState,
+  Ticket,
+  TicketComment,
+} from '../shared/types';
 import { PR_EXCERPT_LINES, commentBody, pullRequestCard } from './body-view';
 import { el, errorText } from './dom';
 import {
@@ -32,8 +37,29 @@ const section = (label: string, ...children: (Node | string | null)[]) =>
     ...children,
   );
 
+/** 選択肢の中身（番号、文、おすすめの印、選ぶとどうなるか）。チケットの画面とホームの相談で同じ見た目にする */
+export function optionBody(o: Escalation['options'][number]): HTMLElement {
+  return el(
+    'span',
+    { class: 'option-body' },
+    el(
+      'span',
+      { class: 'option-head' },
+      el('span', { class: 'option-no' }, `${o.number}.`),
+      el('span', { class: 'option-text' }, o.text),
+      o.recommended ? el('span', { class: 'option-tag' }, 'おすすめ') : null,
+    ),
+    o.consequence
+      ? el('span', { class: 'option-effect' }, `選ぶと: ${o.consequence}`)
+      : null,
+    o.needsInput
+      ? el('span', { class: 'option-effect' }, `入力が必要: ${o.inputHint}`)
+      : null,
+  );
+}
+
 /** ラジオボタン式の選択肢。矢印キーで動かせて、選んだものは枠と印で分かる */
-function optionCard(
+export function optionCard(
   o: Escalation['options'][number],
   group: string,
   checked: boolean,
@@ -50,28 +76,33 @@ function optionCard(
     'label',
     { class: `answer-option${o.recommended ? ' recommended' : ''}` },
     input,
-    el(
-      'span',
-      { class: 'option-body' },
-      el(
-        'span',
-        { class: 'option-head' },
-        el('span', { class: 'option-no' }, `${o.number}.`),
-        el('span', { class: 'option-text' }, o.text),
-        o.recommended ? el('span', { class: 'option-tag' }, 'おすすめ') : null,
-      ),
-      o.consequence
-        ? el('span', { class: 'option-effect' }, `選ぶと: ${o.consequence}`)
-        : null,
-      o.needsInput
-        ? el('span', { class: 'option-effect' }, `入力が必要: ${o.inputHint}`)
-        : null,
-    ),
+    optionBody(o),
   );
 }
 
+/**
+ * 本人の答えを送る（Issue のコメントになり、続けて実行が始まる）。チケットの画面とホームの相談が、同じこの 1 つを通る。
+ * escalation は、画面が見せた確認。いまの最新でなければ、core が断る
+ */
+export function submitAnswer(
+  t: Ticket,
+  escalation: TicketComment | undefined,
+  selected: Escalation['options'][number] | undefined,
+  extra = '',
+  pasted = '',
+): Promise<RunState> {
+  const answer = answerText(selected, extra, pasted);
+  const pasteKey = `${t.id}#${escalation?.id ?? ''}`;
+  return window.twin.answerTicket(t.id, answer, escalation?.id).then((s) => {
+    drafts.delete(t.id);
+    pastes.delete(pasteKey);
+    choices.delete(t.id);
+    return s;
+  });
+}
+
 /** 分身が止めた操作。説明の 1 文を見せ、生のコマンドは開いたときだけ */
-function blockedBlock(
+export function blockedBlock(
   blocked: NonNullable<Escalation['blocked']>,
   kind: string | undefined,
 ): HTMLElement {
@@ -224,17 +255,16 @@ export function answerPanel(
     status.textContent = '';
     setBusy(true);
     // 成功すると実行が始まり、onRunState が詳細を描き直す。失敗したときだけ操作を戻す
-    void window.twin.answerTicket(t.id, answer, escalation?.id).then(
-      () => {
-        drafts.delete(t.id);
-        pastes.delete(pasteKey);
-        choices.delete(t.id);
-      },
-      (e: unknown) => {
-        status.textContent = sendFailure(errorText(e));
-        setBusy(false);
-      },
-    );
+    void submitAnswer(
+      t,
+      escalation,
+      selected,
+      text.value,
+      pasteText.value,
+    ).catch((e: unknown) => {
+      status.textContent = sendFailure(errorText(e));
+      setBusy(false);
+    });
   };
   submit.addEventListener('click', send);
 

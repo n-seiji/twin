@@ -50,6 +50,10 @@ export const localizeStages = (text: string): string =>
 export const isFinished = (t: Ticket): boolean =>
   t.stage === 'done' || t.state === 'closed';
 
+/** 本人の判断待ちか（実行中のものは、ラベルが残っていても除く） */
+export const isWaiting = (t: Ticket, runningId: string | undefined): boolean =>
+  t.needsHuman && t.id !== runningId && !isFinished(t);
+
 /** ホームに出す順。title は組の見出し */
 export const ASK_GROUPS: { id: AskGroup; title: string }[] = [
   { id: 'merge', title: 'マージの確認' },
@@ -88,8 +92,7 @@ export function homeBoard(
   runningId: string | undefined,
   askOf: (t: Ticket) => TicketAsk | undefined,
 ): HomeBoard {
-  const waiting = (t: Ticket) =>
-    t.needsHuman && t.id !== runningId && !isFinished(t);
+  const waiting = (t: Ticket) => isWaiting(t, runningId);
   const newestFirst = (a: Ticket, b: Ticket) => updated(b) - updated(a);
   const rows = tickets
     .filter(waiting)

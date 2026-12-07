@@ -9,35 +9,21 @@ import {
   repoName,
   homeBoard,
   stageNow,
-  stageTrack,
   type WaitingRow,
 } from './home';
+import {
+  consultationCard,
+  isApplying,
+  reportNotice,
+  type CardDeps,
+} from './consultation-card';
+import type { Consultation } from './consultation-queue';
+import { track, type RowStatus } from './track-view';
 import { el } from './dom';
 import { liveLine } from './run-view';
 import { repoSquare } from './ticket-list';
 
 /** ホーム画面の描画（何も選んでいないとき）。値は必ず textContent で入れる。どの課題がどの段階か、誰の番か、何を聞かれているかを 1 画面で見せる */
-
-type RowStatus = 'waiting' | 'running' | 'idle';
-
-/** 6 つの段階の点と線。読み上げには段階の状態を渡す */
-function track(t: Ticket, status: RowStatus): HTMLElement {
-  return el(
-    'span',
-    {
-      class: 'track',
-      role: 'img',
-      'aria-label': `${stageNow(t)}（${STATUS_TEXT[status]}）`,
-    },
-    ...stageTrack(t, status).map((s) => el('i', { class: `node ${s.state}` })),
-  );
-}
-
-const STATUS_TEXT: Record<RowStatus, string> = {
-  waiting: 'あなたの判断待ち',
-  running: '実行中',
-  idle: '止まっています',
-};
 
 /** 行は 2 行。1 行目は題、2 行目は番号、repo の色の四角と種類（種類が無ければ repo 名）、ask。右に段階の点と線、いまの段階の名前。行ぜんたいが、そのチケットを開くボタン */
 function row(
@@ -138,8 +124,18 @@ export function homeView(args: {
   /** 実行の記録（いま何をしているかの元） */
   eventsOf: (id: string) => RunEvent[];
   open: (id: string) => void;
+  /** 相談の列（先頭が、いま本人に来ている 1 つ） */
+  queue: Consultation[];
+  card: CardDeps;
+  /** 判断待ちをすべて見る、を開いているか */
+  showAll: boolean;
+  toggleShowAll: () => void;
 }): HTMLElement {
   const {
+    queue,
+    card,
+    showAll,
+    toggleShowAll,
     tickets,
     runningId,
     askOf,
@@ -153,6 +149,8 @@ export function homeView(args: {
     runningId,
     askOf,
   );
+  const current = queue[0];
+  const applyingNow = isApplying();
   return el(
     'div',
     { class: 'home' },
@@ -166,26 +164,56 @@ export function homeView(args: {
         el(
           'h2',
           { class: 'home-headline' },
-          counts.yours
-            ? `決めてほしいことが ${counts.yours} 件あります`
-            : '決めてほしいことはありません',
+          applyingNow
+            ? '答えています'
+            : current
+              ? '相談が 1 つあります'
+              : 'いま相談はありません',
         ),
+        queue.length > 1 && !applyingNow
+          ? el(
+              'p',
+              { class: 'home-after' },
+              `このあとに ${queue.length - 1} 件`,
+            )
+          : null,
       ),
       el(
         'div',
         { class: 'home-summary' },
         summaryItem('実行中', counts.running, 'running'),
+        summaryItem('止まっている', stopped.length, ''),
         summaryItem('完了', counts.done, ''),
       ),
     ),
-    ...yours.map((g) =>
-      group(
-        g.title,
-        g.rows.length,
-        'is-yours',
-        ...g.rows.map((r) => waitingRow(r, open)),
-      ),
-    ),
+    reportNotice(card.redraw),
+    consultationCard(current, card, queue.length > 1),
+    counts.yours
+      ? el(
+          'section',
+          { class: 'home-section home-all' },
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'link',
+              'aria-expanded': String(showAll),
+              onclick: toggleShowAll,
+            },
+            `判断待ちをすべて見る (${counts.yours})`,
+          ),
+        )
+      : null,
+    ...(showAll
+      ? yours.map((g) =>
+          group(
+            g.title,
+            g.rows.length,
+            'is-yours',
+            ...g.rows.map((r) => waitingRow(r, open)),
+          ),
+        )
+      : []),
     running.length
       ? group(
           '動いているもの',

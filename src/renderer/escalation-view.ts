@@ -90,3 +90,10 @@ export function submitLabel(
 
 /** 「方針を書いて指示する」のように、書かないと意味が伝わらない選択肢 */
 export const needsFreeText = (o: Option): boolean => /方針.*指示/.test(o.text);
+
+/**
+ * ホームの相談の画面では答えられない選択肢（貼る欄が要る、方針や直してほしい点を書く）。
+ * 書く欄がホームには無いので、チケットを開いて答えてもらう
+ */
+export const needsTicketScreen = (o: Option): boolean =>
+  o.needsInput || needsFreeText(o) || /書く/.test(o.text);
