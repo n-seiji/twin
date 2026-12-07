@@ -1508,6 +1508,21 @@ ol {
   margin: 0;
 }
 
+/* 許可する操作の全文。折りたたまず、切らず、折り返して全部見せる */
+.permit-call {
+  margin-top: 8px;
+}
+
+.permit-call-label {
+  font: 12px/1.6 var(--mono);
+  color: var(--muted);
+}
+
+.answer-permit pre.permit-raw {
+  max-height: none;
+  overflow: visible;
+}
+
 .option-head {
   display: flex;
   align-items: baseline;

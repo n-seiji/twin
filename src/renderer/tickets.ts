@@ -31,6 +31,7 @@ import { waitForRun, type ApplyDeps } from './bundle-apply';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { chevronLeft, clear, el, errorText } from './dom';
 import { answerPanel } from './answer-panel';
+import { permitSignature } from '../shared/permit';
 import {
   CI_GIVE_UP_TEXT,
   CI_WAIT_TEXT,
@@ -164,6 +165,7 @@ export function mountTickets(
               escalation,
               parsed: parseEscalation(escalation.body),
               pullRequests: d.pullRequests,
+              permit: d.permit,
             });
             drawList();
           })
@@ -195,7 +197,10 @@ export function mountTickets(
             ? {
                 reason,
                 options: d.parsed.options,
-                blocked: d.parsed.blocked?.command,
+                // 許可の相談は、操作の全文と入力の印（コアの記録）が同じものだけを 1 つにまとめる
+                blocked: d.permit
+                  ? permitSignature(d.permit)
+                  : d.parsed.blocked?.command,
               }
             : askOf(ticket)
               ? { reason }
@@ -693,7 +698,9 @@ export function mountTickets(
           ciWaitingId() === id,
         ),
       ),
-      answering ? answerPanel(t, detail.comments, detail.pullRequests) : null,
+      answering
+        ? answerPanel(t, detail.comments, detail.pullRequests, detail.permit)
+        : null,
       requestSection(t.body),
       // 相談に答えるときは、PR は相談の中に出している
       pullRequestSection(

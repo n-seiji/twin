@@ -181,6 +181,30 @@ export interface StagePromptInput {
   kind?: TicketKind;
   /** このチケットが通るステージ */
   route?: Stage[];
+  /** 本人が許可した操作（この実行だけ、1 回だけ）。プログラムが書く節で、入力を全文のまま返す */
+  permits?: { n: number; tool: string; input: string }[];
+}
+
+/** 許可した操作の節。入力は正規化した JSON のまま。囲みは、入力の中の ` より長くして閉じさせない */
+function permitSection(permits: StagePromptInput['permits']): string {
+  if (!permits?.length) return '';
+  const blocks = permits.map((p) => {
+    const longest = Math.max(
+      0,
+      ...(p.input.match(/`+/g) ?? []).map((m) => m.length),
+    );
+    const fence = '`'.repeat(Math.max(3, longest + 1));
+    return `### 操作 ${p.n}: ${p.tool}\n${fence}json\n${p.input}\n${fence}`;
+  });
+  return `\n## 本人が許可した操作（プログラムが書いた節）
+本人が、止められていた次の操作を、1 回だけ許可しました。
+- 許可した操作ごとに、次の道具の呼び出しを、まったく同じ内容で、もう一度だけ実行してください。これは、先に出した「再試行しない」という指示の、この呼び出しだけの例外です
+- 道具の名前も、入力のすべての項目（description や timeout も含む）も、1 文字も変えないでください。1 文字でも違う呼び出しと、同じ呼び出しの 2 回目は、また止められます
+- これは一般的な許可ではありません。ほかの操作や、似た操作を許可したものではなく、この実行が終わると失効します
+- 許可した操作が、いまの作業に不要になったときは、実行しなくてかまいません
+
+${blocks.join('\n\n')}
+`;
 }
 
 export interface Scope {
@@ -240,7 +264,7 @@ ${stageGuide(i.stage, i.kind)
 ## 作業場所
 - ワークスペース: ${i.workspace}
 - 作業ブランチ: ${i.branch}（ベース: ${i.baseBranch}）
-${i.repoInstructions ? `\n## このリポジトリの指示（WORKFLOW.md）\n${i.repoInstructions}\n` : ''}${
+${i.repoInstructions ? `\n## このリポジトリの指示（WORKFLOW.md）\n${i.repoInstructions}\n` : ''}${permitSection(i.permits)}${
     i.notes.length
       ? `\n## 今回特に踏まえること\n${i.notes.map((n) => `- ${n}`).join('\n')}\n`
       : ''
@@ -764,6 +788,8 @@ export function stageComment(
   stage: Stage,
   out: StageOutput,
   run: string,
+  /** 分身の本体が書く記録（許可した操作を使ったか）。分身の文章とは別に、末尾に足す */
+  note = '',
 ): string {
   const scope =
     isText(out.goal) && isText(out.smallest_change)
@@ -772,7 +798,7 @@ export function stageComment(
   return `${marker('stage', { stage, run, outcome: out.outcome })}
 ### ${STAGE_LABEL[stage]}
 
-${scope}${withoutSignature(out.summary_markdown)}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${FOOTER}`;
+${scope}${withoutSignature(out.summary_markdown)}${out.pr_url ? `\n\nPR: ${out.pr_url}` : ''}${note}${FOOTER}`;
 }
 
 /**

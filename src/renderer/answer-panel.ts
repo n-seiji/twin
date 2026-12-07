@@ -6,12 +6,14 @@ import type {
 } from '../shared/types';
 import { PR_EXCERPT_LINES, commentBody, pullRequestCard } from './body-view';
 import { recommendWords } from '../shared/escalation';
+import type { PermitOffer } from '../shared/permit';
 import { el, errorText } from './dom';
 import {
   answerText,
   blockedSentence,
   explanationRows,
   currentEscalation,
+  isPermitOption,
   isOpenableUrl,
   lookAtTitle,
   parseEscalation,
@@ -98,15 +100,27 @@ export function submitAnswer(
   selected: Escalation['options'][number] | undefined,
   extra = '',
   pasted = '',
+  /** 許可の中身（コアの記録から読み直したもの）。許可の選択肢を選んだときだけ使う */
+  permit?: PermitOffer,
 ): Promise<RunState> {
   const answer = answerText(selected, extra, pasted);
   const pasteKey = `${t.id}#${escalation?.id ?? ''}`;
-  return window.twin.answerTicket(t.id, answer, escalation?.id).then((s) => {
-    drafts.delete(t.id);
-    pastes.delete(pasteKey);
-    choices.delete(t.id);
-    return s;
-  });
+  // 許可として送るのは、選択肢の番号だけ。許可の中身は、コアが止めたときに残した記録から作る
+  const permitOption =
+    selected &&
+    isPermitOption(selected) &&
+    permit?.option === selected.number &&
+    permit.commentId === escalation?.id
+      ? selected.number
+      : undefined;
+  return window.twin
+    .answerTicket(t.id, answer, escalation?.id, permitOption)
+    .then((s) => {
+      drafts.delete(t.id);
+      pastes.delete(pasteKey);
+      choices.delete(t.id);
+      return s;
+    });
 }
 
 /** 分身の説明: 止めた操作ごとに、したかったことと代わりにしたこと。質問のすぐ下、一般的な背景より先に出す */
@@ -146,6 +160,54 @@ export function blockedBlock(
     ),
   );
 }
+
+/**
+ * 許可する操作の全文。折りたたまず、切らず、選択肢のすぐ上に出す（本人が全文を見て決める）。
+ * 分身が実行するのは、ここに出した呼び出しそのままの 1 回だけ。値はコアの記録から来る（確認のコメントの文面ではない）
+ */
+export function permitBlock(
+  permit: PermitOffer,
+  blocked: Escalation['blocked'] | undefined,
+  kind: string | undefined,
+): HTMLElement {
+  return el(
+    'section',
+    { class: 'answer-section answer-permit' },
+    el('h4', { class: 'answer-label' }, '許可すると、分身が実行する操作'),
+    blocked ? commentBody(blockedSentence(blocked, kind)) : null,
+    el(
+      'p',
+      { class: 'muted' },
+      '実行するのは、下の呼び出しそのままの 1 回だけです。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。',
+    ),
+    ...permit.calls.map((c) =>
+      el(
+        'div',
+        { class: 'permit-call' },
+        el('span', { class: 'permit-call-label' }, `操作 ${c.n}: ${c.tool}`),
+        el('pre', { class: 'permit-raw' }, c.display),
+      ),
+    ),
+  );
+}
+
+/** 許可の選択肢を、記録の裏付けがあるものだけに絞る。文面だけ許可に見える選択肢は出さない（出せなかったことを知らせる） */
+export function offeredOptions(
+  options: Escalation['options'],
+  permit: PermitOffer | undefined,
+  escalationId: number | undefined,
+): { options: Escalation['options']; hidden: boolean } {
+  const backed = (o: Escalation['options'][number]) =>
+    !isPermitOption(o) ||
+    (permit !== undefined &&
+      permit.commentId === escalationId &&
+      permit.option === o.number);
+  const shown = options.filter(backed);
+  return { options: shown, hidden: shown.length !== options.length };
+}
+
+export const PERMIT_UNAVAILABLE =
+  '「許可する」は、この環境では出せません（古い確認か、別の Mac で出した確認です）。';
 
 function lookAtList(
   items: Escalation['lookAt'],
@@ -195,10 +257,16 @@ export function answerPanel(
   t: Ticket,
   comments: TicketComment[],
   pullRequests: PullRequest[],
+  permit?: PermitOffer,
 ): HTMLElement {
   const escalation = currentEscalation(comments);
   const parsed = escalation ? parseEscalation(escalation.body) : undefined;
-  const options = parsed?.options ?? [];
+  const { options, hidden: permitHidden } = offeredOptions(
+    parsed?.options ?? [],
+    permit,
+    escalation?.id,
+  );
+  const permitShown = options.some(isPermitOption);
   const choice = choices.get(t.id);
   let selected = options.find(
     (o) =>
@@ -221,6 +289,7 @@ export function answerPanel(
   });
   pasteText.value = pastes.get(pasteKey) ?? '';
   const pasteLabel = el('label', { class: 'answer-label', for: pasteText.id });
+  const composeBox = el('div', { class: 'answer-compose' });
   const pasteBox = el(
     'div',
     { class: 'answer-compose' },
@@ -248,6 +317,8 @@ export function answerPanel(
       ? '選んだ答えに添えたいことがあれば'
       : '選択肢に当てはまらないときは、方針をここに書く';
     submit.textContent = submitLabel(selected, extra);
+    // 許可には補足を付けない（許可するのは、見せた操作だけ）
+    composeBox.hidden = Boolean(selected && isPermitOption(selected));
     const asksPaste = Boolean(selected?.needsInput);
     pasteBox.hidden = !asksPaste;
     pasteLabel.textContent = selected?.inputHint ?? '';
@@ -288,6 +359,7 @@ export function answerPanel(
       selected,
       text.value,
       pasteText.value,
+      permit,
     ).catch((e: unknown) => {
       status.textContent = sendFailure(errorText(e));
       setBusy(false);
@@ -309,6 +381,7 @@ export function answerPanel(
     pasteText,
     ...cards.map((c) => c.querySelector('input') as HTMLInputElement),
   );
+  composeBox.append(textLabel, text);
   sync();
 
   return el(
@@ -327,7 +400,7 @@ export function answerPanel(
           el('p', { class: 'answer-background' }, parsed.background),
         )
       : null,
-    parsed?.blocked
+    parsed?.blocked && !permitShown
       ? blockedBlock(parsed.blocked, escalation?.marker?.attrs.reason)
       : null,
     !parsed?.question && escalation
@@ -336,6 +409,9 @@ export function answerPanel(
           { class: 'answer-raw' },
           commentBody(stripMarkers(escalation.body)),
         )
+      : null,
+    permit && permitShown
+      ? permitBlock(permit, parsed?.blocked, escalation?.marker?.attrs.reason)
       : null,
     cards.length
       ? el(
@@ -348,6 +424,7 @@ export function answerPanel(
           ...cards,
         )
       : null,
+    permitHidden ? el('p', { class: 'muted' }, PERMIT_UNAVAILABLE) : null,
     prSection(pullRequests),
     parsed?.recommendedReason
       ? section(
@@ -362,7 +439,7 @@ export function answerPanel(
       ? section('見てほしいもの', lookAtList(parsed.lookAt, pullRequests))
       : null,
     pasteBox,
-    el('div', { class: 'answer-compose' }, textLabel, text),
+    composeBox,
     el(
       'div',
       { class: 'row' },

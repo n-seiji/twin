@@ -14,6 +14,7 @@ import {
   OWNER_CREDENTIAL_PATHS,
   summarizeInput,
   type BlockedOperation,
+  type GrantGate,
   type GuardContext,
   type GuardDecision,
 } from './guard';
@@ -47,6 +48,8 @@ export interface AgentRunOptions {
   appIdentity?: boolean;
   auth: AuthCredentials;
   guard: GuardContext;
+  /** 本人が許可した呼び出し（仕様書 9.3.1）。ステージのリードの実行だけに渡す。レビュアーなどには渡さない */
+  grants?: GrantGate;
   /** 最後の出力の JSON スキーマ。無ければ文章のまま受け取る（result.text） */
   schema?: Record<string, unknown>;
   /**
@@ -219,6 +222,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
         kind: 'denied',
         text: `${summarizeInput(tool, input)} → ${d.reason}`,
       }),
+    o.grants,
   );
 
   const NO_TOOLS_MESSAGE = 'この呼び出しでは、どの道具も使えません';

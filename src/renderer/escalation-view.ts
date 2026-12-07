@@ -5,9 +5,11 @@ import {
   parseEscalation,
   type Escalation,
 } from '../shared/escalation';
+import { PERMIT_SUBMIT_LABEL, isPermitOption } from '../shared/permit';
 import type { PullRequest } from '../shared/types';
 
 export {
+  isPermitOption,
   blockedSentence,
   currentEscalation,
   escalationHeadline,
@@ -69,6 +71,8 @@ export function answerText(
 ): string {
   const note = extra.trim();
   if (!selected) return note;
+  // 許可の返答は、選択肢の行だけ（補足も貼った文字も付けない。許可するのは見せた操作だけ）
+  if (isPermitOption(selected)) return `${selected.number}. ${selected.text}`;
   const input = selected.needsInput ? pasted.trim() : '';
   const head = `${selected.number}. ${selected.text}`;
   return [note ? `${head}\n${note}` : head, input ? fenced(input) : '']
@@ -95,6 +99,7 @@ export function submitLabel(
   selected: Option | undefined,
   extra: string,
 ): string {
+  if (selected && isPermitOption(selected)) return PERMIT_SUBMIT_LABEL;
   if (selected) return `${selected.number} を選んで送る`;
   return extra.trim() ? '方針を送る' : '選んで送る';
 }

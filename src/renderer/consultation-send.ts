@@ -4,6 +4,7 @@ import {
   type Escalation,
 } from './escalation-view';
 import type { AskGroup } from '../shared/ask-group';
+import { permitKey, type PermitOffer } from '../shared/permit';
 import type { PullRequest, TicketComment, TicketDetail } from '../shared/types';
 import { blockedSentence, explanationRows } from './escalation-view';
 
@@ -18,6 +19,8 @@ export interface ConsultDetail {
   parsed: Escalation;
   /** 作業ブランチの PR（読めたもの）。マージの確認で、どの PR か、どれだけの変更かを見せるのに使う */
   pullRequests: PullRequest[];
+  /** 許可の選択肢があるとき、その中身（コアの記録から。見せる全文と、許可が指す入力の印） */
+  permit?: PermitOffer;
 }
 
 /** カードに出した選択肢のうち、答えの中身を決めるところ（これが、送る直前の確認と食い違ったら送らない） */
@@ -26,10 +29,18 @@ export interface ShownOption {
   text: string;
   consequence: string;
   needsInput: boolean;
+  /** 許可の選択肢のとき、見せた許可の中身の印（permitKey）。読み直したものと違えば送らない */
+  permitKey?: string;
 }
 
 export type SendCheck =
-  | { ok: true; escalation: TicketComment; option: Option }
+  | {
+      ok: true;
+      escalation: TicketComment;
+      option: Option;
+      /** 読み直した、いまの許可の中身（許可の選択肢のとき） */
+      permit?: PermitOffer;
+    }
   | { ok: false; reason: string };
 
 const skip = (reason: string): SendCheck => ({ ok: false, reason });
@@ -43,7 +54,7 @@ const skip = (reason: string): SendCheck => ({ ok: false, reason });
 export function checkSend(
   shownEscalationId: number,
   shown: ShownOption,
-  fresh: Pick<TicketDetail, 'comments'> & {
+  fresh: Pick<TicketDetail, 'comments' | 'permit'> & {
     ticket: Pick<TicketDetail['ticket'], 'needsHuman'>;
   },
 ): SendCheck {
@@ -60,7 +71,22 @@ export function checkSend(
     return skip(`${shown.number} の「選ぶと」が、見せたものと違います`);
   if (own.needsInput !== shown.needsInput)
     return skip(`${shown.number} の入力欄の有無が、見せたものと違います`);
-  return { ok: true, escalation, option: own };
+  // 許可は、見せた操作の全文と同じものにだけ。読み直したときに操作が変わっていたら、許可しない
+  if (
+    shown.permitKey !== undefined &&
+    (!fresh.permit ||
+      fresh.permit.option !== shown.number ||
+      permitKey(fresh.permit) !== shown.permitKey)
+  )
+    return skip('許可する操作が、見せたものと違います（許可しませんでした）');
+  return {
+    ok: true,
+    escalation,
+    option: own,
+    ...(shown.permitKey !== undefined && fresh.permit
+      ? { permit: fresh.permit }
+      : {}),
+  };
 }
 
 const parseOptions = (c: TicketComment): Option[] =>

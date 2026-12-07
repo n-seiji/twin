@@ -35,7 +35,16 @@ import {
   type AnswerRecord,
   type ConsultationRecord,
 } from './landing';
-import { monthSpend, runTicket } from './orchestrator';
+import {
+  armGrant,
+  createGrant,
+  expireGrants,
+  permitOfferFor,
+  trustedDenial,
+  type DenialRecord,
+} from './grants';
+import { monthSpend, runTicket, type OrchestratorDeps } from './orchestrator';
+import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { redact } from './redact';
 import { applyProposal, cancelProposal } from './route-apply';
 import { readRunLog } from './run-log';
@@ -56,6 +65,8 @@ export class TwinService implements CoreRpc {
   /** 手順の変更の適用ややめるを、1 つずつ順に動かすための列（同じカードの読み書きが重ならないように） */
   private routeQueue: Promise<unknown> = Promise.resolve();
   private readonly agent?: typeof runAgent;
+  /** テスト用に差し替えられる、チケットの実行のエージェントと外部コマンド */
+  private readonly runDeps: Partial<Pick<OrchestratorDeps, 'agent' | 'exec'>>;
 
   constructor(
     private readonly home: TwinHome,
@@ -68,10 +79,12 @@ export class TwinService implements CoreRpc {
       workspaces?: Workspaces;
       /** テスト用に差し替えられる、「分身に聞く」のエージェント */
       agent?: typeof runAgent;
+      run?: Partial<Pick<OrchestratorDeps, 'agent' | 'exec'>>;
     },
   ) {
     home.ensure();
     this.agent = deps?.agent;
+    this.runDeps = deps?.run ?? {};
     this.tracker = deps?.tracker ?? new Tracker(ghCli());
     this.workspaces = deps?.workspaces ?? new Workspaces();
   }
@@ -101,19 +114,32 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     const { repos, defaults } = this.home.loadConfig();
-    const [ticket, comments, prs] = await Promise.all([
+    const [ticket, comments, prs, owner] = await Promise.all([
       this.tracker.getTicket(ref),
       this.tracker.getComments(ref),
       this.tracker.listPullRequests(
         repos,
         branchName(ref, defaults.branch_prefix),
       ),
+      this.tracker.viewer(),
     ]);
+    // 許可の有無と見せる全文は、コアの記録から決める（コメントの文面は使わない）
+    const permit = ticket.needsHuman
+      ? permitOfferFor(
+          this.home,
+          id,
+          comments.findLast(
+            (c) => c.author === owner && c.marker?.kind === 'escalation',
+          ),
+          owner,
+        )
+      : undefined;
     return {
       ticket,
       comments,
       pullRequests: prs.pullRequests.filter((pr) => belongsToTicket(pr, ref)),
       pullRequestErrors: prs.errors,
+      ...(permit ? { permit } : {}),
     };
   }
 
@@ -192,6 +218,7 @@ export class TwinService implements CoreRpc {
       auth,
       signal: abort.signal,
       emit: (e) => this.hooks.onRunEvent(e),
+      ...this.runDeps,
     })
       .catch((error: unknown) => {
         const event: RunEvent = {
@@ -226,6 +253,8 @@ export class TwinService implements CoreRpc {
     text: string,
     auth: AuthCredentials,
     consultationId?: number,
+    /** 許可の選択肢を選んだときの、その番号（許可の中身は、コアの記録から作る。画面が送った値は使わない） */
+    permitOption?: number,
   ): Promise<RunState> {
     const answer = text.trim();
     if (!answer) throw new Error('返答を入力してください');
@@ -238,6 +267,7 @@ export class TwinService implements CoreRpc {
     // 投稿の待ち中に別の実行が始まると、コメントだけ書かれて実行が断られ、再送で二重になる。先に枠を取る
     const abort = new AbortController();
     this.current = { ticket: id, abort };
+    let grantId: string | undefined;
     try {
       // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
       const comments = await this.tracker.getComments(ref);
@@ -250,6 +280,33 @@ export class TwinService implements CoreRpc {
         throw new Error(
           '答えようとした確認より新しい確認が出ています。画面を開き直して、新しい確認に答えてください',
         );
+      // 許可: 止めた時点の入力を残したコアの記録がある確認にだけ、その番号の選択肢で許可できる。返答の文もコアが決める
+      let denial: DenialRecord | undefined;
+      if (permitOption !== undefined) {
+        denial = trustedDenial(this.home, id, latest, owner);
+        if (
+          !denial ||
+          consultationId === undefined ||
+          denial.commentId !== consultationId ||
+          denial.permitOption !== permitOption
+        )
+          throw new Error(
+            'この確認には、許可して実行できる操作の記録がありません（古い確認や、別の Mac で出した確認です）。「この操作なしで続ける」を選ぶか、方針を書いてください',
+          );
+        if (answer !== `${permitOption}. ${PERMIT_OPTION_TEXT}`)
+          throw new Error(
+            '許可には補足を付けられません（許可するのは、見せた操作だけです）。補足を消して、もう一度送ってください',
+          );
+      }
+      // 新しい答えは、前の確認への許可を置き換える
+      expireGrants(this.home, id, 'superseded', (t) => this.logInfo(id, t));
+      if (denial) {
+        grantId = createGrant(this.home, denial).id;
+        this.logInfo(
+          id,
+          `許可を作りました（確認 ${denial.escalationId}、操作 ${denial.calls.length} 件: ${[...new Set(denial.calls.map((c) => c.tool))].join('、')}）`,
+        );
+      }
       const escalation = lastTrustedEscalation(comments, owner, {
         ticket: id,
         consultations: this.home.readJsonl<ConsultationRecord>(
@@ -270,6 +327,8 @@ export class TwinService implements CoreRpc {
         ...consultation,
       } satisfies AnswerRecord);
       const posted = await this.tracker.comment(ref, answer);
+      // 返答が書けてから、許可に答えの印を付ける（付くまで、許可は実行に渡らない）
+      if (grantId) armGrant(this.home, grantId, posted.id);
       this.home.appendJsonl('state/answers.jsonl', {
         ticket: id,
         commentId: posted.id,
@@ -277,10 +336,31 @@ export class TwinService implements CoreRpc {
         ...consultation,
       } satisfies AnswerRecord);
     } catch (error) {
+      if (grantId)
+        expireGrants(this.home, id, 'answer_failed', (t) =>
+          this.logInfo(id, t),
+        );
       this.current = undefined;
       throw error;
     }
     return this.launch(ref, id, auth, abort);
+  }
+
+  /** 実行の記録（画面とログ）に、1 行足す。許可の作成と失効など、実行の外で起きることに使う。秘密は伏せる */
+  private logInfo(ticket: string, text: string): void {
+    const event: RunEvent = {
+      ticket,
+      kind: 'info',
+      text: redact(text),
+      at: new Date().toISOString(),
+    };
+    this.hooks.onRunEvent(event);
+    this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+      ticket,
+      event: 'info',
+      text: event.text,
+      at: event.at,
+    });
   }
 
   /** 保存してある「分身に聞く」の会話（新しい 100 件） */

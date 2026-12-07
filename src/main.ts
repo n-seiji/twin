@@ -314,13 +314,20 @@ ipcMain.handle('twin:runTicket', async (_e, id: string) =>
 );
 ipcMain.handle(
   'twin:answerTicket',
-  async (_e, id: string, text: string, consultationId?: number) =>
+  async (
+    _e,
+    id: string,
+    text: string,
+    consultationId?: number,
+    permitOption?: number,
+  ) =>
     rpc(
       'answerTicket',
       String(id),
       String(text ?? ''),
       await getAuthCredentials(),
       typeof consultationId === 'number' ? consultationId : undefined,
+      typeof permitOption === 'number' ? permitOption : undefined,
     ),
 );
 ipcMain.handle('twin:stopRun', () => rpc('stopRun'));

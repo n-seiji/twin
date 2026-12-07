@@ -78,7 +78,7 @@ const READ_PATH_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead']);
 const RECURSIVE_READ_TOOLS = new Set(['Grep', 'Glob']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
-const ALL_ESCALATIONS: EscalationKind[] = [
+export const ALL_ESCALATIONS: EscalationKind[] = [
   'open_pr',
   'merge_to_base',
   'deploy',
@@ -86,6 +86,30 @@ const ALL_ESCALATIONS: EscalationKind[] = [
   'data_deletion',
   'external_send',
 ];
+
+/**
+ * 本人の「許可」で通せる種類（仕様書 9.3.1）。本人が全文を見て 1 回だけ通す、という答えが成り立つものだけ。
+ * 種類を足すと、ここで決めないと型検査が落ちる（test/guard-grants.test.ts が、一覧との突き合わせも行う）。
+ * - open_pr、external_send: 許可できる（操作は 1 つのコマンドで、全文を見せられる）
+ * - merge_to_base: 着地（landing.ts）が、記録した承認で決める
+ * - deploy、payment、data_deletion: 今は、これまでの選択肢のまま
+ */
+export const PERMIT_POLICY: Record<EscalationKind, boolean> = {
+  open_pr: true,
+  merge_to_base: false,
+  deploy: false,
+  payment: false,
+  data_deletion: false,
+  external_send: true,
+};
+export const PERMITTABLE_KINDS: EscalationKind[] = ALL_ESCALATIONS.filter(
+  (k) => PERMIT_POLICY[k],
+);
+export const isPermittable = (
+  kind: string | undefined,
+): kind is EscalationKind =>
+  Object.hasOwn(PERMIT_POLICY, kind ?? '') &&
+  PERMIT_POLICY[kind as EscalationKind];
 
 interface Rule {
   kind:
@@ -486,6 +510,29 @@ export function decide(
   input: Record<string, unknown>,
   ctx: GuardContext,
 ): GuardDecision {
+  return decideWith(toolName, input, ctx);
+}
+
+/**
+ * 許可を使うときだけの判定: 止めた種類（skip）の規則を無かったことにして、もう一度決める。
+ * 先に当たった規則が許可できる種類でも、同じ呼び出しが後ろの規則（マージ、Issue への書き込み、別の種類など）にも触れるなら、
+ * ここで拒否が返る。許可で通せるのは、その種類の確認だけが理由で止まった呼び出しだけ
+ */
+export function decideIgnoring(
+  toolName: string,
+  input: Record<string, unknown>,
+  ctx: GuardContext,
+  skip: EscalationKind,
+): GuardDecision {
+  return decideWith(toolName, input, ctx, skip);
+}
+
+function decideWith(
+  toolName: string,
+  input: Record<string, unknown>,
+  ctx: GuardContext,
+  skip?: EscalationKind,
+): GuardDecision {
   const escalateOn = new Set(ctx.escalateOn ?? ALL_ESCALATIONS);
 
   if (READ_PATH_TOOLS.has(toolName) && readsProtected(toolName, input, ctx))
@@ -530,6 +577,7 @@ export function decide(
   if (toolName === 'Bash') {
     const cmd = String(input.command ?? '');
     for (const rule of RULES) {
+      if (skip !== undefined && rule.kind === skip) continue;
       const plain =
         rule.kind === 'issue_write' ||
         rule.kind === 'history_rewrite' ||
@@ -604,6 +652,8 @@ export function decide(
         behavior: 'deny',
         reason: `${toolName} は読み取りと判断できないため使えません`,
       };
+    // 本人の確認が要る、というのが唯一の拒否の理由なので、その確認を外す判定では通す
+    if (skip === 'external_send') return { behavior: 'allow' };
     const reason =
       'MCP 経由の書き込み（送信・作成・更新・削除など）は本人の確認が必要です';
     // external_send を escalateOn から外していても、書き込み自体は止める
@@ -640,7 +690,40 @@ export function summarizeInput(
 export interface BlockedOperation {
   kind: EscalationKind;
   reason: string;
+  /** 本人に見せる 1 行（summarizeInput。200 文字で切ってある）。許可の根拠にはしない */
   command: string;
+  /** ガードが止めたときの道具の名前と、入力そのもの（許可の根拠になる。無いものは、許可を出さない） */
+  tool?: string;
+  input?: Record<string, unknown>;
+  /**
+   * 許可の対象にできるか。許可できる種類で、かつ、その種類の規則を外した判定が allow になる（ほかの規則に触れない）ときだけ true
+   */
+  grantable?: boolean;
+}
+
+/** 本人の許可を、ガードが 1 回の呼び出しに使うための口（core/grants.ts の GrantSession） */
+export interface GrantGate {
+  /**
+   * 道具の名前と入力が、渡された許可の 1 件と完全に同じで、まだ使っていなければ、使用済みを記録してから true を返す。
+   * 使用済みを残せなかったときは false（通さない）。同じ tool_use id の 2 回目（フックと canUseTool）は、消費せずに true
+   */
+  use(req: {
+    tool: string;
+    input: Record<string, unknown>;
+    kind: EscalationKind;
+    toolUseId: string;
+  }): boolean;
+}
+
+/** 入力の複製。JSON にできない入力は undefined（許可の根拠にしない） */
+function snapshot(
+  input: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  try {
+    return JSON.parse(JSON.stringify(input)) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -654,6 +737,8 @@ export function createDenialRecorder(
     input: Record<string, unknown>,
     d: Extract<GuardDecision, { behavior: 'deny' }>,
   ) => void,
+  /** 本人が許可した呼び出し。レビュアー（readOnly）には使わない */
+  grants?: GrantGate,
 ) {
   const blocked: BlockedOperation[] = [];
   const seen = new Set<string>();
@@ -665,14 +750,31 @@ export function createDenialRecorder(
     toolUseId: string,
   ): GuardDecision => {
     const d = decide(tool, input, ctx);
-    if (d.behavior === 'allow' || seen.has(toolUseId)) return d;
+    if (d.behavior === 'allow') return d;
+    const kind = d.escalation;
+    // 通常の判定が「本人の確認が要る（許可できる種類）」という拒否のときだけ、許可を探す。ほかの拒否は変えない。
+    // その種類の規則を外してもなお拒否なら（複合コマンドが別の規則にも触れる）、許可があっても通さない
+    const copy = snapshot(input);
+    const grantable =
+      copy !== undefined &&
+      kind !== undefined &&
+      isPermittable(kind) &&
+      !ctx.readOnly &&
+      decideIgnoring(tool, input, ctx, kind).behavior === 'allow';
+    if (grantable && grants?.use({ tool, input, kind, toolUseId }))
+      return { behavior: 'allow' };
+    if (seen.has(toolUseId)) return d;
     seen.add(toolUseId);
     onDenied(tool, input, d);
-    if (d.escalation) {
+    if (kind) {
       blocked.push({
-        kind: d.escalation,
+        kind,
         reason: d.reason,
         command: summarizeInput(tool, input),
+        tool,
+        // 入力そのもの（後で書き換わっても、止めた時点の値を残す）
+        ...(copy ? { input: copy } : {}),
+        grantable,
       });
       numbers.set(toolUseId, blocked.length);
     }

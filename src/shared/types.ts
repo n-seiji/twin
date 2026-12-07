@@ -1,6 +1,7 @@
 // main・core・renderer で共有する型。
 
 import type { ChatMessage, ChatTurn } from './chat';
+import type { PermitOffer } from './permit';
 import type { ChatProposal } from './route-change';
 
 /** Claude をどう認証するか */
@@ -210,6 +211,8 @@ export interface TicketDetail {
   pullRequests: PullRequest[];
   /** PR を読めなかった repo のエラー。他の repo の PR は返す */
   pullRequestErrors: string[];
+  /** いまの確認で「許可する」を選べるとき、その中身（見せる全文）。コアの記録から作る。無ければ許可は出せない */
+  permit?: PermitOffer;
 }
 
 /** config.yaml（仕様書 5.2） */
@@ -310,6 +313,8 @@ export interface CoreRpc {
     auth: AuthCredentials,
     /** 画面が見せていた確認のコメントの id。最新の確認でなければ断る */
     consultationId?: number,
+    /** 許可の選択肢を選んだときの、その番号。許可の中身は、コアが止めたときに残した記録から作る */
+    permitOption?: number,
   ): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;
@@ -405,6 +410,7 @@ export interface TwinApi {
     id: string,
     text: string,
     consultationId?: number,
+    permitOption?: number,
   ): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;

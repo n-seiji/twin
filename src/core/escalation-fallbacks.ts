@@ -1,4 +1,5 @@
 import { describeBlocked } from '../shared/blocked';
+import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import {
   KIND_NAME,
   STAGE_LABEL,
@@ -35,7 +36,7 @@ export const blockedDetails = (ops: BlockedOperation[]) => ({
 });
 
 /**
- * 勧める案とその理由。分身の報告が勧めてよいのは「この操作なしで続ける」（選択肢 1）だけ。
+ * 勧める案とその理由。分身の報告が勧めてよいのは「この操作なしで続ける」だけ。許可（選択肢 1）は、どんな報告があっても勧めない。
  * 「自分で実行してから続ける」は、分身の言い分では勧めない（攻撃された分身が本人に実行させる流れを作れてしまう）。
  * 分身の報告に基づく推奨には recommended_by: 'twin' を付け、画面で「分身のおすすめ」と出す。
  * 報告が無いときは、ステージの出力から分かることだけで決める（こちらはプログラムのおすすめ）
@@ -44,10 +45,12 @@ function blockedRecommendation(
   stage: Stage,
   items: BlockedItem[],
   finished: boolean,
+  /** 「この操作なしで続ける」の選択肢の番号。許可の選択肢があるときは 2、ないときは 1 */
+  without: number,
 ): Pick<Escalation, 'recommended' | 'recommended_by' | 'recommended_reason'> {
   const fallback = finished
     ? {
-        recommended: 1,
+        recommended: without,
         recommended_reason: `${name(stage)}の作業はこの操作を除いて終わっているので、操作なしで続けても支障がないと見ています。`,
       }
     : {
@@ -64,7 +67,7 @@ function blockedRecommendation(
     .join(' ');
   if (rs.every((r) => !r.needed || r.recommend === 'without'))
     return {
-      recommended: 1,
+      recommended: without,
       recommended_by: 'twin',
       recommended_reason: rs.some((r) => r.needed)
         ? `分身の見立てです。${why}`.trim()
@@ -76,14 +79,37 @@ function blockedRecommendation(
   };
 }
 
-/** ガードが止めた操作のうち、本人に聞くもの。分身の説明（したかったこと・代わりにしたこと）があれば、先頭に出す */
+/** 許可の選択肢が見せる、道具の名前（Bash、mcp__...）。同じものは 1 つにまとめる */
+const toolNames = (items: BlockedItem[]) =>
+  [...new Set(items.map((i) => i.op.tool ?? i.op.command.split(' ')[0]))].join(
+    '、',
+  );
+
+/**
+ * ガードが止めた操作のうち、本人に聞くもの。分身の説明（したかったこと・代わりにしたこと）があれば、先頭に出す。
+ * permit: 許可できる操作だけのとき（core が止めた操作の記録を残してあるとき）、選択肢の 1 を「許可する」にする。
+ * 許可におすすめは付けない（分身の報告が勧められるのは「この操作なしで続ける」だけ）
+ */
 export function blockedEscalation(
   stage: Stage,
   items: BlockedItem[],
   out: StageOutput,
+  permit = false,
 ): Escalation {
   const finished = out.outcome === 'advance';
   const sentences = items.map((i) => describeBlocked(i.op.command, i.op.kind));
+  const withoutOption: Escalation['options'][number] = {
+    label: permit ? 'この操作なしで続ける' : 'この操作なしで続けさせる',
+    consequence: '分身はこの操作をせずに続きから進めます。',
+  };
+  const writeOption: Escalation['options'][number] = {
+    label: '方針を書いて指示する',
+    consequence: '下の欄に書いた方針で、分身が同じ段階をやり直します。',
+  };
+  const permitOption: Escalation['options'][number] = {
+    label: PERMIT_OPTION_TEXT,
+    consequence: `上に全文を出した${items.length > 1 ? ` ${items.length} 件の` : ''}操作（${toolNames(items)}）を、分身がそのまま 1 回だけ実行して続けます。コマンドや引数が 1 文字でも違うものと、同じ操作の 2 回目は、また止まって確認します。`,
+  };
   const explained = items.flatMap((i, idx) =>
     i.report
       ? [
@@ -99,25 +125,25 @@ export function blockedEscalation(
       : [],
   );
   return {
-    headline: `${name(stage)}: この操作なしで続けてよいか`,
-    background: `${name(stage)}の作業中に、分身が${sentences.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}`,
-    question: `分身が${sentences.join('。また、')}。この操作なしで続けますか、それともあなたが実行してから続けますか？`,
-    options: [
-      {
-        label: 'この操作なしで続けさせる',
-        consequence: '分身はこの操作をせずに続きから進めます。',
-      },
-      {
-        label: '自分で実行してから続けさせる',
-        consequence:
-          '分身は実行しません。あなたが実行したあと、ここで答えると続きから進めます。',
-      },
-      {
-        label: '方針を書いて指示する',
-        consequence: '下の欄に書いた方針で、分身が同じ段階をやり直します。',
-      },
-    ],
-    ...blockedRecommendation(stage, items, finished),
+    headline: permit
+      ? `${name(stage)}: この操作を許可してよいか`
+      : `${name(stage)}: この操作なしで続けてよいか`,
+    background: `${name(stage)}の作業中に、分身が${sentences.join('。また、')}。この種類の操作は、本人の確認なしには実行しない決まりなので止めました（実行されていません）。${permit ? '許可すると、分身は全文を見せた操作だけを、そのまま 1 回だけ実行します。' : ''}${finished ? `${name(stage)}の作業は、この操作を除いて終わっています。` : ''}`,
+    question: permit
+      ? `分身が${sentences.join('。また、')}。上に全文を出した操作を、分身が 1 回だけ実行してよいですか？`
+      : `分身が${sentences.join('。また、')}。この操作なしで続けますか、それともあなたが実行してから続けますか？`,
+    options: permit
+      ? [permitOption, withoutOption, writeOption]
+      : [
+          withoutOption,
+          {
+            label: '自分で実行してから続けさせる',
+            consequence:
+              '分身は実行しません。あなたが実行したあと、ここで答えると続きから進めます。',
+          },
+          writeOption,
+        ],
+    ...blockedRecommendation(stage, items, finished, permit ? 2 : 1),
     look_at: prLink(out),
     ...(explained.length ? { explanations: explained } : {}),
   };

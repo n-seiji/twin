@@ -1,11 +1,19 @@
 import type { AskGroup } from '../shared/ask-group';
 import type { Ticket, TicketDetail } from '../shared/types';
 import {
+  PERMIT_UNAVAILABLE,
   blockedBlock,
   explanationBlock,
+  offeredOptions,
   optionCard,
+  permitBlock,
   submitAnswer,
 } from './answer-panel';
+import {
+  PERMIT_SUBMIT_LABEL,
+  permitKey,
+  permitSignature,
+} from '../shared/permit';
 import {
   SkipSend,
   applyInOrder,
@@ -24,7 +32,11 @@ import {
 import type { Consultation } from './consultation-queue';
 import { recommendWords } from '../shared/escalation';
 import { el, errorText } from './dom';
-import { needsTicketScreen, type Escalation } from './escalation-view';
+import {
+  isPermitOption,
+  needsTicketScreen,
+  type Escalation,
+} from './escalation-view';
 import { stageNow } from './home';
 import { track } from './track-view';
 
@@ -180,8 +192,15 @@ export function consultationCard(
   const facts: LineFacts[] = lineFacts(c.group, details);
 
   // 答えられる選択肢（貼る欄や書く欄が要るものは、チケットを開いて答える）
-  const options = (parsed?.options ?? []).filter((o) => !needsTicketScreen(o));
-  const ticketOnly = (parsed?.options ?? []).filter(needsTicketScreen);
+  // 許可の選択肢は、コアの記録の裏付けがあるものだけ（文面だけ許可に見えるものは出さない）
+  const { options: backed, hidden: permitHidden } = offeredOptions(
+    parsed?.options ?? [],
+    first?.permit,
+    first?.escalation.id,
+  );
+  const options = backed.filter((o) => !needsTicketScreen(o));
+  const ticketOnly = backed.filter(needsTicketScreen);
+  const permitShown = options.some(isPermitOption);
   let selected = options.find((o) => o.number === state.pick);
 
   const submit = el('button', { type: 'button' }, '');
@@ -195,9 +214,13 @@ export function consultationCard(
       ? bundle
         ? '選んで答える'
         : '選んで送る'
-      : bundle
-        ? `${selected.number} を選んで ${n} 件に答える`
-        : `${selected.number} を選んで送る`;
+      : isPermitOption(selected)
+        ? bundle
+          ? `${PERMIT_SUBMIT_LABEL}（${n} 件）`
+          : PERMIT_SUBMIT_LABEL
+        : bundle
+          ? `${selected.number} を選んで ${n} 件に答える`
+          : `${selected.number} を選んで送る`;
     // 選んでいないときの理由は、押せないボタンの名前（「選んで答える」）が言っている
     const blocker =
       selected && n === 0
@@ -219,6 +242,8 @@ export function consultationCard(
       needsInput: pick.needsInput,
     };
     const chosen = checkedTickets();
+    // 許可は、最初に見せた操作と同じものを持つチケットにだけ（1 回の操作で、違う操作を許可しない）
+    const seen = first?.permit ? permitSignature(first.permit) : undefined;
     const left = c.tickets.filter((t) => state.unchecked.has(t.id));
     if (left.length) deps.leaveOut(left);
     report = undefined;
@@ -230,13 +255,30 @@ export function consultationCard(
           throw new SkipSend('相談の中身を読めていないので、答えませんでした');
         // 送る直前にそのチケットを読み直し、まだ本人の返答待ちで、読んだ確認と同じで、選択肢も見せたとおりのときだけ、
         // そのチケット自身の確認と、その確認の中の選択肢で答える（承認は、そのチケットの記録に結びつく）
+        const isPermit = isPermitOption(pick);
+        if (isPermit && (!read.permit || permitSignature(read.permit) !== seen))
+          throw new SkipSend(
+            '許可する操作が、見せたものと違うので、許可しませんでした',
+          );
         const check = checkSend(
           read.escalation.id,
-          shown,
+          {
+            ...shown,
+            ...(isPermit && read.permit
+              ? { permitKey: permitKey(read.permit) }
+              : {}),
+          },
           await deps.reread(t),
         );
         if (!check.ok) throw new SkipSend(check.reason);
-        return submitAnswer(t, check.escalation, check.option);
+        return submitAnswer(
+          t,
+          check.escalation,
+          check.option,
+          '',
+          '',
+          check.permit,
+        );
       },
     }));
     applying = items.map((i) => ({ ticket: i.ticket, state: 'waiting' }));
@@ -343,8 +385,16 @@ export function consultationCard(
     question && question !== title
       ? el('p', { class: 'answer-background' }, question)
       : null,
-    !bundle && parsed?.blocked
+    !bundle && parsed?.blocked && !permitShown
       ? blockedBlock(parsed.blocked, first?.escalation.marker?.attrs.reason)
+      : null,
+    // 許可の選択肢があるときは、操作の全文を、選択肢のすぐ上に開いて出す（まとめた相談では、全件が同じ操作）
+    first?.permit && permitShown
+      ? permitBlock(
+          first.permit,
+          parsed?.blocked,
+          first.escalation.marker?.attrs.reason,
+        )
       : null,
     cards.length
       ? el(
@@ -357,6 +407,7 @@ export function consultationCard(
           ...cards,
         )
       : null,
+    permitHidden ? el('p', { class: 'muted' }, PERMIT_UNAVAILABLE) : null,
     ticketOnly.length
       ? el(
           'p',

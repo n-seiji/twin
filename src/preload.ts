@@ -51,8 +51,14 @@ const api: TwinApi = {
   setTicketKind: (id, kind) =>
     ipcRenderer.invoke('twin:setTicketKind', id, kind),
   runTicket: (id) => ipcRenderer.invoke('twin:runTicket', id),
-  answerTicket: (id, text, consultationId) =>
-    ipcRenderer.invoke('twin:answerTicket', id, text, consultationId),
+  answerTicket: (id, text, consultationId, permitOption) =>
+    ipcRenderer.invoke(
+      'twin:answerTicket',
+      id,
+      text,
+      consultationId,
+      permitOption,
+    ),
   stopRun: () => ipcRenderer.invoke('twin:stopRun'),
   runState: () => ipcRenderer.invoke('twin:runState'),
   onRunEvent: (listener) => {

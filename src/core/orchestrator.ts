@@ -91,6 +91,17 @@ import type { Tracker } from './tracker';
 import { redact } from './redact';
 import { attachReports, parseBlockedReports } from './blocked-decision';
 import {
+  DENIALS_FILE,
+  GrantSession,
+  PERMIT_OPTION_NUMBER,
+  deniedCallsFor,
+  expireGrants,
+  grantNote,
+  type DeniedCall,
+  type DenialRecord,
+} from './grants';
+import { PERMIT_OPTION_TEXT } from '../shared/permit';
+import {
   githubWorkflowReader,
   loadWorkflow,
   renderTemplate,
@@ -291,7 +302,35 @@ function defaultBack(stage: Stage, route: Stage[]): Stage {
   return route[Math.max(route.indexOf(stage) - 1, 0)] as Stage;
 }
 
+/**
+ * 1 回の実行。許可（仕様書 9.3.1）は、答えが始めたこの実行だけのものなので、実行がどう終わっても、使わなかった分は失効させる
+ */
 export async function runTicket(
+  ref: TicketRef,
+  deps: OrchestratorDeps,
+): Promise<RunStatus> {
+  try {
+    return await runTicketOnce(ref, deps);
+  } finally {
+    try {
+      expireGrants(deps.home, ticketId(ref), 'run_ended', (text) =>
+        deps.home.appendJsonl(
+          `logs/${new Date().toISOString().slice(0, 10)}.jsonl`,
+          {
+            ticket: ticketId(ref),
+            event: 'info',
+            text,
+            at: new Date().toISOString(),
+          },
+        ),
+      );
+    } catch {
+      // 失効を残せなくても、実行の結果は変えない（次に開くときに、答えの検証と渡した印で失効する）
+    }
+  }
+}
+
+async function runTicketOnce(
   ref: TicketRef,
   deps: OrchestratorDeps,
 ): Promise<RunStatus> {
@@ -668,18 +707,29 @@ export async function runTicket(
     e: Escalation,
     details?: Parameters<typeof escalationComment>[3],
     attrs?: Record<string, string>,
+    /** 許可できる操作の記録（止めた時点の入力）。許可の選択肢を出す確認だけに渡す */
+    permit?: { stage: Stage; calls: DeniedCall[] },
   ) => {
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
+    const escalationId = `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`;
+    // 分身が書いた選択肢が許可の文面を真似ても、許可の選択肢には見えないようにする（許可は core の記録だけが決める）
+    const shown = permit
+      ? e
+      : {
+          ...e,
+          options: e.options.map((o) =>
+            o.label.trim() === PERMIT_OPTION_TEXT
+              ? {
+                  ...o,
+                  label: `${o.label}（分身が書いた文。実行の許可ではありません）`,
+                }
+              : o,
+          ),
+        };
     const posted = await tracker.comment(
       ref,
-      escalationComment(
-        `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
-        reason,
-        e,
-        details,
-        attrs,
-      ),
+      escalationComment(escalationId, reason, shown, details, attrs),
     );
     // 確認の印は本人のアカウントで誰でも書けるので、分身の本体が出したことを記録する。マージの確認は、この記録にあるものだけを読む
     home.appendJsonl('state/consultations.jsonl', {
@@ -688,6 +738,21 @@ export async function runTicket(
       reason,
       ...(attrs?.head ? { head: attrs.head } : {}),
     } satisfies ConsultationRecord);
+    if (permit) {
+      home.appendJsonl(DENIALS_FILE, {
+        ticket: id,
+        commentId: posted.id,
+        escalationId,
+        stage: permit.stage,
+        permitOption: PERMIT_OPTION_NUMBER,
+        calls: permit.calls,
+        at: new Date().toISOString(),
+      } satisfies DenialRecord);
+      log(
+        'info',
+        `許可できる操作の記録を残しました（確認 ${escalationId}、${permit.calls.length} 件）`,
+      );
+    }
     ticket = await tracker.setNeedsHuman(ticket as Ticket, true);
     log('escalated', `本人に確認: ${e.headline}`);
     return 'escalated' as const;
@@ -843,6 +908,22 @@ export async function runTicket(
       );
     if (!resumed) {
       log('stage', `${STAGE_LABEL[stage]}を進めています`);
+      // 本人が許可した操作は、答えが始めたこの実行のリードにだけ渡す。いまの確認への、アプリが書いた答えのままのものに限る
+      // （答えのあとに本人が別の返信を書いたら、渡さない）
+      const lastAsk = comments.findLast(
+        (c) => c.author === owner && c.marker?.kind === 'escalation',
+      );
+      const lastReply = humanRepliesAfterEscalation(comments, owner).replies.at(
+        -1,
+      );
+      const grantSession = GrantSession.open(
+        home,
+        id,
+        stage,
+        (g) =>
+          lastAsk?.id === g.commentId && lastReply?.id === g.answerCommentId,
+        (text) => log('info', text),
+      );
       const lead = await runAgentAs({
         prompt: stagePrompt({
           ticket,
@@ -857,11 +938,17 @@ export async function runTicket(
           scope,
           kind: ticket.kind,
           route,
+          permits: grantSession.entries.map((e) => ({
+            n: e.n,
+            tool: e.tool,
+            input: e.input,
+          })),
         }),
         cwd: workspace,
         twinHome: home.dir,
         git: gitAccess,
         auth: deps.auth,
+        grants: grantSession.entries.length ? grantSession : undefined,
         // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
         // 届ける操作（コミット、push、PR）だけを止める
         // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
@@ -881,6 +968,7 @@ export async function runTicket(
         signal,
         onEvent: onAgentEvent,
       });
+      const grantReport = grantSession.finish();
       record(stage, 'lead', lead);
       if (ticket.kind === 'investigation')
         await verifyNoDelivery(branch, config.defaults.base_branch);
@@ -898,7 +986,10 @@ export async function runTicket(
       const out: StageOutput = lead.output;
       notes = [];
 
-      await tracker.comment(ref, stageComment(stage, out, `r${step + 1}`));
+      await tracker.comment(
+        ref,
+        stageComment(stage, out, `r${step + 1}`, grantNote(grantReport)),
+      );
       if (
         out.decision &&
         out.decision.alternatives.length > 0 &&
@@ -923,6 +1014,25 @@ export async function runTicket(
         parseBlockedReports(out.blocked_actions),
       );
       const written = isEscalation(out.escalation) ? out.escalation : undefined;
+      // 止めた操作が、全部「許可できる種類で、ほかの規則に触れない」ものなら、分身の文章ではなく、プログラムが組んだ相談で聞く。
+      // 許可の選択肢は、止めた時点の入力の記録（TWIN_HOME）がある相談にだけ付ける
+      const permitCalls = consult.length
+        ? deniedCallsFor(consult.map((k) => k.op))
+        : undefined;
+      if (permitCalls) {
+        if (written)
+          log(
+            'info',
+            '止めた操作を許可できるので、分身が書いた確認ではなく、操作の全文を見せる確認にします',
+          );
+        return escalate(
+          consult[0]!.op.kind,
+          blockedEscalation(stage, consult, out, true),
+          blockedDetails(consult.map((k) => k.op)),
+          undefined,
+          { stage, calls: permitCalls },
+        );
+      }
       if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo'))
         return escalate(
           consult[0]?.op.kind ??
