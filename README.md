@@ -176,6 +176,8 @@ TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で ① を 1 回�
 
 `TWIN_CDP_PORT=<ポート> pnpm dev` は、テストからアプリの画面を操作するときだけ使います。普段は、画面を外から操作できる入口（Chromium のデバッグポート）を開けません。
 
+- 外部との通信の確認: 2026-12-07 に確認済み
+
 ### 依存パッケージの安全
 
 `pnpm-workspace.yaml` で次を設定している。
