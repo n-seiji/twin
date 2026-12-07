@@ -36,6 +36,7 @@ app.innerHTML = `
   <aside class="side">
     <h1 class="brand"><button type="button" id="brandButton" class="brand-button" aria-label="twin（ホームへ）">twin</button></h1>
     <button type="button" id="homeButton" class="nav-home">ホーム</button>
+    <button type="button" id="boardButton" class="nav-home">ボード</button>
     <div class="sidebar" id="sidebar"></div>
     <div class="side-foot">
       <span id="overview" class="muted"></span>
@@ -121,13 +122,21 @@ const settingsButton = document.getElementById(
   'settingsButton',
 ) as HTMLButtonElement;
 const homeButton = document.getElementById('homeButton') as HTMLButtonElement;
-// 「ホーム」を選んだ印は、設定を開いておらず、チケットも選んでいないとき
+const boardButton = document.getElementById('boardButton') as HTMLButtonElement;
+// 「ホーム」「ボード」を選んだ印は、設定を開いておらず、チケットも選んでいないとき、出ている方だけ
 let ticketOpen = false;
-function markHome(): void {
-  const on = settings.hidden && !ticketOpen;
-  homeButton.classList.toggle('active', on);
-  if (on) homeButton.setAttribute('aria-current', 'page');
-  else homeButton.removeAttribute('aria-current');
+let idleView: 'home' | 'board' = 'home';
+function markNav(): void {
+  const idle = settings.hidden && !ticketOpen;
+  for (const [button, id] of [
+    [homeButton, 'home'],
+    [boardButton, 'board'],
+  ] as const) {
+    const on = idle && idleView === id;
+    button.classList.toggle('active', on);
+    if (on) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
 }
 function showSettings(on: boolean): void {
   settings.hidden = !on;
@@ -135,7 +144,7 @@ function showSettings(on: boolean): void {
   readiness.hidden = on || !readinessText.textContent;
   settingsButton.classList.toggle('active', on);
   (document.getElementById('main') as HTMLElement).scrollTop = 0;
-  markHome();
+  markNav();
 }
 settingsButton.addEventListener('click', () =>
   showSettings(Boolean(settings.hidden)),
@@ -145,16 +154,24 @@ settingsButton.addEventListener('click', () =>
   () => showSettings(false),
 );
 window.addEventListener('twin:ticket-selected', (event) => {
-  ticketOpen = Boolean((event as CustomEvent<{ id?: string }>).detail?.id);
+  const detail = (
+    event as CustomEvent<{ id?: string; view?: 'home' | 'board' }>
+  ).detail;
+  ticketOpen = Boolean(detail?.id);
+  idleView = detail?.view ?? 'home';
   showSettings(false);
 });
-// 「ホーム」と「twin」の名前は、どの画面からでもホームへ戻る
-for (const id of ['homeButton', 'brandButton'])
+// 「ホーム」と「twin」の名前は、どの画面からでもホームへ、「ボード」はボードへ
+for (const [id, event] of [
+  ['homeButton', 'twin:go-home'],
+  ['brandButton', 'twin:go-home'],
+  ['boardButton', 'twin:go-board'],
+] as const)
   (document.getElementById(id) as HTMLButtonElement).addEventListener(
     'click',
-    () => window.dispatchEvent(new CustomEvent('twin:go-home')),
+    () => window.dispatchEvent(new CustomEvent(event)),
   );
-markHome();
+markNav();
 (
   document.getElementById('readinessButton') as HTMLButtonElement
 ).addEventListener('click', () => showSettings(true));

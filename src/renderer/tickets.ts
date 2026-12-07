@@ -12,6 +12,7 @@ import {
 } from '../shared/types';
 import { mountChat } from './chat-view';
 import { homeView } from './home-view';
+import { boardView } from './board-view';
 import { commentBody, pullRequestSection } from './body-view';
 import {
   headlineDue,
@@ -52,6 +53,23 @@ import {
   summarizeRun,
 } from './run-view';
 
+type ViewId = 'home' | 'board';
+const VIEW_KEY = 'twin.view';
+function loadView(): ViewId {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'board' ? 'board' : 'home';
+  } catch {
+    return 'home';
+  }
+}
+function saveView(v: ViewId): void {
+  try {
+    localStorage.setItem(VIEW_KEY, v);
+  } catch {
+    // 覚えられなくても、画面は動く
+  }
+}
+
 /** チケット一覧と詳細（仕様書 15 章）。データは GitHub Issue からだけ得る */
 
 const STATUS_TEXT: Record<string, string> = {
@@ -89,6 +107,9 @@ export function mountTickets(
   detailRoot: HTMLElement,
 ): void {
   let selected: string | undefined;
+  // 何も選んでいないときの右側: ホーム（1 件ずつ）かボード（全件を段階の列で）。最後に見た方を覚える
+  let view = loadView();
+  let expandDone = false;
   let renderedId: string | undefined;
   let tickets: Ticket[] = [];
   let tab: Tab = 'log';
@@ -235,7 +256,7 @@ export function mountTickets(
       queueMemory = separateTickets(queueMemory, ts);
     },
     redraw: () => {
-      if (!selected) renderHome();
+      if (!selected) renderIdle();
     },
     apply: applyDeps,
     reread: (t) => window.twin.getTicket(t.id),
@@ -253,11 +274,17 @@ export function mountTickets(
     drawList();
     void renderDetail();
     window.dispatchEvent(
-      new CustomEvent('twin:ticket-selected', { detail: { id } }),
+      new CustomEvent('twin:ticket-selected', { detail: { id, view } }),
     );
   };
-  // サイドバーの「ホーム」と名前。設定の画面を開いているときも、ホームが出る
-  window.addEventListener('twin:go-home', () => show());
+  // サイドバーの「ホーム」「ボード」と名前。設定の画面を開いているときも、その画面が出る
+  const showView = (next: ViewId) => {
+    view = next;
+    saveView(next);
+    show();
+  };
+  window.addEventListener('twin:go-home', () => showView('home'));
+  window.addEventListener('twin:go-board', () => showView('board'));
 
   // ---- 一覧 ----
   const listStatus = el('span', { class: 'muted' });
@@ -335,7 +362,7 @@ export function mountTickets(
         select: show,
       }),
     );
-    if (!selected) renderHome();
+    if (!selected) renderIdle();
   };
 
   clear(
@@ -522,6 +549,7 @@ export function mountTickets(
 
   const renderHome = () => {
     renderedId = undefined;
+    detailRoot.classList.remove('board-mode');
     detailRoot.classList.add('home-mode');
     clear(
       detailRoot,
@@ -551,11 +579,47 @@ export function mountTickets(
     chat.refresh();
   };
 
+  const renderBoard = () => {
+    renderedId = undefined;
+    detailRoot.classList.remove('home-mode');
+    detailRoot.classList.add('board-mode');
+    // 描き直しても、見ていた位置（横と、列ごとの縦）を保つ
+    const was = detailRoot.querySelector('.board');
+    const scrolls = {
+      left: was?.scrollLeft ?? 0,
+      tops: [...detailRoot.querySelectorAll('.col-cards')].map(
+        (n) => n.scrollTop,
+      ),
+    };
+    clear(
+      detailRoot,
+      boardView({
+        tickets,
+        runningId: runState.running,
+        askOf,
+        ciWaitingId: ciWaitingId(),
+        eventsOf: (id) => events.get(id) ?? [],
+        open: show,
+        expandDone,
+        toggleDone: () => {
+          expandDone = !expandDone;
+          renderBoard();
+        },
+      }),
+    );
+    const board = detailRoot.querySelector('.board');
+    if (board) board.scrollLeft = scrolls.left;
+    detailRoot
+      .querySelectorAll('.col-cards')
+      .forEach((n, i) => (n.scrollTop = scrolls.tops[i] ?? 0));
+  };
+  const renderIdle = () => (view === 'board' ? renderBoard() : renderHome());
+
   const renderDetail = async () => {
     const id = selected;
-    if (!id) return renderHome();
+    if (!id) return renderIdle();
     const seq = detailReq.begin();
-    detailRoot.classList.remove('home-mode');
+    detailRoot.classList.remove('home-mode', 'board-mode');
     // 同じチケットの描き直しでは、読み込み中の表示に差し替えない（画面が一瞬空になる）
     if (renderedId !== id)
       clear(detailRoot, el('p', { class: 'muted' }, '読み込み中…'));
@@ -632,7 +696,7 @@ export function mountTickets(
           'button',
           { type: 'button', class: 'link back', onclick: () => show() },
           chevronLeft(),
-          'ホームへ',
+          view === 'board' ? 'ボードへ' : 'ホームへ',
         ),
         el('h2', { class: 'ticket-title' }, t.title),
         el(
@@ -777,7 +841,12 @@ export function mountTickets(
     noteRunning(s);
     drawList();
   });
-  renderHome();
+  renderIdle();
+  window.dispatchEvent(
+    new CustomEvent('twin:ticket-selected', {
+      detail: { id: undefined, view },
+    }),
+  );
   void renderList();
 }
 
