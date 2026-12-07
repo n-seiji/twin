@@ -223,6 +223,8 @@ api:
   port: 4810 # ローカル API（127.0.0.1 のみ）
 preview:
   port_range: [4900, 4999]
+agentApp: # 任意。分身用の GitHub App（8.2）。秘密鍵は書かない（main がキーチェーンで暗号化して保存する）
+  appId: '1234567'
 ```
 
 - `repos` に無いリポジトリの Issue を扱ってはならない（MUST NOT）
@@ -438,14 +440,14 @@ route が implementation を含む種類は、結果共有（report）のあと�
 
 1. マージの許可は、アプリから送って記録された返答だけが持つ（`answers.jsonl`。GitHub に直接書かれた返信は許可に読まない）
 2. 確認と承認は、分身の本体が書いて記録したものだけを読む（`consultations.jsonl`、`approvals.jsonl`。記録の無い印は無視する）
-3. エージェントのシェルは OS のサンドボックスの中で動き、書けるのは、作業用のコピー、一時ディレクトリ、worktree のコミットに要る git の場所（8.2 の一覧）だけ。TWIN_HOME、共有のパッケージキャッシュ、root clone の `.git/config` と `hooks` などには書けない。TWIN_HOME は読むこともできない（`filesystem.denyRead`）
+3. エージェントのシェルは OS のサンドボックスの中で動き、書けるのは、作業用のコピー、一時ディレクトリ、worktree のコミットに要る git の場所（8.2 の一覧）だけ。TWIN_HOME、共有のパッケージキャッシュ、root clone の `.git/config` と `hooks` などには書けない。TWIN_HOME と本人の資格情報の置き場は、シェルからも、読む道具（Read / Grep / Glob / LS）からも読めない（`filesystem.denyRead` と、ガードの読み取りの拒否）
 4. 分身の本体の git は、すべて 8.3 の経路を通る（行き先を、エージェントが書けない情報から決め、設定が動かすプログラムを無効にする）。hooks、routes、`merge.verify` は GitHub のベースブランチから読む
 5. マージは、承認した sha を指定して行う（head が動いていれば GitHub が断る）
 6. Issue のコメントは、gh のトークンと API キーの値、既知の形の秘密を伏せてから送る
 
 保証**されない**こと:
 
-- エージェントは、本人の gh トークン（`GH_TOKEN`。サンドボックスの中の gh が、キーチェーンを読めないため環境変数で渡す）を持つ。サンドボックスはネットワークを絞らないので、本人のアカウントにできることは、ネットワーク越しにすべてできる。文字列の規則が止めるのは、よくある書き方だけ
+- エージェントは、本人の gh トークン（`GH_TOKEN`。サンドボックスの中の gh が、キーチェーンを読めないため環境変数で渡す。App の身元のときは App のトークン、8.2）を持つ。twin は許可するホストの一覧を設けないので、本人のアカウントにできることは、ネットワーク越しにすべてできる。文字列の規則が止めるのは、よくある書き方だけ
 - `supervised`（既定）が守るのは、エージェントの**間違い**であって、悪意あるエージェントではない
 - Write / Edit などのファイルの道具は、サンドボックスの外。ガードが、作業用のコピーの中（リンクをたどった先で判定）に限り、`.git`、`.gitmodules`、`.claude`、`.mcp.json` を拒む。シェルでこれらを書くことは、サンドボックスでは止めない（`.git` ファイルだけは止める）。Claude Code 自身が読むプロジェクトの設定（`.claude/settings.json` のフックなど）は、次の実行でサンドボックスの外で動く
 - 分身の本体が動かす `hooks.before_run`、`hooks.after_create`、`merge.verify` は、作業用のコピー（エージェントが書いたもの）の中で、サンドボックスの外で動く。コマンド自体は GitHub のベースブランチのものだが、`pnpm install` の `package.json` のスクリプトなど、作業用のコピーの中身が動く。まだサンドボックスに入れていない。Claude Code のサンドボックスの仕組みを単体で使う方法があるので、入れる予定
@@ -479,10 +481,22 @@ PR へのレビューコメントへの対応は、この手順に含まない�
   - `autoAllowBashIfSandboxed: false`: サンドボックスの中のコマンドも、ガード（9.3）を通す
   - `filesystem.allowWrite`: 作業用のコピー、一時ディレクトリ（`os.tmpdir()`、`/tmp`、`/var/tmp`）、worktree のコミットに要る git の場所だけ（`<common>` は root clone の `.git`）: `<common>/objects`（コミットのオブジェクト）、`<common>/refs/heads/<作業ブランチ>` とその `.lock`（ブランチの参照）、`<common>/logs/refs/heads/<作業ブランチ>`（reflog）、`<common>/worktrees/<名前>`（その worktree の HEAD、index、ORIG_HEAD、reflog）、`<common>/packed-refs.lock`（コミットが一度作って消す。許さないと、コミットのたびに stderr にエラーが出る）。共有のパッケージキャッシュ（`~/.npm`、`~/.cache`、`~/.local/state`、`~/.local/share/pnpm`、`~/Library/Caches`、`~/Library/pnpm`）は許さない。pnpm や npm のキャッシュ、gh の設定は、実行ごとの一時ディレクトリ（`os.tmpdir()/twin-run-*`。実行が終わると消す）に環境変数で向ける（`npm_config_store_dir`、`pnpm_config_store_dir`、`npm_config_cache`、`pnpm_config_cache_dir`、`XDG_CACHE_HOME`、`XDG_STATE_HOME`、`GH_CONFIG_DIR`）。共有のものは読めるが、パッケージは取り直す
   - `filesystem.denyWrite`（許可の中でも書けなくする）: TWIN_HOME（承認・確認・答えの記録。エージェントの環境変数には無いので、パスを明示して止める）、作業用のコピーの `.git` ファイル、`<common>/{config, config.worktree, hooks, info, HEAD, packed-refs, refs/remotes, refs/heads/<ベースブランチ>（と .lock）, objects/info}`、`<common>/worktrees/<名前>/{commondir, gitdir, config.worktree}`。許可に含まれないもの（ほかの worktree、タグ、ほかのブランチの参照、`refs/stash`）は、そもそも書けない。`git push -u` は、upstream の設定を書けず、`refs/remotes/origin/*` を更新できないので、push は通るが stderr にエラーが出る（終了コードは 0）
-  - `filesystem.denyRead`: TWIN_HOME（承認・確認・答えの記録）。エージェントに読ませない
-  - ネットワークは絞らない（`gh`、パッケージ、fetch のため）。サンドボックスが確認を求める `SandboxNetworkAccess` はガードが通す
+  - `filesystem.denyRead`: TWIN_HOME（承認・確認・答えの記録）と、本人の資格情報の置き場 `OWNER_CREDENTIAL_PATHS`（`guard.ts`。`~/.ssh`、`~/.gnupg`、`~/.config/gh`、`~/.git-credentials`、`~/.netrc`、`~/.docker`、`~/.aws`、`~/.npmrc`、`~/Library/Keychains`。`~/.gitconfig` は git が読むので入れない）。すべての実行で効く（App の身元かどうかに関わらない）。エージェントに読ませない。同じ一覧を、読む道具のガード（9.3）も使う。実際に読めないことは、実機でしか確かめられない
+  - ネットワーク: サンドボックスは、ネットワークのソケットをプロキシ経由に制限し、Unix ソケット（ssh-agent など）は許可しない限り拒む。twin は、許可するホストの一覧を設けない（`gh`、パッケージ、fetch のため）。ガードが `SandboxNetworkAccess`（サンドボックスが出す、未許可のホストへの接続の確認）を通す、という意味でだけ「絞らない」
 - ブランチの参照の置き場（`refs/heads/<作業ブランチ>` の親のディレクトリ）は、packed-refs にまとめられると無くなる。許可は参照のファイルだけなので、`Workspaces.gitTrust` が実行のたびに、親のディレクトリ（`refs/heads/…`、`logs/refs/heads/…`）を本体の権限で作っておく
-- サンドボックスが止めるのは、**シェルから起動したプロセスの書き込み**だけ。止めないもの: 読み取り（Agent SDK の既定の保護で、macOS のキーチェーンと `~/.config/gh/hosts.yml` は、実際に読めなかった（観測）。それ以外の認証情報の置き場は、twin は読み取りを制限していないので読める（TWIN_HOME だけは `denyRead` で読めない）。`GH_TOKEN` と、API キーのモードでは `ANTHROPIC_API_KEY` は、環境変数で渡すので読める）、ネットワーク、Write / Edit などのファイルの道具（ガードが、リンクをたどった先で作業用のコピーの中に限り、`.git`、`.gitmodules`、`.claude`、`.mcp.json` を、大文字小文字を区別せずに拒む。文字列と同じ種類の規則）、リポジトリの `.claude/settings.json` のフック（Claude Code 自身が起動するので、次の実行でサンドボックスの外で動く）、分身の本体が動かす `merge.verify` と `hooks.*`（作業用のコピーの中身を、サンドボックスの外で動かす）
+- サンドボックスが止めるのは、**シェルから起動したプロセスの書き込み**だけ。止めないもの: 読み取り（`denyRead` の一覧にある場所は、シェルから読めない。それ以外の認証情報のファイルは読める。`GH_TOKEN` と、API キーのモードでは `ANTHROPIC_API_KEY` は、環境変数で渡すので読める）、ネットワーク、Write / Edit などのファイルの道具（ガードが、リンクをたどった先で作業用のコピーの中に限り、`.git`、`.gitmodules`、`.claude`、`.mcp.json` を、大文字小文字を区別せずに拒む。文字列と同じ種類の規則）、リポジトリの `.claude/settings.json` のフック（Claude Code 自身が起動するので、次の実行でサンドボックスの外で動く）、分身の本体が動かす `merge.verify` と `hooks.*`（作業用のコピーの中身を、サンドボックスの外で動かす）
+
+**分身用の GitHub App（任意）。** `config.yaml` の `agentApp.appId` と、main が保存した秘密鍵（PEM。`AuthCredentials.agentAppKey` として、API キーと同じ経路で main から core に渡る）があるとき、Orchestrator は、エージェントを呼ぶ直前に毎回 installation トークンを作り（`src/core/agent-identity.ts`）、その呼び出しの `ghToken` にする。エージェントを呼ばない実行（着地だけ）では作らない。本体の Tracker、`gh pr ready`、マージは、これまでどおり本人のトークンで動く。
+
+- 作り方: RS256 の JWT（`iat` は 60 秒前、`exp` は 9 分後、`iss` は App ID）で `GET /repos/{repo}/installation`、続けて `POST /app/installations/{id}/access_tokens`（`repositories: [<repo 名>]`、`permissions: {contents: write, pull_requests: write}`）。各呼び出しに 20 秒の期限を付け、実行の中止（`AbortSignal`）も渡す。応答の `token` が空でない文字列で、`expires_at` が日付として読めることを確かめる。404 は「App が入っていない」、401 は「App ID か秘密鍵が違う」と日本語で返す
+- トークンの期限は 1 時間。使い回さず、呼び出しごとに作り直す（段階の途中で切れないようにするため）。1 つの呼び出し（ステージ）が 1 時間を超えると、その終わりには push できない
+- 作れなければ、その呼び出しを失敗（エージェントは動かさない）にして、理由を出す。本人のトークンへは切り替えない（ruleset が効かない状態で黙って動くのを防ぐ）。`appIdentity` なのにトークンが空なら、`buildAgentEnv` が例外を投げる（本人の `GH_TOKEN` を残さない）
+- エージェントの環境（`buildAgentEnv` の `appIdentity`）: `SSH_AUTH_SOCK`、`GIT_ASKPASS`、`SSH_ASKPASS` と、名前が `^(GH|GITHUB)_` で始まるもの、`(TOKEN|PAT|SECRET|PASSWORD|PASSWD|CREDENTIALS?|_KEY)$`（大文字小文字を区別しない）で終わるものを外す。Claude の認証変数は、外したあとに、`auth` のとおりに付け直す。`GH_TOKEN` は、作ったトークンだけにする。`GIT_TERMINAL_PROMPT=0`。origin が SSH でも HTTPS で push するため、既にある `GIT_CONFIG_*` の後ろに、`url.https://github.com/.insteadOf`（`ssh://git@github.com/` と `git@github.com:`）、空の `credential.helper`（システムの osxkeychain を外す）、`credential.https://github.com.helper`（`GH_TOKEN` から答える。github.com にだけ）を足す。`GIT_SSH_COMMAND` は設定しない（SDK のサンドボックスが ssh を包むので、効かない）
+- システムプロンプトに、App として動いていること、断られる操作（デフォルトブランチへの push、マージ、Issue のコメント、ラベル、`.github/workflows/` の変更）、ほかの資格情報を探さないこと、できなかったことを最後の出力に書くこと、トークンが約 1 時間であることを書く（App の身元のときだけ）
+- 設定しないときは、エージェントは本人のトークンで動く
+- 保証されること: シェルと、ファイルを読む道具から、`OWNER_CREDENTIAL_PATHS` と TWIN_HOME に届かない（サンドボックスの `denyRead`、Unix ソケットの拒否、ガードの読み取りの拒否）。ベースブランチに「リポジトリの管理者だけが更新できる」ruleset があれば、App のトークンによるデフォルトブランチへの更新、マージ、Issue へのコメントは、GitHub が断る。環境変数と git の設定（HTTPS への読み替え、credential helper）は、使いやすくするためのもので、エージェントが外せる。守りではない
+- 保証されないこと（開いたままの道）: `hooks.before_run`、`hooks.after_create`、`merge.verify` は、サンドボックスの外で本人の環境変数のまま動く。エージェントが書いたコード（verify が動かすテストなど）が、本人の SSH 鍵を使える。リポジトリの `.claude/settings.json` のフック。一覧に無い資格情報のファイル。App のトークン自体で、デフォルトブランチ以外のブランチの force push と削除、PR の編集（タイトルと本文が squash マージのメッセージになる）、タグとリリースの作成（公開リポジトリでは公開される）ができる
+- PR の作者は `<app-slug>[bot]` になる。コアは PR の作者を使っていない（作業ブランチの名前と、リポジトリ名で PR を見つける。`Tracker.listPullRequests`）ので、変更は要らない
 
 ### 8.3 git の経路
 
@@ -533,6 +547,7 @@ PR を出すとき（`supervised` と `dark`）は、タイトルを `type: 説�
 - Chromium のデバッグポートは、環境変数 `TWIN_CDP_PORT` を付けて起動したときだけ開く（開けると、エージェントがアプリの画面を外から操作して確認に答えられる）。付けないとき、画面内のブラウザの確認（`browser`）は `skipped` になる
 - 調査（noDelivery）の delivery の止め方は 4.2 に従う。結果共有（report）のステージも noDelivery で動かし、断る理由は調査と結果共有で言い分ける
 - エージェントのシェルは OS サンドボックスの中で動かす（8.2）
+- 読む道具（Read / Grep / Glob / LS / NotebookRead）はサンドボックスの外で動く。対象のパス（`~` を展開し、相対パスは作業用のコピーから解き、リンクをたどった先）が `OWNER_CREDENTIAL_PATHS`（8.2）か TWIN_HOME の中なら、相談せずに断る（「本人の資格情報と分身の記録は読めません」）。Grep / Glob で、その親を再帰して探すことと、Glob の `pattern`・Grep の `glob` が絶対パスや `~` で始まる場合も見る。辿れないリンクも断る
 - すべてのツール呼び出しをログに残す（16 章）
 
 ### 9.4 予算

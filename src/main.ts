@@ -4,13 +4,20 @@ import { randomUUID } from 'node:crypto';
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   shell,
   utilityProcess,
   WebContentsView,
   type UtilityProcess,
 } from 'electron';
-import { getAuthCredentials, getAuthView, updateAuth } from './main/secrets';
+import {
+  clearAgentAppKey,
+  getAuthCredentials,
+  getAuthView,
+  saveAgentAppKey,
+  updateAuth,
+} from './main/secrets';
 import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
 import {
   PREVIEW_TITLE,
@@ -244,6 +251,21 @@ ipcMain.handle(
   'twin:updateAuthSettings',
   (_event, update: AuthSettingsUpdate) => updateAuth(update),
 );
+/** PEM の秘密鍵は 2 KB ほど。大きなファイルを読まないための上限 */
+const MAX_KEY_FILE_BYTES = 16 * 1024;
+ipcMain.handle('twin:loadAgentAppKey', async () => {
+  const picked = await dialog.showOpenDialog({
+    title: '分身用の GitHub App の秘密鍵（.pem）',
+    properties: ['openFile'],
+    filters: [{ name: '秘密鍵', extensions: ['pem'] }],
+  });
+  const file = picked.filePaths[0];
+  if (picked.canceled || !file) return undefined;
+  if (fs.statSync(file).size > MAX_KEY_FILE_BYTES)
+    throw new Error('秘密鍵のファイルとしては大きすぎます');
+  return saveAgentAppKey(fs.readFileSync(file, 'utf8'));
+});
+ipcMain.handle('twin:clearAgentAppKey', () => clearAgentAppKey());
 ipcMain.handle('twin:runChecks', (_event, only?: CheckId[]) => runChecks(only));
 ipcMain.handle('twin:getLoginStatus', () => requestLoginStatus('loginStatus'));
 ipcMain.handle('twin:startLogin', () => sendToCore({ type: 'loginStart' }));

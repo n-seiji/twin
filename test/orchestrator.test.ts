@@ -1009,3 +1009,160 @@ describe('種類ごとの手順（route）', () => {
     expect(calls[0]?.prompt).toContain('今のステージ: ④ 実装');
   });
 });
+
+describe('分身用の GitHub App の身元', () => {
+  const OWNER_TOKEN = 'gho_ownertoken00000000';
+  const ownerExec = () => {
+    const fake = fakeExec();
+    const exec: typeof fake.exec = (cmd, args, opts) =>
+      cmd === 'gh' && args[0] === 'auth' && args[1] === 'token'
+        ? Promise.resolve(`${OWNER_TOKEN}\n`)
+        : fake.exec(cmd, args, opts);
+    return exec;
+  };
+  const withApp = () =>
+    home.saveConfig({ ...home.loadConfig(), agentApp: { appId: '12345' } });
+  const script = () => [
+    advance('課題'),
+    advance('案'),
+    advance('選ぶ', { decision }),
+    approve,
+    advance('実装した'),
+    advance('テスト OK'),
+    approve,
+    advance('まとめ'),
+  ];
+  const runWith = (
+    gh: GhApi,
+    agent: ReturnType<typeof scriptedAgent>['agent'],
+    mint: (o: { appId: string; privateKey: string; repo: string }) => Promise<{
+      token: string;
+      expiresAt: string;
+    }>,
+    events: RunEvent[] = [],
+    agentAppKey: string | null = 'PEM',
+  ) =>
+    runTicket(
+      { repo: 'me/app', number: 1 },
+      {
+        tracker: new Tracker(gh),
+        workspaces,
+        home,
+        auth: { mode: 'subscription', agentAppKey: agentAppKey ?? undefined },
+        signal: new AbortController().signal,
+        emit: (e) => events.push(e),
+        agent,
+        exec: ownerExec(),
+        mintAgentToken: mint,
+      },
+    );
+  const inMinutes = (m: number) =>
+    new Date(Date.now() + m * 60_000).toISOString();
+
+  it('設定されていなければ、今までどおり本人のトークンを渡し、App の身元にはしない', async () => {
+    const g = fakeGitHub();
+    const { agent, calls } = scriptedAgent(script());
+    await run(g.gh, agent, [], ownerExec());
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) {
+      expect(c.ghToken).toBe(OWNER_TOKEN);
+      expect(c.appIdentity).toBeUndefined();
+      expect(c.systemAppend).not.toContain('GitHub App');
+    }
+  });
+
+  it('設定されていれば、App のトークンをエージェントに渡す（本人のトークンは渡さない）', async () => {
+    withApp();
+    const g = fakeGitHub();
+    const { agent, calls } = scriptedAgent(script());
+    const minted: unknown[] = [];
+    await runWith(g.gh, agent, async (o) => {
+      minted.push(o);
+      return { token: 'ghs_app', expiresAt: inMinutes(60) };
+    });
+    expect(minted[0]).toMatchObject({
+      appId: '12345',
+      privateKey: 'PEM',
+      repo: 'me/app',
+    });
+    expect(calls.length).toBeGreaterThan(1);
+    for (const c of calls) {
+      expect(c.ghToken).toBe('ghs_app');
+      expect(c.appIdentity).toBe(true);
+      expect(c.systemAppend).toContain('GitHub App');
+    }
+  });
+
+  it('エージェントを呼ぶたびに、新しいトークンを作る（使い回さない）', async () => {
+    withApp();
+    const g = fakeGitHub();
+    const { agent, calls } = scriptedAgent(script());
+    let n = 0;
+    await runWith(g.gh, agent, async () => ({
+      token: `ghs_${++n}`,
+      expiresAt: inMinutes(60),
+    }));
+    expect(calls.map((c) => c.ghToken)).toEqual(
+      calls.map((_, i) => `ghs_${i + 1}`),
+    );
+    expect(n).toBe(calls.length);
+  });
+
+  it('作れなければ、エージェントを呼ばずに失敗し、理由を出す（本人のトークンに切り替えない）', async () => {
+    withApp();
+    const g = fakeGitHub();
+    const { agent, calls } = scriptedAgent(script());
+    const events: RunEvent[] = [];
+    const status = await runWith(
+      g.gh,
+      agent,
+      async () => {
+        throw new Error('GitHub App が me/app に入っていません');
+      },
+      events,
+    );
+    expect(status).toBe('failed');
+    expect(calls).toHaveLength(0);
+    expect(
+      events.find(
+        (e) => e.kind === 'error' && e.text.includes('入っていません'),
+      ),
+    ).toBeDefined();
+  });
+
+  it('秘密鍵が読み込まれていなければ、作らずに失敗する', async () => {
+    withApp();
+    const g = fakeGitHub();
+    const { agent, calls } = scriptedAgent(script());
+    const events: RunEvent[] = [];
+    const status = await runWith(
+      g.gh,
+      agent,
+      async () => ({ token: 'x', expiresAt: inMinutes(60) }),
+      events,
+      null,
+    );
+    expect(status).toBe('failed');
+    expect(calls).toHaveLength(0);
+    expect(events.some((e) => e.text.includes('秘密鍵'))).toBe(true);
+  });
+
+  it('App のトークンは、ログにも画面にも出さない', async () => {
+    withApp();
+    const g = fakeGitHub();
+    const { agent } = scriptedAgent([
+      (o) => {
+        o.onEvent({ kind: 'text', text: `token is ${o.ghToken}` });
+        return { output: advance('課題') };
+      },
+    ]);
+    const events: RunEvent[] = [];
+    await runWith(
+      g.gh,
+      agent,
+      async () => ({ token: 'ghs_secretvalue', expiresAt: inMinutes(60) }),
+      events,
+    );
+    expect(JSON.stringify(events)).not.toContain('ghs_secretvalue');
+  });
+});

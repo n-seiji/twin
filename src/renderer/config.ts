@@ -1,5 +1,6 @@
 import type { Overview } from '../shared/types';
 import { AUTONOMY_OPTIONS } from './autonomy';
+import { agentAppSection } from './agent-app';
 import { clear, el, errorText } from './dom';
 
 const usd = (n: number): string =>
@@ -31,6 +32,7 @@ export function mountConfig(
     type: 'text',
     placeholder: '空欄なら Claude Code の既定',
   });
+  const agentApp = agentAppSection();
   const status = el('span', { class: 'muted' });
   const home = el('p', { class: 'muted' });
 
@@ -41,6 +43,7 @@ export function mountConfig(
     autonomy.value = o.config.autonomy;
     showCaveat();
     model.value = o.config.claude.model ?? '';
+    agentApp.appId.value = o.config.agentApp?.appId ?? '';
     home.textContent = `データの置き場所: ${o.home}`;
     overviewText.textContent = [
       o.viewer ? `@${o.viewer}` : 'gh 未ログイン',
@@ -64,6 +67,8 @@ export function mountConfig(
         Number(runBudget.value) || config.claude.run_budget_usd;
       config.autonomy = autonomy.value as typeof config.autonomy;
       config.claude.model = model.value.trim() || undefined;
+      const appId = agentApp.appId.value.trim();
+      config.agentApp = appId ? { appId } : undefined;
       current = await window.twin.saveConfig(config);
       render(current);
       status.textContent = '保存しました';
@@ -111,6 +116,7 @@ export function mountConfig(
       '1 回の実行の上限は、分身が 1 回の実行にかけてよい費用です。超えたら止まります。1 か月の上限は、その月に使える合計で、達すると新しい実行を始めません。',
     ),
     el('label', { class: 'field' }, el('span', {}, 'モデル'), model),
+    agentApp.node,
     el(
       'div',
       { class: 'row' },

@@ -11,7 +11,17 @@ import {
   type TicketComment,
   type TicketKind,
 } from '../shared/types';
-import { runAgent, type AgentEvent, type AgentRunResult } from './agent';
+import {
+  mintAgentToken,
+  type MintOptions,
+  type AgentToken,
+} from './agent-identity';
+import {
+  runAgent,
+  type AgentEvent,
+  type AgentRunOptions,
+  type AgentRunResult,
+} from './agent';
 import {
   branchName,
   hasStageLabel,
@@ -105,6 +115,10 @@ export interface OrchestratorDeps {
   agent?: typeof runAgent;
   /** git と gh を呼ぶ（調査の後の確認、レビューと着地の前の確認）。テスト用に差し替えられる */
   exec?: Exec;
+  /** テスト用に差し替えられる、分身用の GitHub App のトークンの発行 */
+  mintAgentToken?: (
+    o: Omit<MintOptions, 'fetch' | 'now'>,
+  ) => Promise<AgentToken>;
   /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -273,11 +287,11 @@ export async function runTicket(
   const agent = deps.agent ?? runAgent;
   const exec = deps.exec ?? execTool;
   // 取れなければ渡さない（gh にログインしていない環境では、もともと gh は使えない）
-  const ghToken = await exec('gh', ['auth', 'token'], {})
+  const ownerToken = await exec('gh', ['auth', 'token'], {})
     .then((out) => out.trim() || undefined)
     .catch(() => undefined);
   // 画面にも、ログにも、Issue のコメントにも出さない値。実行のたびに登録し直す
-  const secrets = [ghToken, deps.auth.apiKey].filter((v): v is string =>
+  const secrets = [ownerToken, deps.auth.apiKey].filter((v): v is string =>
     Boolean(v),
   );
   tracker.setSecrets(secrets);
@@ -328,6 +342,51 @@ export async function runTicket(
     );
     return 'failed';
   }
+
+  // 分身用の GitHub App があれば、エージェントはそのトークンで動く。本体（Issue、ラベル、マージ）は本人のトークンのまま。
+  // トークンはエージェントを呼ぶ直前に毎回作る（着地だけの実行では作らない。有効期間は 1 時間で、使い回すと段階の途中で切れる）。
+  // 作れないときに本人のトークンへ切り替えると、ruleset が効かない状態で黙って動いてしまうので、その呼び出しを失敗にする
+  const appId = config.agentApp?.appId;
+  const mint = deps.mintAgentToken ?? mintAgentToken;
+  const runAgentAs = async (
+    o: Omit<AgentRunOptions, 'ghToken' | 'appIdentity' | 'systemAppend'>,
+  ): Promise<AgentRunResult> => {
+    const systemPrompt = systemAppend(home.profile(), {
+      appIdentity: Boolean(appId),
+    });
+    if (!appId)
+      return agent({ ...o, systemAppend: systemPrompt, ghToken: ownerToken });
+    let token: string;
+    try {
+      const key = deps.auth.agentAppKey;
+      if (!key)
+        throw new Error(
+          '分身用の GitHub App の秘密鍵が読み込まれていません。設定で .pem を読み込んでください',
+        );
+      ({ token } = await mint({
+        appId,
+        privateKey: key,
+        repo: ref.repo,
+        signal,
+      }));
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+        costUsd: 0,
+        turns: 0,
+        blocked: [],
+      };
+    }
+    secrets.push(token);
+    tracker.setSecrets(secrets);
+    return agent({
+      ...o,
+      systemAppend: systemPrompt,
+      ghToken: token,
+      appIdentity: true,
+    });
+  };
 
   ticket = await tracker.getTicket(ref);
   const owner = await tracker.viewer();
@@ -509,13 +568,11 @@ export async function runTicket(
         return 'budget';
       }
       log('stage', '種類を振り分けます');
-      const triage = await agent({
+      const triage = await runAgentAs({
         prompt: triagePrompt({ ticket, comments }),
-        systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
         git: gitAccess,
-        ghToken,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
         schema: TRIAGE_SCHEMA as unknown as Record<string, unknown>,
@@ -736,7 +793,7 @@ export async function runTicket(
       );
     if (!resumed) {
       log('stage', `${STAGE_LABEL[stage]}を進めています`);
-      const lead = await agent({
+      const lead = await runAgentAs({
         prompt: stagePrompt({
           ticket,
           stage,
@@ -751,11 +808,9 @@ export async function runTicket(
           kind: ticket.kind,
           route,
         }),
-        systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
         git: gitAccess,
-        ghToken,
         auth: deps.auth,
         // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
         // 届ける操作（コミット、push、PR）だけを止める
@@ -973,7 +1028,7 @@ export async function runTicket(
           ? '選んだ案を AI がレビューしています'
           : '実装を AI がレビューしています',
       );
-      const reviewer = await agent({
+      const reviewer = await runAgentAs({
         prompt: reviewerPrompt({
           ticket,
           gate: stage,
@@ -982,11 +1037,9 @@ export async function runTicket(
           baseBranch: config.defaults.base_branch,
           scope,
         }),
-        systemAppend: systemAppend(home.profile()),
         cwd: workspace,
         twinHome: home.dir,
         git: gitAccess,
-        ghToken,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
         schema: reviewSchema(stage) as unknown as Record<string, unknown>,

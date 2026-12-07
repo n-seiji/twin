@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Autonomy } from '../shared/types';
 
@@ -36,6 +37,8 @@ export interface GuardContext {
   noDeliveryReason?: 'investigation' | 'report';
   /** escalation.always。WORKFLOW.md で絞れる */
   escalateOn?: EscalationKind[];
+  /** TWIN_HOME（承認・確認・答えの記録）。読む道具にも読ませない */
+  twinHome?: string;
   /** 任せ方。assist なら PR を出す前に、supervised（既定）ならマージの前に止める */
   autonomy?: Autonomy;
 }
@@ -52,9 +55,27 @@ const READ_TOOLS = new Set([
   'ToolSearch',
   'NotebookRead',
   'StructuredOutput',
-  // サンドボックスの中のコマンドが、まだ許していないホストに出るときの確認。ネットワークは絞らない
+  // サンドボックスの中のコマンドが、まだ許していないホストに出るときの確認。twin は許可するホストの一覧を設けないので通す
   'SandboxNetworkAccess',
 ]);
+/**
+ * 本人の資格情報の置き場。~/.gitconfig は git が全体の設定として読むので、ここには入れない。
+ * サンドボックスの denyRead（agent.ts）と、読む道具の拒否（decide）が同じ一覧を使う
+ */
+export const OWNER_CREDENTIAL_PATHS = [
+  '.ssh',
+  '.gnupg',
+  '.config/gh',
+  '.git-credentials',
+  '.netrc',
+  '.docker',
+  '.aws',
+  '.npmrc',
+  'Library/Keychains',
+].map((p) => path.join(os.homedir(), p));
+
+const READ_PATH_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead']);
+const RECURSIVE_READ_TOOLS = new Set(['Grep', 'Glob']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
 const ALL_ESCALATIONS: EscalationKind[] = [
@@ -403,6 +424,58 @@ function relativeInside(file: string, dir: string): string | undefined {
  */
 const EXECUTABLE_CONFIG = /^(?:\.git|\.gitmodules|\.claude|\.mcp\.json)$/i;
 
+/** 読む道具（サンドボックスの外で動く）が、本人の資格情報か TWIN_HOME に届くか */
+function readsProtected(
+  toolName: string,
+  input: Record<string, unknown>,
+  ctx: GuardContext,
+): boolean {
+  const roots = [
+    ...OWNER_CREDENTIAL_PATHS,
+    ...(ctx.twinHome ? [ctx.twinHome] : []),
+  ]
+    .flatMap((r) => [r, realPath(r)])
+    .filter((r): r is string => r !== undefined)
+    .map((r) => r.toLowerCase());
+  const inside = (p: string, dir: string) =>
+    p === dir || p.startsWith(dir + path.sep);
+  const targets: string[] = [];
+  for (const key of ['file_path', 'notebook_path', 'path', 'glob', 'pattern']) {
+    // Grep の pattern は正規表現。パスとして見るのは、Glob の pattern と Grep の glob だけ
+    if (key === 'pattern' && toolName !== 'Glob') continue;
+    if (key === 'glob' && toolName !== 'Grep') continue;
+    const value = input[key];
+    if (typeof value !== 'string' || !value) continue;
+    const expanded =
+      value === '~' || value.startsWith('~/')
+        ? path.join(os.homedir(), value.slice(1))
+        : value;
+    // パターンは、ワイルドカードの前までを実際の場所として見る
+    const segments = expanded.split('/');
+    const fixed = segments.findIndex((s) => /[*?[\]{}]/.test(s));
+    const prefix = fixed < 0 ? expanded : segments.slice(0, fixed).join('/');
+    targets.push(path.resolve(ctx.workspace, prefix || '.'));
+  }
+  return targets.some((t) => {
+    const real = realPath(t);
+    // 辿れないリンク（先が無い、読めない）は、中身を確かめられないので断る
+    if (real === undefined) return true;
+    // 途中のリンクの先が資格情報なら、先のファイル自体が別の場所へのリンクでも届く
+    const via = [];
+    for (let a = path.dirname(t); a !== path.dirname(a); a = path.dirname(a))
+      via.push(realPath(a) ?? a);
+    return [t, real, ...via].some((p, i) => {
+      const low = p.toLowerCase();
+      return roots.some(
+        (r) =>
+          inside(low, r) ||
+          // ~ のような親を再帰して探すと、中の資格情報にも届く
+          (i < 2 && RECURSIVE_READ_TOOLS.has(toolName) && inside(r, low)),
+      );
+    });
+  });
+}
+
 const sameDir = (dir: string, workspace: string): boolean => {
   const a = realPath(path.resolve(workspace, dir));
   return a !== undefined && a === realPath(path.resolve(workspace));
@@ -414,6 +487,12 @@ export function decide(
   ctx: GuardContext,
 ): GuardDecision {
   const escalateOn = new Set(ctx.escalateOn ?? ALL_ESCALATIONS);
+
+  if (READ_PATH_TOOLS.has(toolName) && readsProtected(toolName, input, ctx))
+    return {
+      behavior: 'deny',
+      reason: '本人の資格情報と分身の記録は読めません',
+    };
 
   if (READ_TOOLS.has(toolName)) return { behavior: 'allow' };
 

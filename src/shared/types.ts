@@ -8,6 +8,8 @@ export interface AuthSettingsView {
   mode: AuthMode;
   /** API キーが保存済みか */
   hasApiKey: boolean;
+  /** 分身用の GitHub App の秘密鍵が保存済みか */
+  hasAgentAppKey: boolean;
   /** macOS のキーチェーンなど、OS の暗号化が使えるか */
   encryptionAvailable: boolean;
 }
@@ -25,6 +27,8 @@ export interface AuthSettingsUpdate {
 export interface AuthCredentials {
   mode: AuthMode;
   apiKey?: string;
+  /** 分身用の GitHub App の秘密鍵（PEM）。トークンを作るためだけに使う */
+  agentAppKey?: string;
 }
 
 /** Claude のサブスクリプションへのログイン状態（`claude auth status` より） */
@@ -214,6 +218,8 @@ export interface TwinConfig {
     max_turns: number;
   };
   preview: { port_range: [number, number] };
+  /** 分身用の GitHub App。設定すると、エージェントは本人ではなくこの App の権限で GitHub を操作する（秘密鍵は別に保存） */
+  agentApp?: { appId: string };
 }
 
 export type RunStatus =
@@ -330,6 +336,9 @@ export type CoreEvent =
 export interface TwinApi {
   getAuthSettings(): Promise<AuthSettingsView>;
   updateAuthSettings(update: AuthSettingsUpdate): Promise<AuthSettingsView>;
+  /** ファイル選択で、分身用の GitHub App の秘密鍵（.pem）を読み込んで保存する。選ばなかったときは undefined。鍵は画面に戻らない */
+  loadAgentAppKey(): Promise<AuthSettingsView | undefined>;
+  clearAgentAppKey(): Promise<AuthSettingsView>;
   runChecks(only?: CheckId[]): Promise<CheckResult[]>;
   onCheckUpdate(listener: (result: CheckResult) => void): () => void;
   /** Claude のサブスクリプションへのログイン状態 */

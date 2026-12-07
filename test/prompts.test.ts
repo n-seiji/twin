@@ -95,6 +95,24 @@ describe('systemAppend のサンドボックスの説明', () => {
   });
 });
 
+describe('systemAppend の GitHub App の説明', () => {
+  it('App の身元で動かすときだけ、できることと断られること、ほかの道を探さないことを伝える', () => {
+    const app = systemAppend('', { appIdentity: true });
+    for (const t of [
+      'GitHub App',
+      '.github/workflows/',
+      'ほかの資格情報や別の方法は探さない',
+      '最後の出力',
+      '1 時間',
+    ])
+      expect(app).toContain(t);
+    expect(systemAppend('')).not.toContain('GitHub App');
+    expect(systemAppend('', { appIdentity: false })).not.toContain(
+      'GitHub App',
+    );
+  });
+});
+
 describe('PR の書き方', () => {
   it.each(['supervised', 'dark'] as const)(
     '%s: タイトルと本文の節を指定する',

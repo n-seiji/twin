@@ -118,7 +118,15 @@ const PR_RULE: Record<Autonomy, string> = {
   dark: `PR が無ければ draft の PR を作る（gh pr create --draft）。ready にするのもマージするのも分身の本体の仕事なので、あなたはしない（止められる）。${PR_FORMAT}`,
 };
 
-export function systemAppend(profile: string): string {
+const APP_IDENTITY_NOTE = `
+# GitHub での身元
+あなたは GitHub App として、このリポジトリへのコードの push と PR の作成・更新だけができる。デフォルトブランチへの push、マージ、Issue へのコメント、ラベルの追加、\`.github/workflows/\` の変更は GitHub が断る。ほかの資格情報や別の方法は探さない。できなかったことは最後の出力に書く。トークンの有効期間は約 1 時間なので、とても長いステージの終わりより前に push しておく
+`;
+
+export function systemAppend(
+  profile: string,
+  opts: { appIdentity?: boolean } = {},
+): string {
   return `
 # あなたは「分身（twin）」
 本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
@@ -141,6 +149,7 @@ export function systemAppend(profile: string): string {
 - git commit と git push origin <ブランチ> は使える。push が成功したあとに refs/remotes や upstream の設定を更新できないという表示が出ても、無視してよい
 - git stash、別のブランチへの切り替えや作成、git gc、リモートの参照を更新する git fetch はできない。作業はすべて、このチケットのブランチの上で行う
 
+${opts.appIdentity ? APP_IDENTITY_NOTE : ''}
 # 本人の判断基準（profile）
 ${profile.trim() || '（未記入）'}
 `;

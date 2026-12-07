@@ -131,6 +131,8 @@ export function normalizeConfig(raw: unknown): TwinConfig {
     Array.isArray(r.preview?.port_range) && r.preview.port_range.length === 2
       ? r.preview.port_range.map(Number)
       : DEFAULT_CONFIG.preview.port_range;
+  const appId =
+    typeof r.agentApp?.appId === 'string' ? r.agentApp.appId.trim() : '';
   return {
     repos: [...new Set<string>(repos)],
     autonomy: ['assist', 'supervised', 'dark'].includes(r.autonomy)
@@ -162,5 +164,6 @@ export function normalizeConfig(raw: unknown): TwinConfig {
       max_turns: num(r.claude?.max_turns, DEFAULT_CONFIG.claude.max_turns),
     },
     preview: { port_range: [portRange[0], portRange[1]] as [number, number] },
+    ...(appId ? { agentApp: { appId } } : {}),
   };
 }

@@ -11,6 +11,7 @@ import type { AuthCredentials } from '../shared/types';
 import { buildAgentEnv } from './env';
 import {
   createDenialRecorder,
+  OWNER_CREDENTIAL_PATHS,
   summarizeInput,
   type BlockedOperation,
   type GuardContext,
@@ -42,6 +43,8 @@ export interface AgentRunOptions {
   git?: GitWriteAccess;
   /** gh の認証トークン（本体が `gh auth token` で取る）。サンドボックスの中で gh を使うために渡す */
   ghToken?: string;
+  /** ghToken が分身用の GitHub App のもの。本人の資格情報（SSH 鍵、キーチェーン、gh の設定）には届かないようにする */
+  appIdentity?: boolean;
   auth: AuthCredentials;
   guard: GuardContext;
   schema: Record<string, unknown>;
@@ -138,7 +141,7 @@ function gitPaths(g: GitWriteAccess): { allow: string[]; deny: string[] } {
 /**
  * エージェントのシェル（Bash）を動かす OS サンドボックス。書き込みを作業用のコピー、一時ディレクトリ、git のコミットに要る分に限り、
  * TWIN_HOME（承認・確認・答えの記録）は明示して書けなくする。共有のキャッシュ（~/.npm、~/Library/Caches など）にも書かせない
- * （環境変数で、実行ごとの一時ディレクトリに向ける。env.ts）。ネットワークは絞らない（gh、パッケージの取得に要る）。
+ * （環境変数で、実行ごとの一時ディレクトリに向ける。env.ts）。許可するホストの一覧は設けない（gh、パッケージの取得に要る）。
  * allowUnsandboxedCommands: false は、サンドボックスの外で動かす道を塞ぐほか、プロジェクトの設定（エージェントが書き換えられる）が
  * 書き込み先を足すのも SDK に無視させる。autoAllowBashIfSandboxed を切るのは、サンドボックスの中のコマンドもガードに通すため。
  * Write や Edit などのファイルの道具はサンドボックスの対象外で、ガード（guard.ts）が作業用のコピーの中に限る
@@ -166,7 +169,9 @@ export function sandboxFor(
         ),
       ],
       // 承認の記録とデバッグポートの番号が TWIN_HOME にある。エージェントには読ませない
-      denyRead: [...new Set(spellings(twinHome))],
+      denyRead: [
+        ...new Set([twinHome, ...OWNER_CREDENTIAL_PATHS].flatMap(spellings)),
+      ],
       // 作業用のコピーの .git ファイルは、git の行き先を決める。許可の中（作業用のコピー）でも書けなくする
       denyWrite: [
         ...new Set(
@@ -190,11 +195,13 @@ function sandboxUnavailable(m: {
 }
 
 export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
-  const { check, blocked } = createDenialRecorder(o.guard, (tool, input, d) =>
-    o.onEvent({
-      kind: 'denied',
-      text: `${summarizeInput(tool, input)} → ${d.reason}`,
-    }),
+  const { check, blocked } = createDenialRecorder(
+    { ...o.guard, twinHome: o.twinHome },
+    (tool, input, d) =>
+      o.onEvent({
+        kind: 'denied',
+        text: `${summarizeInput(tool, input)} → ${d.reason}`,
+      }),
   );
 
   const canUseTool: CanUseTool = async (tool, input, options) => {
@@ -238,6 +245,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
         env: buildAgentEnv(o.auth, process.env, {
           ghToken: o.ghToken,
           runDir,
+          appIdentity: o.appIdentity,
         }),
         model: o.model,
         maxTurns: o.maxTurns,

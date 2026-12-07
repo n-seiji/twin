@@ -12,6 +12,8 @@ const api: TwinApi = {
   getAuthSettings: () => ipcRenderer.invoke('twin:getAuthSettings'),
   updateAuthSettings: (update) =>
     ipcRenderer.invoke('twin:updateAuthSettings', update),
+  loadAgentAppKey: () => ipcRenderer.invoke('twin:loadAgentAppKey'),
+  clearAgentAppKey: () => ipcRenderer.invoke('twin:clearAgentAppKey'),
   runChecks: (only) => ipcRenderer.invoke('twin:runChecks', only),
   onCheckUpdate: (listener) => {
     const handler = (_event: IpcRendererEvent, result: CheckResult) =>

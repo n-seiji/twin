@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
+import { assertPrivateKey } from '../core/agent-identity';
 import type {
   AuthCredentials,
   AuthMode,
@@ -17,6 +18,7 @@ import type {
 interface StoredSettings {
   mode: AuthMode;
   apiKey?: string; // base64（暗号化済み）
+  agentAppKey?: string; // 分身用の GitHub App の秘密鍵（PEM）。base64（暗号化済み）
 }
 
 function settingsPath(): string {
@@ -31,6 +33,7 @@ function read(): StoredSettings {
     return {
       mode: parsed.mode === 'apiKey' ? 'apiKey' : 'subscription',
       apiKey: parsed.apiKey,
+      agentAppKey: parsed.agentAppKey,
     };
   } catch {
     return { mode: 'subscription' };
@@ -69,6 +72,7 @@ export async function getAuthView(): Promise<AuthSettingsView> {
   return {
     mode: s.mode,
     hasApiKey: Boolean(s.apiKey),
+    hasAgentAppKey: Boolean(s.agentAppKey),
     encryptionAvailable: await safeStorage.isAsyncEncryptionAvailable(),
   };
 }
@@ -86,8 +90,28 @@ export async function updateAuth(
   return getAuthView();
 }
 
+/** 秘密鍵として読めることを確かめてから、暗号化して保存する（読めない鍵は保存しない） */
+export async function saveAgentAppKey(pem: string): Promise<AuthSettingsView> {
+  assertPrivateKey(pem);
+  const s = read();
+  s.agentAppKey = await encrypt(pem);
+  write(s);
+  return getAuthView();
+}
+
+export async function clearAgentAppKey(): Promise<AuthSettingsView> {
+  const s = read();
+  s.agentAppKey = undefined;
+  write(s);
+  return getAuthView();
+}
+
 /** core に渡す認証情報。main の外（renderer）には出さない */
 export async function getAuthCredentials(): Promise<AuthCredentials> {
   const s = read();
-  return { mode: s.mode, apiKey: await decrypt(s.apiKey) };
+  return {
+    mode: s.mode,
+    apiKey: await decrypt(s.apiKey),
+    agentAppKey: await decrypt(s.agentAppKey),
+  };
 }

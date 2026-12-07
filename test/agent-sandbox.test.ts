@@ -23,6 +23,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 const { runAgent, sandboxFor } = await import('../src/core/agent');
+const { OWNER_CREDENTIAL_PATHS } = await import('../src/core/guard');
 
 const tmp = (prefix: string) =>
   fs.mkdtempSync(path.join(os.tmpdir(), `twin-${prefix}-`));
@@ -54,6 +55,17 @@ describe('sandboxFor（エージェントのシェルの OS サンドボック�
   it('TWIN_HOME は読めなくする（承認・確認・答えの記録と、デバッグポートの番号がある）', () => {
     expect(s.filesystem?.denyRead).toContain(twinHome);
     expect(s.filesystem?.denyRead).not.toContain(workspace);
+  });
+
+  it('本人の資格情報の置き場は、いつでも読めなくする（読む道具のガードと同じ一覧）', () => {
+    const home = os.homedir();
+    expect(s.filesystem?.denyRead).toEqual(
+      expect.arrayContaining([twinHome, ...OWNER_CREDENTIAL_PATHS]),
+    );
+    expect(s.filesystem?.denyRead).toContain(path.join(home, '.ssh'));
+    expect(s.filesystem?.denyRead).toContain(path.join(home, '.aws'));
+    // git が読む全体の設定は読めるまま
+    expect(s.filesystem?.denyRead).not.toContain(path.join(home, '.gitconfig'));
   });
 
   it('ネットワークは絞らない（gh、パッケージの取得、fetch を使うため）', () => {
@@ -199,6 +211,25 @@ describe('runAgent は、すべての実行でサンドボックスを有効に�
     expect(fs.existsSync(runDir)).toBe(false);
     await runAgent(base());
     expect(path.dirname(sdk.options?.env.GH_CONFIG_DIR)).not.toBe(runDir);
+  });
+
+  it('appIdentity を渡すと、環境変数もサンドボックスも App の身元用になる', async () => {
+    sdk.messages = [
+      {
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: '{}',
+        structured_output: {},
+        total_cost_usd: 0,
+        num_turns: 1,
+      },
+    ];
+    await runAgent({ ...base(), ghToken: 'ghs_app', appIdentity: true });
+    expect(sdk.options?.env.GH_TOKEN).toBe('ghs_app');
+    expect(sdk.options?.sandbox.filesystem.denyRead).toContain(
+      path.join(os.homedir(), '.ssh'),
+    );
   });
 
   it('サンドボックスを使えないときは、サンドボックスの外で動かさず、日本語で理由を返す', async () => {
