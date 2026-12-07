@@ -134,6 +134,7 @@ mise run spike        # = pnpm spike。結果は標準出力と userData の spi
 
 ```sh
 mise run check        # 型チェック、lint（oxlint と oxfmt の整形チェック）、テスト
+pnpm lint:fix        # lint の指摘と整形を自動で直す（oxlint --fix と oxfmt --write）
 TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で ① を 1 回動かす（費用がかかる）
 ```
 
