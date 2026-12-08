@@ -1,14 +1,17 @@
 import fs from 'node:fs';
 import type { TwinHome } from './home';
-import { STAGE_LABEL, type Stage, type TicketSummary } from '../shared/types';
+import {
+  STAGE_LABEL,
+  TICKET_SUMMARY_MAX_CHARS,
+  type Stage,
+  type TicketSummary,
+} from '../shared/types';
 
 /**
  * リードが各ステージで書く ticket_summary: 「このチケットは何か」の 1〜2 文（声に出して読める日本語）。
  * エージェントの文なので、形と長さは境界（parseTicketSummary）で確かめ、壊れていてもステージは失敗させず、落とすか切り詰める。
  * 公開の GitHub コメントにも、読み取り専用の相談の文脈（chat-context.ts）にも、返答の分類にも載せない。
  */
-
-export const TICKET_SUMMARY_MAX_CHARS = 200;
 
 /** `state/ticket-summaries.jsonl`（TWIN_HOME）の 1 行 */
 export interface TicketSummaryRecord extends TicketSummary {

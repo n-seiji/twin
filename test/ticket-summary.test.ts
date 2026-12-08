@@ -7,11 +7,11 @@ import { stagePrompt, stageSchema } from '../src/core/prompts';
 import { TwinService } from '../src/core/service';
 import {
   TICKET_SUMMARIES_FILE,
-  TICKET_SUMMARY_MAX_CHARS,
   latestTicketSummary,
   parseTicketSummary,
   saveTicketSummary,
 } from '../src/core/ticket-summary';
+import { TICKET_SUMMARY_MAX_CHARS } from '../src/shared/types';
 import { Tracker } from '../src/core/tracker';
 import {
   advance,

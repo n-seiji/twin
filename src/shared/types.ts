@@ -231,6 +231,9 @@ export interface TicketDetail {
   summary?: TicketSummary;
 }
 
+/** 要約の最大文字数。書くときの境界（core/ticket-summary.ts）と、描くときの両方で切る */
+export const TICKET_SUMMARY_MAX_CHARS = 200;
+
 /** 分身が書いた、チケットが何かの 1〜2 文（14 章 getTicket）。信用できない文なので、画面はテキストとして描画する */
 export interface TicketSummary {
   text: string;

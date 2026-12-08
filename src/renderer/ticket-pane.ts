@@ -33,6 +33,8 @@ import { currentEscalation, parseEscalation } from './escalation-view';
 import { replyBox } from './reply-box';
 import { reviewEntryLabel } from './review-entry';
 import { stripMarkers } from './run-view';
+import { summaryBlock } from './summary-view';
+import { ticketStatus } from './ticket-status';
 
 /** ダイヤの右の面（選んだチケット 1 件）の描画。値は必ず textContent で入れる */
 
@@ -358,6 +360,17 @@ function paneHead(
       ),
     ),
     el('h2', { class: 'ticket-title' }, t.title),
+    // 「ここまでの流れ」は、AI レビューの結果、PR の増減、待ち始めた時刻を持つので、段落とは別に残す
+    summaryBlock(
+      detail.summary,
+      ticketStatus({
+        ticket: t,
+        running,
+        ciWaiting: args.ciWaiting,
+        pullRequests: detail.pullRequests,
+        askReason: currentEscalation(detail.comments)?.marker?.attrs.reason,
+      }),
+    ),
     journey.length
       ? el('ul', { class: 'journey' }, ...journey.map((l) => el('li', {}, l)))
       : null,

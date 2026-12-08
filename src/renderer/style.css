@@ -1026,6 +1026,18 @@ ol {
   gap: 12px;
 }
 
+/* ---- 何の件か・いまの状況（頭に固定。分身の文のあとに、本体の文を別の色で） ---- */
+.pane-summary {
+  margin: 4px 0 8px;
+  font-size: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.pane-summary .said {
+  color: var(--text-2);
+}
+
 /* ---- ここまでの流れ ---- */
 .journey {
   margin: 4px 0 0;
