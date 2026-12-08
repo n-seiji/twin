@@ -143,6 +143,7 @@ function showSettings(on: boolean): void {
   readiness.hidden = on || !readinessText.textContent;
   (document.getElementById('main') as HTMLElement).scrollTop = 0;
   markNav();
+  window.dispatchEvent(new CustomEvent('twin:settings', { detail: { on } }));
 }
 trustButton.addEventListener('click', () => showSettings(true));
 (document.getElementById('settingsBack') as HTMLButtonElement).addEventListener(

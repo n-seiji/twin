@@ -191,6 +191,20 @@ describe('打った文で答える', () => {
     expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
   });
 
+  it('数えている途中の 1 秒ごとに見えているかを見て、見えなくなっていたらその時点で捨てる（設定の画面を開いたとき）', async () => {
+    let shown = true;
+    const { api, flow, lines } = setup(answer, { shown: () => shown });
+    await flow.submit('1 で', target);
+    shown = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
+    expect(flow.state().phase).toEqual({ kind: 'idle' });
+    expect(flow.draft(target.key)).toBe('1 で');
+    expect(lines().at(-1)).toBe(`assistant:${LEFT_LINE}`);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(api.sendTypedReply).not.toHaveBeenCalled();
+  });
+
   it('振り分けを待っているあいだに相談が変わったら、answer は捨てる', async () => {
     let shown = true;
     const { api, flow, lines } = setup(answer, { shown: () => shown });
@@ -310,6 +324,8 @@ describe('answer 以外の振り分け', () => {
     });
     await flow.submit('うーん', target);
     expect(lines().at(-1)).toBe('assistant:どの選択肢ですか');
+    // 聞き返されたら、直して打てるように、文は入力に戻る
+    expect(flow.draft(target.key)).toBe('うーん');
   });
 
   it('stale: もう変わっていると言い、読み直す。打った文は入力に戻す', async () => {
@@ -356,6 +372,7 @@ describe('まとめた相談', () => {
     await flow.submit('1 で', bundle);
     expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
     expect(lines().at(-1)).toBe(`assistant:${BUNDLE_LINE}`);
+    expect(flow.draft(target.key)).toBe('1 で');
     expect(flow.state().phase).toEqual({ kind: 'idle' });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(api.sendTypedReply).not.toHaveBeenCalled();

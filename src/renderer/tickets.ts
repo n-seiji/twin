@@ -274,6 +274,8 @@ export function mountTickets(
   };
   // 文で答えた相談が、いま見えているか。ホームなら先頭の相談、ダイヤなら面の相談。見えていないあいだは、渡さない
   const isShown = (key: string): boolean => {
+    // 設定の画面を開いているあいだは、下の画面は隠れている。相談も見えていない
+    if (detailRoot.hidden) return false;
     if (view === 'home') {
       const first = homeQueue()[0];
       return (
@@ -802,6 +804,8 @@ export function mountTickets(
     else refreshRunRow();
   });
   window.addEventListener('twin:config', () => void renderList());
+  // 設定の画面を開いたら、数えている返答は、見えない所で渡さない
+  window.addEventListener('twin:settings', () => flow.recheck());
 
   void window.twin.runState().then((s) => {
     runState = s;

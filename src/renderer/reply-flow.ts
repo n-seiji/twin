@@ -219,6 +219,11 @@ async function sendHeld(ctx: Ctx, h: Held) {
 function schedule(ctx: Ctx, h: Held) {
   h.timer = setTimeout(() => {
     if (ctx.held !== h) return;
+    // 数えているあいだに見えなくなった（設定の画面を開いた、など）ら、数えるのをやめる。見えない所で渡さない
+    if (!ctx.host.isShown(h.target.key)) {
+      void cancelHeld(ctx, LEFT_LINE);
+      return;
+    }
     h.secondsLeft -= 1;
     if (h.secondsLeft > 0) {
       setPhase(
@@ -326,6 +331,7 @@ async function apply(
       // まとめた相談の答えは、1 件ずつの確認（checkSend）を通すボタンだけで送る
       if (target.bundle) {
         log.say(BUNDLE_LINE);
+        restoreDraft(ctx, target.key, text);
         await discard(ctx, target, r.interpretationId);
       } else startCountdown(ctx, target, text, r);
       return;
@@ -346,6 +352,7 @@ async function apply(
     case 'procedure':
       return ask(ctx, target.key, text, owner, log.history());
     case 'unclear':
+      restoreDraft(ctx, target.key, text);
       return sayUnclear(ctx, r.question, text, target, owner, asDirection);
   }
 }
