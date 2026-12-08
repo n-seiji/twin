@@ -29,14 +29,14 @@ const isRecord = (v: unknown): v is TicketSummaryRecord => {
     typeof o.text === 'string' &&
     typeof o.at === 'string' &&
     typeof o.stage === 'string' &&
-    o.stage in STAGE_LABEL
+    Object.hasOwn(STAGE_LABEL, o.stage)
   );
 };
 
-/** 外から来る値を、1 つの段落の文字列にする。文字列でない、空、は捨てる。段落の区切りや改行は空白 1 つにまとめ、長ければ切る */
+/** 外から来る値を、1 つの段落の文字列にする。文字列でない、空、は捨てる。あらゆる空白（改行、行・段落の区切り、全角や不間断の空白）の連なりを空白 1 つにまとめ、長ければ切る */
 export function parseTicketSummary(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined;
-  const text = [...v.replace(/\s*\n\s*/g, ' ').trim()]
+  const text = [...v.replace(/\s+/gu, ' ').trim()]
     .slice(0, TICKET_SUMMARY_MAX_CHARS)
     .join('')
     .trim();

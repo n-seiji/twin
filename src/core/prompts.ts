@@ -286,9 +286,8 @@ const STAGE_SCHEMA = {
       type: 'string',
       description: 'このステージの成果。Issue にそのまま書く Markdown',
     },
-    // 形と長さは ticket-summary.ts の parseTicketSummary が境界で直す。壊れた値でステージごと失敗しないよう、required にも長さの制約にもしない
+    // 形と長さは ticket-summary.ts の parseTicketSummary が境界で直す。型・required・長さで縛ると、文字列でない値で構造化出力の再試行が尽き、parseTicketSummary に届く前にステージごと失敗する
     ticket_summary: {
-      type: 'string',
       description:
         'このチケットが何かを、声に出して読める話し言葉の日本語で 1〜2 文（200 文字まで）。今の状況は書かない',
     },

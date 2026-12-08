@@ -11,7 +11,11 @@ import {
   parseTicketSummary,
   saveTicketSummary,
 } from '../src/core/ticket-summary';
-import { TICKET_SUMMARY_MAX_CHARS } from '../src/shared/types';
+import { buildChatContext } from '../src/core/chat-context';
+import { parseEscalation } from '../src/shared/escalation';
+import { replyPrompt } from '../src/core/reply-routing';
+import { TICKET_SUMMARY_MAX_CHARS, type RunEvent } from '../src/shared/types';
+import { ESCALATION_BODY } from './chat-fixtures';
 import { Tracker } from '../src/core/tracker';
 import {
   advance,
@@ -34,6 +38,12 @@ describe('parseTicketSummary（エージェントの文は外から来るデー�
     for (const bad of [undefined, null, 3, {}, ['a'], '', '  \n ']) {
       expect(parseTicketSummary(bad)).toBeUndefined();
     }
+  });
+
+  it('改行だけでなく、行・段落の区切り、全角・不間断の空白、CR も、空白 1 つにまとめる', () => {
+    expect(parseTicketSummary('a\r\nb\u2028c\u2029d\u3000\u00A0 e\t\tf')).toBe(
+      'a b c d e f',
+    );
   });
 
   it('長すぎる文は上限で切る', () => {
@@ -90,7 +100,7 @@ describe('state/ticket-summaries.jsonl は、チケットごとに最新の 1 �
 });
 
 describe('ステージの出力の ticket_summary', () => {
-  it('どのステージでも、書くよう求め、スキーマには任せる（required にしない・長さで縛らない）', () => {
+  it('どのステージでも、書くよう求め、スキーマは説明だけにする（required にしない・型や長さで縛らない）', () => {
     for (const stage of [
       'problem',
       'solutions',
@@ -99,7 +109,9 @@ describe('ステージの出力の ticket_summary', () => {
       'report',
     ] as const) {
       const schema = stageSchema(stage);
-      expect(schema.properties.ticket_summary.type).toBe('string');
+      // 型で縛ると、文字列でない値で構造化出力の再試行が尽き、parseTicketSummary に届く前にステージが失敗する
+      expect(schema.properties.ticket_summary).not.toHaveProperty('type');
+      expect(schema.properties.ticket_summary.description).toBeTruthy();
       expect(schema.required).not.toContain('ticket_summary');
       expect(JSON.stringify(schema.properties.ticket_summary)).not.toContain(
         'maxLength',
@@ -124,7 +136,7 @@ describe('ステージの出力の ticket_summary', () => {
     expect(p).toContain('今の状況');
   });
 
-  it('レビューのステージのリードが書いた要約を、形を直して、state に保存する。公開の GitHub コメントには書かない', async () => {
+  it('最初のステージ（課題）のリードが書いた要約を、形を直して、state に保存する', async () => {
     env.setAutonomy('supervised');
     const g = env.gitHub();
     const { agent } = scriptedAgent([
@@ -145,8 +157,6 @@ describe('ステージの出力の ticket_summary', () => {
       text: `秘密の要約です。 ${SENTENCE}`,
       stage: 'problem',
     });
-    expect(g.comments.length).toBeGreaterThan(0);
-    expect(g.comments.some((c) => c.body.includes('秘密の要約'))).toBe(false);
   });
 
   it('壊れた要約でもステージは失敗せず、何も保存しない', async () => {
@@ -163,17 +173,43 @@ describe('ステージの出力の ticket_summary', () => {
   });
 });
 
-describe('要約は、読み取り専用の相談の文脈にも、返答の分類にも入れない', () => {
-  const src = (f: string) =>
-    fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
-  it.each([
-    'src/core/chat-context.ts',
-    'src/core/chat.ts',
-    'src/core/chat-routes.ts',
-    'src/core/reply-routing.ts',
-    'src/core/typed-replies.ts',
-  ])('%s は要約を読まない', (f) => {
-    expect(src(f)).not.toMatch(/ticket-summar|ticket_summary|TicketSummary/);
+describe('要約は、公開の GitHub コメントにも、読み取り専用の相談の文脈にも、返答の分類にも入れない', () => {
+  const MARKER = '要約の目印ZZ9';
+
+  it('要約つきでステージを動かしたあと、書いたコメントの本文と、相談の文脈と、分類のプロンプトに目印が無い', async () => {
+    env.setAutonomy('supervised');
+    const g = env.gitHub();
+    const events: RunEvent[] = [];
+    const { agent } = scriptedAgent([
+      advance('成果です', { ticket_summary: `${MARKER}です。${SENTENCE}` }),
+      ...Array.from({ length: 10 }, () => advance('x')),
+    ]);
+    await env.run(g.gh, agent, env.exec().exec, events);
+    // 要約は保存されている（この後の「無い」が、そもそも書かれなかったからではないことの確認）
+    expect(
+      env.home.readJsonl<{ text: string }>(TICKET_SUMMARIES_FILE)[0].text,
+    ).toContain(MARKER);
+
+    expect(g.comments.length).toBeGreaterThan(0);
+    expect(g.comments.some((c) => c.body.includes(MARKER))).toBe(false);
+
+    const tracker = new Tracker(g.gh);
+    const ref = { repo: 'me/app', number: 1 };
+    const t = await tracker.getTicket(ref);
+    const comments = await tracker.getComments(ref);
+    const context = buildChatContext({
+      now: new Date('2026-12-09T00:00:00Z'),
+      viewer: 'me',
+      tickets: [t],
+      mentioned: [t],
+      comments: new Map([[t.id, comments]]),
+      runLogs: new Map([[t.id, events]]),
+    });
+    expect(context).toContain(t.title);
+    expect(context).not.toContain(MARKER);
+
+    const prompt = replyPrompt(parseEscalation(ESCALATION_BODY), 'はい');
+    expect(prompt).not.toContain(MARKER);
   });
 });
 
