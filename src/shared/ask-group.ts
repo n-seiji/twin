@@ -21,19 +21,21 @@ export type AskGroup = 'merge' | 'permission' | 'stuck';
 // 「直してほしい点を書く」と「マージしないで終える」で、マージは選べないので進められない側に入れる
 const MERGE_REASONS: readonly string[] = ['merge', 'merge_head'];
 // 許可は guard が止めた操作の種類で、core/guard.ts の EscalationKind と同じ（test/ask-group.test.ts が workflow の既定と突き合わせる）
-const PERMISSION_REASONS: readonly string[] = [
+export const PERMISSION_REASONS = [
   'open_pr',
   'merge_to_base',
   'deploy',
   'payment',
   'data_deletion',
   'external_send',
-];
+] as const;
+export type PermissionReason = (typeof PERMISSION_REASONS)[number];
 
 /** 読めないもの（相談がまだ読めていない、merge_blocked など）は進められない側に倒す */
 export function askGroupOf(reason: string | undefined): AskGroup {
   if (reason && MERGE_REASONS.includes(reason)) return 'merge';
-  if (reason && PERMISSION_REASONS.includes(reason)) return 'permission';
+  if (reason && (PERMISSION_REASONS as readonly string[]).includes(reason))
+    return 'permission';
   return 'stuck';
 }
 
