@@ -113,6 +113,8 @@ export interface RecordArgs {
   started: boolean;
   /** 開閉の記憶（描き直しても、本人が開いた駅や畳んだ記録を保つ） */
   openState: OpenState;
+  /** 駅の見出しの下に置く操作（レビューの駅の「PR を見る」）。描き直しのたびに呼ばれる */
+  action?: (stage: Stage | undefined) => HTMLElement | null;
 }
 
 /** 記録コメントの先頭の見出し（「### 実装」）は、駅の名前と同じなので外す */
@@ -183,6 +185,7 @@ export function recordView(args: RecordArgs): {
       { class: `rec-item${r.current ? ' current' : ''}` },
       r.stage ? markEl(args.markOf(r.stage, r.current), r.stage) : null,
       head,
+      args.action?.(r.stage),
       open ? stationBody(args, r, last) : null,
     );
   };

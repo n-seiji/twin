@@ -25,6 +25,7 @@ import {
 } from './consultation-queue';
 import type { ConsultDetail } from './consultation-send';
 import { waitForRun, type ApplyDeps } from './bundle-apply';
+import { askGroupOf } from '../shared/ask-group';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { clear, el, errorText, type OpenState } from './dom';
 import { permitSignature } from '../shared/permit';
@@ -40,10 +41,14 @@ import { buildDiagram, rowFor, type DiagramContext } from './diagram';
 import { diagramMap, idlePane } from './diagram-view';
 import { paneResizeHandle } from './pane-resize';
 import { ticketPane, type Pane } from './ticket-pane';
+import { createReviewHost } from './review-host';
+import { fixOption } from './review-send';
+import type { ReviewConsult } from './review-view';
 import { liveLine } from './run-view';
 import {
   VIEW_KEY,
   normalizeView,
+  reviewFromHash,
   ticketFromHash,
   ticketHash,
   type ViewId,
@@ -117,6 +122,8 @@ export function mountTickets(
 ): void {
   // ダイヤで選んだチケットは URL のハッシュに持つ（開き直しても同じチケットが選ばれている）
   let selected: string | undefined = ticketFromHash(location.hash);
+  // 「PR を見る」画面を開いたまま閉じた場合の URL。一覧を読んでから、そのチケットがあれば開く
+  let reviewAtStart = reviewFromHash(location.hash);
   let view: ViewId = selected ? 'diagram' : loadView();
   let renderedId: string | undefined;
   let pane: Pane | undefined;
@@ -192,6 +199,13 @@ export function mountTickets(
             const escalation = currentEscalation(d.comments);
             if (!escalation) throw new Error('相談のコメントがありません');
             detailFailures.delete(t.id);
+            // 渡せなかった指摘があれば、この相談への返答の下書きに入れる
+            review.surface(
+              t.id,
+              ticketKey(t, escalation),
+              parseEscalation(escalation.body).options,
+              escalation.marker?.attrs.reason,
+            );
             details.set(t.id, {
               updatedAt: t.updatedAt,
               escalation,
@@ -276,6 +290,7 @@ export function mountTickets(
   const isShown = (key: string): boolean => {
     // 設定の画面を開いているあいだは、下の画面は隠れている。相談も見えていない
     if (detailRoot.hidden) return false;
+    if (review.isOpen()) return review.isShown(key);
     if (view === 'home') {
       const first = homeQueue()[0];
       return (
@@ -307,6 +322,7 @@ export function mountTickets(
       reloadAfter();
     },
     answered: (target) => {
+      for (const t of ticketsOf(target.key)) review.answered(t.id);
       for (const k of target.key.split(' ')) answeredKeys.add(k);
       reloadAfter();
     },
@@ -328,6 +344,7 @@ export function mountTickets(
     errorOf: (t) => detailFailures.get(t.id)?.message,
     refresh: () => void renderList(true),
     flow,
+    openReview: (id) => void openReview(id),
   };
   const conversation: ConversationDeps = {
     flow,
@@ -344,7 +361,8 @@ export function mountTickets(
 
   // ---- 画面の切り替え ----
   const syncHash = () => {
-    const hash = view === 'diagram' ? ticketHash(selected) : '';
+    const hash =
+      view === 'diagram' ? ticketHash(selected, review.isOpen()) : '';
     // 戻る操作の履歴は増やさない（選び直すたびに戻る先が増えても、アプリの中で戻る意味が無い）
     if (location.hash === hash) return;
     try {
@@ -359,6 +377,7 @@ export function mountTickets(
   };
   const showView = () => {
     detailReq.cancel();
+    if (view === 'home') review.close();
     syncHash();
     window.dispatchEvent(new CustomEvent('twin:view', { detail: { view } }));
     if (view === 'home') renderHome();
@@ -382,13 +401,27 @@ export function mountTickets(
   };
   /** どの画面からでも、チケットを開く。ホームの行、「分身に聞く」の #番号、新しい課題を作ったあと */
   const openTicket = (id: string) => {
+    review.close();
     selected = id;
     go('diagram');
   };
+  /** 「PR を見る」画面を開く。ホームの相談からでも、そのチケットのダイヤに移ってから開く */
+  const openReview = async (id: string) => {
+    if (view !== 'diagram' || selected !== id) {
+      review.close();
+      selected = id;
+      go('diagram');
+    }
+    await review.open(id);
+  };
   window.addEventListener('twin:go-home', () => go('home'));
   window.addEventListener('twin:go-diagram', (e) => {
+    // 「PR を見る」を開いているときは、それを閉じてチケットの面に戻る（選びは外さない）
+    const reviewing = review.isOpen();
+    review.close();
     // ダイヤにいるときにもう一度押すと、選びを外す（狭い窓で一覧に戻る道）
     if (
+      !reviewing &&
       (e as CustomEvent<{ reset?: boolean }>).detail?.reset &&
       view === 'diagram'
     )
@@ -445,6 +478,8 @@ export function mountTickets(
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
       if (selected && !tickets.some((t) => t.id === selected)) {
         selected = undefined;
+        review.close();
+        reviewAtStart = false;
         syncHash();
         diagramRoot.classList.remove('has-sel');
         if (view === 'diagram') void renderPane();
@@ -452,6 +487,10 @@ export function mountTickets(
       drawList();
       loadHeadlines();
       loadDetails();
+      if (reviewAtStart && selected) {
+        reviewAtStart = false;
+        void review.open(selected);
+      }
       refreshButton.title = `最後に読み直した時刻: ${new Date().toLocaleTimeString()}`;
       listStatus.textContent = tickets.length
         ? ''
@@ -473,6 +512,7 @@ export function mountTickets(
       );
     }
     flow.recheck();
+    review.refresh();
     if (view === 'home') renderHome();
     else {
       drawMap();
@@ -601,6 +641,45 @@ export function mountTickets(
     paneBox,
   );
 
+  /** 「PR を見る」に渡す、いまの相談。指摘を渡せる選択肢が無ければ、optionNumber は無い */
+  const reviewConsult = (t: Ticket): ReviewConsult | undefined => {
+    const d = detailOf(t);
+    if (!d || !isWaiting(t, runState.running) || answeredAlready(t))
+      return undefined;
+    const reason = consultDeps.reasonOf(t);
+    const group = askGroupOf(reason);
+    const target = replyTarget(
+      { id: t.id, tickets: [t], group, why: '', deferred: false },
+      consultDeps,
+    );
+    return target
+      ? {
+          target,
+          optionNumber: fixOption(d.parsed.options, reason)?.number,
+          isMerge: group === 'merge',
+        }
+      : undefined;
+  };
+  const review = createReviewHost({
+    detailRoot,
+    diagramRoot,
+    tickets: () => tickets,
+    consultFor: reviewConsult,
+    flow,
+    conversation,
+    store: localStorage,
+    changed: () => {
+      syncHash();
+      flow.recheck();
+    },
+    // 相談の面（チケットの面の、相談の頭）へ戻る
+    toConsult: () =>
+      requestAnimationFrame(() => {
+        if (pane?.consult)
+          pane.body.scrollTop = pane.consult.node.offsetTop - 8;
+      }),
+  });
+
   const drawMap = () => {
     clear(
       mapBox,
@@ -614,6 +693,8 @@ export function mountTickets(
   };
 
   const renderDiagram = () => {
+    // 「PR を見る」を開いているあいだは、その画面が全面を持つ（下に残したダイヤは、そのまま）
+    if (review.isOpen()) return;
     detailRoot.classList.remove('home-mode');
     detailRoot.classList.add('diagram-mode');
     diagramRoot.classList.toggle('has-sel', Boolean(selected));
@@ -672,6 +753,15 @@ export function mountTickets(
     started = t.stage !== 'problem' || detail.comments.some((c) => c.byTwin);
     // いまの相談の種類は、開いたチケットのコメントから分かる（一覧の見出しを待たない）
     const reason = currentEscalation(detail.comments)?.marker?.attrs.reason;
+    // 渡せなかった指摘があれば、この相談の返答の下書きに入れる（欄を作る前に）
+    const escalation = currentEscalation(detail.comments);
+    if (escalation)
+      review.surface(
+        id,
+        ticketKey(t, escalation),
+        parseEscalation(escalation.body).options,
+        reason,
+      );
     const row = rowFor(t, {
       ...diagramContext(),
       askOf: (x) =>
@@ -703,6 +793,7 @@ export function mountTickets(
           }),
         ),
       stop: () => void window.twin.stopRun(),
+      openReview: () => void openReview(id),
       // 種類が変わると、路線図の組も変わる
       refresh: () => {
         void renderList(true);
@@ -795,6 +886,8 @@ export function mountTickets(
     const prev = runState;
     runState = s;
     noteRunning(s);
+    // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
+    if (prev.running && prev.running !== s.running) review.ran(prev.running);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
     if (s.lastStatus?.status === 'waiting_ci') continueCiWait();
     void renderList(true);

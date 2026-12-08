@@ -44,6 +44,7 @@ import { el, errorText } from './dom';
 import { answerText, consultTitle, type Escalation } from './escalation-view';
 import { repoName, stageNow } from './home';
 import { openPrButton } from './open-pr-button';
+import { reviewEntryLabel } from './review-entry';
 import type { Mark, ReplyFlow, ReplyTarget } from './reply-flow';
 import { stripMarkers } from './run-view';
 import { track } from './track-view';
@@ -77,6 +78,8 @@ export interface ConsultDeps {
   /** 一覧を読み直す */
   refresh: () => void;
   flow: ReplyFlow;
+  /** 「PR を見る」画面を開く（マージの確認の PR の隣） */
+  openReview: (id: string) => void;
 }
 
 // 描き直しで消さないよう、画面を開いているあいだだけ、ここに持つ。
@@ -414,20 +417,39 @@ function confirmButtons(
   );
 }
 
-/** 見てほしい PR（確認が指すもの）を先頭に、そのチケットの PR をすべて */
-function prFacts(d: ConsultDetail | undefined): HTMLElement | null {
+/** 見てほしい PR（確認が指すもの）を先頭に、そのチケットの PR をすべて。「PR を見る」は、本人がこれから決めるときに開く入口 */
+function prFacts(
+  d: ConsultDetail | undefined,
+  t: Ticket,
+  deps: ConsultDeps,
+): HTMLElement | null {
   if (!d) return null;
   const linked = pullRequestOf(d);
   const prs: PullRequest[] = linked
     ? [linked, ...d.pullRequests.filter((p) => p !== linked)]
     : d.pullRequests;
-  return prs.length
-    ? el(
-        'ul',
-        { class: 'pr-list' },
-        ...prs.map((p) => pullRequestCard(p, PR_EXCERPT_LINES)),
-      )
-    : null;
+  if (!prs.length) return null;
+  const review = reviewEntryLabel(t, prs);
+  return el(
+    'div',
+    { class: 'cv-prs' },
+    el(
+      'ul',
+      { class: 'pr-list' },
+      ...prs.map((p) => pullRequestCard(p, PR_EXCERPT_LINES)),
+    ),
+    review
+      ? el(
+          'button',
+          {
+            type: 'button',
+            class: 'secondary small',
+            onclick: () => deps.openReview(t.id),
+          },
+          review,
+        )
+      : null,
+  );
 }
 
 /**
@@ -438,10 +460,11 @@ function gateBody(
   c: Consultation,
   d: ConsultDetail | undefined,
   permitShown: boolean,
+  deps: ConsultDeps,
 ): (HTMLElement | null)[] {
   if (c.tickets.length > 1 || !d) return [];
   return [
-    c.group === 'merge' ? prFacts(d) : null,
+    c.group === 'merge' ? prFacts(d, c.tickets[0]!, deps) : null,
     operationBlock({
       ...(d.permit && permitShown ? { permit: d.permit } : {}),
       operations: d.operations,
@@ -662,7 +685,7 @@ export function consultationView(
   const title = titleOf(c, deps);
   const gate = first
     ? {
-        body: gateBody(c, first, options.some(isPermitOption)).filter(
+        body: gateBody(c, first, options.some(isPermitOption), deps).filter(
           (n): n is HTMLElement => n !== null,
         ),
         foot: footButtons(c, deps, view, first, options),

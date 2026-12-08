@@ -35,6 +35,7 @@ import { stationRecords } from './record';
 import { recordView } from './record-view';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { replyBox } from './reply-box';
+import { reviewEntryLabel } from './review-entry';
 import { stripMarkers } from './run-view';
 
 /** ダイヤの右の面（選んだチケット 1 件）の描画。値は必ず textContent で入れる */
@@ -203,6 +204,8 @@ export interface PaneArgs {
   stop: () => void;
   /** 種類を変えたあと、読み直す */
   refresh: () => void;
+  /** 「PR を見る」画面を開く */
+  openReview: () => void;
 }
 
 /** 本人の返答待ちのときの、相談の表示（面の本文の中）と、文を打つ欄（面の下） */
@@ -436,6 +439,24 @@ export function ticketPane(args: PaneArgs): Pane {
     running: () => running,
     started: args.started,
     openState: args.openState,
+    action: (stage) => {
+      const label = reviewEntryLabel(t, detail.pullRequests);
+      return stage === 'review' && label
+        ? el(
+            'div',
+            { class: 'rec-action' },
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'secondary small',
+                onclick: args.openReview,
+              },
+              label,
+            ),
+          )
+        : null;
+    },
   });
   const consult = consultSection(args, answering);
   const group = askGroupOf(escalation?.marker?.attrs.reason);
