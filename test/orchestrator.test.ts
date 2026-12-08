@@ -709,7 +709,7 @@ describe('runTicket', () => {
       g.comments.filter((c) => c.body.includes('reason=disagreement')),
     ).toHaveLength(1);
 
-    g.reply('実装役の案で進めて');
+    g.reply('1. 実装役の案で進める');
     const second = scriptedAgent([
       advance('5', { decision }),
       approve,

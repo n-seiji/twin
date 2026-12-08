@@ -26,6 +26,11 @@ const name = (stage: Stage) => STAGE_LABEL[stage];
 // 選択肢の文面に「（推奨）」を書かない。recommended を付ければ、escalationComment が 1 つだけ足す
 // （文面に書くと二重になり、アプリの読み戻しが 1 つしか外さないので、文面が表（shared/reply-policy.ts）と合わなくなる）
 
+/** 選択肢の文面。選んだ選択肢でプログラムが動くものは、orchestrator.ts が同じ定数で読む（文面だけ変えると、読み戻しが外れる） */
+export const REVIEW_GAP_REPORT_LABEL = '変更を捨てて調査として報告する';
+export const WIDEN_LABEL = '機能として進める';
+export const REPORT_ONLY_LABEL = '報告だけで終える';
+
 const INSTRUCT: Escalation['options'][number] = {
   label: '方針を指示する（返信に書く）',
   consequence: '返信に書いた方針で、分身が同じ段階をやり直します。',
@@ -400,7 +405,7 @@ export function reviewGapEscalation(kind: TicketKind | undefined): Escalation {
           '画面で種類を元に戻してから返信すると、実装のレビューから続けます。',
       },
       {
-        label: '変更を捨てて調査として報告する',
+        label: REVIEW_GAP_REPORT_LABEL,
         consequence:
           '作業ブランチの変更は使わず、調べて分かったことの報告に進みます。',
       },
@@ -420,12 +425,12 @@ export function investigationWidenEscalation(to: Stage): Escalation {
     question: 'どうしますか？',
     options: [
       {
-        label: '機能として進める',
+        label: WIDEN_LABEL,
         consequence:
           '種類を「機能」に広げ、実装とレビューまで進めます。このあと PR を出せるようになります。',
       },
       {
-        label: '報告だけで終える',
+        label: REPORT_ONLY_LABEL,
         consequence: '種類は調査のまま、分かったことの報告に進みます。',
       },
     ],

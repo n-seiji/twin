@@ -99,6 +99,23 @@ export function landingEnv() {
         consultationCommentId: consultation?.id,
       });
     },
+    /** answer と同じで、選んだ選択肢の番号も記録する（アプリは、答えが選択肢の行に一致したときだけ番号を記録する） */
+    answerOption(
+      g: ReturnType<typeof fakeGitHub>,
+      option: number,
+      text: string,
+    ) {
+      const consultation = g.comments.findLast((c) =>
+        c.body.startsWith('<!-- twin:escalation'),
+      );
+      g.reply(text);
+      env.home.appendJsonl('state/answers.jsonl', {
+        ticket: 'me/app#1',
+        commentId: g.comments.length,
+        consultationCommentId: consultation?.id,
+        option,
+      });
+    },
     /** 実装のレビューが承認され、結果共有まで済んだところ（あとは着地だけ）の Issue。承認の記録も付ける */
     atLanding(
       review: ReviewOutput = approve,

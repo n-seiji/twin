@@ -42,6 +42,9 @@ import {
   investigationWidenEscalation,
   maxTurnsEscalation,
   noRouteEscalation,
+  REPORT_ONLY_LABEL,
+  REVIEW_GAP_REPORT_LABEL,
+  WIDEN_LABEL,
   requestCapEscalation,
   reviewGapEscalation,
   reviewerEscalation,
@@ -89,6 +92,7 @@ import {
   type LandingResult,
   type VerifiedRecord,
 } from './landing';
+import { chosenOption, isOwnerReply } from './chosen-option';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import { sanitizeLine, sanitizeProse } from './public-text';
 import { parseReviewGroups, saveReviewGroups } from './review-groups';
@@ -129,6 +133,7 @@ import {
   type DenialRecord,
 } from './grants';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
+import { WRITE as WRITE_LABEL } from '../shared/reply-policy';
 import {
   githubWorkflowReader,
   loadWorkflow,
@@ -246,25 +251,6 @@ export function humanRepliesAfterEscalation(
         !c.byTwin && c.author === owner && c.createdAt > escalation.createdAt,
     ),
   };
-}
-
-/** 返答でも分身のコメントでもない、本人が書いたコメント（返信）か */
-const isOwnerReply = (c: TicketComment, owner: string) =>
-  !c.byTwin && c.author === owner;
-
-/** その理由の確認に、本人がもう答えたか（最後の確認より後に本人の返信がある）。答えたあとは同じ確認を繰り返さない */
-function answeredEscalation(
-  comments: TicketComment[],
-  owner: string,
-  reason: string,
-): boolean {
-  const at = comments.findLastIndex(
-    (c) =>
-      c.author === owner &&
-      c.marker?.kind === 'escalation' &&
-      c.marker.attrs.reason === reason,
-  );
-  return at >= 0 && comments.slice(at + 1).some((c) => isOwnerReply(c, owner));
 }
 
 /**
@@ -559,10 +545,32 @@ async function runTicketOnce(
   }
 
   let comments = await getComments();
+  /** この reason の最後の相談に、本人がどの選択肢を選んだか。返信があるだけでは選んだことにならない（chosen-option.ts） */
+  const chosenFor = (reason: string) =>
+    chosenOption({
+      ticket: id,
+      owner,
+      comments,
+      reason,
+      consultations: home.readJsonl<ConsultationRecord>(
+        'state/consultations.jsonl',
+      ),
+      answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+    });
+  /**
+   * 調査を機能に広げてよいか。広げるとコミット、push、PR が許されるので、アプリで「機能として進める」を選んだ記録がある場合だけ。
+   * Issue に直接書いた返信は、本人の名前で分身も書けるので使わない
+   */
+  const widenChosen = () => {
+    const c = chosenFor('investigation_widen');
+    return c?.label === WIDEN_LABEL && c.recorded;
+  };
   let notes: string[] = [];
   /** 許可は要らない、または本人が答えた依頼を伝えて、同じステージをやり直したステージ（1 回の実行で 1 回まで） */
   const rerunForRequests = new Set<Stage>();
 
+  /** 調査の広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める */
+  let reportOnly = false;
   // エスカレーション中なら、本人の返答を待つ（11.2）
   if (ticket.needsHuman) {
     const { escalation, replies } = humanRepliesAfterEscalation(
@@ -588,6 +596,9 @@ async function runTicketOnce(
     });
     ticket = await tracker.setNeedsHuman(ticket, false);
     log('info', '本人の返答を受け取りました。続きから進めます');
+    reportOnly =
+      escalation?.marker?.attrs.reason === 'investigation_widen' &&
+      chosenFor('investigation_widen')?.label === REPORT_ONLY_LABEL;
   }
 
   // ワークスペース（8 章）
@@ -614,6 +625,15 @@ async function runTicketOnce(
   );
   for (const w of workflow.warnings) log('info', w);
   const routes = workflow.routes;
+  // 「報告だけで終える」は、種類を広げずに結果共有へ進む。同じステージを回すと、また同じ変更を求めて同じ確認が出る
+  if (
+    reportOnly &&
+    routeFor(ticket.kind, routes).includes('report') &&
+    ticket.stage !== 'report'
+  ) {
+    log('stage', '報告だけで終えるので、結果共有に進みます');
+    ticket = await tracker.setStage(ticket, 'report');
+  }
   if (!known.some((w) => w.branch === branch && w.path === workspace)) {
     home.appendJsonl('state/workspaces.jsonl', {
       ticket: id,
@@ -1007,7 +1027,7 @@ async function runTicketOnce(
               c.marker?.kind === 'stage' &&
               c.marker.attrs.stage === 'implementation',
           )) &&
-        !answeredEscalation(comments, owner, 'review_gap')
+        chosenFor('review_gap')?.label !== REVIEW_GAP_REPORT_LABEL
       )
         return escalate('review_gap', reviewGapEscalation(ticket.kind));
       const to = nextStage(stage, route);
@@ -1058,15 +1078,24 @@ async function runTicketOnce(
               c.marker.attrs.stage === 'implementation',
           )))
     ) {
-      // 本人が「閉じた PR がある」確認に答えたあとの実装の最初は、聞き直さない（方針を書いた答えなら、実装をやり直す。やり直しのあとで、また聞く）
       const lastAsk = comments.findLast(
         (c) => c.author === owner && c.marker?.kind === 'escalation',
       );
-      const asked = await ensurePr(
-        undefined,
+      const lastReason = lastAsk?.marker?.attrs.reason;
+      // 「閉じた PR がある」に「方針を書いて指示する」と答えたときだけ、閉じた PR を聞かずに実装をやり直す（やり直しのあとで、また聞く）。
+      // 「再オープンした」や、選択肢ではない返信は、PR の今の状態を見て、閉じたままならすぐ聞き直す（実装は動かさない）
+      const directedPastClosed =
         stage === 'implementation' &&
-          lastAsk?.marker?.attrs.reason === 'pr_closed',
-      );
+        lastReason === 'pr_closed' &&
+        chosenFor('pr_closed')?.label === WRITE_LABEL;
+      // 「PR を作れなかった」に「もう一度試す」以外で答えたときは、リードが方針を受け取って動くまで PR を作らない（作るのは、実装のあと）
+      const retryNotChosen =
+        stage === 'implementation' &&
+        lastReason === 'pr_failed' &&
+        !prRetryRequested(comments, owner);
+      const asked = retryNotChosen
+        ? undefined
+        : await ensurePr(undefined, directedPastClosed);
       if (asked) return asked;
     }
 
@@ -1398,7 +1427,7 @@ async function runTicketOnce(
         if (
           ticket.kind === 'investigation' &&
           !route.includes(to) &&
-          !answeredEscalation(comments, owner, 'investigation_widen')
+          !widenChosen()
         )
           return escalate(
             'investigation_widen',
@@ -1498,14 +1527,18 @@ async function runTicketOnce(
           return 'failed';
         }
       }
-      // 本人の返信のあとの指摘だけを数える。返信のたびに上限をやり直さないと、返信で再開しても同じ確認がすぐ出る
-      const lastReply = comments.findLastIndex((c) => isOwnerReply(c, owner));
+      // 指摘の回数は、「レビューが承認しない」の確認に、本人が選択肢を選んで答えたあとの分だけを数える。
+      // どんな返信でも数え直すと、選んでいない返信や関係ないコメントで、上限が何度でも使える。
+      // 人に回したレビュー（escalate）は、その相談が人の判断なので数えない
+      const reset = chosenFor('disagreement')?.reply;
+      const resetAt = reset ? comments.findIndex((c) => c.id === reset.id) : -1;
       const pastRounds = comments.filter(
         (c, idx) =>
-          idx > lastReply &&
+          idx > resetAt &&
           c.marker?.kind === 'review' &&
           c.marker.attrs.gate === stage &&
-          c.marker.attrs.verdict !== 'approve',
+          c.marker.attrs.verdict !== 'approve' &&
+          c.marker.attrs.verdict !== 'escalate',
       ).length;
       if (pastRounds >= workflow.review.max_rounds) {
         const last = comments.findLast(

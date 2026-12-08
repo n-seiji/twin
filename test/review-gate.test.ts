@@ -98,7 +98,7 @@ describe('I1: レビューを飛ばせない', () => {
     ];
     g.reply(impl);
     expect(await run(g.gh, scriptedAgent([]).agent)).toBe('escalated');
-    g.reply('2 で。変更は捨てて調査として報告して');
+    g.reply('2. 変更を捨てて調査として報告する');
     const { agent, calls } = scriptedAgent([advance('報告')]);
     expect(await run(g.gh, agent)).toBe('done');
     expect(calls).toHaveLength(1);
@@ -179,7 +179,17 @@ describe('I2: 調査は届けない', () => {
         advance('変更が要る', { outcome: 'back', back_to: 'implementation' }),
       ]).agent,
     );
-    g.reply('1 で。機能として進めて');
+    // アプリで答えると、選んだ選択肢の番号が記録される。広げるのは、この記録があるときだけ
+    const ask = g.comments.findLast((c) =>
+      c.body.includes('reason=investigation_widen'),
+    );
+    g.reply('1. 機能として進める');
+    home.appendJsonl('state/answers.jsonl', {
+      ticket: 'me/app#1',
+      commentId: g.comments.length,
+      consultationCommentId: ask?.id,
+      option: 1,
+    });
     const { agent } = scriptedAgent([
       advance('やはり変更が要る', {
         outcome: 'back',

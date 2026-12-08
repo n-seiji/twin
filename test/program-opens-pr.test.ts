@@ -400,6 +400,35 @@ describe('PR を作れなかったとき', () => {
   });
 });
 
+describe('PR を作れなかったあと、方針を書いて指示したとき', () => {
+  it('分身が方針を受け取って実装をやり直すまで、PR を作らない（作るのは、実装のあと）', async () => {
+    const g = fakeGitHub();
+    g.state.branchAhead = 1;
+    g.state.createErrors = Array.from(
+      { length: 2 },
+      () => 'Bad Gateway (HTTP 502)',
+    );
+    await runWith(g.gh, scriptedAgent(script()).agent);
+    expect(g.created).toHaveLength(0);
+
+    g.reply('2. 方針を書いて指示する\nPR はまだ作らないで');
+    let createdWhenLeadRan: number | undefined;
+    const second = scriptedAgent([
+      () => {
+        createdWhenLeadRan = g.created.length;
+        return { output: advance('方針どおり直した') };
+      },
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    await runWith(g.gh, second.agent);
+    expect(second.calls[0]!.prompt).toContain('PR はまだ作らないで');
+    expect(createdWhenLeadRan).toBe(0);
+    expect(g.created).toHaveLength(1);
+  });
+});
+
 describe('PR を作れないまま止まった、古いチケットを再実行する', () => {
   it('実装の段階の最初に PR を作り、そのあとで続きを進める（本人の返答が前提）', async () => {
     const g = fakeGitHub();
@@ -629,6 +658,18 @@ describe('閉じた PR、マージ済みの PR がある作業ブランチ', () 
     expect(second.calls).toHaveLength(1);
     expect(second.calls[0]!.prompt).toContain('今のステージ: ④ 実装');
     expect(second.calls[0]!.prompt).toContain('テストを足してから');
+    expect(g.created).toHaveLength(0);
+    expect(
+      g.comments.filter((c) => c.body.includes('reason=pr_closed')),
+    ).toHaveLength(2);
+  });
+
+  it('選択肢ではない返信（「大丈夫、進めて」）では、閉じた PR を通さず、実装も動かさず、また聞く', async () => {
+    const { g } = await askedAboutClosedPull();
+    g.reply('大丈夫、進めて');
+    const second = scriptedAgent([advance('直した')]);
+    expect(await runWith(g.gh, second.agent)).toBe('escalated');
+    expect(second.calls).toHaveLength(0);
     expect(g.created).toHaveLength(0);
     expect(
       g.comments.filter((c) => c.body.includes('reason=pr_closed')),

@@ -42,7 +42,7 @@ export type ReplyRule =
       button: readonly string[];
     };
 
-const WRITE = '方針を書いて指示する';
+export const WRITE = '方針を書いて指示する';
 const INSTRUCT = '方針を指示する（返信に書く）';
 const FIX = '直してほしい点を書く';
 const WRITE_POLICY = '方針を書く';
@@ -248,7 +248,7 @@ export const DIRECTION_POLICY = {
   wontdo: { hold: true, why: AGENT_READS },
   review_gap: {
     unclear: GAP_NO_DIRECTION,
-    why: '返答が何であっても、あると、レビューを飛ばして次のステージに進む（orchestrator の answeredEscalation）',
+    why: '飛ばして進むのは「変更を捨てて調査として報告する」を選んだ返答だけ。ほかの返答は、文を読まずにもう一度聞く（orchestrator の chosenFor）',
   },
   review_blocked: {
     hold: true,
@@ -259,8 +259,8 @@ export const DIRECTION_POLICY = {
     why: '返答のあとはレビューをやり直す（承認は返答では作られない）。返答は分身に伝わる',
   },
   disagreement: {
-    hold: true,
-    why: '返答があると、指摘の回数が数え直しになるだけ。承認は返答では作られず、返答は分身に伝わる',
+    option: INSTRUCT,
+    why: '指摘の回数が数え直しになるのは、選択肢を選んだ返答のあとだけ（orchestrator の chosenFor）。選ばない文を方針として渡すと、数え直されずに同じ確認がすぐ出るので、「方針を指示する」の入力として渡す。承認は返答では作られない',
   },
   max_turns: {
     hold: true,
@@ -269,15 +269,15 @@ export const DIRECTION_POLICY = {
   no_route: { hold: true, why: AGENT_READS },
   investigation_widen: {
     unclear: WIDEN_NO_DIRECTION,
-    why: '返答が何であっても、あると、調査が機能に広がる（orchestrator の answeredEscalation）',
+    why: '広がるのは、アプリで「機能として進める」を選んだ記録があるときだけ。「報告だけで終える」は報告に進む。ほかの返答は、文を読まずにもう一度聞く（orchestrator の chosenFor）',
   },
   pr_failed: {
     option: WRITE,
-    why: 'PR は返答に関係なくアプリが作る。「方針を書いて指示する」の形の返答だけが、方針を持った実装のやり直しとして読まれる',
+    why: '「もう一度試す」以外の返答では、分身が方針を受け取って動くまで PR を作らない。「方針を書いて指示する」の形の返答が、方針を持った実装のやり直しとして読まれる',
   },
   pr_closed: {
     option: WRITE,
-    why: '返答があると、実装の最初は閉じた PR を聞かずに通す。「方針を書いて指示する」の形の返答なら、方針を持った実装のやり直しになる',
+    why: '閉じた PR を聞かずに通すのは、「方針を書いて指示する」を選んだ返答だけ（方針を持った実装のやり直し。そのあとでまた聞く）。ほかの返答は、閉じたままならすぐ聞き直す',
   },
   request_cap: { hold: true, why: GRANT_ONLY },
 } as const satisfies Record<keyof typeof REASON_POLICY, DirectionRule>;
@@ -298,7 +298,9 @@ export function directionRoute(
     DIRECTION_POLICY[reason as keyof typeof DIRECTION_POLICY];
   if ('hold' in rule) return { kind: 'direction' };
   if ('unclear' in rule) return { kind: 'unclear', question: rule.unclear };
-  const target = options.find((o) => o.text === rule.option && o.needsInput);
+  const target = options.find(
+    (o) => o.text === rule.option && (o.needsInput || isWriteOption(o)),
+  );
   return target
     ? { kind: 'option', number: target.number }
     : { kind: 'unclear', question: NO_DIRECTION };

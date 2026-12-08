@@ -120,21 +120,6 @@ const SCENARIOS: Record<string, Scenario> = {
       { verdict: 'escalate', findings_markdown: '人が見るべき' },
     ],
   },
-  disagreement: {
-    stage: 'selection',
-    first: [
-      advance('1', { decision }),
-      revise,
-      advance('案 1'),
-      advance('2', { decision }),
-      revise,
-      advance('案 2'),
-      advance('3', { decision }),
-      revise,
-      advance('案 3'),
-      advance('4', { decision }),
-    ],
-  },
   external_send: { stage: 'implementation', first: [blocked] },
 };
 
@@ -218,6 +203,19 @@ describe('方針を渡さない reason の行き先', () => {
     if (r.kind !== 'unclear') throw new Error();
     expect(r.question).toContain('種類を元に戻してレビューする');
     expect(r.question).toContain('変更を捨てて調査として報告する');
+  });
+
+  it('「レビューが承認しない」（disagreement）は、数え直しの条件が選択肢を選ぶことなので、「方針を指示する」の入力として渡す', () => {
+    expect(
+      directionRoute('disagreement', [
+        o(1, '実装役の案で進める'),
+        o(2, 'レビュアーの指摘に従う'),
+        o(3, '方針を指示する（返信に書く）'),
+      ]),
+    ).toEqual({ kind: 'option', number: 3 });
+    expect(directionRoute('disagreement', [o(1, 'x')])).toMatchObject({
+      kind: 'unclear',
+    });
   });
 
   it.each(['pr_failed', 'pr_closed'])(
