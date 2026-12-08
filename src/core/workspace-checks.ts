@@ -60,29 +60,36 @@ export function dirtyEscalation(paths: string[]): Escalation {
   };
 }
 
+export function mismatchEscalation(
+  headline: string,
+  background: string,
+): Escalation {
+  return {
+    headline,
+    background,
+    question: 'どうしますか？',
+    options: [
+      {
+        label: '確かめたので、もう一度実行する',
+        consequence: '同じ段階から、レビューをやり直します。',
+      },
+      {
+        label: '直してほしい点を書く',
+        consequence: '書いた内容を持って、同じ段階をやり直します。',
+        needs_input: true,
+        input_hint: '直してほしい点',
+      },
+    ],
+    recommended_reason:
+      '原因によって対応が変わるので、勧める案はありません。作業用のコピーを確かめてください。',
+    look_at: [],
+  };
+}
+
 function mismatch(headline: string, background: string): ReviewBaseCheck {
   return {
     kind: 'consult',
-    escalation: {
-      headline,
-      background,
-      question: 'どうしますか？',
-      options: [
-        {
-          label: '確かめたので、もう一度実行する',
-          consequence: '同じ段階から、レビューをやり直します。',
-        },
-        {
-          label: '直してほしい点を書く',
-          consequence: '書いた内容を持って、同じ段階をやり直します。',
-          needs_input: true,
-          input_hint: '直してほしい点',
-        },
-      ],
-      recommended_reason:
-        '原因によって対応が変わるので、勧める案はありません。作業用のコピーを確かめてください。',
-      look_at: [],
-    },
+    escalation: mismatchEscalation(headline, background),
   };
 }
 

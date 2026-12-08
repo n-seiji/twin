@@ -23,6 +23,9 @@ import type { Escalation, StageOutput } from './prompts';
 
 const name = (stage: Stage) => STAGE_LABEL[stage];
 
+// 選択肢の文面に「（推奨）」を書かない。recommended を付ければ、escalationComment が 1 つだけ足す
+// （文面に書くと二重になり、アプリの読み戻しが 1 つしか外さないので、文面が表（shared/reply-policy.ts）と合わなくなる）
+
 const INSTRUCT: Escalation['options'][number] = {
   label: '方針を指示する（返信に書く）',
   consequence: '返信に書いた方針で、分身が同じ段階をやり直します。',
@@ -392,7 +395,7 @@ export function reviewGapEscalation(kind: TicketKind | undefined): Escalation {
     question: 'どうしますか？',
     options: [
       {
-        label: '種類を元に戻してレビューする（推奨）',
+        label: '種類を元に戻してレビューする',
         consequence:
           '画面で種類を元に戻してから返信すると、実装のレビューから続けます。',
       },
@@ -417,7 +420,7 @@ export function investigationWidenEscalation(to: Stage): Escalation {
     question: 'どうしますか？',
     options: [
       {
-        label: '機能として進める（推奨）',
+        label: '機能として進める',
         consequence:
           '種類を「機能」に広げ、実装とレビューまで進めます。このあと PR を出せるようになります。',
       },

@@ -424,7 +424,7 @@ const CLOSE_OPTION: Escalation['options'][number] = {
   consequence: 'PR は開いたままで、チケットを完了にします。',
 };
 
-function blockedConsult(
+export function blockedConsult(
   repo: string,
   pr: Pick<PullRequest, 'number'>,
   headline: string,
@@ -445,8 +445,54 @@ function blockedConsult(
   };
 }
 
+/** 承認したコミットと PR の先頭が違う（承認のあとにコミットが増えた、または承認の記録が無い）ときの確認 */
+export function mergeHeadConsult(i: {
+  repo: string;
+  pr: Pick<PullRequest, 'number'>;
+  /** PR の先頭 */
+  head: string;
+  approved: string | undefined;
+  unrecorded: boolean;
+}): LandingResult {
+  const { repo, pr, head, approved, unrecorded } = i;
+  return {
+    kind: 'consult',
+    reason: 'merge_head',
+    escalation: {
+      headline: '承認のあとにコミットが増えています',
+      background: approved
+        ? `AI レビュアーが承認したのは ${short(approved)} ですが、PR の先頭は ${short(head)} に進んでいます。承認していない変更が入っているので、そのままはマージしません。`
+        : unrecorded
+          ? `承認の印はありますが、この端末の承認の記録に無いので、本物か確かめられません。PR の先頭（${short(head)}）は承認済みと言えないので、マージしません。`
+          : `AI レビュアーが承認したコミットが記録されていないので、PR の先頭（${short(head)}）が承認済みか確かめられません。`,
+      question: 'どうしますか？',
+      options: [
+        {
+          label: 'もう一度レビューさせる',
+          consequence: 'レビューからやり直し、今のコミットを承認し直します。',
+        },
+        {
+          label: 'そのまま確認する',
+          consequence: '今の PR の内容を、あなたが見てマージするかを決めます。',
+        },
+      ],
+      recommended: 1,
+      recommended_reason: '承認していない変更が入っているためです。',
+      look_at: [
+        {
+          title: `PR #${pr.number} のコミット`,
+          url: `https://github.com/${repo}/pull/${pr.number}/commits`,
+        },
+      ],
+    },
+  };
+}
+
 /** GitHub に書かれた「マージする」を、マージの許可として読めないとき。同じコミットについて、アプリで答え直してもらう */
-function askInApp(repo: string, head: string | undefined): LandingResult {
+export function askInApp(
+  repo: string,
+  head: string | undefined,
+): LandingResult {
   return {
     kind: 'consult',
     reason: 'merge',
@@ -608,38 +654,13 @@ export async function landPullRequest(
   const approved =
     c.reply?.head ?? (forceReasons.length ? status.head : review?.head);
   if (!approved || status.head !== approved)
-    return {
-      kind: 'consult',
-      reason: 'merge_head',
-      escalation: {
-        headline: '承認のあとにコミットが増えています',
-        background: approved
-          ? `AI レビュアーが承認したのは ${short(approved)} ですが、PR の先頭は ${short(status.head)} に進んでいます。承認していない変更が入っているので、そのままはマージしません。`
-          : unrecorded
-            ? `承認の印はありますが、この端末の承認の記録に無いので、本物か確かめられません。PR の先頭（${short(status.head)}）は承認済みと言えないので、マージしません。`
-            : `AI レビュアーが承認したコミットが記録されていないので、PR の先頭（${short(status.head)}）が承認済みか確かめられません。`,
-        question: 'どうしますか？',
-        options: [
-          {
-            label: 'もう一度レビューさせる',
-            consequence: 'レビューからやり直し、今のコミットを承認し直します。',
-          },
-          {
-            label: 'そのまま確認する',
-            consequence:
-              '今の PR の内容を、あなたが見てマージするかを決めます。',
-          },
-        ],
-        recommended: 1,
-        recommended_reason: '承認していない変更が入っているためです。',
-        look_at: [
-          {
-            title: `PR #${pr.number} のコミット`,
-            url: `https://github.com/${ref.repo}/pull/${pr.number}/commits`,
-          },
-        ],
-      },
-    };
+    return mergeHeadConsult({
+      repo: ref.repo,
+      pr,
+      head: status.head,
+      approved,
+      unrecorded: unrecorded > 0,
+    });
 
   const local = (await c.git.ticket(['rev-parse', 'HEAD'])).trim();
   if (local !== approved)
@@ -793,16 +814,52 @@ export async function landPullRequest(
   }
 
   // 本人に聞く
-  const url = filesUrl(ref.repo, pr.number);
+  return mergeConsult({
+    repo: ref.repo,
+    pr,
+    approved,
+    review,
+    reviewerNeeds,
+    floorReasons: floor.reasons,
+    soft,
+    sure: !humanNeeded,
+    verify,
+  });
+}
+
+/** 本人にマージしてよいかを聞く確認。「マージする」は、本人が答えたあとにだけ動く（shared/reply-policy.ts でも、言葉では選べない） */
+export function mergeConsult(i: {
+  repo: string;
+  pr: Pick<PullRequest, 'number'>;
+  approved: string;
+  review: ReviewInfo | undefined;
+  reviewerNeeds: boolean;
+  floorReasons: string[];
+  soft: string[];
+  /** 人が見なくてよいと、レビュアーも決まりも言っている */
+  sure: boolean;
+  verify: string | undefined;
+}): LandingResult {
+  const {
+    repo,
+    pr,
+    approved,
+    review,
+    reviewerNeeds,
+    floorReasons,
+    soft,
+    sure,
+    verify,
+  } = i;
+  const url = filesUrl(repo, pr.number);
   const reviewerReason = review
     ? review.reason || 'AI レビュアーが人の確認を求めました'
     : 'AI レビューの判定が見つかりません';
   const why = [
     ...(reviewerNeeds ? [reviewerReason] : []),
-    ...floor.reasons,
+    ...floorReasons,
     ...soft,
   ];
-  const sure = !humanNeeded;
   return {
     kind: 'consult',
     reason: 'merge',
@@ -838,7 +895,7 @@ export async function landPullRequest(
           title: `${p.file}${p.lines ? `（${p.lines}）` : ''}: ${p.why}`,
           url,
         })),
-        ...[...floor.reasons, ...soft].map((title) => ({ title, url })),
+        ...[...floorReasons, ...soft].map((title) => ({ title, url })),
         ...(!sure || (review?.lookAt.length ?? 0) > 0
           ? []
           : [{ title: `PR #${pr.number} の変更`, url }]),

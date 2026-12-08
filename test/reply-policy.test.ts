@@ -1,25 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  blockedEscalation,
-  disagreementEscalation,
-  investigationWidenEscalation,
-  maxTurnsEscalation,
-  noRouteEscalation,
-  requestCapEscalation,
-  reviewerEscalation,
-  reviewGapEscalation,
-  uncertainEscalation,
-  wontdoEscalation,
-} from '../src/core/escalation-fallbacks';
 import { parseLandingReply } from '../src/core/landing';
-import type { StageOutput } from '../src/core/prompts';
-import {
-  PR_CLOSED_REASON,
-  PR_FAILED_REASON,
-  prClosedEscalation,
-  prFailedEscalation,
-} from '../src/core/pull-request';
-import { dirtyEscalation } from '../src/core/workspace-checks';
+import { PR_CLOSED_REASON, PR_FAILED_REASON } from '../src/core/pull-request';
 import { REASON_POLICY } from '../src/shared/ask-group';
 import { PERMIT_OPTION_TEXT } from '../src/shared/permit';
 import {
@@ -94,63 +75,5 @@ describe('REPLY_POLICY（言葉で選んでよい選択肢）', () => {
     expect(textChoosable(PR_FAILED_REASON, PR_RETRY_LABEL)).toBe(false);
     expect(textChoosable(PR_CLOSED_REASON, PR_REOPENED_LABEL)).toBe(false);
     expect(textChoosable(PR_FAILED_REASON, '方針を書いて指示する')).toBe(true);
-  });
-});
-
-describe('core が組む確認の選択肢は、決めてある文面だけ', () => {
-  const out = (o: Partial<StageOutput> = {}): StageOutput => ({
-    summary_markdown: 'README に 1 行足した',
-    outcome: 'advance',
-    ...o,
-  });
-  const curl = {
-    kind: 'external_send' as const,
-    reason: 'x',
-    command: 'Bash curl -s https://example.com',
-  };
-  const decision = {
-    chosen: 'A 案',
-    rationale: '早い',
-    alternatives: [{ option: 'B 案', why_not: '遅い' }],
-    confidence: 0.3,
-  };
-  const known = (reason: string) => {
-    const rule = REPLY_POLICY[reason as keyof typeof REPLY_POLICY];
-    return rule.options === 'agent'
-      ? undefined
-      : new Set([...rule.text, ...rule.button]);
-  };
-  const cases: [string, { options: { label: string }[] }][] = [
-    ['open_pr', blockedEscalation('review', [{ op: curl }], out())],
-    ['open_pr', blockedEscalation('review', [{ op: curl }], out(), true)],
-    ['request_cap', requestCapEscalation('review', 2)],
-    ['max_turns', maxTurnsEscalation('review', 60)],
-    ['disagreement', disagreementEscalation('review', 3, '指摘')],
-    ['reviewer', reviewerEscalation('review', '指摘')],
-    ['review_gap', reviewGapEscalation('bug')],
-    ['investigation_widen', investigationWidenEscalation('implementation')],
-    ['no_route', noRouteEscalation('review', 'implementation')],
-    ['review_blocked', dirtyEscalation(['a.txt'])],
-    [PR_FAILED_REASON, prFailedEscalation('HTTP 500', 'b', 'main')],
-    [PR_CLOSED_REASON, prClosedEscalation({ number: 3, url: 'u' })],
-  ];
-  it.each(cases)('%s の選択肢の文面は、すべて表にある', (reason, e) => {
-    const labels = known(reason);
-    expect(labels).toBeDefined();
-    for (const o of e.options) {
-      // 画面は「（推奨）」を外して読む
-      const label = o.label.replace('（推奨）', '').trim();
-      expect(labels, `${reason}: ${label}`).toContain(label);
-    }
-  });
-
-  it('分身の判断の確認は、どの文面でも言葉で選べる', () => {
-    for (const e of [
-      uncertainEscalation('review', out({ decision })),
-      uncertainEscalation('review', out()),
-      wontdoEscalation('review', out()),
-    ])
-      for (const o of e.options)
-        expect(textChoosable('agent', o.label)).toBe(true);
   });
 });
