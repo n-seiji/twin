@@ -56,7 +56,7 @@ const KIND_INTRO: Record<TicketKind, string> = {
   docs: '記載の修正として受けた',
   investigation: '調査として受けた（コードは変えず、報告だけする）',
 };
-const VERDICT_LABEL: Record<string, string> = {
+export const VERDICT_LABEL: Record<string, string> = {
   approve: '承認',
   revise: '要修正',
   reselect: '選び直し',

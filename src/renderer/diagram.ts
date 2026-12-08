@@ -1,0 +1,205 @@
+import { askGroupOf } from '../shared/ask-group';
+import {
+  KIND_NAME,
+  TICKET_KINDS,
+  type Stage,
+  type Ticket,
+  type TicketAsk,
+  type TicketKind,
+} from '../shared/types';
+import {
+  ASK_GROUPS,
+  STAGES,
+  agoLabel,
+  isFinished,
+  isWaiting,
+  repoName,
+  stageNow,
+} from './home';
+
+// ダイヤ（全チケットを路線図で見る画面）の行の組み立て。DOM にも保存先にも触らない純粋な関数だけを置く。
+// 行ごとの手順は、チケットが持つ route（WORKFLOW.md の種類ごとの手順。repo ごとに違いうる）をそのまま使う。
+
+/**
+ * 駅の印。済み（塗りの丸）、動いている（輪）、判断待ち（朱の四角）、関所待ち（朱の二本線）、中空（まだ）。
+ * paused は、いまの駅にいるが、動いてもいないし本人を待ってもいない（止まった、失敗した、CI 待ち、まだ始めていない）。
+ * 動いている印や朱を使うと、いま動いている、本人の番だ、と読めてしまうので、灰の丸にする
+ */
+export type Mark =
+  | 'passed'
+  | 'working'
+  | 'judgement'
+  | 'gate'
+  | 'paused'
+  | 'todo';
+
+export type RowState = 'running' | 'judgement' | 'gate' | 'paused' | 'finished';
+
+export interface Cell {
+  stage: Stage;
+  /** 手順にある駅だけ。無い駅は undefined */
+  mark?: Mark;
+  /** 手順に無い駅で、手順の途中にあるので線だけ通す */
+  line: boolean;
+  /** 手順の最初と最後の駅（そこから外には線を引かない） */
+  first: boolean;
+  last: boolean;
+  /** 駅の左と右の線を、済みの色にするか */
+  inkLeft: boolean;
+  inkRight: boolean;
+}
+
+export interface Row {
+  ticket: Ticket;
+  /** repo#n（repo は owner を除いた名前） */
+  label: string;
+  state: RowState;
+  cells: Cell[];
+  /** 2 行目の頭（判断待ちのときだけ）。強く出す */
+  lead?: string;
+  /** 2 行目。実行中は空（画面が実行の記録から、いま何をしているかを出す） */
+  note: string;
+}
+
+export interface Group {
+  kind: TicketKind | undefined;
+  title: string;
+  rows: Row[];
+}
+
+export interface Diagram {
+  stations: Stage[];
+  groups: Group[];
+}
+
+export const WAITING_LEAD = 'あなたの返事待ち';
+export const UNTRIAGED_TITLE = '振り分け前';
+
+const order = (s: Stage): number => STAGES.findIndex((x) => x.id === s);
+
+const askKindName = (reason: string | undefined): string =>
+  ASK_GROUPS.find((g) => g.id === askGroupOf(reason))?.title ?? '';
+
+export interface DiagramContext {
+  runningId: string | undefined;
+  askOf: (t: Ticket) => TicketAsk | undefined;
+  ciWaitingId: string | undefined;
+  now: number;
+}
+
+function stateOf(t: Ticket, ctx: DiagramContext, ask?: TicketAsk): RowState {
+  if (isFinished(t)) return 'finished';
+  if (t.id === ctx.runningId) return 'running';
+  if (isWaiting(t, ctx.runningId))
+    return askGroupOf(ask?.reason) === 'stuck' ? 'judgement' : 'gate';
+  return 'paused';
+}
+
+function noteOf(
+  t: Ticket,
+  state: RowState,
+  ctx: DiagramContext,
+  ask?: TicketAsk,
+): Pick<Row, 'lead' | 'note'> {
+  const ago = agoLabel(t.updatedAt, ctx.now);
+  switch (state) {
+    case 'running':
+      return { note: '' };
+    case 'judgement':
+    case 'gate':
+      return {
+        lead: WAITING_LEAD,
+        note: ask?.headline || askKindName(ask?.reason),
+      };
+    case 'finished':
+      return {
+        note: `${t.state === 'closed' ? 'Issue を閉じました' : '完了'}・${ago}`,
+      };
+    case 'paused':
+      return {
+        note:
+          t.id === ctx.ciWaitingId
+            ? 'CI の結果待ち'
+            : `${stageNow(t)}で止まっています・${ago}`,
+      };
+  }
+}
+
+const CURRENT_MARK: Record<RowState, Mark> = {
+  running: 'working',
+  judgement: 'judgement',
+  gate: 'gate',
+  paused: 'paused',
+  finished: 'passed',
+};
+
+/** いまの駅に付ける印 */
+export const currentMark = (state: RowState): Mark => CURRENT_MARK[state];
+
+function cellsOf(t: Ticket, state: RowState, stations: Stage[]): Cell[] {
+  // 完了なら手順の全部が済み。完了前に閉じたものは、いまの段階までが済み
+  const progress = t.stage === 'done' ? Infinity : order(t.stage);
+  const onRoute = t.route.map(order);
+  const firstAt = Math.min(...onRoute);
+  const lastAt = Math.max(...onRoute);
+  return stations.map((stage): Cell => {
+    const at = order(stage);
+    const on = t.route.includes(stage);
+    const mark: Mark | undefined = on
+      ? at < progress
+        ? 'passed'
+        : at === progress
+          ? CURRENT_MARK[state]
+          : 'todo'
+      : undefined;
+    return {
+      stage,
+      ...(mark ? { mark } : {}),
+      line: !on && at > firstAt && at < lastAt,
+      first: on && at === firstAt,
+      last: on && at === lastAt,
+      inkLeft: at <= progress,
+      inkRight: at < progress,
+    };
+  });
+}
+
+/** 1 件だけの行（右の面の、そのチケットの駅の線に使う）。駅は、そのチケットの手順だけになる */
+export const rowFor = (t: Ticket, ctx: DiagramContext): Row =>
+  buildDiagram([t], ctx).groups[0]!.rows[0]!;
+
+export function buildDiagram(tickets: Ticket[], ctx: DiagramContext): Diagram {
+  const stations = STAGES.map((s) => s.id).filter((id) =>
+    tickets.some((t) => t.route.includes(id)),
+  );
+  const rowOf = (t: Ticket): Row => {
+    const ask = ctx.askOf(t);
+    const state = stateOf(t, ctx, ask);
+    return {
+      ticket: t,
+      label: `${repoName(t.repo)}#${t.number}`,
+      state,
+      cells: cellsOf(t, state, stations),
+      ...noteOf(t, state, ctx, ask),
+    };
+  };
+  // 更新の新しさで並べると、行が読み直しのたびに跳ぶ。終わっていないものを先に、あとは repo と番号の順
+  const rowOrder = (a: Ticket, b: Ticket) =>
+    Number(isFinished(a)) - Number(isFinished(b)) ||
+    a.repo.localeCompare(b.repo) ||
+    a.number - b.number;
+  const kinds: (TicketKind | undefined)[] = [...TICKET_KINDS, undefined];
+  return {
+    stations,
+    groups: kinds
+      .map((kind) => ({
+        kind,
+        title: kind ? KIND_NAME[kind] : UNTRIAGED_TITLE,
+        rows: tickets
+          .filter((t) => t.kind === kind)
+          .sort(rowOrder)
+          .map(rowOf),
+      }))
+      .filter((g) => g.rows.length),
+  };
+}

@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest';
+import { stationRecords } from '../src/renderer/record';
+import { DEFAULT_ROUTES } from '../src/core/domain';
+import type {
+  RunEvent,
+  Stage,
+  Ticket,
+  TicketComment,
+} from '../src/shared/types';
+
+const ticket = (stage: Stage, over: Partial<Ticket> = {}): Ticket => ({
+  id: 'me/app#1',
+  repo: 'me/app',
+  number: 1,
+  title: 't',
+  body: '',
+  author: 'me',
+  url: '',
+  state: 'open',
+  labels: [],
+  stage,
+  kind: 'feature',
+  route: DEFAULT_ROUTES.feature,
+  needsHuman: false,
+  updatedAt: '2026-12-01T00:00:00Z',
+  ...over,
+});
+
+let id = 0;
+const comment = (
+  kind: string,
+  attrs: Record<string, string>,
+  body: string,
+): TicketComment => ({
+  id: ++id,
+  author: 'me',
+  body: `<!-- twin:${kind} -->\n${body}`,
+  url: '',
+  createdAt: '2026-12-01T00:00:00Z',
+  byTwin: true,
+  marker: { kind, attrs },
+  thumbsUp: 0,
+  thumbsDown: 0,
+});
+const ev = (stage: Stage | undefined, text: string): RunEvent => ({
+  ticket: 'me/app#1',
+  ...(stage ? { stage } : {}),
+  kind: 'agent',
+  text,
+  at: '2026-12-01T00:00:00Z',
+});
+
+describe('stationRecords', () => {
+  it('通った駅といまの駅を、古い順に並べる。これからの駅と完了は出さない', () => {
+    const r = stationRecords(ticket('implementation'), [], []);
+    expect(r.map((x) => x.stage)).toEqual([
+      'problem',
+      'solutions',
+      'selection',
+      'implementation',
+    ]);
+    expect(r.map((x) => x.current)).toEqual([false, false, false, true]);
+  });
+
+  it('終わったチケットは、手順の全部が通った駅で、いまの駅は無い', () => {
+    const r = stationRecords(ticket('done'), [], []);
+    expect(r.map((x) => x.stage)).toEqual([
+      'problem',
+      'solutions',
+      'selection',
+      'implementation',
+      'review',
+      'report',
+    ]);
+    expect(r.some((x) => x.current)).toBe(false);
+  });
+
+  it('手順に無い駅にいるときも、いまの駅は記録に出す', () => {
+    const r = stationRecords(
+      ticket('solutions', { route: DEFAULT_ROUTES.bug }),
+      [],
+      [],
+    );
+    expect(r.map((x) => x.stage)).toEqual(['problem', 'solutions']);
+    expect(r[1]!.current).toBe(true);
+  });
+
+  it('成果の 1 行は、その駅の最後の記録コメントの、見出しと目印を除いた最初の文', () => {
+    const r = stationRecords(
+      ticket('review'),
+      [
+        comment('stage', { stage: 'problem' }, '### 課題\n\n古い成果'),
+        comment(
+          'stage',
+          { stage: 'problem', outcome: 'advance' },
+          '### 課題\n\n#### ゴール\nなにか\n\n#### 最小の変更（やらないことを含む）\nこれ\n\n#### 成果\nログインを速くする件だと分かった\n2 行目',
+        ),
+      ],
+      [],
+    );
+    expect(r[0]!.outcome).toBe('ログインを速くする件だと分かった');
+    expect(r[0]!.comments).toHaveLength(2);
+  });
+
+  it('記録コメントが無い駅は、成果を空にする（作り話をしない）', () => {
+    expect(stationRecords(ticket('selection'), [], [])[0]!.outcome).toBe('');
+  });
+
+  it('AI レビューの結果は、実装のレビューの駅（選択のレビューは選択の駅）に付く', () => {
+    const r = stationRecords(
+      ticket('report'),
+      [
+        comment(
+          'review',
+          { gate: 'implementation', verdict: 'approve' },
+          '### AI レビュー',
+        ),
+        comment(
+          'review',
+          { gate: 'selection', verdict: 'revise' },
+          '### AI レビュー',
+        ),
+      ],
+      [],
+    );
+    const by = (s: Stage) => r.find((x) => x.stage === s)!;
+    expect(by('review').outcome).toBe('AI レビュー: 承認');
+    expect(by('selection').outcome).toBe('AI レビュー: 要修正');
+  });
+
+  it('実行の記録は、駅ごとに分ける。同じ駅に戻ってきた分も、1 つの駅にまとめる', () => {
+    const r = stationRecords(
+      ticket('review'),
+      [],
+      [ev('implementation', 'a'), ev('review', 'b'), ev('implementation', 'c')],
+    );
+    expect(
+      r.find((x) => x.stage === 'implementation')!.events.map((e) => e.text),
+    ).toEqual(['a', 'c']);
+  });
+
+  it('駅の無い記録は、最後の「その他」にまとめる。手順より先の駅の記録も落とさない', () => {
+    const r = stationRecords(
+      ticket('implementation'),
+      [],
+      [ev(undefined, 'x'), ev('review', 'y')],
+    );
+    expect(r.at(-1)!.stage).toBeUndefined();
+    expect(r.at(-1)!.events.map((e) => e.text)).toEqual(['x']);
+    expect(r.map((x) => x.stage)).toContain('review');
+    expect(r.find((x) => x.stage === 'review')!.current).toBe(false);
+  });
+});
