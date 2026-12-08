@@ -3,6 +3,8 @@ import { escapeForDisplay, escapeHiddenChars } from '../shared/printable';
 import {
   NEEDS_BUTTON_NOTICE,
   composeAnswer,
+  leadingNumber,
+  numberOnly,
   type ReplyInterpretation,
   type ReplyRequest,
 } from '../shared/reply';
@@ -206,7 +208,7 @@ export function parseReplyOutput(
   return { kind } as RawReply;
 }
 
-export interface DecideInput {
+export interface ChoiceInput {
   escalation: Escalation;
   /** core の記録の reason（記録が無ければ undefined） */
   reason: string | undefined;
@@ -215,6 +217,9 @@ export interface DecideInput {
   consultationId: number;
   /** 本人が打った文（trim 済み） */
   typed: string;
+}
+
+export interface DecideInput extends ChoiceInput {
   /** モデルの出力の文字 */
   output: string | undefined;
 }
@@ -228,9 +233,37 @@ const optionRef = (n: number, text: string): string =>
   `${n}（${clipLine(text, UNDERSTOOD_OPTION_MAX)}）`;
 
 /**
- * モデルの出力を、本人に見せてよい結果にする（純粋な関数。例外にしない）。
- * 読めない出力、相談に無い番号、本人の文に無い入力は、すべて unclear。
+ * 選んだ番号を、本人に見せてよい結果にする。モデルの出力から来た番号も、番号だけの文から来た番号も、同じ確かめを通る。
  * 実行を伴う選択肢は needs_button にして、返答は返さない
+ */
+export function chooseOption(
+  c: ChoiceInput,
+  number: number,
+  input: string,
+): ReplyInterpretation {
+  const option = c.escalation.options.find((o) => o.number === number);
+  if (!option) return { kind: 'unclear', question: UNCLEAR_NO_OPTION };
+
+  if (!textChoosable(c.reason, option.text) || option.number === c.permitOption)
+    return {
+      kind: 'needs_button',
+      option: option.number,
+      understood: `${optionRef(option.number, option.text)}として受け取りました`,
+      notice: NEEDS_BUTTON_NOTICE,
+    };
+  if (option.needsInput && !input) return unclear('need_input');
+  return {
+    kind: 'answer',
+    consultationId: c.consultationId,
+    option: option.number,
+    text: composeAnswer(option, c.typed),
+    understood: `${optionRef(option.number, option.text)}として受け取りました`,
+  };
+}
+
+/**
+ * モデルの出力を、本人に見せてよい結果にする（純粋な関数。例外にしない）。
+ * 読めない出力、相談に無い番号、本人の文に無い入力は、すべて unclear
  */
 export function decideReply(c: DecideInput): ReplyInterpretation {
   const out = parseReplyOutput(c.output);
@@ -249,24 +282,10 @@ export function decideReply(c: DecideInput): ReplyInterpretation {
     return unclear('not_understood');
   if (typeof out.option !== 'number' || !Number.isInteger(out.option))
     return unclear('not_understood');
-  const option = c.escalation.options.find((o) => o.number === out.option);
-  if (!option) return { kind: 'unclear', question: UNCLEAR_NO_OPTION };
-
-  if (!textChoosable(c.reason, option.text) || option.number === c.permitOption)
-    return {
-      kind: 'needs_button',
-      option: option.number,
-      understood: `${optionRef(option.number, option.text)}として受け取りました`,
-      notice: NEEDS_BUTTON_NOTICE,
-    };
-  if (option.needsInput && !input) return unclear('need_input');
-  return {
-    kind: 'answer',
-    consultationId: c.consultationId,
-    option: option.number,
-    text: composeAnswer(option, c.typed),
-    understood: `${optionRef(option.number, option.text)}として受け取りました`,
-  };
+  // 本人が番号で始めた文（「2 で」「2番で」）は、モデルが別の番号を選んでも、取り違えて実行するより聞き返す
+  const lead = leadingNumber(c.typed);
+  if (lead !== undefined && lead !== out.option) return unclear('which_option');
+  return chooseOption(c, out.option, input);
 }
 
 export interface ReplyDeps {
@@ -309,8 +328,20 @@ export async function interpretReply(
       : undefined;
   if (!current || current.id !== req.consultationId) return { kind: 'stale' };
 
-  const remaining = remainingBudget(home, now(), '返答を読み取れません');
   const escalation = parseEscalation(current.body);
+  const choice: ChoiceInput = {
+    escalation,
+    // 印の reason は誰でも書ける。core が確認を出したときの記録（印と同じ reason の分）だけを信じる
+    reason: trustedConsultation(home, ticket.id, current, owner)?.reason,
+    permitOption: trustedDenial(home, ticket.id, current, owner)?.permitOption,
+    consultationId: current.id,
+    typed: req.text,
+  };
+  // 番号だけの文は、モデルに読ませない（番号を別の番号に読み違えて実行する余地を作らない。費用もかからない）
+  const picked = numberOnly(req.text);
+  if (picked !== undefined) return chooseOption(choice, picked, '');
+
+  const remaining = remainingBudget(home, now(), '返答を読み取れません');
   const { result, timedOut } = await runReadOnlyModel({
     home,
     auth: deps.auth,
@@ -323,13 +354,5 @@ export async function interpretReply(
   if (timedOut) throw new Error(REPLY_TIMEOUT_MESSAGE);
   if (!result.ok) throw new Error(chatErrorMessage(result.error));
 
-  return decideReply({
-    escalation,
-    // 印の reason は誰でも書ける。core が確認を出したときの記録（印と同じ reason の分）だけを信じる
-    reason: trustedConsultation(home, ticket.id, current, owner)?.reason,
-    permitOption: trustedDenial(home, ticket.id, current, owner)?.permitOption,
-    consultationId: current.id,
-    typed: req.text,
-    output: result.text,
-  });
+  return decideReply({ ...choice, output: result.text });
 }

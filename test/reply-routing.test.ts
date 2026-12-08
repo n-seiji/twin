@@ -306,6 +306,101 @@ describe('interpretReply: 番号の形がおかしい出力', () => {
   });
 });
 
+describe('interpretReply: 番号だけの文は、プログラムが決める（モデルを呼ばない）', () => {
+  it.each(['3', ' 3 ', '３', '3.', '3。', '3番', '３番', '3番。'])(
+    '%j は 3 番を選んだことにし、モデルは呼ばない',
+    async (typed) => {
+      const s = setup({
+        reply: { text: block({ kind: 'answer', option: 1, input: '' }) },
+      });
+      expect(await interpret(s, typed)).toMatchObject({
+        kind: 'answer',
+        option: 3,
+        text: '3. マージしないで終える',
+      });
+      expect(s.calls).toHaveLength(0);
+      expect(s.home.readJsonl('runs.jsonl')).toEqual([]);
+    },
+  );
+
+  it('予算が尽きていても、番号だけなら決められる（モデルを使わないので費用がかからない）', async () => {
+    const s = setup({ budget: 1, spent: 1 });
+    expect(await interpret(s, '3')).toMatchObject({ kind: 'answer' });
+  });
+
+  it('相談に無い番号は、その番号は無いと聞き返す', async () => {
+    const s = setup();
+    expect(await interpret(s, '9')).toEqual({
+      kind: 'unclear',
+      question: UNCLEAR_NO_OPTION,
+    });
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('マージの番号は needs_button', async () => {
+    const s = setup();
+    expect(await interpret(s, '1番')).toMatchObject({
+      kind: 'needs_button',
+      option: 1,
+    });
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('入力が要る選択肢の番号だけは、入力を求める固定の聞き返し', async () => {
+    const s = setup();
+    expect(await interpret(s, '2')).toEqual({
+      kind: 'unclear',
+      question: UNCLEAR_SENTENCES.need_input,
+    });
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('core の記録が無い確認の番号は needs_button', async () => {
+    const s = setup({ recordReason: null });
+    expect(await interpret(s, '3')).toMatchObject({ kind: 'needs_button' });
+  });
+});
+
+describe('interpretReply: 文頭の番号と、モデルが選んだ番号が違うとき', () => {
+  it.each([
+    '2 で',
+    '2で',
+    '２で',
+    '2番で',
+    '2. 直して',
+    '2、テスト',
+    '2) これ',
+  ])('%j（2 で始まる）をモデルが 3 と読んだら、聞き返す', async (typed) => {
+    const s = setup({
+      reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
+    });
+    expect(await interpret(s, typed)).toEqual({
+      kind: 'unclear',
+      question: UNCLEAR_SENTENCES.which_option,
+    });
+  });
+
+  it('文頭の番号と同じなら、そのまま答え', async () => {
+    const s = setup({
+      reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
+    });
+    expect(await interpret(s, '3番で')).toMatchObject({
+      kind: 'answer',
+      option: 3,
+    });
+  });
+
+  it('数字で始まっても番号とは限らない文（「3 時間後に」）は、モデルの選びを使う', async () => {
+    const s = setup({
+      reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
+    });
+    expect(await interpret(s, '3 時間後に考えて、終わりにして')).toMatchObject({
+      kind: 'answer',
+      option: 3,
+    });
+  });
+});
+
 describe('interpretReply: 区切りの記号を含む本人の文', () => {
   it('モデルには記号を無効にして渡すが、送る返答には本人の文をそのまま使う', async () => {
     const s = setup({

@@ -83,6 +83,29 @@ function fenced(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
+const toHalfWidthDigits = (text: string): string =>
+  text.replace(/[０-９]/g, (c) =>
+    String.fromCharCode(c.charCodeAt(0) - 0xfee0),
+  );
+
+/** 打った文が番号だけ（前後の空白、半角と全角の数字、末尾の . 。 番を許す）のとき、その番号 */
+const NUMBER_ONLY = /^(\d{1,3})番?[.．。]?$/;
+/**
+ * 文頭の番号。数字のあとが 番 . 。 ) 、 で のどれかのときだけ番号とみなす
+ * （「3 時間後に」のように、数字で始まるだけの文は番号ではない）
+ */
+const NUMBER_LEAD = /^(\d{1,3})\s*(?:番|[.．。)）、,，]|で)/;
+
+export function numberOnly(typed: string): number | undefined {
+  const m = NUMBER_ONLY.exec(toHalfWidthDigits(typed.trim()));
+  return m ? Number(m[1]) : undefined;
+}
+
+export function leadingNumber(typed: string): number | undefined {
+  const m = NUMBER_LEAD.exec(toHalfWidthDigits(typed.trim()));
+  return m ? Number(m[1]) : undefined;
+}
+
 /**
  * 選んだ選択肢と、本人が打った文から、answerTicket に渡す返答を組む（renderer の answerText と同じ形）。
  * 1 行目は「番号. 選択肢の文」。入力が要る選択肢は、打った文を貼った文字として囲んで添える。
@@ -94,5 +117,5 @@ export function composeAnswer(
 ): string {
   const head = `${option.number}. ${option.text}`;
   if (option.needsInput) return `${head}\n\n${fenced(typed)}`;
-  return /^\d+$/.test(typed) ? head : `${head}\n${typed}`;
+  return numberOnly(typed) !== undefined ? head : `${head}\n${typed}`;
 }
