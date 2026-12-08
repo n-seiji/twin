@@ -90,9 +90,12 @@ ${REPLY_CLOSE}
 /** 空白（全角を含む）を 1 つの半角の空白にする。モデルに渡す本人の文と、モデルが写した入力の照合の両方に使う */
 const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
-/** 相談に載っている分身の文字と、本人の文字を、データとしてそのまま囲んで渡す。区切りの記号は無効にし、見えない文字は見える形にする */
+/**
+ * 相談に載っている分身の文字と、本人の文字を、データとしてそのまま囲んで渡す。区切りの記号は無効にし、見えない文字は見える形にする。
+ * 3 文字以上の並びをまとめて 2 文字にする（replaceAll('<<<', '<<') だと、>>>> が >>> に戻って区切りを作れる）
+ */
 const neutral = (text: string): string =>
-  escapeHiddenChars(text).replaceAll('<<<', '<<').replaceAll('>>>', '>>');
+  escapeHiddenChars(text).replace(/<{3,}/g, '<<').replace(/>{3,}/g, '>>');
 
 /** 1 行にして、見えない文字を見える形にし、max 文字（見える形にしたあとの数）で切る */
 export function clipLine(text: string, max: number): string {
