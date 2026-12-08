@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import { TwinHome } from '../src/core/home';
 import { TwinService } from '../src/core/service';
+import { TicketRoutes } from '../src/core/ticket-routes';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
 import { buildDiagram } from '../src/renderer/diagram';
@@ -47,6 +48,11 @@ function setup(initial: { workflow?: string; fails?: boolean }) {
         content: Buffer.from(state.workflow).toString('base64'),
       };
     }
+    if (p === 'repos/me/app/issues/1')
+      return issue(1, ['twin:kind/docs', 'twin:problem']);
+    if (/^repos\/me\/app\/issues\/\d+\/comments/.test(p)) return [];
+    if (p.startsWith('repos/me/app/pulls')) return [];
+    if (p === 'user') return { login: 'me' };
     if (p.startsWith('repos/me/app/issues?'))
       return p.includes('state=open')
         ? [
@@ -111,12 +117,32 @@ describe('listTickets の route（WORKFLOW.md の手順）', () => {
     expect(log).toContain('HTTP 500');
   });
 
-  it('種類が未判定のチケットは既定のまま', async () => {
-    const { service } = setup({ workflow: DOCS_WITH_PROBLEM });
+  it('種類が未判定のチケットは、実行（orchestrator）と同じく、その repo の機能の手順', async () => {
+    const { service } = setup({
+      workflow:
+        '---\nroutes:\n  feature: [problem, implementation, review, done]\n---\n',
+    });
     const untriaged = (await service.listTickets()).find(
       (t) => t.number === 2,
     )!;
-    expect(untriaged.route).toEqual(DEFAULT_ROUTES.feature);
+    expect(untriaged.route).toEqual([
+      'problem',
+      'implementation',
+      'review',
+      'done',
+    ]);
+  });
+
+  it('選んだチケットの詳細（getTicket）も、一覧と同じ手順で、同じ sha を読み直さない', async () => {
+    const { service, reads } = setup({ workflow: DOCS_WITH_PROBLEM });
+    const listed = (await service.listTickets()).find((t) => t.number === 1)!;
+    const { ticket } = await service.getTicket(listed.id);
+    expect(ticket.route).toEqual(listed.route);
+    expect(ticket.route).toContain('problem');
+    expect(
+      reads.filter((p) => p.includes('contents/WORKFLOW.md')),
+    ).toHaveLength(1);
+    expect(reads.filter((p) => p.includes('/branches/'))).toHaveLength(2);
   });
 
   it('ベースブランチが進めば（チャットからの適用でも、GitHub での編集でも）次の一覧に出る。進まないあいだは読み直さない', async () => {
@@ -133,5 +159,92 @@ describe('listTickets の route（WORKFLOW.md の手順）', () => {
     state.sha = 'c'.repeat(40);
     const next = await service.listTickets();
     expect(next.find((t) => t.number === 1)?.route).toContain('problem');
+  });
+});
+
+describe('TicketRoutes（一覧と詳細を待たせない・読み直しすぎない）', () => {
+  const docs = {
+    repo: 'me/app',
+    kind: 'docs' as const,
+    route: ['done' as const],
+  };
+  const never = () => new Promise<never>(() => {});
+  const newHome = () => {
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-routes-unit-')),
+    );
+    home.ensure();
+    return home;
+  };
+
+  it('読み取りが返ってこなくても、上限の時間で、前に読めた手順（無ければ既定）に戻って返す。次の呼び出しで読みを積まない', async () => {
+    let hang = false;
+    let branchReads = 0;
+    const tracker = {
+      getBranchSha: () => {
+        branchReads++;
+        return hang ? never() : Promise.resolve('a'.repeat(40));
+      },
+      getFile: async () => DOCS_WITH_PROBLEM,
+    };
+    const routes = new TicketRoutes(tracker, newHome(), 30);
+    const first = await routes.apply([docs], 'main');
+    expect(first[0]!.route).toContain('problem');
+    hang = true;
+    // sha が進んだ体で、読みが止まる
+    const t0 = Date.now();
+    const again = await routes.apply([docs], 'main');
+    const again2 = await routes.apply([docs], 'main');
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(again[0]!.route).toContain('problem');
+    expect(again2[0]!.route).toContain('problem');
+    expect(branchReads).toBe(2);
+  });
+
+  it('いちども読めていない repo は、止まっていても上限の時間で、渡されたままの手順を返す', async () => {
+    const routes = new TicketRoutes(
+      { getBranchSha: never, getFile: never },
+      newHome(),
+      30,
+    );
+    const t0 = Date.now();
+    const [out] = await routes.apply([docs], 'main');
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(out!.route).toEqual(docs.route);
+  });
+
+  it('解釈できない WORKFLOW.md は、同じ sha では読み直さない。通信の失敗は次に読み直す', async () => {
+    let getFile = 0;
+    let mode: 'broken' | 'network' = 'broken';
+    const tracker = {
+      getBranchSha: async () => 'b'.repeat(40),
+      getFile: async () => {
+        getFile++;
+        if (mode === 'network') throw new Error('HTTP 500');
+        return '---\nroutes: [unclosed\n---\n';
+      },
+    };
+    const routes = new TicketRoutes(tracker, newHome());
+    await routes.apply([docs], 'main');
+    await routes.apply([docs], 'main');
+    expect(getFile).toBe(1);
+
+    const other = new TicketRoutes(tracker, newHome());
+    mode = 'network';
+    await other.apply([docs], 'main');
+    await other.apply([docs], 'main');
+    expect(getFile).toBe(3);
+  });
+
+  it('repo ごとに、いちばん新しい sha の分だけ覚える（コミットのたびに増えない）', async () => {
+    let n = 0;
+    const tracker = {
+      getBranchSha: async () => String(n++).padStart(40, '0'),
+      getFile: async () => undefined,
+    };
+    const routes = new TicketRoutes(tracker, newHome());
+    for (let i = 0; i < 5; i++) await routes.apply([docs], 'main');
+    const kept = (routes as unknown as { latest: Map<string, unknown> }).latest;
+    expect(kept.size).toBe(1);
   });
 });

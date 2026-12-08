@@ -86,6 +86,8 @@ routes:
     expect(wf.warnings).toHaveLength(2);
     expect(wf.warnings[0]).toContain('routes.bug');
     expect(wf.warnings[1]).toContain('routes.docs');
+    expect(wf.ignoredRoutes.map((i) => i.kind)).toEqual(['bug', 'docs']);
+    expect(wf.ignoredRoutes.every((i) => i.reason)).toBe(true);
   });
 
   it('テンプレートの未知の変数はエラー', async () => {

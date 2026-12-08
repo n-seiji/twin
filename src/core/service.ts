@@ -131,15 +131,7 @@ export class TwinService implements CoreRpc {
     this.agent = deps?.agent;
     this.runDeps = deps?.run ?? {};
     this.tracker = deps?.tracker ?? new Tracker(ghCli());
-    this.ticketRoutes = new TicketRoutes(this.tracker, (repo, why) => {
-      const at = new Date().toISOString();
-      this.home.appendJsonl(`logs/${at.slice(0, 10)}.jsonl`, {
-        ticket: 'tickets',
-        event: 'error',
-        text: `${repo} の手順を読めなかったので、既定の手順で描きます: ${why}`,
-        at,
-      });
-    });
+    this.ticketRoutes = new TicketRoutes(this.tracker, home);
     this.workspaces = deps?.workspaces ?? new Workspaces();
   }
 
@@ -178,7 +170,9 @@ export class TwinService implements CoreRpc {
     this.assertRepo(ref.repo);
     const { repos, defaults } = this.home.loadConfig();
     const [ticket, comments, prs, owner] = await Promise.all([
-      this.tracker.getTicket(ref),
+      this.tracker
+        .getTicket(ref)
+        .then((t) => this.ticketRoutes.applyOne(t, defaults.base_branch)),
       this.tracker.getComments(ref),
       this.tracker.listPullRequests(
         repos,

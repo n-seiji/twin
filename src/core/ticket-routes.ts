@@ -1,27 +1,45 @@
 import type { Ticket } from '../shared/types';
 import { describeError } from './chat-routes';
-import { DEFAULT_ROUTES, routeFor, type Routes } from './domain';
+import { routeFor, type Routes } from './domain';
+import type { TwinHome } from './home';
 import type { Tracker } from './tracker';
-import { parseWorkflow } from './workflow';
+import { loadWorkflow } from './workflow';
+
+/** 一覧と詳細を待たせる上限。ここまでに読めなければ、前に読めた手順（無ければ既定）で描く */
+export const OVERLAY_TIMEOUT_MS = 3000;
+
+type Known = { sha: string; routes: Routes } | { sha: string; failed: string };
 
 /**
  * チケットの `route` を、そのリポジトリの WORKFLOW.md の手順にする。
- * 一覧を作るたび（60 秒ごと）にベースブランチの先頭 sha だけを読み、同じ sha の手順は読み直さない。
+ * 呼ぶたび（一覧は 60 秒ごと）にベースブランチの先頭 sha だけを読み、同じ sha の手順は読み直さない。
  * 手順を変える適用も、GitHub で直接した編集も、先頭 sha が変わるので無効化の仕組みは要らない。
- * TTL にしなかったのは、外から編集した手順がしばらく古く描かれるため
+ * TTL にしなかったのは、外から編集した手順がしばらく古く描かれるため。
+ *
+ * この読み取りは一覧と詳細の表示を待たせるだけのもの。tracker の読み取りは一時的な失敗を最大 40 秒かけてやり直すので、
+ * こちらは待つ時間に上限を置き、超えたら前の手順で描く（読みは裏で続け、読めたら次から使う）。
+ * 同じ repo の読みは同時に 1 つだけにして、遅い読みを 60 秒ごとに積まない
  */
 export class TicketRoutes {
-  private readonly bySha = new Map<string, Routes>();
-  /** 60 秒ごとに同じ失敗を記録し続けないよう、repo ごとに最後の原因を覚える */
+  /** repo ごとに、最後に読んだ先頭 sha の結果。sha が進んだら置き換えるので、増え続けない */
+  private readonly latest = new Map<string, Known>();
+  /** repo ごとに、最後に読めた手順（いまの sha が読めなかったときの代わり） */
+  private readonly lastGood = new Map<string, Routes>();
+  private readonly inflight = new Map<string, Promise<void>>();
+  /** 毎回同じ失敗を記録し続けないよう、repo ごとに最後の原因を覚える */
   private readonly lastError = new Map<string, string>();
 
   constructor(
     private readonly tracker: Pick<Tracker, 'getBranchSha' | 'getFile'>,
-    private readonly onError: (repo: string, why: string) => void,
+    private readonly home: Pick<TwinHome, 'appendJsonl'>,
+    private readonly timeoutMs = OVERLAY_TIMEOUT_MS,
   ) {}
 
-  /** 読めない repo は、既定の手順のまま返す（一覧を失敗させない）。種類が未判定のチケットは触らない */
-  async apply(tickets: Ticket[], baseBranch: string): Promise<Ticket[]> {
+  /** 種類が未判定のチケットも、実行（orchestrator）と同じく、その repo の機能の手順で描く */
+  async apply<T extends Pick<Ticket, 'repo' | 'kind' | 'route'>>(
+    tickets: T[],
+    baseBranch: string,
+  ): Promise<T[]> {
     const repos = [...new Set(tickets.map((t) => t.repo))];
     const routes = new Map(
       await Promise.all(
@@ -33,34 +51,80 @@ export class TicketRoutes {
     );
     return tickets.map((t) => {
       const r = routes.get(t.repo);
-      return r && t.kind ? { ...t, route: routeFor(t.kind, r) } : t;
+      return r ? { ...t, route: routeFor(t.kind, r) } : t;
     });
+  }
+
+  async applyOne<T extends Pick<Ticket, 'repo' | 'kind' | 'route'>>(
+    ticket: T,
+    baseBranch: string,
+  ): Promise<T> {
+    return (await this.apply([ticket], baseBranch))[0] as T;
   }
 
   private async routesOf(
     repo: string,
     baseBranch: string,
   ): Promise<Routes | undefined> {
+    const reading = this.inflight.get(repo) ?? this.read(repo, baseBranch);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      reading,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.timeoutMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    const known = this.latest.get(repo);
+    return known && 'routes' in known ? known.routes : this.lastGood.get(repo);
+  }
+
+  /** 読んで latest に残す。投げない（失敗は記録に残し、前の手順に任せる） */
+  private read(repo: string, baseBranch: string): Promise<void> {
+    const reading = this.load(repo, baseBranch).finally(() =>
+      this.inflight.delete(repo),
+    );
+    this.inflight.set(repo, reading);
+    return reading;
+  }
+
+  private async load(repo: string, baseBranch: string): Promise<void> {
+    let sha: string | undefined;
+    let fetched = false;
     try {
-      const sha = await this.tracker.getBranchSha(repo, baseBranch);
-      const key = `${repo}@${sha}`;
-      const known = this.bySha.get(key);
-      if (known) return known;
-      const text = await this.tracker.getFile(repo, 'WORKFLOW.md', sha);
-      const routes =
-        text === undefined
-          ? DEFAULT_ROUTES
-          : parseWorkflow(text, 'WORKFLOW.md').routes;
-      this.bySha.set(key, routes);
+      sha = await this.tracker.getBranchSha(repo, baseBranch);
+      if (this.latest.get(repo)?.sha === sha) return;
+      const at = sha;
+      const workflow = await loadWorkflow(async () => {
+        const text = await this.tracker.getFile(repo, 'WORKFLOW.md', at);
+        fetched = true;
+        return text;
+      });
+      this.latest.set(repo, { sha, routes: workflow.routes });
+      this.lastGood.set(repo, workflow.routes);
       this.lastError.delete(repo);
-      return routes;
     } catch (error) {
       const why = describeError(error);
+      // 読めたのに解釈できなかった失敗は、その sha では変わらないので覚える。読めなかった失敗（通信など）は、次にやり直す
+      if (fetched && sha) this.latest.set(repo, { sha, failed: why });
       if (this.lastError.get(repo) !== why) {
         this.lastError.set(repo, why);
-        this.onError(repo, why);
+        this.log(repo, why);
       }
-      return undefined;
+    }
+  }
+
+  private log(repo: string, why: string): void {
+    const at = new Date().toISOString();
+    try {
+      this.home.appendJsonl(`logs/${at.slice(0, 10)}.jsonl`, {
+        ticket: 'tickets',
+        event: 'error',
+        text: `${repo} の手順を読めなかったので、前に読めた手順（無ければ既定の手順）で描きます: ${why}`,
+        at,
+      });
+    } catch (error) {
+      console.error('[twin] 手順の読み取りの失敗を記録できませんでした', error);
     }
   }
 }

@@ -1,7 +1,8 @@
 import type { ChatMessage } from '../shared/chat';
+import type { RepoRoutes } from '../shared/repo-routes';
 import { routeLine } from '../shared/route-change';
 import { KIND_NAME, STAGE_LABEL, TICKET_KINDS } from '../shared/types';
-import { ROUTE_RULES, STAGES, type Routes } from './domain';
+import { ROUTE_RULES, STAGES } from './domain';
 import { NEEDS_A_STAGE } from './route-proposal';
 import { redact } from './redact';
 import { githubWorkflowReader, loadWorkflow } from './workflow';
@@ -15,14 +16,6 @@ import type { Tracker } from './tracker';
 
 /** この会話で本人が承認した変更として材料に入れる件数（「さっきの変更を戻して」のため） */
 const APPLIED_LIMIT = 5;
-
-export interface RepoRoutes {
-  repo: string;
-  /** 読めたときだけ */
-  routes?: Routes;
-  /** 読めなかったときの原因（秘密は伏せ、1 行にしたもの） */
-  error?: string;
-}
 
 const ERROR_MAX_CHARS = 200;
 
@@ -48,7 +41,14 @@ export async function readRepoRoutes(
         const workflow = await loadWorkflow(
           githubWorkflowReader(tracker, repo, baseBranch),
         );
-        return { repo, routes: workflow.routes };
+        return {
+          repo,
+          routes: workflow.routes,
+          escalationAlways: workflow.escalation.always,
+          ...(workflow.ignoredRoutes.length
+            ? { ignoredRoutes: workflow.ignoredRoutes }
+            : {}),
+        };
       } catch (error) {
         return { repo, error: describeError(error) };
       }
