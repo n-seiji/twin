@@ -141,6 +141,8 @@ export interface ReplyFlow {
   /** 入力の下書き。相談ごと（相談が無いときは空の鍵）に持つので、ホームと面で同じ相談なら同じ文になる */
   draft(key: string): string;
   setDraft(key: string, text: string): void;
+  /** 相談の中身を読み込めたとき、読み込んでいるあいだ（空の鍵）に入れた文を、その相談の下書きに移す（入力欄は 1 つ）。移す先に文があれば、何もしない */
+  carryDraft(from: string, to: string): void;
   loadHistory(saved: ChatMessage[]): void;
   /** 分身の一言を足す（画面にだけ。履歴には入れない） */
   say(text: string): void;
@@ -558,6 +560,13 @@ export function createReplyFlow(
     setDraft(key, text) {
       if (text) ctx.drafts.set(key, text);
       else ctx.drafts.delete(key);
+    },
+    carryDraft(from, to) {
+      const text = ctx.drafts.get(from);
+      if (!text || ctx.drafts.get(to)) return;
+      ctx.drafts.delete(from);
+      ctx.drafts.set(to, text);
+      log.emit('draft');
     },
     loadHistory: log.loadHistory,
     say: (text) => log.say(text),

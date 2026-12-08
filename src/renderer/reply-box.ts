@@ -135,8 +135,11 @@ export function replyBox(
   return {
     root,
     update(next) {
+      // 相談を読み込んでいるあいだに入れた文（ホームからの例など）を、読み込めた相談に連れていく
+      const loaded = scope.kind === 'loading' && next.scope.kind === 'ready';
       scope = next.scope;
       draftId = draftKey(scope);
+      if (loaded) flow.carryDraft('', draftId);
       slot.follow(draftId);
       syncInput();
       postpone = next.later;

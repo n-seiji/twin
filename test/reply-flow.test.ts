@@ -507,6 +507,32 @@ describe('入力の下書き', () => {
     expect(flow.draft('a@1')).toBe('');
   });
 
+  it('相談の中身を読み込んでいるあいだに入れた文（空の鍵）は、読み込めたら、その相談の下書きに移る。消えない', () => {
+    const { flow } = setup();
+    flow.setDraft('', 'バグの手順に解決策を足して');
+    flow.carryDraft('', 'a@1');
+    expect(flow.draft('a@1')).toBe('バグの手順に解決策を足して');
+    expect(flow.draft('')).toBe('');
+  });
+
+  it('移す先に、すでに打った文があれば、それを残す（上書きしない）。移す文は空の鍵に残る', () => {
+    const { flow } = setup();
+    flow.setDraft('', '例');
+    flow.setDraft('a@1', '書きかけ');
+    flow.carryDraft('', 'a@1');
+    expect(flow.draft('a@1')).toBe('書きかけ');
+    expect(flow.draft('')).toBe('例');
+  });
+
+  it('移したことは、入力欄に知らせる（draft の変更として）', () => {
+    const { flow } = setup();
+    const seen: string[] = [];
+    flow.subscribe((c) => seen.push(c));
+    flow.setDraft('', '例');
+    flow.carryDraft('', 'a@1');
+    expect(seen).toContain('draft');
+  });
+
   it('数えている返答を取り消すとき、そのあいだに打ち足した文の前に戻す', async () => {
     const { flow } = setup();
     await flow.submit('1 で', target, HOME);
