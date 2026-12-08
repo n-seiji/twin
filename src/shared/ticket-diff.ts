@@ -75,7 +75,9 @@ export type TicketDiffError =
   /** ブランチ名などが安全でない形 */
   | { kind: 'invalid_ref'; message: string }
   /** git の失敗（タイムアウトを含む） */
-  | { kind: 'git_failed'; message: string };
+  | { kind: 'git_failed'; message: string }
+  /** git が --attr-source（2.40）を知らない */
+  | { kind: 'git_too_old'; message: string };
 
 export type TicketDiffResult =
   | { ok: true; diff: TicketDiff }

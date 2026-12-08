@@ -9,6 +9,11 @@ import {
   type Workspaces,
 } from './workspace';
 
+/** git の空の木（どのリポジトリにも、オブジェクトが無くても通じる）。--attr-source にこれを渡すと、どの .gitattributes も読まれない */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+/** --attr-source を持つ最初の git */
+const MIN_GIT: readonly [number, number] = [2, 40];
+
 /** 差分の計算に git へ許す時間 */
 export const DIFF_TIMEOUT_MS = 30_000;
 /** git のエラーは、先頭がコマンドの行で、原因は末尾にあるので、末尾を残す */
@@ -29,6 +34,7 @@ const isSafeRef = (v: string): boolean =>
  * git diff の引数（ベースとの merge base から作業ブランチの先頭まで = PR が見せる三点の差分）。
  * - --no-ext-diff / --no-textconv: 本人の diff.external や textconv の設定が、unified diff でない出力を作るのを止める
  * - --src-prefix / --dst-prefix: diff.noprefix や mnemonicPrefix の設定で、パスの接頭辞が変わるのを止める
+ * - --attr-source=<空の木>: 作業用のコピーの .gitattributes（未コミットも含む。エージェントが書ける）が `-diff` や `diff=...` で、差分をバイナリ扱いにして本人から隠すのを止める
  * - -M: diff.renames の設定に関わらず、名前の変更を見つける
  * - 参照は refs/ から書く。--- の後ろには何も置かない（参照がパスとして読まれない）
  */
@@ -36,6 +42,7 @@ function diffArgs(baseBranch: string, branch: string): string[] {
   return [
     '-c',
     'core.quotePath=false',
+    `--attr-source=${EMPTY_TREE}`,
     'diff',
     '--no-ext-diff',
     '--no-textconv',
@@ -50,12 +57,30 @@ function diffArgs(baseBranch: string, branch: string): string[] {
 }
 
 const failure = (
-  kind: 'no_worktree' | 'no_changes' | 'invalid_ref' | 'git_failed',
+  kind:
+    | 'no_worktree'
+    | 'no_changes'
+    | 'invalid_ref'
+    | 'git_failed'
+    | 'git_too_old',
   message: string,
 ): TicketDiffResult => ({
   ok: false,
   error: { kind, message: message.slice(-ERROR_MESSAGE_CHARS) },
 });
+
+/** 旗を知らない古い git に旗を渡すと、エラーか無視のどちらかになる。無視されると .gitattributes が効いてしまうので、先に版を確かめる */
+async function assertGitVersion(exec: Exec): Promise<string | undefined> {
+  const out = await exec('git', ['--version'], {});
+  const m = /git version (\d+)\.(\d+)/.exec(out);
+  const ok =
+    m !== null &&
+    (Number(m[1]) > MIN_GIT[0] ||
+      (Number(m[1]) === MIN_GIT[0] && Number(m[2]) >= MIN_GIT[1]));
+  return ok
+    ? undefined
+    : `git ${MIN_GIT.join('.')} 以上が必要です（${out.trim()}）`;
+}
 
 export interface TicketDiffInput {
   workspaces: Pick<Workspaces, 'findWorkspace'>;
@@ -83,6 +108,8 @@ export async function computeTicketDiff(
       'ブランチ名の形が安全でないので、差分を計算しません',
     );
   try {
+    const tooOld = await assertGitVersion(i.exec);
+    if (tooOld) return failure('git_too_old', tooOld);
     const found = await i.workspaces.findWorkspace(i.repo, i.branch);
     if (!found)
       return failure('no_worktree', '作業用のコピー（worktree）がありません');

@@ -146,7 +146,48 @@ describe('computeTicketDiff（本物の git で）', () => {
     git(root, 'config', 'diff.noprefix', 'true');
     const r = await run(root);
     if (!r.ok) throw new Error(JSON.stringify(r.error));
-    expect(r.diff.files.map((f) => f.path)).toContain('keep.txt');
+    // バイナリや名前の変更のように、見出しの行だけで決まるパスも、接頭辞の設定に左右されない
+    expect(r.diff.files.map((f) => f.path).sort()).toEqual(
+      [
+        'bin.dat',
+        'docs/日本語 ファイル.md',
+        'gone.txt',
+        'keep.txt',
+        'new name.txt',
+      ].sort(),
+    );
+  });
+
+  it('作業用のコピーに「* -diff」の .gitattributes があっても（未コミットでもコミット済みでも）、テキストの差分を返す', async () => {
+    const { root, ws } = repo();
+    write(ws, '.gitattributes', '* -diff\n');
+    const uncommitted = await run(root);
+    if (!uncommitted.ok) throw new Error(JSON.stringify(uncommitted.error));
+    const keep = uncommitted.diff.files.find((f) => f.path === 'keep.txt');
+    expect(keep).toMatchObject({ binary: false });
+    expect(keep!.hunks.length).toBeGreaterThan(0);
+
+    git(ws, 'add', '.gitattributes');
+    git(ws, 'commit', '-qm', 'attrs');
+    const committed = await run(root);
+    if (!committed.ok) throw new Error(JSON.stringify(committed.error));
+    const keep2 = committed.diff.files.find((f) => f.path === 'keep.txt');
+    expect(keep2).toMatchObject({ binary: false });
+    expect(keep2!.hunks.length).toBeGreaterThan(0);
+  });
+
+  it('git が 2.40 より古ければ、旗なしで動かさず、型のあるエラーにする', async () => {
+    const { root } = repo();
+    const real = execFor(root);
+    const calls: string[][] = [];
+    const exec: Exec = (cmd, args, opts) => {
+      calls.push(args);
+      return cmd === 'git' && args[0] === '--version'
+        ? Promise.resolve('git version 2.39.5\n')
+        : real(cmd, args, opts);
+    };
+    const r = await run(root, { exec, workspaces: new Workspaces(exec) });
+    expect(r).toMatchObject({ ok: false, error: { kind: 'git_too_old' } });
   });
 
   it('worktree が無ければ no_worktree', async () => {
