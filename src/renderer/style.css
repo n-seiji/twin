@@ -1026,7 +1026,7 @@ ol {
   gap: 12px;
 }
 
-/* ---- 何の件か・いまの状況（頭に固定。分身の文のあとに、本体の文を別の色で） ---- */
+/* ---- 何の件か・いまの状況（頭に固定。分身の文は自分の段落、状況の文は必ず最後の別の段落） ---- */
 .pane-summary {
   margin: 4px 0 8px;
   font-size: 14px;
@@ -1034,8 +1034,21 @@ ol {
   overflow-wrap: anywhere;
 }
 
+.pane-summary p {
+  margin: 0;
+}
+
+/* 分身の文は信用できないので、薄い色と左の線で、本体の文と見分ける。長くても 3 行までで、固定の頭が面の本体を押しつぶさない */
 .pane-summary .said {
+  margin-bottom: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line-strong);
   color: var(--text-2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 
 /* ---- ここまでの流れ ---- */
