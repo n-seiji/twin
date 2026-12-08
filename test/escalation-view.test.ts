@@ -2,16 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { escalationComment, type Escalation } from '../src/core/prompts';
 import {
   answerText,
+  consultTitle,
   blockedSentence,
   escalationHeadline,
   lookAtTitle,
-  sendBlocker,
-  needsFreeText,
-  submitLabel,
   currentEscalation,
   isOpenableUrl,
   parseEscalation,
-  sendFailure,
 } from '../src/renderer/escalation-view';
 import { escalationAsk } from '../src/shared/escalation';
 import type { TicketComment } from '../src/shared/types';
@@ -204,12 +201,6 @@ describe('currentEscalation', () => {
   });
 });
 
-describe('sendFailure', () => {
-  it('送れなかったと伝える（返答は Issue に書けていないので、送り直せる）', () => {
-    expect(sendFailure('network down')).toBe('送れませんでした: network down');
-  });
-});
-
 describe('止めた操作のコマンドが確認の形を壊さない', () => {
   it('コマンドに </details> や見出し行があっても、選択肢は変わらない', () => {
     const command =
@@ -273,19 +264,6 @@ describe('答え方', () => {
     ).toBe('2. 自分で実行してから続けさせる\n今夜やります');
     expect(answerText(undefined, ' こう進めて ')).toBe('こう進めて');
   });
-
-  it('ボタンの名前は、選んだものか、方針を書いたかを映す', () => {
-    expect(submitLabel(opt(1, 'A'), '')).toBe('1 を選んで送る');
-    expect(submitLabel(opt(3, 'B'), 'メモ')).toBe('3 を選んで送る');
-    expect(submitLabel(undefined, '方針')).toBe('方針を送る');
-    expect(submitLabel(undefined, '  ')).toBe('選んで送る');
-  });
-
-  it('「方針を書いて指示する」を選んだときは、書かないと送れない', () => {
-    expect(needsFreeText(opt(3, '方針を書いて指示する'))).toBe(true);
-    expect(needsFreeText(opt(3, '方針を指示する（返信に書く）'))).toBe(true);
-    expect(needsFreeText(opt(1, 'この操作なしで続けさせる'))).toBe(false);
-  });
 });
 
 describe('貼る欄のある選択肢', () => {
@@ -333,47 +311,6 @@ describe('貼る欄のある選択肢', () => {
     expect(answerText(o, '', '```\nnested\n```')).toBe(
       '1. 自分で実行して結果を貼る\n\n````\n```\nnested\n```\n````',
     );
-  });
-});
-
-describe('送れない理由（sendBlocker）', () => {
-  const plain = {
-    number: 1,
-    text: 'A',
-    consequence: '',
-    recommended: false,
-    needsInput: false,
-  };
-  it('何も選ばず何も書いていなければ、選ぶか書くよう言う', () => {
-    expect(sendBlocker(undefined, '', '')).toBe(
-      '選択肢を選ぶか、方針を書くと送れます',
-    );
-    expect(sendBlocker(undefined, ' ', '')).toBe(
-      '選択肢を選ぶか、方針を書くと送れます',
-    );
-  });
-  it('選んであれば、選び直せと言わない。必要な入力を言う', () => {
-    expect(sendBlocker(plain, '', '')).toBeUndefined();
-    expect(
-      sendBlocker({ ...plain, text: '方針を書いて指示する' }, '', ''),
-    ).toBe('方針を書くと送れます');
-    expect(
-      sendBlocker(
-        { ...plain, needsInput: true, inputHint: '実行結果' },
-        '',
-        '',
-      ),
-    ).toBe('「実行結果」を貼ると送れます');
-    expect(
-      sendBlocker(
-        { ...plain, needsInput: true, inputHint: '実行結果' },
-        '',
-        'x',
-      ),
-    ).toBeUndefined();
-  });
-  it('方針だけ書いても送れる', () => {
-    expect(sendBlocker(undefined, '方針', '')).toBeUndefined();
   });
 });
 
@@ -601,5 +538,25 @@ describe('分身のおすすめ（分身の報告に基づく推奨は、プロ�
       tag: 'おすすめ',
       reason: 'おすすめの理由',
     });
+  });
+});
+
+describe('consultTitle: 相談の題', () => {
+  it('具体的な質問は、そのまま題にする', () => {
+    expect(
+      consultTitle('この PR をマージしてよいですか？', '見出し', 't'),
+    ).toBe('この PR をマージしてよいですか？');
+  });
+  it.each(['どうしますか？', 'どうしますか?', ' どうしますか '])(
+    '「どうしますか？」だけの質問は題にしない（%j）',
+    (q) => {
+      expect(consultTitle(q, '見出し', 't')).toBe('見出し');
+    },
+  );
+  it('見出しも無ければ、チケットの題', () => {
+    expect(consultTitle('どうしますか？', undefined, 'チケット')).toBe(
+      'チケット',
+    );
+    expect(consultTitle(undefined, '', 'チケット')).toBe('チケット');
   });
 });

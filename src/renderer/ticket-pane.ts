@@ -11,7 +11,9 @@ import {
 import { askGroupOf } from '../shared/ask-group';
 import { commentBody, pullRequestSection } from './body-view';
 import {
+  applyingView,
   consultationView,
+  isApplyingTicket,
   replyTarget,
   reportNotice,
   showsPullRequests,
@@ -189,6 +191,8 @@ export interface PaneArgs {
   running: boolean;
   /** 開閉の記憶（描き直しても保つ） */
   openState: OpenState;
+  /** 答えを渡したばかりの相談か（一覧を読み直すまでのあいだ、また出さない） */
+  answered: (key: string) => boolean;
   /** 前に描いた答える欄。同じ相談なら作り直さず、これを使う（書きかけの返答を消さない） */
   previousConsult: PaneConsult | undefined;
   /** 相談の表示と、会話の描画の道具（ホームと同じもの） */
@@ -234,6 +238,42 @@ const consultKeyOf = (detail: TicketDetail): string =>
     detail.canOpenPullRequest,
   ]);
 
+/** 面のチケットの、いまの確認を読み込み済みの相談の形にする */
+function readConsult(detail: TicketDetail, escalation: TicketComment) {
+  return {
+    escalation,
+    parsed: parseEscalation(escalation.body),
+    pullRequests: detail.pullRequests,
+    permit: detail.permit,
+    operations: detail.operations,
+    canOpenPullRequest: detail.canOpenPullRequest,
+  };
+}
+
+/**
+ * 面の相談の中身（答えている最中ならその進み具合、そうでなければ相談）と、そのあとの発言、いま分身がしていること。
+ * 相談の後ろには、この相談の動きだけを出す
+ */
+function paneConsultNodes(
+  c: Consultation,
+  deps: ConsultDeps,
+  target: ReturnType<typeof replyTarget>,
+  conversation: ConversationDeps,
+  redraw: () => void,
+): (Node | null)[] {
+  const { entries } = deps.flow.state();
+  const at = target
+    ? Math.min(deps.flow.anchor(target.key), entries.length)
+    : entries.length;
+  const ticket = c.tickets[0]!;
+  return [
+    reportNotice(redraw, ticket.id),
+    isApplyingTicket(ticket.id) ? applyingView() : consultationView(c, deps),
+    ...entryViews(entries.slice(at), conversation),
+    statusRow(deps.flow, target?.key ?? ''),
+  ];
+}
+
 /** 面に出す相談 1 つ。ホームと同じ表示と、同じ文の流れ（1 つの入力は面の下に置く） */
 function consultSection(
   args: PaneArgs,
@@ -247,14 +287,7 @@ function consultSection(
   const escalation = currentEscalation(detail.comments);
   if (!escalation) return undefined;
   const reason = escalation.marker?.attrs.reason;
-  const read = {
-    escalation,
-    parsed: parseEscalation(escalation.body),
-    pullRequests: detail.pullRequests,
-    permit: detail.permit,
-    operations: detail.operations,
-    canOpenPullRequest: detail.canOpenPullRequest,
-  };
+  const read = readConsult(detail, escalation);
   const c: Consultation = {
     id: t.id,
     tickets: [t],
@@ -262,7 +295,6 @@ function consultSection(
     why: '',
     deferred: false,
   };
-  const slot = el('div', { class: 'consult-slot' });
   const box = replyBox(args.consult.flow, '返事を書く');
   const deps: ConsultDeps = {
     ...args.consult,
@@ -271,20 +303,16 @@ function consultSection(
     redraw: () => redraw(),
   };
   const target = replyTarget(c, deps);
+  const slot = el('div', { class: 'consult-slot' });
   const redraw = () => {
-    const { entries } = deps.flow.state();
-    const at = target
-      ? Math.min(deps.flow.anchor(target.key), entries.length)
-      : entries.length;
-    clear(
-      slot,
-      reportNotice(redraw),
-      consultationView(c, deps),
-      ...entryViews(entries.slice(at), conversation),
-      statusRow(deps.flow),
-    );
+    clear(slot, ...paneConsultNodes(c, deps, target, conversation, redraw));
+    // 答えている最中は、どの相談にも向けない（打った文は「分身に聞く」へ）
     box.update({
-      scope: target ? { kind: 'ready', target } : { kind: 'loading' },
+      scope: isApplyingTicket(t.id)
+        ? { kind: 'none' }
+        : target
+          ? { kind: 'ready', target }
+          : { kind: 'loading' },
     });
   };
   redraw();
@@ -375,8 +403,13 @@ function paneBody(
 export function ticketPane(args: PaneArgs): Pane {
   const { detail, row, events, running } = args;
   const t = detail.ticket;
-  // 実行中は、Issue のラベルがまだ残っていても答えさせない
-  const answering = t.state === 'open' && t.needsHuman && !running;
+  const escalation = currentEscalation(detail.comments);
+  // 実行中は、Issue のラベルがまだ残っていても答えさせない。答えを渡した相談は、読み直すまでのあいだも出さない
+  const answering =
+    t.state === 'open' &&
+    t.needsHuman &&
+    !running &&
+    !(escalation && args.answered(ticketKey(t, escalation)));
 
   const runNote = el('span', { class: 'muted' }, args.runNote);
   const runButton =
@@ -405,9 +438,7 @@ export function ticketPane(args: PaneArgs): Pane {
     openState: args.openState,
   });
   const consult = consultSection(args, answering);
-  const group = askGroupOf(
-    currentEscalation(detail.comments)?.marker?.attrs.reason,
-  );
+  const group = askGroupOf(escalation?.marker?.attrs.reason);
   const body = paneBody(
     args,
     record.root,

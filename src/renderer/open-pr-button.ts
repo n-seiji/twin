@@ -11,17 +11,31 @@ const OPEN_PR_NOTE =
 const OPEN_PR_REPLACES_NOTE =
   '上の相談は答えたことになりません。分身が聞いていることが PR の作成ではないときは、選択肢に答えてください';
 
+interface Progress {
+  running: boolean;
+  error: string;
+}
+
+/**
+ * 押したあとの状態（作っている最中、失敗の理由）。画面は一覧の読み直しや会話の動きで描き直されて、ボタンも作り直されるので、
+ * ボタンではなくここに持つ。完了や失敗を、いま画面にあるボタンに出すため、最後に作ったボタンの更新も持つ
+ */
+const progress = new Map<string, Progress>();
+const latest = new Map<string, () => void>();
+
 /**
  * 実装の段階で止まっていて、ブランチは GitHub にあるのに PR が無いチケットのボタン。
  * 渡すのはチケットの id だけ。状態・ブランチ・PR・相談の種類は core が確かめる。
  * 成功すると実行が始まり、画面は onRunState で描き直される。失敗したときだけ、理由を出して操作を戻す。
- * replaces のときは、選択肢の答えではないことが分かるよう、控えめなボタン（secondary）で、名前を変えて出す
+ * replaces のときは、選択肢の答えではないことが分かるよう、控えめなボタン（secondary）で、名前を変えて出す。
+ * 打った文の返答が動いているあいだ（blocked）は押せない（その返答と、同じ相談に二重に答えないため）
  */
 export function openPrButton(
   ticketId: string,
   /** 失敗を出す場所に使うクラス（ボタンのすぐ下に出す） */
   after?: () => void,
   offer: OpenPullRequestOffer = 'answer',
+  blocked = false,
 ): HTMLElement {
   const label = offer === 'replaces' ? OPEN_PR_REPLACES_LABEL : OPEN_PR_LABEL;
   const status = el('p', { class: 'answer-error', role: 'alert' }, '');
@@ -30,18 +44,25 @@ export function openPrButton(
     { type: 'button', ...(offer === 'replaces' ? { class: 'secondary' } : {}) },
     label,
   );
+  const show = () => {
+    const p = progress.get(ticketId);
+    button.disabled = blocked || Boolean(p?.running);
+    button.textContent = p?.running ? 'PR を作っています…' : label;
+    status.textContent = p?.error ?? '';
+  };
+  latest.set(ticketId, show);
+  show();
   button.addEventListener('click', () => {
     if (button.disabled) return;
-    button.disabled = true;
-    status.textContent = '';
-    button.textContent = 'PR を作っています…';
+    progress.set(ticketId, { running: true, error: '' });
+    latest.get(ticketId)?.();
     void window.twin
       .openPullRequestAndContinue(ticketId)
+      // 成功したら、実行が始まって相談が変わるまで、作っている最中のまま残す（画面が描き直されても、もう一度押せない）
       .then(() => after?.())
       .catch((e: unknown) => {
-        status.textContent = errorText(e);
-        button.disabled = false;
-        button.textContent = label;
+        progress.set(ticketId, { running: false, error: errorText(e) });
+        latest.get(ticketId)?.();
       });
   });
   return el(

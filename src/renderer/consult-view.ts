@@ -6,7 +6,7 @@ import {
   permitKey,
   permitSignature,
 } from '../shared/permit';
-import { textChoosable } from '../shared/reply-policy';
+import { needsButton } from '../shared/reply-policy';
 import {
   KIND_NAME,
   type PullRequest,
@@ -34,18 +34,14 @@ import {
 } from './consult-parts';
 import type { Consultation } from './consultation-queue';
 import {
-  checkSend,
   lineFacts,
   lineNotes,
+  planSend,
   pullRequestOf,
   type ConsultDetail,
 } from './consultation-send';
 import { el, errorText } from './dom';
-import {
-  answerText,
-  needsTicketScreen,
-  type Escalation,
-} from './escalation-view';
+import { answerText, consultTitle, type Escalation } from './escalation-view';
 import { repoName, stageNow } from './home';
 import { openPrButton } from './open-pr-button';
 import type { Mark, ReplyFlow, ReplyTarget } from './reply-flow';
@@ -95,7 +91,8 @@ const stateOf = (key: string): ConsultState => {
   return state;
 };
 let applying: ApplyProgress[] | undefined;
-let report: string[] | undefined;
+/** さっきの答えの結果の文と、その答えに含まれていたチケット */
+let report: { lines: string[]; ticketIds: Set<string> } | undefined;
 
 export const isApplying = (): boolean => applying !== undefined;
 
@@ -138,8 +135,10 @@ function titleOf(c: Consultation, deps: ConsultDeps): string {
   if (c.tickets.length > 1) return GROUP_TITLE[c.group](c.tickets.length);
   const t = c.tickets[0]!;
   const parsed = deps.detailOf(t)?.parsed;
-  return (
-    parsed?.question.trim() || parsed?.headline || deps.headlineOf(t) || t.title
+  return consultTitle(
+    parsed?.question,
+    parsed?.headline || deps.headlineOf(t),
+    t.title,
   );
 }
 
@@ -160,21 +159,6 @@ export function replyTarget(
     title: titleOf(c, deps),
     mark: markOf(c.group),
   };
-}
-
-/** 選択肢が、ボタンで確定する側か。言葉で選べるものには、ボタンを付けない */
-function needsButton(
-  o: Escalation['options'][number],
-  reason: string | undefined,
-  forced: ReturnType<ReplyFlow['forced']>,
-): boolean {
-  if (needsTicketScreen(o)) return false;
-  return (
-    isPermitOption(o) ||
-    !textChoosable(reason, o.text) ||
-    forced.all ||
-    forced.options.has(o.number)
-  );
 }
 
 /** チケット 1 件の細い行: 番号、題、段階の点と線、いまの段階 */
@@ -210,7 +194,8 @@ function ticketLine(
 }
 
 /** 答えている最中の表示。1 件ずつ送り、実行が終わるのを待つので、時間がかかることを言う */
-function progressView(progress: ApplyProgress[]): HTMLElement {
+export function applyingView(): HTMLElement | null {
+  if (!applying) return null;
   return el(
     'section',
     { class: 'cv', 'aria-live': 'polite' },
@@ -223,20 +208,28 @@ function progressView(progress: ApplyProgress[]): HTMLElement {
     el(
       'ul',
       { class: 'consult-tickets' },
-      ...progress.map((p) =>
+      ...applying.map((p) =>
         ticketLine(p.ticket, null, [ITEM_STATE_TEXT[p.state]]),
       ),
     ),
   );
 }
 
-/** さっきの答えの結果。失敗したものは相談に残っている */
-export function reportNotice(redraw: () => void): HTMLElement | null {
-  if (!report) return null;
+/** そのチケットは、いま答えている最中のものか（ほかのチケットの面には、進み具合を出さない） */
+export const isApplyingTicket = (id: string): boolean =>
+  applying?.some((p) => p.ticket.id === id) ?? false;
+
+/** さっきの答えの結果。失敗したものは相談に残っている。ticketId があれば、そのチケットの答えだったときだけ出す */
+export function reportNotice(
+  redraw: () => void,
+  ticketId?: string,
+): HTMLElement | null {
+  if (!report || (ticketId !== undefined && !report.ticketIds.has(ticketId)))
+    return null;
   return el(
     'div',
     { class: 'consult-report', role: 'status' },
-    ...report.map((line) => el('p', {}, line)),
+    ...report.lines.map((line) => el('p', {}, line)),
     el(
       'button',
       {
@@ -332,50 +325,24 @@ const common = (
   return texts[0] && texts.every((x) => x === texts[0]) ? texts[0] : '';
 };
 
-/** 1 件を読み直して送る。送る直前に、本人が読んだ確認と選択肢のままかを確かめる（checkSend、許可の印の照合） */
+/** 1 件を読み直して送る。送る直前に、本人が読んだ確認と選択肢のままかを確かめる（planSend） */
 function sendOne(
   t: Ticket,
   pick: Escalation['options'][number],
   seen: string | undefined,
   deps: ConsultDeps,
 ): () => Promise<RunState> {
-  const shown = {
-    number: pick.number,
-    text: pick.text,
-    consequence: pick.consequence,
-    needsInput: pick.needsInput,
-  };
   return async () => {
     const read = deps.detailOf(t);
     if (!read)
       throw new SkipSend('相談の中身を読めていないので、答えませんでした');
-    // 許可は、最初に見せた操作と同じものを持つチケットにだけ（1 回の操作で、違う操作を許可しない）
-    const isPermit = isPermitOption(pick);
-    if (isPermit && (!read.permit || permitSignature(read.permit) !== seen))
-      throw new SkipSend(
-        '許可する操作が、見せたものと違うので、許可しませんでした',
-      );
-    const check = checkSend(
-      read.escalation.id,
-      {
-        ...shown,
-        ...(isPermit && read.permit
-          ? { permitKey: permitKey(read.permit) }
-          : {}),
-      },
-      await deps.reread(t),
-    );
-    if (!check.ok) throw new SkipSend(check.reason);
-    // 許可の中身は、コアが止めたときに残した記録から作る。送るのは選択肢の行だけ（補足を付けない）
-    const permitOption =
-      isPermit && check.permit?.option === check.option.number
-        ? check.option.number
-        : undefined;
+    const plan = planSend(pick, seen, read, await deps.reread(t));
+    if (!plan.ok) throw new SkipSend(plan.reason);
     return window.twin.answerTicket(
       t.id,
-      answerText(check.option, ''),
-      check.escalation.id,
-      permitOption,
+      plan.text,
+      plan.escalationId,
+      plan.permitOption,
     );
   };
 }
@@ -397,6 +364,7 @@ function answerWith(
   const items = c.tickets
     .filter((t) => !view.unchecked.has(t.id))
     .map((t) => ({ ticket: t, send: sendOne(t, pick, seen, deps) }));
+  const ticketIds = new Set(items.map((i) => i.ticket.id));
   applying = items.map((i) => ({ ticket: i.ticket, state: 'waiting' }));
   state = { key: '', unchecked: new Set() };
   deps.redraw();
@@ -407,13 +375,16 @@ function answerWith(
     .then((p) => {
       report = p.every((i) => i.state === 'done')
         ? undefined
-        : summarizeApply(p);
+        : { lines: summarizeApply(p), ticketIds };
       applying = undefined;
       deps.redraw();
       deps.refresh();
     })
     .catch((e: unknown) => {
-      report = [`答えている途中で止まりました: ${errorText(e)}`];
+      report = {
+        lines: [`答えている途中で止まりました: ${errorText(e)}`],
+        ticketIds,
+      };
       applying = undefined;
       deps.redraw();
     });
@@ -443,9 +414,13 @@ function confirmButtons(
   );
 }
 
+/** 見てほしい PR（確認が指すもの）を先頭に、そのチケットの PR をすべて */
 function prFacts(d: ConsultDetail | undefined): HTMLElement | null {
-  const linked = d && pullRequestOf(d);
-  const prs: PullRequest[] = linked ? [linked] : (d?.pullRequests ?? []);
+  if (!d) return null;
+  const linked = pullRequestOf(d);
+  const prs: PullRequest[] = linked
+    ? [linked, ...d.pullRequests.filter((p) => p !== linked)]
+    : d.pullRequests;
   return prs.length
     ? el(
         'ul',
@@ -455,16 +430,18 @@ function prFacts(d: ConsultDetail | undefined): HTMLElement | null {
     : null;
 }
 
-/** 関所の枠に入れる、決める材料。マージは PR、許可は操作の全文（まとめた相談は、チケットの行が材料） */
+/**
+ * 決める材料。マージは PR、止めた操作と許可の確認は操作の全文。
+ * 操作の記録があるなら、相談の種類によらず出す（許可を求めなかった依頼も、本人が見て決める）。まとめた相談は、チケットの行が材料
+ */
 function gateBody(
   c: Consultation,
   d: ConsultDetail | undefined,
   permitShown: boolean,
 ): (HTMLElement | null)[] {
   if (c.tickets.length > 1 || !d) return [];
-  if (c.group === 'merge') return [prFacts(d)];
-  if (c.group !== 'permission') return [];
   return [
+    c.group === 'merge' ? prFacts(d) : null,
     operationBlock({
       ...(d.permit && permitShown ? { permit: d.permit } : {}),
       operations: d.operations,
@@ -531,6 +508,21 @@ function splitButton(c: Consultation, deps: ConsultDeps): HTMLElement {
   );
 }
 
+/** 分身の説明（したかったこと、操作なしで進めると）。選択肢の一部に見えないよう、背景に置く */
+function explanationRows(
+  d: ConsultDetail,
+  bundle: boolean,
+): HTMLElement | null {
+  const items = d.parsed.explanations;
+  if (bundle || !items?.length) return null;
+  const requested = d.escalation.marker?.attrs.requested === '1';
+  return explanationBlock(
+    requested ? items.filter((x) => !x.note) : items,
+    !requested,
+  );
+}
+
+/** 背景: 分身の説明、背景の文、おすすめの理由、見てほしいもの。無ければ出さない */
 function backgroundSection(
   c: Consultation,
   details: (ConsultDetail | undefined)[],
@@ -543,6 +535,7 @@ function backgroundSection(
   const rec = options.find((o) => o.recommended);
   const lookAt = c.tickets.length === 1 && d ? d.parsed.lookAt : [];
   const rows = [
+    d ? explanationRows(d, c.tickets.length > 1) : null,
     background && !requested ? el('p', { class: 'cv-text' }, background) : null,
     // 勧める案が無いときの「勧めない理由」は、決める助けにならないので出さない
     reason && rec
@@ -572,18 +565,14 @@ const unreadNote = (c: Consultation, deps: ConsultDeps): HTMLElement =>
       : '相談の中身を読み込んでいます…',
   );
 
-/** 決めるのに要ること: 選択肢、分身の説明、確定の材料と、確定のボタン */
-function needSection(
+/** 確定のボタン（と PR を作って続けるボタン）。ボタンで答える選択肢が無ければ空 */
+function footButtons(
   c: Consultation,
   deps: ConsultDeps,
   view: ConsultState,
   first: ConsultDetail,
   options: Escalation['options'],
-  permitHidden: boolean,
-): HTMLElement {
-  const { parsed } = first;
-  const bundle = c.tickets.length > 1;
-  const requested = first.escalation.marker?.attrs.requested === '1';
+): HTMLElement[] {
   const reason = deps.reasonOf(c.tickets[0]!);
   const forced = deps.flow.forced(replyTarget(c, deps)?.key ?? '');
   const confirm = confirmButtons(
@@ -593,28 +582,34 @@ function needSection(
     view,
   );
   const openPr =
-    !bundle && first.canOpenPullRequest
-      ? openPrButton(c.tickets[0]!.id, deps.refresh, first.canOpenPullRequest)
+    c.tickets.length === 1 && first.canOpenPullRequest
+      ? openPrButton(
+          c.tickets[0]!.id,
+          deps.refresh,
+          first.canOpenPullRequest,
+          deps.flow.state().phase.kind !== 'idle',
+        )
       : null;
-  const foot = [openPr, ...confirm].filter((n): n is HTMLElement => n !== null);
-  const body = gateBody(c, first, options.some(isPermitOption)).filter(
-    (n): n is HTMLElement => n !== null,
-  );
-  const gate = markOf(c.group) === 'gate';
+  return [openPr, ...confirm].filter((n): n is HTMLElement => n !== null);
+}
+
+/** 決めるのに要ること: 選択肢。関所でなければ、決める材料と確定のボタンもここ（関所は、背景のあとの枠に置く） */
+function needSection(
+  c: Consultation,
+  first: ConsultDetail,
+  options: Escalation['options'],
+  permitHidden: boolean,
+  gate: { body: HTMLElement[]; foot: HTMLElement[] },
+): HTMLElement {
+  const { parsed } = first;
+  const bundle = c.tickets.length > 1;
+  const framed = markOf(c.group) === 'gate';
   return section(
     '決めるのに要ること',
     options.length
       ? el('ol', { class: 'cv-options' }, ...options.map(optionLine))
       : null,
-    !bundle && parsed.explanations?.length
-      ? explanationBlock(
-          requested
-            ? parsed.explanations.filter((x) => !x.note)
-            : parsed.explanations,
-          !requested,
-        )
-      : null,
-    // 構造の無い確認（古い形式や手書き）は、本文をそのまま見せる
+    // 構造の無い確認（古い形式や手書き）は、本文をそのまま見せる。選ぶ番号は無いので、打った文は方針として渡る
     !parsed.structured && !parsed.question && !bundle
       ? el(
           'div',
@@ -623,24 +618,38 @@ function needSection(
         )
       : null,
     permitHidden ? el('p', { class: 'muted' }, PERMIT_UNAVAILABLE) : null,
-    gate && (body.length || foot.length)
-      ? el(
-          'div',
-          { class: 'cv-gate' },
-          ...body,
-          foot.length ? el('div', { class: 'cv-gate-foot' }, ...foot) : null,
-        )
-      : foot.length
-        ? el('div', { class: 'cv-confirm-row' }, ...foot)
+    framed
+      ? null
+      : gate.body.length
+        ? el('div', { class: 'cv-operation' }, ...gate.body)
         : null,
+    framed || !gate.foot.length
+      ? null
+      : el('div', { class: 'cv-confirm-row' }, ...gate.foot),
   );
+}
+
+/** 関所の枠: 決める材料（PR、操作の全文）と、確定のボタン。いちばん最後に置く */
+function gateFrame(gate: {
+  body: HTMLElement[];
+  foot: HTMLElement[];
+}): HTMLElement | null {
+  return gate.body.length || gate.foot.length
+    ? el(
+        'div',
+        { class: 'cv-gate' },
+        ...gate.body,
+        gate.foot.length
+          ? el('div', { class: 'cv-gate-foot' }, ...gate.foot)
+          : null,
+      )
+    : null;
 }
 
 export function consultationView(
   c: Consultation | undefined,
   deps: ConsultDeps,
 ): HTMLElement | null {
-  if (applying) return progressView(applying);
   if (!c) return null;
   const details = c.tickets.map((t) => deps.detailOf(t));
   const first = details[0];
@@ -651,6 +660,15 @@ export function consultationView(
     first?.escalation.id,
   );
   const title = titleOf(c, deps);
+  const gate = first
+    ? {
+        body: gateBody(c, first, options.some(isPermitOption)).filter(
+          (n): n is HTMLElement => n !== null,
+        ),
+        foot: footButtons(c, deps, view, first, options),
+      }
+    : { body: [], foot: [] };
+  const framed = markOf(c.group) === 'gate';
   return el(
     'section',
     { class: `cv ${markOf(c.group)}` },
@@ -658,10 +676,9 @@ export function consultationView(
     el('h3', { class: 'cv-title', title }, title),
     c.why ? el('p', { class: 'cv-why' }, c.why) : null,
     c.tickets.length > 1 ? bundleList(c, deps, view, details) : null,
-    first
-      ? needSection(c, deps, view, first, options, hidden)
-      : unreadNote(c, deps),
+    first ? needSection(c, first, options, hidden, gate) : unreadNote(c, deps),
     backgroundSection(c, details, options),
+    framed ? gateFrame(gate) : null,
     c.tickets.length > 1 ? splitButton(c, deps) : null,
   );
 }

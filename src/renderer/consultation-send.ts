@@ -5,14 +5,23 @@ import {
 } from './escalation-view';
 import type { AskGroup } from '../shared/ask-group';
 import type { RecordedOperation } from '../shared/operations';
-import { permitKey, type PermitOffer } from '../shared/permit';
+import {
+  isPermitOption,
+  permitKey,
+  permitSignature,
+  type PermitOffer,
+} from '../shared/permit';
 import type {
   OpenPullRequestOffer,
   PullRequest,
   TicketComment,
   TicketDetail,
 } from '../shared/types';
-import { blockedSentence, explanationRows } from './escalation-view';
+import {
+  answerText,
+  blockedSentence,
+  explanationRows,
+} from './escalation-view';
 
 // まとめた相談の答えを 1 件ずつ送る直前の確かめ。本人が読んだものにしか答えない、という約束をここで守る。
 // DOM にも通信にも依存しない純粋な関数。
@@ -176,4 +185,56 @@ export function lineNotes(
     f?.background,
     o.failure ? `相談の中身を読めませんでした: ${o.failure}` : undefined,
   ];
+}
+
+export type SendPlan =
+  | {
+      ok: true;
+      /** answerTicket に渡す返答 */
+      text: string;
+      escalationId: number;
+      /** 許可の選択肢のときだけ、その番号 */
+      permitOption: number | undefined;
+    }
+  | { ok: false; reason: string };
+
+/**
+ * ボタンで 1 件に答える直前の確かめと、送る返答の組み立て（通信しない）。
+ * read は本人が見たときの中身、fresh は送る直前に読み直したチケット。seen は、まとめた相談の先頭で見せた許可の操作の印。
+ * 許可は、最初に見せた操作と同じものを持つチケットにだけ（1 回の操作で、違う操作を許可しない）
+ */
+export function planSend(
+  pick: Option,
+  seen: string | undefined,
+  read: ConsultDetail,
+  fresh: Parameters<typeof checkSend>[2],
+): SendPlan {
+  const isPermit = isPermitOption(pick);
+  if (isPermit && (!read.permit || permitSignature(read.permit) !== seen))
+    return {
+      ok: false,
+      reason: '許可する操作が、見せたものと違うので、許可しませんでした',
+    };
+  const check = checkSend(
+    read.escalation.id,
+    {
+      number: pick.number,
+      text: pick.text,
+      consequence: pick.consequence,
+      needsInput: pick.needsInput,
+      ...(isPermit && read.permit ? { permitKey: permitKey(read.permit) } : {}),
+    },
+    fresh,
+  );
+  if (!check.ok) return check;
+  return {
+    ok: true,
+    // 許可の中身は、コアが止めたときに残した記録から作る。送るのは選択肢の行だけ（補足を付けない）
+    text: answerText(check.option, ''),
+    escalationId: check.escalation.id,
+    permitOption:
+      isPermit && check.permit?.option === check.option.number
+        ? check.option.number
+        : undefined,
+  };
 }

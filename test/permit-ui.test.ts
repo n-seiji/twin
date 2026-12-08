@@ -14,7 +14,6 @@ import {
   type QueueEntry,
 } from '../src/renderer/consultation-queue';
 import { checkSend } from '../src/renderer/consultation-send';
-import { submitLabel } from '../src/renderer/escalation-view';
 import type { TicketComment } from '../src/shared/types';
 import { escalationComment } from '../src/core/prompts';
 import { parseEscalation } from '../src/shared/escalation';
@@ -73,12 +72,7 @@ const entry = (n: number, p: PermitOffer): QueueEntry => ({
 
 describe('許可の画面の文言と答え方', () => {
   it('許可の選択肢を選んだときの送るボタンは「許可して続ける」', () => {
-    const permit = { ...options[0]!, inputHint: undefined };
     expect(PERMIT_SUBMIT_LABEL).toBe('許可して続ける');
-    expect(submitLabel(permit, '')).toBe('許可して続ける');
-    expect(submitLabel({ ...options[1]!, inputHint: undefined }, '')).toBe(
-      '2 を選んで送る',
-    );
   });
 
   it('許可の選択肢かどうかは、文面で見分ける', () => {

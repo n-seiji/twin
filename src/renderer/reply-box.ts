@@ -3,6 +3,7 @@ import type { ReplyFlow, ReplyTarget } from './reply-flow';
 
 /**
  * 文を打って送る欄（ホームの下、ダイヤの右の面の下）。入力の文は、描き直しても消えないよう、欄を 1 度だけ作って使い回す。
+ * 打ちかけの文は、相談ごとに flow が持つ（別の画面へ移っても、相談が同じなら、戻ったときに残っている。ホームと面で同じ相談なら同じ文）。
  * 相談が出ていれば、文はその相談への返事として振り分ける（reply-flow）。出ていなければ「分身に聞く」
  */
 
@@ -27,8 +28,13 @@ export interface ReplyBox {
 export const LOADING_LINE =
   '相談の中身を読み込んでいます。読み込めたら、もう一度送ってください';
 
+/** 下書きの鍵。相談が決まっているときだけ、その相談の鍵。それ以外は 1 つの空の鍵 */
+const draftKey = (scope: ReplyScope): string =>
+  scope.kind === 'ready' ? scope.target.key : '';
+
 export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
   let scope: ReplyScope = { kind: 'none' };
+  let draftId = '';
   const input = el('textarea', {
     class: 'chat-input',
     rows: '1',
@@ -49,9 +55,9 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
   let shown = '';
   // 同じ例のときは作り直さない（押している最中のボタンを、描き直しで消さない）
   const setExamples = (examples: string[]) => {
-    const key = examples.join('\n');
-    if (key === shown) return;
-    shown = key;
+    const signature = examples.join('\n');
+    if (signature === shown) return;
+    shown = signature;
     chips.hidden = !examples.length;
     chips.replaceChildren(
       ...examples.map((q) =>
@@ -62,6 +68,7 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
             class: 'chat-example secondary',
             onclick: () => {
               input.value = q;
+              flow.setDraft(draftId, q);
               input.focus();
             },
           },
@@ -71,6 +78,12 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
     );
   };
 
+  /** 入力の文字を、いまの相談の下書きに合わせる（flow が文を戻したときと、相談が変わったとき） */
+  const syncInput = () => {
+    const draft = flow.draft(draftId);
+    if (input.value !== draft) input.value = draft;
+  };
+
   const submit = async () => {
     const text = input.value.trim();
     if (!text) return;
@@ -78,19 +91,15 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
       flow.say(LOADING_LINE);
       return;
     }
-    input.value = '';
-    const { restore } = await flow.submit(
-      text,
-      scope.kind === 'ready' ? scope.target : undefined,
-    );
-    // 答えが来なかった文は、そのまま送り直せるよう、入力に戻す（打ち足していたら、その前に）
-    if (restore) input.value = input.value ? `${text}\n${input.value}` : text;
+    // 受け付けたら、flow が下書きを空にする。渡せなかった文は、flow が下書きに戻す
+    await flow.submit(text, scope.kind === 'ready' ? scope.target : undefined);
   };
   const syncBusy = () => {
     send.disabled = flow.state().phase.kind === 'busy';
   };
   const stop = flow.subscribe((change) => {
     if (change === 'phase') syncBusy();
+    if (change === 'draft') syncInput();
     // 画面から外れた欄は、聞くのをやめる
     if (!root.isConnected && connectedOnce) stop();
     else connectedOnce ||= root.isConnected;
@@ -101,6 +110,7 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
     e.preventDefault();
     void submit();
   });
+  input.addEventListener('input', () => flow.setDraft(draftId, input.value));
   input.addEventListener('keydown', (e) => {
     // 日本語の変換を確定する Enter では送らない
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229)
@@ -115,6 +125,8 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
     root,
     update(next) {
       scope = next.scope;
+      draftId = draftKey(scope);
+      syncInput();
       postpone = next.later;
       later.hidden = !next.later || scope.kind === 'none';
       input.placeholder =

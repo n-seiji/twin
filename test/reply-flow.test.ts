@@ -6,6 +6,7 @@ import {
   CANCELED_LINE,
   COUNTDOWN_REFUSAL,
   COUNTDOWN_SECONDS,
+  LEFT_LINE,
   UNDERNEATH_LINE,
   createReplyFlow,
   isCancelWords,
@@ -31,7 +32,7 @@ const answer: ReplyInterpretation = {
 
 function setup(
   interpretation: ReplyInterpretation | Error = answer,
-  over: { current?: () => boolean } = {},
+  over: { shown?: () => boolean } = {},
 ) {
   const api = {
     interpretReply: vi.fn(async () => {
@@ -49,7 +50,7 @@ function setup(
     ),
   };
   const host = {
-    isCurrent: vi.fn(over.current ?? (() => true)),
+    isShown: vi.fn(over.shown ?? (() => true)),
     later: vi.fn(),
     reload: vi.fn(),
     answered: vi.fn(),
@@ -73,8 +74,8 @@ describe('打った文で答える', () => {
   it('answer: 受け取った文を見せ、5 秒数えてから、預かった返答の id だけを送る', async () => {
     const { api, host, flow, lines } = setup();
     flow.anchor(target.key);
-    const r = await flow.submit('1 で', target);
-    expect(r.restore).toBe(false);
+    await flow.submit('1 で', target);
+    expect(flow.draft(target.key)).toBe('');
     expect(api.interpretReply).toHaveBeenCalledWith('me/app#1', 10, '1 で');
     expect(lines()).toEqual(['user:1 で', `assistant:${answer.understood}`]);
     expect(flow.state().phase).toEqual({
@@ -125,6 +126,8 @@ describe('打った文で答える', () => {
     expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
     expect(flow.state().phase).toEqual({ kind: 'idle' });
     expect(lines().at(-1)).toBe(`assistant:${CANCELED_LINE}`);
+    // 取り消した返答の文は、打ち直せるよう入力に戻る（取り消しの言葉は戻らない）
+    expect(flow.draft(target.key)).toBe('1 で');
     await vi.advanceTimersByTimeAsync(10_000);
     expect(api.sendTypedReply).not.toHaveBeenCalled();
     // 取り消しの文は、新しい解釈にはしない
@@ -143,45 +146,58 @@ describe('打った文で答える', () => {
   it('数えているあいだの別の文は受けない（入力に残す）', async () => {
     const { api, flow, lines } = setup();
     await flow.submit('1 で', target);
-    const r = await flow.submit('やっぱり 2', target);
-    expect(r.restore).toBe(true);
+    flow.setDraft(target.key, 'やっぱり 2');
+    await flow.submit('やっぱり 2', target);
+    expect(flow.draft(target.key)).toBe('やっぱり 2');
     expect(api.interpretReply).toHaveBeenCalledTimes(1);
     expect(lines().at(-1)).toBe(`assistant:${COUNTDOWN_REFUSAL}`);
     expect(flow.state().phase.kind).toBe('countdown');
   });
 
-  it('数えているあいだに相談が変わったら、送らずに捨てる', async () => {
-    let current = true;
-    const { api, flow } = setup(answer, { current: () => current });
+  it('数えているあいだに相談が見えなくなったら、送らずに捨てて、文を入力に戻す', async () => {
+    let shown = true;
+    const { api, flow, lines } = setup(answer, { shown: () => shown });
     await flow.submit('1 で', target);
     await vi.advanceTimersByTimeAsync(2000);
-    current = false;
+    shown = false;
     flow.recheck();
     await vi.advanceTimersByTimeAsync(0);
     expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
     await vi.advanceTimersByTimeAsync(10_000);
     expect(api.sendTypedReply).not.toHaveBeenCalled();
     expect(flow.state().phase).toEqual({ kind: 'idle' });
+    expect(flow.draft(target.key)).toBe('1 で');
+    expect(lines().at(-1)).toBe(`assistant:${LEFT_LINE}`);
+  });
+
+  it('画面を離れる・「あとで」を押す（leave）でも同じ', async () => {
+    const { api, flow } = setup();
+    await flow.submit('1 で', target);
+    flow.leave();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
+    expect(api.sendTypedReply).not.toHaveBeenCalled();
+    expect(flow.draft(target.key)).toBe('1 で');
   });
 
   it('recheck を待たずに、0 になった時点で相談が変わっていても送らない', async () => {
-    let current = true;
-    const { api, flow } = setup(answer, { current: () => current });
+    let shown = true;
+    const { api, flow } = setup(answer, { shown: () => shown });
     await flow.submit('1 で', target);
     await vi.advanceTimersByTimeAsync(4000);
-    current = false;
+    shown = false;
     await vi.advanceTimersByTimeAsync(1000);
     expect(api.sendTypedReply).not.toHaveBeenCalled();
     expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
   });
 
   it('振り分けを待っているあいだに相談が変わったら、answer は捨てる', async () => {
-    let current = true;
-    const { api, flow, lines } = setup(answer, { current: () => current });
+    let shown = true;
+    const { api, flow, lines } = setup(answer, { shown: () => shown });
     const pending = flow.submit('1 で', target);
-    current = false;
-    const r = await pending;
-    expect(r.restore).toBe(true);
+    shown = false;
+    await pending;
+    expect(flow.draft(target.key)).toBe('1 で');
     expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
     expect(flow.state().phase).toEqual({ kind: 'idle' });
     expect(lines()).toEqual([`assistant:${UNDERNEATH_LINE}`]);
@@ -201,13 +217,17 @@ describe('打った文で答える', () => {
     expect(host.answered).not.toHaveBeenCalled();
     expect(host.reload).toHaveBeenCalledWith(target);
     expect(flow.state().phase).toEqual({ kind: 'idle' });
+    // 預かった返答を捨て、打った文を入力に戻す
+    expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-1');
+    expect(flow.draft(target.key)).toBe('1 で');
   });
 
   it('同時に 2 つは走らせない（振り分け中の 2 回目は受けない）', async () => {
     const { api, flow } = setup();
     const first = flow.submit('1 で', target);
-    const second = await flow.submit('2 で', target);
-    expect(second.restore).toBe(true);
+    flow.setDraft(target.key, '2 で');
+    await flow.submit('2 で', target);
+    expect(flow.draft(target.key)).toBe('2 で');
     await first;
     expect(api.interpretReply).toHaveBeenCalledTimes(1);
   });
@@ -221,8 +241,7 @@ describe('answer 以外の振り分け', () => {
       understood: '1（マージする）として受け取りました',
       notice: '言葉だけでは実行しません。ボタンで確定してください',
     });
-    const r = await flow.submit('マージして', target);
-    expect(r.restore).toBe(false);
+    await flow.submit('マージして', target);
     expect(lines()).toEqual([
       'user:マージして',
       'assistant:言葉だけでは実行しません。ボタンで確定してください',
@@ -295,8 +314,8 @@ describe('answer 以外の振り分け', () => {
 
   it('stale: もう変わっていると言い、読み直す。打った文は入力に戻す', async () => {
     const { host, flow, lines } = setup({ kind: 'stale' });
-    const r = await flow.submit('1 で', target);
-    expect(r.restore).toBe(true);
+    await flow.submit('1 で', target);
+    expect(flow.draft(target.key)).toBe('1 で');
     expect(host.reload).toHaveBeenCalledWith(target);
     expect(lines()).toHaveLength(1);
     expect(lines()[0]).toMatch(/^assistant:/);
@@ -307,8 +326,8 @@ describe('answer 以外の振り分け', () => {
       kind: 'changed',
       notice: '文面が変わっています',
     });
-    const r = await flow.submit('1 で', target);
-    expect(r.restore).toBe(true);
+    await flow.submit('1 で', target);
+    expect(flow.draft(target.key)).toBe('1 で');
     expect(lines()).toEqual(['assistant:文面が変わっています']);
     expect(flow.forced(target.key).all).toBe(true);
     expect(host.reload).toHaveBeenCalledWith(target);
@@ -320,8 +339,8 @@ describe('answer 以外の振り分け', () => {
         "Error invoking remote method 'twin:interpretReply': Error: 別の質問か返答を読み取っている途中です",
       ),
     );
-    const r = await flow.submit('1 で', target);
-    expect(r.restore).toBe(true);
+    await flow.submit('1 で', target);
+    expect(flow.draft(target.key)).toBe('1 で');
     expect(lines()).toEqual([
       'assistant:別の質問か返答を読み取っている途中です',
     ]);
@@ -360,8 +379,8 @@ describe('相談が出ていないとき', () => {
     ]);
 
     api.askTwin.mockRejectedValueOnce(new Error('予算が尽きました'));
-    const r = await flow.submit('もう一度', undefined);
-    expect(r.restore).toBe(true);
+    await flow.submit('もう一度', undefined);
+    expect(flow.draft('')).toBe('もう一度');
     expect(lines().at(-1)).toBe('assistant:予算が尽きました');
     expect(lines()).not.toContain('user:もう一度');
   });
@@ -373,5 +392,134 @@ describe('isCancelWords', () => {
     expect(isCancelWords(' やめて。')).toBe(true);
     expect(isCancelWords('やめておくのはどう？')).toBe(false);
     expect(isCancelWords('1 で')).toBe(false);
+  });
+});
+
+describe('方針として渡す道', () => {
+  const direction: ReplyInterpretation = {
+    kind: 'direction',
+    interpretationId: 'id-d',
+    understood: '選択肢は選ばず、この文を方針として分身に渡します',
+  };
+  const offered = (flow: ReturnType<typeof setup>['flow']) =>
+    flow.state().entries.find((e) => e.kind === 'chat' && e.direction) as
+      | Extract<
+          ReturnType<
+            ReturnType<typeof setup>['flow']['state']
+          >['entries'][number],
+          { kind: 'chat' }
+        >
+      | undefined;
+
+  it('direction も、answer と同じに数えてから送る', async () => {
+    const { api, flow } = setup(direction);
+    await flow.submit('まず調べて', target);
+    expect(flow.state().phase.kind).toBe('countdown');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(api.sendTypedReply).toHaveBeenCalledWith('me/app#1', 'id-d');
+  });
+
+  it('振り分けが使えなかったら、文を入力に戻し、そのまま方針として渡す道を付ける', async () => {
+    const { api, flow } = setup(new Error('今月の予算を使い切りました'));
+    await flow.submit('まず調べて', target);
+    expect(flow.draft(target.key)).toBe('まず調べて');
+    const line = offered(flow);
+    expect(line?.direction?.text).toBe('まず調べて');
+
+    api.interpretReply.mockResolvedValueOnce(direction);
+    await flow.direct(line!);
+    // モデルを使わない指定（direction: true）で読み、入力に戻した文は外す
+    expect(api.interpretReply).toHaveBeenLastCalledWith(
+      'me/app#1',
+      10,
+      'まず調べて',
+      true,
+    );
+    expect(flow.draft(target.key)).toBe('');
+    expect(flow.state().phase.kind).toBe('countdown');
+    expect(offered(flow)).toBeUndefined();
+  });
+
+  it('同じ文が 2 回聞き返されたら、2 回目に道を付ける。1 回目には付けない', async () => {
+    const { flow } = setup({ kind: 'unclear', question: 'どれですか' });
+    await flow.submit('うーん', target);
+    expect(offered(flow)).toBeUndefined();
+    await flow.submit('うーん', target);
+    expect(offered(flow)?.direction?.text).toBe('うーん');
+  });
+
+  it('別の文なら、数え直す', async () => {
+    const { flow } = setup({ kind: 'unclear', question: 'どれですか' });
+    await flow.submit('うーん', target);
+    await flow.submit('ええと', target);
+    expect(offered(flow)).toBeUndefined();
+  });
+
+  it('方針として渡す指定でも読めなかったときは、また道を付けない', async () => {
+    const { api, flow } = setup(new Error('接続できません'));
+    await flow.submit('まず調べて', target);
+    const line = offered(flow)!;
+    api.interpretReply.mockRejectedValueOnce(new Error('接続できません'));
+    await flow.direct(line);
+    expect(offered(flow)).toBeUndefined();
+  });
+
+  it('その相談が見えていなければ、渡さない', async () => {
+    let shown = true;
+    const { api, flow } = setup(new Error('だめ'), { shown: () => shown });
+    await flow.submit('まず調べて', target);
+    const line = offered(flow)!;
+    shown = false;
+    await flow.direct(line);
+    expect(api.interpretReply).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('入力の下書き', () => {
+  it('相談ごとに持つ。同じ相談の鍵なら、ホームと面で同じ文', () => {
+    const { flow } = setup();
+    flow.setDraft('a@1', '書きかけ');
+    expect(flow.draft('a@1')).toBe('書きかけ');
+    expect(flow.draft('a@2')).toBe('');
+    flow.setDraft('a@1', '');
+    expect(flow.draft('a@1')).toBe('');
+  });
+
+  it('数えている返答を取り消すとき、そのあいだに打ち足した文の前に戻す', async () => {
+    const { flow } = setup();
+    await flow.submit('1 で', target);
+    flow.setDraft(target.key, '追記');
+    await flow.cancel();
+    expect(flow.draft(target.key)).toBe('1 で\n追記');
+  });
+
+  it('下書きが変わったことを知らせる', async () => {
+    const { flow } = setup();
+    const seen: string[] = [];
+    flow.subscribe((c) => seen.push(c));
+    await flow.submit('1 で', target);
+    await flow.cancel();
+    expect(seen).toContain('draft');
+  });
+});
+
+describe('動きの宛先', () => {
+  it('振り分け中も数えている間も、動きは、その相談の鍵を持つ', async () => {
+    const { flow } = setup();
+    const pending = flow.submit('1 で', target);
+    expect(flow.state().phase).toEqual({
+      kind: 'busy',
+      what: 'interpreting',
+      key: target.key,
+    });
+    await pending;
+    expect(flow.state().phase).toMatchObject({ key: target.key });
+  });
+
+  it('相談が無いときの質問は、空の鍵', async () => {
+    const { flow } = setup();
+    const pending = flow.submit('いま何をしてる？', undefined);
+    expect(flow.state().phase).toMatchObject({ what: 'asking', key: '' });
+    await pending;
   });
 });

@@ -1,17 +1,32 @@
-import {
-  CHAT_HISTORY_MAX_TURNS,
-  type ChatMessage,
-  type ChatTurn,
-} from '../shared/chat';
-import type { ChatProposal } from '../shared/route-change';
+import type { ChatMessage, ChatTurn } from '../shared/chat';
 import type { ReplyInterpretation } from '../shared/reply';
+import type { ChatProposal } from '../shared/route-change';
+import {
+  createConversationLog,
+  type ChatEntry,
+  type ConversationLog,
+  type Entry,
+  type FlowChange,
+  type Mark,
+  type ReplyTarget,
+} from './conversation-log';
 import { errorText } from './dom';
+
+export type {
+  ChatEntry,
+  DirectionOffer,
+  Entry,
+  FlowChange,
+  Mark,
+  ReplyTarget,
+} from './conversation-log';
 
 /**
  * ホームとダイヤの面で共有する「文で答える」流れ（DOM に依存しない）。
  * 打った文 → interpretReply → 受け取った内容を見せる → 5 秒のあいだ取り消せる → sendTypedReply。
  * 打った文の返答は、answerTicket には渡さない（送れるのは、core が預かった返答の id だけ）。
- * 会話（履歴、畳んだ相談、分身の一言）と、いま何をしているか（phase）もここに持つので、描き直しでは失われない
+ * 渡せるのは、その相談がいま見えている場所にいるあいだだけ。見えなくなったら、渡さずに捨てて、文を入力に戻す。
+ * 会話（履歴、畳んだ相談、分身の一言）は conversation-log.ts が持つ。ここは、いま何をしているか（phase）と、入力の下書き
  */
 
 export const COUNTDOWN_SECONDS = 5;
@@ -20,43 +35,26 @@ export const CANCELED_LINE = '取り消しました';
 export const COUNTDOWN_REFUSAL =
   '渡す前の返答があります。取り消してから、打ち直してください';
 export const UNDERNEATH_LINE =
-  '打っているあいだに相談が変わりました。読み直します';
-export const CHANGED_UNDERNEATH_LINE = '相談が変わったので、渡すのをやめました';
+  '打っているあいだに相談が変わりました。読み直します。打った文は入力に戻しました';
+export const LEFT_LINE =
+  '相談が見えなくなったので、渡すのをやめました。打った文は入力に戻しました';
 export const STALE_LINE = 'この相談はもう変わっています。読み直します';
 export const BUNDLE_LINE =
-  'まとめた相談は、文では選べません。ボタンで答えるか、「1 件ずつ答える」で分けてから答えてください';
+  'まとめた相談には、文では答えられません。「1 件ずつ答える」で分けてから答えてください';
 
 /** 取り消しの言葉。「やめておくのはどう？」のような、ほかの意味の文は取り消しにしない */
 const CANCEL_WORDS = /^(取り消して|やめて)[。.!！]*$/;
 export const isCancelWords = (text: string): boolean =>
   CANCEL_WORDS.test(text.trim());
 
-export type Mark = 'judgement' | 'gate';
-
-export interface ReplyTarget {
-  /** どの相談か。チケットの id と確認のコメントの id から作る（まとめた相談は全件）。変わったら別の相談 */
-  key: string;
-  /** interpretReply と sendTypedReply を向けるチケット（まとめた相談は先頭） */
-  ticketId: string;
-  consultationId: number;
-  /** 2 件以上をまとめた相談。文では答えを選ばせない */
-  bundle: boolean;
-  title: string;
-  mark: Mark;
-}
-
-export type Entry =
-  | {
-      kind: 'chat';
-      message: ChatMessage;
-      /** 画面にだけある一言（受け取った内容、案内）。「分身に聞く」の履歴には入れない */
-      local: boolean;
-    }
-  | { kind: 'done'; mark: Mark; title: string; said: string };
-
+/** key は、その動きが向いている相談（相談が無いときの質問は空）。その相談が出ている所にだけ、動きを見せる */
 export type Phase =
   | { kind: 'idle' }
-  | { kind: 'busy'; what: 'interpreting' | 'asking' | 'sending' }
+  | {
+      kind: 'busy';
+      what: 'interpreting' | 'asking' | 'sending';
+      key: string;
+    }
   | { kind: 'countdown'; secondsLeft: number; key: string };
 
 export interface FlowState {
@@ -64,14 +62,12 @@ export interface FlowState {
   phase: Phase;
 }
 
-/** history は、保存してあった会話を読み込んだとき（読んでいる位置を動かさない） */
-export type FlowChange = 'entries' | 'history' | 'phase' | 'tick';
-
 export interface FlowApi {
   interpretReply(
     id: string,
     consultationId: number,
     text: string,
+    direction?: boolean,
   ): Promise<ReplyInterpretation>;
   sendTypedReply(id: string, interpretationId: string): Promise<unknown>;
   cancelTypedReply(id: string, interpretationId: string): Promise<void>;
@@ -79,8 +75,8 @@ export interface FlowApi {
 }
 
 export interface FlowHost {
-  /** 画面が、まだその相談を出しているか */
-  isCurrent(key: string): boolean;
+  /** その相談は、いま画面に出ているか（ホームなら先頭の相談、ダイヤなら面の相談）。出ていないあいだは、渡さない */
+  isShown(key: string): boolean;
   /** 「あとで」: 相談の列の後ろへ */
   later(target: ReplyTarget): void;
   /** 相談を読み直す（変わっていた、送れなかった） */
@@ -101,14 +97,20 @@ const NOTHING_FORCED: Forced = { all: false, options: new Set() };
 export interface ReplyFlow {
   state(): FlowState;
   subscribe(listener: (change: FlowChange) => void): () => void;
-  /** restore が true なら、打った文は入力に残す */
-  submit(
-    text: string,
-    target: ReplyTarget | undefined,
-  ): Promise<{ restore: boolean }>;
+  /** 渡せなかった文は、下書き（draft）に戻る */
+  submit(text: string, target: ReplyTarget | undefined): Promise<void>;
   cancel(): Promise<void>;
+  /** 画面から離れる、「あとで」を押す。数えている最中なら、渡さずに捨てる */
+  leave(): void;
   /** 画面の相談が変わったかを見直す（数えている最中なら、捨てる） */
   recheck(): void;
+  /** 分身の一言の「この文をそのまま方針として渡す」 */
+  direct(from: ChatEntry): Promise<void>;
+  /** その相談が、いま画面に出ているか */
+  shown(key: string): boolean;
+  /** 入力の下書き。相談ごと（相談が無いときは空の鍵）に持つので、ホームと面で同じ相談なら同じ文になる */
+  draft(key: string): string;
+  setDraft(key: string, text: string): void;
   loadHistory(saved: ChatMessage[]): void;
   /** 分身の一言を足す（画面にだけ。履歴には入れない） */
   say(text: string): void;
@@ -120,6 +122,8 @@ export interface ReplyFlow {
 
 interface Held {
   target: ReplyTarget;
+  /** 打った文。渡せなかったときに入力へ戻す */
+  text: string;
   interpretationId: string;
   understood: string;
   secondsLeft: number;
@@ -127,304 +131,346 @@ interface Held {
 }
 
 const COUNTDOWN_TICK_MS = 1000;
+/** 同じ文が 2 回聞き返されたら、そのまま方針として渡せるようにする */
+const UNCLEAR_BEFORE_OFFER = 2;
+
+interface Ctx {
+  api: FlowApi;
+  host: FlowHost;
+  log: ConversationLog;
+  drafts: Map<string, string>;
+  forcedBy: Map<string, Forced>;
+  unclear: Map<string, number>;
+  phase: Phase;
+  held: Held | undefined;
+}
+
+type Typed = Extract<ReplyInterpretation, { kind: 'answer' | 'direction' }>;
+
+function setPhase(ctx: Ctx, next: Phase, change: FlowChange = 'phase') {
+  ctx.phase = next;
+  ctx.log.emit(change);
+}
+
+/** 渡せなかった文を、入力の下書きに戻す（その間に打ち足していたら、その前に） */
+function restoreDraft(ctx: Ctx, key: string, text: string) {
+  const now = ctx.drafts.get(key);
+  ctx.drafts.set(key, now ? `${text}\n${now}` : text);
+  ctx.log.emit('draft');
+}
+
+function clearDraft(ctx: Ctx, key: string) {
+  if (!ctx.drafts.delete(key)) return;
+  ctx.log.emit('draft');
+}
+
+async function discard(ctx: Ctx, t: ReplyTarget, interpretationId: string) {
+  try {
+    await ctx.api.cancelTypedReply(t.ticketId, interpretationId);
+  } catch (e) {
+    // 捨てられなくても、預かった返答は 10 分で切れる。理由は残す
+    console.error('[twin] 預かった返答を捨てられませんでした', e);
+  }
+}
+
+/** 数えている返答を、渡さずに捨てる。打った文は入力に戻す */
+async function cancelHeld(ctx: Ctx, line: string) {
+  const h = ctx.held;
+  if (!h) return;
+  clearTimeout(h.timer);
+  ctx.held = undefined;
+  setPhase(ctx, { kind: 'idle' });
+  ctx.log.say(line);
+  restoreDraft(ctx, h.target.key, h.text);
+  await discard(ctx, h.target, h.interpretationId);
+}
+
+async function sendHeld(ctx: Ctx, h: Held) {
+  ctx.held = undefined;
+  const { target } = h;
+  if (!ctx.host.isShown(target.key)) {
+    setPhase(ctx, { kind: 'idle' });
+    ctx.log.say(LEFT_LINE);
+    restoreDraft(ctx, target.key, h.text);
+    await discard(ctx, target, h.interpretationId);
+    return;
+  }
+  setPhase(ctx, { kind: 'busy', what: 'sending', key: target.key });
+  try {
+    await ctx.api.sendTypedReply(target.ticketId, h.interpretationId);
+    ctx.log.collapse(target.key, {
+      kind: 'done',
+      mark: target.mark,
+      title: target.title,
+      said: h.understood,
+    });
+    ctx.host.answered(target);
+  } catch (e) {
+    ctx.log.say(errorText(e));
+    restoreDraft(ctx, target.key, h.text);
+    // 取り出せなかった返答が残らないように、捨てる
+    await discard(ctx, target, h.interpretationId);
+    ctx.host.reload(target);
+  } finally {
+    setPhase(ctx, { kind: 'idle' });
+  }
+}
+
+function schedule(ctx: Ctx, h: Held) {
+  h.timer = setTimeout(() => {
+    if (ctx.held !== h) return;
+    h.secondsLeft -= 1;
+    if (h.secondsLeft > 0) {
+      setPhase(
+        ctx,
+        { kind: 'countdown', secondsLeft: h.secondsLeft, key: h.target.key },
+        'tick',
+      );
+      schedule(ctx, h);
+    } else void sendHeld(ctx, h);
+  }, COUNTDOWN_TICK_MS);
+}
+
+function startCountdown(
+  ctx: Ctx,
+  target: ReplyTarget,
+  text: string,
+  reply: Typed,
+) {
+  ctx.log.say(reply.understood);
+  const h: Held = {
+    target,
+    text,
+    interpretationId: reply.interpretationId,
+    understood: reply.understood,
+    secondsLeft: COUNTDOWN_SECONDS,
+    timer: undefined as never,
+  };
+  ctx.held = h;
+  setPhase(ctx, {
+    kind: 'countdown',
+    secondsLeft: h.secondsLeft,
+    key: target.key,
+  });
+  schedule(ctx, h);
+}
+
+/** 文を「分身に聞く」に送り、答えを会話に載せる。owner は、その文を出している会話の行 */
+async function ask(
+  ctx: Ctx,
+  key: string,
+  text: string,
+  owner: ChatEntry,
+  turns: ChatTurn[],
+) {
+  setPhase(ctx, { kind: 'busy', what: 'asking', key });
+  try {
+    const reply = await ctx.api.askTwin(text, turns);
+    ctx.log.replace(owner, { ...owner, local: false });
+    ctx.log.push({ kind: 'chat', message: reply, local: false });
+  } catch (e) {
+    ctx.log.retract(owner);
+    ctx.log.say(errorText(e));
+    restoreDraft(ctx, key, text);
+  } finally {
+    setPhase(ctx, { kind: 'idle' });
+  }
+}
+
+/** 聞き返しが、同じ文で 2 回続いたら、そのまま方針として渡す道を付ける */
+function sayUnclear(
+  ctx: Ctx,
+  question: string,
+  text: string,
+  target: ReplyTarget,
+  owner: ChatEntry,
+  asDirection: boolean,
+) {
+  const seen = `${target.key}\n${text}`;
+  const count = (ctx.unclear.get(seen) ?? 0) + 1;
+  ctx.unclear.set(seen, count);
+  ctx.log.say(
+    question,
+    !asDirection && count >= UNCLEAR_BEFORE_OFFER
+      ? { text, target, owner }
+      : undefined,
+  );
+}
+
+/** interpretReply の結果ごとの動き */
+async function apply(
+  ctx: Ctx,
+  r: ReplyInterpretation,
+  text: string,
+  target: ReplyTarget,
+  owner: ChatEntry,
+  asDirection: boolean,
+) {
+  const { log } = ctx;
+  switch (r.kind) {
+    case 'stale':
+      log.retract(owner);
+      log.say(STALE_LINE);
+      restoreDraft(ctx, target.key, text);
+      ctx.host.reload(target);
+      return;
+    case 'changed':
+      log.retract(owner);
+      ctx.forcedBy.set(target.key, { all: true, options: new Set() });
+      log.say(r.notice);
+      restoreDraft(ctx, target.key, text);
+      ctx.host.reload(target);
+      return;
+    case 'answer':
+    case 'direction':
+      // まとめた相談の答えは、1 件ずつの確認（checkSend）を通すボタンだけで送る
+      if (target.bundle) {
+        log.say(BUNDLE_LINE);
+        await discard(ctx, target, r.interpretationId);
+      } else startCountdown(ctx, target, text, r);
+      return;
+    case 'needs_button': {
+      const f = ctx.forcedBy.get(target.key) ?? NOTHING_FORCED;
+      ctx.forcedBy.set(target.key, {
+        ...f,
+        options: new Set([...f.options, r.option]),
+      });
+      log.say(r.notice);
+      return;
+    }
+    case 'later':
+      log.say(r.understood);
+      ctx.host.later(target);
+      return;
+    case 'question':
+    case 'procedure':
+      return ask(ctx, target.key, text, owner, log.history());
+    case 'unclear':
+      return sayUnclear(ctx, r.question, text, target, owner, asDirection);
+  }
+}
+
+/**
+ * 相談に向けた文を振り分ける。asDirection は、本人が「そのまま方針として渡す」を選んだとき（モデルは呼ばれない）。
+ * 振り分けに失敗したら（モデルが使えないなど）、文を入力に戻し、そのまま方針として渡す道を付ける
+ */
+async function interpret(
+  ctx: Ctx,
+  text: string,
+  target: ReplyTarget,
+  existing: ChatEntry | undefined,
+  asDirection: boolean,
+) {
+  const owner = existing ?? ctx.log.push(ctx.log.chat('user', text, true));
+  setPhase(ctx, { kind: 'busy', what: 'interpreting', key: target.key });
+  let r: ReplyInterpretation;
+  try {
+    r = asDirection
+      ? await ctx.api.interpretReply(
+          target.ticketId,
+          target.consultationId,
+          text,
+          true,
+        )
+      : await ctx.api.interpretReply(
+          target.ticketId,
+          target.consultationId,
+          text,
+        );
+  } catch (e) {
+    ctx.log.retract(owner);
+    ctx.log.say(errorText(e), asDirection ? undefined : { text, target });
+    restoreDraft(ctx, target.key, text);
+    setPhase(ctx, { kind: 'idle' });
+    return;
+  }
+  // 振り分けを待っているあいだに、相談が見えなくなったり変わったりしていたら、その答えは使わない
+  if (!ctx.host.isShown(target.key)) {
+    if (r.kind === 'answer' || r.kind === 'direction')
+      await discard(ctx, target, r.interpretationId);
+    ctx.log.retract(owner);
+    ctx.log.say(UNDERNEATH_LINE);
+    restoreDraft(ctx, target.key, text);
+    ctx.host.reload(target);
+    setPhase(ctx, { kind: 'idle' });
+    return;
+  }
+  setPhase(ctx, { kind: 'idle' });
+  await apply(ctx, r, text, target, owner, asDirection);
+}
+
+async function submit(ctx: Ctx, text: string, target: ReplyTarget | undefined) {
+  const key = target?.key ?? '';
+  if (ctx.phase.kind === 'busy') return;
+  if (ctx.held) {
+    if (!isCancelWords(text)) {
+      ctx.log.say(COUNTDOWN_REFUSAL);
+      return;
+    }
+    clearDraft(ctx, key);
+    ctx.log.push(ctx.log.chat('user', text, true));
+    await cancelHeld(ctx, CANCELED_LINE);
+    return;
+  }
+  clearDraft(ctx, key);
+  if (!target) {
+    const turns = ctx.log.history();
+    const owner = ctx.log.push(ctx.log.chat('user', text, false));
+    return ask(ctx, key, text, owner, turns);
+  }
+  return interpret(ctx, text, target, undefined, false);
+}
+
+async function direct(ctx: Ctx, from: ChatEntry) {
+  const offer = from.direction;
+  const idle = ctx.phase.kind === 'idle' && !ctx.held;
+  if (!offer || !idle || !ctx.host.isShown(offer.target.key)) return;
+  ctx.log.replace(from, { ...from, direction: undefined });
+  // 渡せなかった文を入力に戻してあるので、渡すものは入力から外す
+  if (ctx.drafts.get(offer.target.key) === offer.text)
+    clearDraft(ctx, offer.target.key);
+  await interpret(ctx, offer.text, offer.target, offer.owner, true);
+}
 
 export function createReplyFlow(
   api: FlowApi,
   host: FlowHost,
   now: () => Date = () => new Date(),
 ): ReplyFlow {
-  let entries: Entry[] = [];
-  let phase: Phase = { kind: 'idle' };
-  let held: Held | undefined;
-  const anchors = new Map<string, number>();
-  const forcedBy = new Map<string, Forced>();
-  const listeners = new Set<(change: FlowChange) => void>();
-
-  const emit = (change: FlowChange) => {
-    for (const l of listeners) l(change);
+  const log = createConversationLog(now);
+  const ctx: Ctx = {
+    api,
+    host,
+    log,
+    drafts: new Map(),
+    forcedBy: new Map(),
+    unclear: new Map(),
+    phase: { kind: 'idle' },
+    held: undefined,
   };
-  const setPhase = (next: Phase, change: FlowChange = 'phase') => {
-    phase = next;
-    emit(change);
+  const leave = (line: string) => {
+    if (ctx.held) void cancelHeld(ctx, line);
   };
-  const setEntries = (next: Entry[], change: FlowChange = 'entries') => {
-    entries = next;
-    emit(change);
-  };
-  const chat = (
-    role: ChatMessage['role'],
-    text: string,
-    local: boolean,
-  ): Entry => ({
-    kind: 'chat',
-    message: { role, text, at: now().toISOString() },
-    local,
-  });
-  const push = (entry: Entry) => setEntries([...entries, entry]);
-  const say = (text: string) => push(chat('assistant', text, true));
-  const retract = (entry: Entry) =>
-    setEntries(entries.filter((e) => e !== entry));
-  const forceOption = (key: string, option: number) => {
-    const f = forcedBy.get(key) ?? NOTHING_FORCED;
-    forcedBy.set(key, { ...f, options: new Set([...f.options, option]) });
-  };
-
-  /** 「分身に聞く」へ送る履歴。会話に出ているが、core の履歴には無い一言は入れない */
-  const history = (): ChatTurn[] =>
-    entries
-      .flatMap((e) => (e.kind === 'chat' && !e.local ? [e.message] : []))
-      .slice(-CHAT_HISTORY_MAX_TURNS)
-      .map(({ role, text }) => ({ role, text }));
-
-  /** 文を「分身に聞く」に送り、答えを会話に載せる。owner は、その文を出している会話の行 */
-  async function ask(
-    text: string,
-    owner: Entry & { kind: 'chat' },
-    turns: ChatTurn[],
-  ): Promise<{ restore: boolean }> {
-    setPhase({ kind: 'busy', what: 'asking' });
-    try {
-      const reply = await api.askTwin(text, turns);
-      const asked: Entry = { ...owner, local: false };
-      setEntries([
-        ...entries.map((e) => (e === owner ? asked : e)),
-        { kind: 'chat', message: reply, local: false },
-      ]);
-      return { restore: false };
-    } catch (e) {
-      retract(owner);
-      say(errorText(e));
-      return { restore: true };
-    } finally {
-      setPhase({ kind: 'idle' });
-    }
-  }
-
-  async function discard(t: ReplyTarget, interpretationId: string) {
-    try {
-      await api.cancelTypedReply(t.ticketId, interpretationId);
-    } catch (e) {
-      // 捨てられなくても、預かった返答は 10 分で切れる。理由は残す
-      console.error('[twin] 預かった返答を捨てられませんでした', e);
-    }
-  }
-
-  async function cancelHeld(line: string) {
-    const h = held;
-    if (!h) return;
-    clearTimeout(h.timer);
-    held = undefined;
-    setPhase({ kind: 'idle' });
-    say(line);
-    await discard(h.target, h.interpretationId);
-  }
-
-  /** 答えた相談を、会話のその相談があった場所で 1 行に畳む */
-  function collapse(h: Held) {
-    const at = anchors.get(h.target.key) ?? entries.length;
-    anchors.delete(h.target.key);
-    for (const [k, v] of anchors) if (v >= at) anchors.set(k, v + 1);
-    const done: Entry = {
-      kind: 'done',
-      mark: h.target.mark,
-      title: h.target.title,
-      said: h.understood,
-    };
-    setEntries([...entries.slice(0, at), done, ...entries.slice(at)]);
-  }
-
-  async function sendHeld(h: Held) {
-    held = undefined;
-    if (!host.isCurrent(h.target.key)) {
-      setPhase({ kind: 'idle' });
-      say(CHANGED_UNDERNEATH_LINE);
-      await discard(h.target, h.interpretationId);
-      return;
-    }
-    setPhase({ kind: 'busy', what: 'sending' });
-    try {
-      await api.sendTypedReply(h.target.ticketId, h.interpretationId);
-      collapse(h);
-      host.answered(h.target);
-    } catch (e) {
-      say(errorText(e));
-      host.reload(h.target);
-    } finally {
-      setPhase({ kind: 'idle' });
-    }
-  }
-
-  function schedule(h: Held) {
-    h.timer = setTimeout(() => {
-      if (held !== h) return;
-      h.secondsLeft -= 1;
-      if (h.secondsLeft > 0) {
-        setPhase(
-          { kind: 'countdown', secondsLeft: h.secondsLeft, key: h.target.key },
-          'tick',
-        );
-        schedule(h);
-      } else void sendHeld(h);
-    }, COUNTDOWN_TICK_MS);
-  }
-
-  function startCountdown(
-    target: ReplyTarget,
-    reply: Extract<ReplyInterpretation, { kind: 'answer' | 'direction' }>,
-  ) {
-    say(reply.understood);
-    const h: Held = {
-      target,
-      interpretationId: reply.interpretationId,
-      understood: reply.understood,
-      secondsLeft: COUNTDOWN_SECONDS,
-      timer: undefined as never,
-    };
-    held = h;
-    setPhase({
-      kind: 'countdown',
-      secondsLeft: h.secondsLeft,
-      key: target.key,
-    });
-    schedule(h);
-  }
-
-  /** interpretReply の結果ごとの動き。返すのは、打った文を入力に戻すか */
-  async function apply(
-    r: ReplyInterpretation,
-    text: string,
-    target: ReplyTarget,
-    owner: Entry & { kind: 'chat' },
-  ): Promise<{ restore: boolean }> {
-    switch (r.kind) {
-      case 'stale':
-        retract(owner);
-        say(STALE_LINE);
-        host.reload(target);
-        return { restore: true };
-      case 'changed':
-        retract(owner);
-        forcedBy.set(target.key, { all: true, options: new Set() });
-        say(r.notice);
-        host.reload(target);
-        return { restore: true };
-      case 'answer':
-      case 'direction':
-        // まとめた相談の答えは、1 件ずつの確認（checkSend）を通すボタンだけで送る
-        if (target.bundle) {
-          say(BUNDLE_LINE);
-          await discard(target, r.interpretationId);
-        } else startCountdown(target, r);
-        return { restore: false };
-      case 'needs_button':
-        forceOption(target.key, r.option);
-        say(r.notice);
-        return { restore: false };
-      case 'later':
-        say(r.understood);
-        host.later(target);
-        return { restore: false };
-      case 'question':
-      case 'procedure':
-        return ask(text, owner, history());
-      case 'unclear':
-        say(r.question);
-        return { restore: false };
-    }
-  }
-
-  async function interpret(
-    text: string,
-    target: ReplyTarget,
-  ): Promise<{ restore: boolean }> {
-    const owner = chat('user', text, true) as Entry & { kind: 'chat' };
-    push(owner);
-    setPhase({ kind: 'busy', what: 'interpreting' });
-    let r: ReplyInterpretation;
-    try {
-      r = await api.interpretReply(
-        target.ticketId,
-        target.consultationId,
-        text,
-      );
-    } catch (e) {
-      retract(owner);
-      say(errorText(e));
-      setPhase({ kind: 'idle' });
-      return { restore: true };
-    }
-    // 振り分けを待っているあいだに、相談が変わっていたら、その答えは使わない
-    if (!host.isCurrent(target.key)) {
-      if (r.kind === 'answer' || r.kind === 'direction')
-        await discard(target, r.interpretationId);
-      retract(owner);
-      say(UNDERNEATH_LINE);
-      host.reload(target);
-      setPhase({ kind: 'idle' });
-      return { restore: true };
-    }
-    setPhase({ kind: 'idle' });
-    return apply(r, text, target, owner);
-  }
-
   return {
-    state: () => ({ entries, phase }),
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    async submit(text, target) {
-      if (phase.kind === 'busy') return { restore: true };
-      if (held) {
-        if (!isCancelWords(text)) {
-          say(COUNTDOWN_REFUSAL);
-          return { restore: true };
-        }
-        push(chat('user', text, true));
-        await cancelHeld(CANCELED_LINE);
-        return { restore: false };
-      }
-      if (!target) {
-        const owner = chat('user', text, false) as Entry & { kind: 'chat' };
-        const turns = history();
-        push(owner);
-        return ask(text, owner, turns);
-      }
-      return interpret(text, target);
-    },
-    cancel: () => cancelHeld(CANCELED_LINE),
+    state: () => ({ entries: log.entries(), phase: ctx.phase }),
+    subscribe: log.subscribe,
+    submit: (text, target) => submit(ctx, text, target),
+    cancel: () => cancelHeld(ctx, CANCELED_LINE),
+    leave: () => leave(LEFT_LINE),
     recheck() {
-      if (held && !host.isCurrent(held.target.key))
-        void cancelHeld(CHANGED_UNDERNEATH_LINE);
+      if (ctx.held && !host.isShown(ctx.held.target.key)) leave(LEFT_LINE);
     },
-    loadHistory(saved) {
-      for (const [k, v] of anchors) anchors.set(k, v + saved.length);
-      setEntries(
-        [
-          ...saved.map(
-            (m): Entry => ({ kind: 'chat', message: m, local: false }),
-          ),
-          ...entries,
-        ],
-        'history',
-      );
+    direct: (from) => direct(ctx, from),
+    shown: (key) => host.isShown(key),
+    draft: (key) => ctx.drafts.get(key) ?? '',
+    setDraft(key, text) {
+      if (text) ctx.drafts.set(key, text);
+      else ctx.drafts.delete(key);
     },
-    say,
-    anchor(key) {
-      const known = anchors.get(key);
-      if (known !== undefined) return known;
-      anchors.set(key, entries.length);
-      return entries.length;
-    },
-    forced: (key) => forcedBy.get(key) ?? NOTHING_FORCED,
-    updateProposal(id, next) {
-      setEntries(
-        entries.map((e) =>
-          e.kind === 'chat' && e.message.proposal?.id === id
-            ? { ...e, message: { ...e.message, proposal: next } }
-            : e,
-        ),
-      );
-    },
+    loadHistory: log.loadHistory,
+    say: (text) => log.say(text),
+    anchor: log.anchor,
+    forced: (key) => ctx.forcedBy.get(key) ?? NOTHING_FORCED,
+    updateProposal: log.updateProposal,
   };
 }

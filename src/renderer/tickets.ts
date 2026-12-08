@@ -7,13 +7,19 @@ import type {
 } from '../shared/types';
 import { mountHome } from './home-view';
 import { headlineDue, isWaiting } from './home';
-import { createReplyFlow, type FlowChange } from './reply-flow';
+import { createReplyFlow, type FlowChange, type ReplyFlow } from './reply-flow';
 import type { ConversationDeps } from './conversation-view';
-import { ticketKey, type ConsultDeps } from './consult-view';
+import {
+  isApplying,
+  replyTarget,
+  ticketKey,
+  type ConsultDeps,
+} from './consult-view';
 import {
   EMPTY_MEMORY,
   buildQueue,
   deferConsultation,
+  pinFirst,
   separateTickets,
   type QueueEntry,
 } from './consultation-queue';
@@ -210,9 +216,15 @@ export function mountTickets(
 
   // 画面を開いているあいだだけ覚える、あとでとまとめから外したもの
   let queueMemory = EMPTY_MEMORY;
+  // 答えを渡した相談の鍵。一覧を読み直すまでの間、答えたばかりの相談を、また出さない
+  const answeredKeys = new Set<string>();
+  const answeredAlready = (t: Ticket): boolean => {
+    const d = details.get(t.id);
+    return Boolean(d && answeredKeys.has(ticketKey(t, d.escalation)));
+  };
   const queueNow = () => {
     const entries: QueueEntry[] = tickets
-      .filter((t) => isWaiting(t, runState.running))
+      .filter((t) => isWaiting(t, runState.running) && !answeredAlready(t))
       .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
       .map((ticket) => {
         const d = detailOf(ticket);
@@ -247,21 +259,37 @@ export function mountTickets(
         now: Date.now,
       }),
   };
-  // 答えた相談の鍵。文で答えるときの「相談が変わっていないか」の確かめに使う
-  const liveKeys = (): Set<string> => {
-    const keys = tickets.flatMap((t) => {
-      const d = isWaiting(t, runState.running) ? details.get(t.id) : undefined;
-      return d ? [ticketKey(t, d.escalation)] : [];
-    });
-    const open = pane?.consult?.targetKey;
-    return new Set(open ? [...keys, open] : keys);
-  };
   const ticketsOf = (key: string): Ticket[] =>
     key
       .split(' ')
       .flatMap((k) => tickets.filter((t) => t.id === k.split('@')[0]));
-  const flow = createReplyFlow(window.twin, {
-    isCurrent: (key) => key.split(' ').every((k) => liveKeys().has(k)),
+  // ホームに出す相談の列。文を渡す途中のあいだは、その相談を先頭に固定する（読み直しで入れ替わらないように）
+  const homeQueue = () => {
+    const phase = flow.state().phase;
+    return pinFirst(
+      queueNow(),
+      phase.kind === 'idle' ? undefined : phase.key,
+      (c) => replyTarget(c, consultDeps)?.key,
+    );
+  };
+  // 文で答えた相談が、いま見えているか。ホームなら先頭の相談、ダイヤなら面の相談。見えていないあいだは、渡さない
+  const isShown = (key: string): boolean => {
+    if (view === 'home') {
+      const first = homeQueue()[0];
+      return (
+        !isApplying() &&
+        Boolean(first) &&
+        replyTarget(first!, consultDeps)?.key === key
+      );
+    }
+    return renderedId === selected && pane?.consult?.targetKey === key;
+  };
+  const reloadAfter = () => {
+    void renderList(true);
+    if (view === 'diagram') void renderPane();
+  };
+  const flow: ReplyFlow = createReplyFlow(window.twin, {
+    isShown,
     later: (target) => {
       queueMemory = deferConsultation(queueMemory, {
         tickets: ticketsOf(target.key),
@@ -274,12 +302,11 @@ export function mountTickets(
         details.delete(t.id);
         detailFailures.delete(t.id);
       }
-      void renderList(true);
-      if (view === 'diagram') void renderPane();
+      reloadAfter();
     },
-    answered: () => {
-      void renderList(true);
-      if (view === 'diagram') void renderPane();
+    answered: (target) => {
+      for (const k of target.key.split(' ')) answeredKeys.add(k);
+      reloadAfter();
     },
   });
   const consultDeps: ConsultDeps = {
@@ -334,6 +361,7 @@ export function mountTickets(
     window.dispatchEvent(new CustomEvent('twin:view', { detail: { view } }));
     if (view === 'home') renderHome();
     else renderDiagram();
+    flow.recheck();
   };
   const go = (next: ViewId) => {
     view = next;
@@ -347,6 +375,8 @@ export function mountTickets(
     diagramRoot.classList.toggle('has-sel', Boolean(id));
     drawMap();
     void renderPane();
+    // 別のチケットの面になったら、数えている返答は、見えない所で渡さない
+    flow.recheck();
   };
   /** どの画面からでも、チケットを開く。ホームの行、「分身に聞く」の #番号、新しい課題を作ったあと */
   const openTicket = (id: string) => {
@@ -532,9 +562,10 @@ export function mountTickets(
         runningId: runState.running,
         eventsOf: (id) => events.get(id) ?? [],
         open: openTicket,
-        queue: queueNow(),
+        queue: homeQueue(),
         consult: consultDeps,
         defer: (c) => {
+          flow.leave();
           queueMemory = deferConsultation(queueMemory, c);
           drawList();
         },
@@ -654,6 +685,7 @@ export function mountTickets(
       runNote: runNoteText(id),
       ciWaiting: ciWaitingId() === id,
       openState,
+      answered: (key) => answeredKeys.has(key),
       previousConsult:
         renderedId === id && pane?.consult ? pane.consult : undefined,
       consult: consultDeps,

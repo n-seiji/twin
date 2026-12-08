@@ -3,6 +3,7 @@ import {
   checkSend,
   lineFacts,
   lineNotes,
+  planSend,
   type ConsultDetail,
   type ShownOption,
 } from '../src/renderer/consultation-send';
@@ -189,5 +190,50 @@ describe('lineNotes（まとめた相談の、チケットごとの行に出す�
   it('1 件だけの相談では、説明は別の欄に出るので、行には付けない', () => {
     const n = lineNotes(facts, { bundle: false, group: 'permission' });
     expect(n.some((x) => x?.includes('したかったこと'))).toBe(false);
+  });
+});
+
+describe('planSend: ボタンで 1 件に答える直前の確かめと、送る返答', () => {
+  const read: ConsultDetail = {
+    escalation: comment(10, body('PR をマージする。')),
+    parsed: parseEscalation(body('PR をマージする。')),
+    pullRequests: [],
+  };
+  const pick = read.parsed.options[0]!;
+  const now = (comments: TicketComment[]) => fresh(comments);
+
+  it('読み直しても同じ確認なら、選択肢の行だけを返答にする', () => {
+    expect(planSend(pick, undefined, read, now([read.escalation]))).toEqual({
+      ok: true,
+      text: '1. マージする',
+      escalationId: 10,
+      permitOption: undefined,
+    });
+  });
+
+  it('確認が新しくなっていたら送らない', () => {
+    const plan = planSend(
+      pick,
+      undefined,
+      read,
+      now([comment(11, body('PR をマージする。'))]),
+    );
+    expect(plan).toMatchObject({ ok: false });
+  });
+
+  it('選択肢の文が書き換わっていたら送らない', () => {
+    const plan = planSend(
+      pick,
+      undefined,
+      read,
+      now([comment(10, body('PR をマージする。', 'マージしない'))]),
+    );
+    expect(plan).toMatchObject({ ok: false });
+  });
+
+  it('許可は、見せた操作の印が無ければ送らない', () => {
+    const permit = { ...pick, text: '許可する（分身が実行して続ける）' };
+    const plan = planSend(permit, 'seen', read, now([read.escalation]));
+    expect(plan).toMatchObject({ ok: false });
   });
 });

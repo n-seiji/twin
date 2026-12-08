@@ -5,6 +5,7 @@ import {
   type ConversationDeps,
 } from './conversation-view';
 import {
+  applyingView,
   consultationView,
   isApplying,
   replyTarget,
@@ -15,7 +16,7 @@ import type { Consultation } from './consultation-queue';
 import { clear, el } from './dom';
 import { repoName, stageNow } from './home';
 import { replyBox, type ReplyScope } from './reply-box';
-import type { FlowChange, ReplyFlow } from './reply-flow';
+import type { FlowChange, ReplyFlow, ReplyTarget } from './reply-flow';
 import { liveLine } from './run-view';
 
 /**
@@ -90,6 +91,37 @@ export interface Home {
   render: (args: HomeArgs, change?: FlowChange) => void;
 }
 
+/** 入力の宛先。答えている最中は、どの相談にも向けない（打った文は「分身に聞く」へ）。中身を読めていない相談には、まだ向けられない */
+function scopeOf(
+  current: Consultation | undefined,
+  target: ReplyTarget | undefined,
+): ReplyScope {
+  if (!current) return { kind: 'none' };
+  return target ? { kind: 'ready', target } : { kind: 'loading' };
+}
+
+interface ScrollMemory {
+  key: string | undefined;
+  end: unknown;
+}
+
+/**
+ * 描いたあとの読んでいる位置。新しい相談や、読み込んだ会話では、相談の頭が見える所へ。発言が増えたら一番下へ。
+ * それ以外（60 秒ごとの読み直しなど）は、いまの位置のまま
+ */
+function placeScroll(
+  scroll: HTMLElement,
+  last: ScrollMemory,
+  now: ScrollMemory & { shown: HTMLElement | null; top: number },
+  change: FlowChange | undefined,
+): void {
+  if (now.shown && (now.key !== last.key || change === 'history'))
+    scroll.scrollTop = Math.max(0, now.shown.offsetTop - 8);
+  else if (now.end !== last.end && change !== 'history')
+    scroll.scrollTop = scroll.scrollHeight;
+  else scroll.scrollTop = now.top;
+}
+
 export function mountHome(
   flow: ReplyFlow,
   conversation: ConversationDeps,
@@ -107,17 +139,20 @@ export function mountHome(
       el('div', { class: 'conv-col' }, box.root),
     ),
   );
-  let lastKey: string | undefined;
-  let lastEnd: unknown;
+  let last: ScrollMemory = { key: undefined, end: undefined };
 
   function render(args: HomeArgs, change?: FlowChange): void {
     const { entries } = flow.state();
-    const current = args.queue[0];
+    // 答えている最中は、先頭の相談は画面に出ていないので、打った文を向けない
+    const applying = isApplying();
+    const current = applying ? undefined : args.queue[0];
     const target = current && replyTarget(current, args.consult);
     const at = target
       ? Math.min(flow.anchor(target.key), entries.length)
       : entries.length;
-    const shown = consultationView(current, args.consult);
+    const shown = applying
+      ? applyingView()
+      : consultationView(current, args.consult);
     const top = scroll.scrollTop;
     const end = entries.at(-1);
     clear(
@@ -126,32 +161,20 @@ export function mountHome(
       ...entryViews(entries.slice(0, at), conversation),
       shown,
       ...entryViews(entries.slice(at), conversation),
-      statusRow(flow),
-      !shown && !isApplying() ? workingRows(args) : null,
+      statusRow(flow, target?.key ?? ''),
+      !shown ? workingRows(args) : null,
     );
-    const scope: ReplyScope = !current
-      ? { kind: 'none' }
-      : target
-        ? { kind: 'ready', target }
-        : { kind: 'loading' };
     box.update({
-      scope,
+      scope: scopeOf(current, target),
       later:
-        current && args.queue.length > 1 && !isApplying()
+        current && args.queue.length > 1
           ? () => args.defer(current)
           : undefined,
       examples: EXAMPLES(args.tickets),
     });
-    // 新しい相談や、読み込んだ会話では、相談の頭が見える所へ。発言が増えたら一番下へ。
-    // それ以外（60 秒ごとの読み直しなど）は、いまの位置のまま
     const key = target?.key;
-    if (shown && (key !== lastKey || change === 'history'))
-      scroll.scrollTop = Math.max(0, shown.offsetTop - 8);
-    else if (end !== lastEnd && change !== 'history')
-      scroll.scrollTop = scroll.scrollHeight;
-    else scroll.scrollTop = top;
-    lastKey = key;
-    lastEnd = end;
+    placeScroll(scroll, last, { key, end, shown, top }, change);
+    last = { key, end };
   }
 
   return { root, render };

@@ -5,7 +5,7 @@ import {
   parseEscalation,
   type Escalation,
 } from '../shared/escalation';
-import { PERMIT_SUBMIT_LABEL, isPermitOption } from '../shared/permit';
+import { isPermitOption } from '../shared/permit';
 import { fenced } from '../shared/reply';
 import type { PullRequest } from '../shared/types';
 
@@ -36,10 +36,6 @@ export function isOpenableUrl(url: string): boolean {
     return false;
   }
 }
-
-/** 送れなかったときの文。返答は Issue に書けていないので、そのまま送り直せる */
-export const sendFailure = (error: string): string =>
-  `送れませんでした: ${error}`;
 
 /** 1 件の説明の行（画面とまとめた相談の両方が使う） */
 export function explanationRows(
@@ -73,36 +69,18 @@ export function answerText(
     .join('\n\n');
 }
 
-/** 送れない理由。送れるなら undefined。押せない理由が、ボタンの横で分かるようにする */
-export function sendBlocker(
-  selected: Option | undefined,
-  extra: string,
-  pasted: string,
-): string | undefined {
-  if (!selected)
-    return extra.trim() ? undefined : '選択肢を選ぶか、方針を書くと送れます';
-  if (needsFreeText(selected) && !extra.trim()) return '方針を書くと送れます';
-  if (selected.needsInput && !pasted.trim())
-    return `「${selected.inputHint}」を貼ると送れます`;
-  return undefined;
-}
-
-/** 送るボタンの名前。何を送るかが、押す前に分かるようにする */
-export function submitLabel(
-  selected: Option | undefined,
-  extra: string,
-): string {
-  if (selected && isPermitOption(selected)) return PERMIT_SUBMIT_LABEL;
-  if (selected) return `${selected.number} を選んで送る`;
-  return extra.trim() ? '方針を送る' : '選んで送る';
-}
-
-/** 「方針を書いて指示する」のように、書かないと意味が伝わらない選択肢 */
-export const needsFreeText = (o: Option): boolean => /方針.*指示/.test(o.text);
+/** generic な問い（「どうしますか？」）。題にしても、何を聞かれているかが分からない */
+const GENERIC_QUESTION = /^どう(?:しますか|しましょうか|する(?:か)?)[？?。.]*$/;
 
 /**
- * ホームの相談の画面では答えられない選択肢（貼る欄が要る、方針や直してほしい点を書く）。
- * 書く欄がホームには無いので、チケットを開いて答えてもらう
+ * 相談の題。聞かれていること（質問）が具体的ならその全文、「どうしますか？」だけなら、見出しを使う
+ * （見出しは 30 文字で切れていることがあるが、何の相談かは分かる）。どちらも無ければチケットの題
  */
-export const needsTicketScreen = (o: Option): boolean =>
-  o.needsInput || needsFreeText(o) || /書く/.test(o.text);
+export function consultTitle(
+  question: string | undefined,
+  headline: string | undefined,
+  ticketTitle: string,
+): string {
+  const q = question?.trim() ?? '';
+  return (q && !GENERIC_QUESTION.test(q) ? q : '') || headline || ticketTitle;
+}

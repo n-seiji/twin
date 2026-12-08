@@ -18,6 +18,7 @@ import {
 } from '../src/shared/reply';
 import {
   directionRoute,
+  isWriteOption,
   needsButton,
   textChoosable,
 } from '../src/shared/reply-policy';
@@ -337,5 +338,18 @@ describe('長い文', () => {
   it('1000 文字以内なら、切らない', () => {
     const prompt = replyPrompt(choice('agent', [], 'x').escalation, 'x');
     expect(prompt).not.toContain('省略');
+  });
+});
+
+describe('isWriteOption: 書いて答える選択肢', () => {
+  it.each([
+    [opt(1, '何か', { needsInput: true }), true],
+    [opt(2, '方針を書いて指示する'), true],
+    [opt(2, '方針を指示する（返信に書く）'), true],
+    [opt(2, '直してほしい点を書く'), true],
+    [opt(1, 'マージする'), false],
+    [opt(1, 'この操作なしで続ける'), false],
+  ])('%j', (o, expected) => {
+    expect(isWriteOption(o)).toBe(expected);
   });
 });

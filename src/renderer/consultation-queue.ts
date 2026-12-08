@@ -238,3 +238,18 @@ export function buildQueue(
     deferred: d.deferredAt >= 0,
   }));
 }
+
+/**
+ * 先頭に置く相談を決めた鍵のものに固定する（その相談が列に無ければ、そのまま）。
+ * 本人が文を打って渡す前の 5 秒のあいだに、一覧の読み直しで別の相談が先頭に出て、数えているものが見えなくなるのを防ぐ
+ */
+export function pinFirst<T>(
+  queue: T[],
+  key: string | undefined,
+  keyOf: (item: T) => string | undefined,
+): T[] {
+  if (!key) return queue;
+  const at = queue.findIndex((item) => keyOf(item) === key);
+  if (at <= 0) return queue;
+  return [queue[at] as T, ...queue.slice(0, at), ...queue.slice(at + 1)];
+}

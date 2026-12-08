@@ -3,6 +3,7 @@ import {
   EMPTY_MEMORY,
   buildQueue,
   deferConsultation,
+  pinFirst,
   separateTickets,
   type AskOption,
   type QueueAsk,
@@ -507,5 +508,21 @@ describe('buildQueue: 位置の理由は列ぜんたいで本当のものだけ'
       EMPTY_MEMORY,
     );
     expect(q[0]!.why).toBe('作業は終わっていて、あとは確認だけです');
+  });
+});
+
+describe('pinFirst: 渡す途中の相談を先頭に固定する', () => {
+  const keyOf = (s: string) => s;
+  it('その相談を先頭にし、ほかの順番は変えない', () => {
+    expect(pinFirst(['a', 'b', 'c'], 'c', keyOf)).toEqual(['c', 'a', 'b']);
+  });
+  it('すでに先頭なら、そのまま', () => {
+    const q = ['a', 'b'];
+    expect(pinFirst(q, 'a', keyOf)).toBe(q);
+  });
+  it('固定する相談が無い、または列に無いなら、そのまま', () => {
+    const q = ['a', 'b'];
+    expect(pinFirst(q, undefined, keyOf)).toBe(q);
+    expect(pinFirst(q, 'z', keyOf)).toBe(q);
   });
 });

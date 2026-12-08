@@ -3,7 +3,7 @@ import type { ChatProposal } from '../shared/route-change';
 import type { Ticket } from '../shared/types';
 import { el, errorText } from './dom';
 import { proposalCard } from './proposal-card';
-import type { Entry, Phase, ReplyFlow } from './reply-flow';
+import type { ChatEntry, Entry, Phase, ReplyFlow } from './reply-flow';
 
 /**
  * 会話の描画（ホームと、ダイヤの右の面で共有）。値は必ず textContent で入れる。
@@ -21,6 +21,8 @@ export interface ConversationDeps {
 
 /** ボタンを押して、書き込みの返事を待っているカードの id */
 let applyingProposal: string | undefined;
+
+export const DIRECTION_BUTTON = 'この文をそのまま方針として渡す';
 
 const WHO = { user: 'あなた', assistant: '分身' } as const;
 
@@ -77,7 +79,30 @@ function messageBody(m: ChatMessage, deps: ConversationDeps): HTMLElement {
   return body;
 }
 
-function messageView(m: ChatMessage, deps: ConversationDeps): HTMLElement {
+/** 聞き返しが続いたときと、振り分けが使えないときの、1 つだけの道。押せるのは、その相談が出ていて、何も動いていないとき */
+function directionButton(
+  e: ChatEntry,
+  deps: ConversationDeps,
+): HTMLElement | null {
+  const offer = e.direction;
+  if (!offer) return null;
+  const usable =
+    deps.flow.state().phase.kind === 'idle' &&
+    deps.flow.shown(offer.target.key);
+  return el(
+    'button',
+    {
+      type: 'button',
+      class: 'link',
+      disabled: !usable,
+      onclick: () => void deps.flow.direct(e),
+    },
+    DIRECTION_BUTTON,
+  );
+}
+
+function messageView(e: ChatEntry, deps: ConversationDeps): HTMLElement {
+  const m = e.message;
   const proposal = m.proposal;
   return el(
     'div',
@@ -87,6 +112,7 @@ function messageView(m: ChatMessage, deps: ConversationDeps): HTMLElement {
       'div',
       { class: 'msg-main' },
       messageBody(m, deps),
+      directionButton(e, deps),
       proposal &&
         proposalCard(proposal, {
           busy: applyingProposal === proposal.id,
@@ -113,7 +139,7 @@ export function entryViews(
   deps: ConversationDeps,
 ): HTMLElement[] {
   return entries.map((e) =>
-    e.kind === 'chat' ? messageView(e.message, deps) : doneView(e),
+    e.kind === 'chat' ? messageView(e, deps) : doneView(e),
   );
 }
 
@@ -130,9 +156,10 @@ const countdownText = (secondsLeft: number): string =>
  * いま分身がしていること（読み取り中、考え中、渡す前の 5 秒）。1 秒ごとに数が変わるが、描き直さず、この行の文字だけを直す
  * （相談の全文を描き直すと、読んでいる位置や選んだ文字が消える）。画面から外れた行は、聞くのをやめる
  */
-export function statusRow(flow: ReplyFlow): HTMLElement | null {
+export function statusRow(flow: ReplyFlow, key: string): HTMLElement | null {
   const first = flow.state().phase;
-  if (first.kind === 'idle') return null;
+  // 数えている返答の取り消しは、その相談の下にだけ出す（別の相談の下に、取り消せないものを出さない）
+  if (first.kind === 'idle' || first.key !== key) return null;
   const text = el('span', {}, '');
   const cancel = el(
     'button',
