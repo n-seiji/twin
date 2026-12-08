@@ -8,9 +8,11 @@ import {
   PR_REOPENED_LABEL,
   PR_RETRY_LABEL,
   REPLY_POLICY,
+  MAX_TURNS_RERUN_LABEL,
   MERGE_LABEL,
   textChoosable,
 } from '../src/shared/reply-policy';
+import { maxTurnsEscalation } from '../src/core/escalation-fallbacks';
 import { DEFAULT_WORKFLOW } from '../src/core/workflow';
 
 describe('REPLY_POLICY（言葉で選んでよい選択肢）', () => {
@@ -46,6 +48,14 @@ describe('REPLY_POLICY（言葉で選んでよい選択肢）', () => {
   it('reason が分からない（記録が無い、知らない reason）なら、何も言葉では選べない', () => {
     for (const reason of [undefined, '', 'brand_new_reason', 'toString'])
       expect(textChoosable(reason, 'この操作なしで続ける')).toBe(false);
+  });
+
+  it('上限の確認の 1 番目は、プログラムが上限を変えないことを言い、ボタンだけで選べる', () => {
+    const [rerun] = maxTurnsEscalation('implementation', 60).options;
+    expect(rerun!.label).toBe(MAX_TURNS_RERUN_LABEL);
+    expect(rerun!.consequence).toContain('上限は変えません');
+    expect(GATED_LABELS).toContain(MAX_TURNS_RERUN_LABEL);
+    expect(textChoosable('max_turns', MAX_TURNS_RERUN_LABEL)).toBe(false);
   });
 
   it('マージの確認では、マージだけが言葉で選べない', () => {

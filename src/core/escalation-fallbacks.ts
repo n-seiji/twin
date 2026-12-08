@@ -1,6 +1,7 @@
 import { KIND_WORDS, describeBlocked } from '../shared/blocked';
 import { parseSelfContained } from './self-contained';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
+import { MAX_TURNS_RERUN_LABEL } from '../shared/reply-policy';
 import { escapeHiddenChars } from '../shared/printable';
 import {
   KIND_NAME,
@@ -329,9 +330,9 @@ export function maxTurnsEscalation(stage: Stage, turns: number): Escalation {
     question: 'どう進めますか？',
     options: [
       {
-        label: '上限を上げて続ける',
+        label: MAX_TURNS_RERUN_LABEL,
         consequence:
-          '設定のターン数の上限を上げてから、もう一度実行します。費用はその分増えます。',
+          'ターン数の上限は変えません（変えるなら、設定で）。同じ段階をもう一度実行します。費用はその分かかります。',
       },
       {
         label: 'ここまでの内容で次に進める',

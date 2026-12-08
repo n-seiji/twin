@@ -20,15 +20,21 @@ export const PR_RETRY_LABEL = 'もう一度試す';
 export const PR_REOPENED_LABEL = 'PR を再オープンした';
 
 /**
+ * 「ターン数の上限に達した」の、同じ段階をもう一度進める選択肢。上限（設定 max_turns）は変わらず、同じ段階をもう一度実行するだけ。
+ * 1 回の実行ごとの費用の上限（run_budget_usd）まで使うので、迷ったらボタンだけにしておく。core/escalation-fallbacks.ts と共通
+ */
+export const MAX_TURNS_RERUN_LABEL = '同じ段階をもう一度進める';
+
+/**
  * どの reason でも、言葉では選べない文面。実行を伴う（マージ、許可して実行、PR の作成）か、
- * 費用や権限を広げる（ターン数の上限を上げる、調査を機能に広げる）もの
+ * 費用や権限を広げる（同じ段階をもう一度進めて費用を使う、調査を機能に広げる）もの
  */
 export const GATED_LABELS: readonly string[] = [
   MERGE_LABEL,
   PERMIT_OPTION_TEXT,
   PR_RETRY_LABEL,
   PR_REOPENED_LABEL,
-  '上限を上げて続ける',
+  MAX_TURNS_RERUN_LABEL,
   '機能として進める',
 ];
 
@@ -114,7 +120,7 @@ export const REPLY_POLICY = {
   max_turns: {
     options: 'fixed',
     text: ['ここまでの内容で次に進める', INSTRUCT],
-    button: ['上限を上げて続ける'],
+    button: [MAX_TURNS_RERUN_LABEL],
   },
   no_route: {
     options: 'fixed',
