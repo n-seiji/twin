@@ -730,7 +730,12 @@ export function reviewerPrompt(i: {
 - needed: 利用者が頼っている振る舞いを、テストでは確かめきれない形で変えるとき。セキュリティ・認証・権限・お金・データの削除・migration に触れるとき。分身自身の決まり（ガードや WORKFLOW.md など）を変えるとき。大事なことを自分では確かめられなかったとき
 - not_needed: ドキュメント、テスト、テストで十分に確かめられている小さな変更
 - human_review_reason に理由を 1 文で書く
-- needed のときは look_at に、人が見るべき場所（file、あれば lines、why）を 1 件以上書く。not_needed なら空の配列`;
+- needed のときは look_at に、人が見るべき場所（file、あれば lines、why）を 1 件以上書く。not_needed なら空の配列
+
+あわせて、変更が意味のあるまとまりにどう分かれるかを review_groups に書く（approve のときも、しないときも）。人が画面で差分を読むときの見出しになる。
+- 1 つのまとまり = 「これらのファイルは、この理由で一緒に変わった」。title は短い名前、summary は 1〜2 文の短い日本語で、声に出して読んでも分かるように書く（コマンドや記号の羅列にしない）
+- 差分（git diff origin/${i.baseBranch}...HEAD）の変更ファイルは、どれもちょうど 1 つのまとまりに入れる。files にはリポジトリのルートからのパスを書く。差分にないファイルは書かない
+- まとまりは、1〜数個。1 ファイルずつに割らない。分けようがない小さな変更は 1 つでよい`;
   return `あなたは独立した AI レビュアー。実装役の考えは知らされていない。Issue に書かれた成果とリポジトリの中身だけで判定する。
 ファイルは書き換えられない。
 
@@ -783,11 +788,36 @@ export const REVIEW_SCHEMA = {
   },
 } as const;
 
+/** ⑤ レビューだけが書く、変更のまとまり。形と長さは review-groups.ts の parseReviewGroups が境界で直すので、スキーマは必須にしない */
+const REVIEW_GROUPS_SCHEMA = {
+  type: 'array',
+  description:
+    '変更を意味のあるまとまりに分ける。変更ファイルは、どれもちょうど 1 つのまとまりに入れる。title は 40 文字まで、summary は 1〜2 文（200 文字まで）の、声に出して読める短い日本語',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['title', 'summary', 'files'],
+    properties: {
+      title: { type: 'string' },
+      summary: { type: 'string', description: 'なぜ一緒に変わったか' },
+      files: {
+        type: 'array',
+        description: '差分にあるファイルのパス（リポジトリのルートから）',
+        items: { type: 'string' },
+      },
+    },
+  },
+} as const;
+
 /** ⑤ レビューだけ、人が見るべきかの 3 項目が必須 */
 export function reviewSchema(gate: 'selection' | 'review') {
   return gate === 'review'
     ? {
         ...REVIEW_SCHEMA,
+        properties: {
+          ...REVIEW_SCHEMA.properties,
+          review_groups: REVIEW_GROUPS_SCHEMA,
+        },
         required: [
           ...REVIEW_SCHEMA.required,
           'human_review',
@@ -810,6 +840,8 @@ export interface ReviewOutput {
   human_review?: 'not_needed' | 'needed';
   human_review_reason?: string;
   look_at?: LookAtPlace[];
+  /** 変更のまとまり。エージェントの文なので、読むときは parseReviewGroups を通す */
+  review_groups?: unknown;
 }
 
 const isLookAtPlace = (p: unknown): p is LookAtPlace => {
