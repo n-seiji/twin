@@ -8,16 +8,31 @@ import {
   type TicketDetail,
   type TicketKind,
 } from '../shared/types';
-import { answerPanel } from './answer-panel';
+import { askGroupOf } from '../shared/ask-group';
 import { commentBody, pullRequestSection } from './body-view';
+import {
+  consultationView,
+  replyTarget,
+  reportNotice,
+  showsPullRequests,
+  ticketKey,
+  type ConsultDeps,
+} from './consult-view';
+import type { Consultation } from './consultation-queue';
+import {
+  entryViews,
+  statusRow,
+  type ConversationDeps,
+} from './conversation-view';
 import { currentMark, type Row } from './diagram';
 import { markEl } from './diagram-view';
-import { el, errorText, rememberedDetails, type OpenState } from './dom';
+import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
 import { stationName } from './home';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
 import { stationRecords } from './record';
 import { recordView } from './record-view';
-import { currentEscalation } from './escalation-view';
+import { currentEscalation, parseEscalation } from './escalation-view';
+import { replyBox } from './reply-box';
 import { stripMarkers } from './run-view';
 
 /** ダイヤの右の面（選んだチケット 1 件）の描画。値は必ず textContent で入れる */
@@ -175,7 +190,10 @@ export interface PaneArgs {
   /** 開閉の記憶（描き直しても保つ） */
   openState: OpenState;
   /** 前に描いた答える欄。同じ相談なら作り直さず、これを使う（書きかけの返答を消さない） */
-  previousConsult: { key: string; node: HTMLElement } | undefined;
+  previousConsult: PaneConsult | undefined;
+  /** 相談の表示と、会話の描画の道具（ホームと同じもの） */
+  consult: ConsultDeps;
+  conversation: ConversationDeps;
   close: () => void;
   start: () => void;
   stop: () => void;
@@ -183,11 +201,22 @@ export interface PaneArgs {
   refresh: () => void;
 }
 
+/** 本人の返答待ちのときの、相談の表示（面の本文の中）と、文を打つ欄（面の下） */
+export interface PaneConsult {
+  /** どの相談の答える欄か。同じなら、描き直しても同じ欄を使う */
+  key: string;
+  /** 文で答えるときの相談の鍵（reply-flow の ReplyTarget.key と同じ） */
+  targetKey: string | undefined;
+  node: HTMLElement;
+  foot: HTMLElement;
+  /** 会話や答えの状態が変わったので、相談の表示を作り直す（打ちかけの文は、foot に残る） */
+  redraw: () => void;
+}
+
 export interface Pane {
   root: HTMLElement;
   body: HTMLElement;
-  /** 本人の返答待ちのとき、その答える欄と、どの相談かを表す印 */
-  consult: { key: string; node: HTMLElement } | undefined;
+  consult: PaneConsult | undefined;
   runButton: HTMLButtonElement | undefined;
   runNote: HTMLElement;
   /** 実行の記録が増えたので、駅の記録を作り直す */
@@ -205,26 +234,66 @@ const consultKeyOf = (detail: TicketDetail): string =>
     detail.canOpenPullRequest,
   ]);
 
-function consultSection(args: PaneArgs, answering: boolean): Pane['consult'] {
+/** 面に出す相談 1 つ。ホームと同じ表示と、同じ文の流れ（1 つの入力は面の下に置く） */
+function consultSection(
+  args: PaneArgs,
+  answering: boolean,
+): PaneConsult | undefined {
   if (!answering) return undefined;
-  const { detail, previousConsult } = args;
+  const { detail, previousConsult, conversation } = args;
   const key = consultKeyOf(detail);
   if (previousConsult?.key === key) return previousConsult;
   const t = detail.ticket;
+  const escalation = currentEscalation(detail.comments);
+  if (!escalation) return undefined;
+  const reason = escalation.marker?.attrs.reason;
+  const read = {
+    escalation,
+    parsed: parseEscalation(escalation.body),
+    pullRequests: detail.pullRequests,
+    permit: detail.permit,
+    operations: detail.operations,
+    canOpenPullRequest: detail.canOpenPullRequest,
+  };
+  const c: Consultation = {
+    id: t.id,
+    tickets: [t],
+    group: askGroupOf(reason),
+    why: '',
+    deferred: false,
+  };
+  const slot = el('div', { class: 'consult-slot' });
+  const box = replyBox(args.consult.flow, '返事を書く');
+  const deps: ConsultDeps = {
+    ...args.consult,
+    detailOf: (x) => (x.id === t.id ? read : args.consult.detailOf(x)),
+    reasonOf: () => reason,
+    redraw: () => redraw(),
+  };
+  const target = replyTarget(c, deps);
+  const redraw = () => {
+    const { entries } = deps.flow.state();
+    const at = target
+      ? Math.min(deps.flow.anchor(target.key), entries.length)
+      : entries.length;
+    clear(
+      slot,
+      reportNotice(redraw),
+      consultationView(c, deps),
+      ...entryViews(entries.slice(at), conversation),
+      statusRow(deps.flow),
+    );
+    box.update({
+      scope: target ? { kind: 'ready', target } : { kind: 'loading' },
+    });
+  };
+  redraw();
   return {
     key,
-    node: el(
-      'section',
-      { class: 'pane-consult' },
-      answerPanel(
-        t,
-        detail.comments,
-        detail.pullRequests,
-        detail.permit,
-        detail.operations,
-        detail.canOpenPullRequest,
-      ),
-    ),
+    targetKey: target?.key ?? ticketKey(t, escalation),
+    node: el('section', { class: 'pane-consult' }, slot),
+    foot: el('div', { class: 'pane-foot' }, box.root),
+    redraw,
   };
 }
 
@@ -275,6 +344,7 @@ function paneBody(
   args: PaneArgs,
   record: HTMLElement,
   consult: HTMLElement | undefined,
+  prsInConsult: boolean,
 ): HTMLElement {
   const { detail, openState } = args;
   const t = detail.ticket;
@@ -283,9 +353,9 @@ function paneBody(
     { class: 'pane-body' },
     requestSection(t.body, openState, `${t.id}:request`),
     record,
-    // 相談に答えるときは、PR は相談の中に出している
+    // マージの相談に答えるときは、PR は相談の中に出している
     pullRequestSection(
-      consult ? [] : detail.pullRequests,
+      prsInConsult ? [] : detail.pullRequests,
       detail.pullRequestErrors,
     ),
     detail.comments.length
@@ -335,7 +405,15 @@ export function ticketPane(args: PaneArgs): Pane {
     openState: args.openState,
   });
   const consult = consultSection(args, answering);
-  const body = paneBody(args, record.root, consult?.node);
+  const group = askGroupOf(
+    currentEscalation(detail.comments)?.marker?.attrs.reason,
+  );
+  const body = paneBody(
+    args,
+    record.root,
+    consult?.node,
+    Boolean(consult) && showsPullRequests(group),
+  );
 
   return {
     root: el(
@@ -343,6 +421,7 @@ export function ticketPane(args: PaneArgs): Pane {
       { class: 'pane-ticket' },
       paneHead(args, running ? stopButton : runButton, runNote),
       body,
+      consult?.foot,
     ),
     body,
     consult,

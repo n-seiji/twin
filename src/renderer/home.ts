@@ -1,9 +1,8 @@
-import { askGroupOf, type AskGroup } from '../shared/ask-group';
+import type { AskGroup } from '../shared/ask-group';
 import {
   STAGE_LABEL,
   type Stage,
   type Ticket,
-  type TicketAsk,
   type TicketKind,
 } from '../shared/types';
 
@@ -48,78 +47,6 @@ export const ASK_GROUPS: { id: AskGroup; title: string }[] = [
   { id: 'permission', title: '許可の確認' },
   { id: 'stuck', title: '分身が進められない' },
 ];
-
-export interface WaitingRow {
-  ticket: Ticket;
-  /** 相談の見出し。まだ読めていないか無いときは、チケットの題 */
-  headline: string;
-  /** おすすめの選択肢の文。無ければ undefined */
-  recommended?: string;
-  /** おすすめが分身の報告に基づくとき 'twin' */
-  recommendedBy?: 'twin';
-}
-
-export interface HomeBoard {
-  counts: { yours: number; running: number; done: number };
-  /** 判断待ち。相談の種類ごと（ASK_GROUPS の順、空の組は無い）に、待たせている時間が長い（更新が古い）順 */
-  yours: { group: AskGroup; title: string; rows: WaitingRow[] }[];
-  /** 実行中。更新が新しい順 */
-  running: Ticket[];
-  /** 実行中でも判断待ちでもない、終わっていないもの。更新が新しい順 */
-  stopped: Ticket[];
-  /** 終わったもの。更新が新しい順 */
-  done: Ticket[];
-}
-
-const updated = (t: Ticket) => Date.parse(t.updatedAt);
-
-/**
- * ホームの一覧分け。判断待ち（実行中のものは、ラベルが残っていても除く）は相談の種類ごとにまとめ、
- * 残りは実行中、止まっているもの、終わったものに分ける
- */
-export function homeBoard(
-  tickets: Ticket[],
-  runningId: string | undefined,
-  askOf: (t: Ticket) => TicketAsk | undefined,
-): HomeBoard {
-  const waiting = (t: Ticket) => isWaiting(t, runningId);
-  const newestFirst = (a: Ticket, b: Ticket) => updated(b) - updated(a);
-  const rows = tickets
-    .filter(waiting)
-    .sort((a, b) => updated(a) - updated(b))
-    .map((ticket) => {
-      const ask = askOf(ticket);
-      return {
-        ticket,
-        group: askGroupOf(ask?.reason),
-        headline: ask?.headline || ticket.title,
-        recommended: ask?.recommended,
-        recommendedBy: ask?.recommendedBy,
-      };
-    });
-  const rest = tickets.filter((t) => !waiting(t));
-  const open = rest.filter((t) => !isFinished(t));
-  const running = open.filter((t) => t.id === runningId);
-  const done = rest.filter(isFinished).sort(newestFirst);
-  return {
-    counts: { yours: rows.length, running: running.length, done: done.length },
-    yours: ASK_GROUPS.map(({ id, title }) => ({
-      group: id,
-      title,
-      rows: rows
-        .filter((r) => r.group === id)
-        .map(({ ticket, headline, recommended, recommendedBy }) => ({
-          ticket,
-          headline,
-          recommended,
-          ...(recommendedBy ? { recommendedBy } : {}),
-        })),
-    })).filter((g) => g.rows.length),
-    running: running.sort(newestFirst),
-    stopped: open.filter((t) => t.id !== runningId).sort(newestFirst),
-    done,
-  };
-}
 
 export type TrackState =
   | 'done'
@@ -168,13 +95,6 @@ export function agoLabel(iso: string, now: number = Date.now()): string {
   if (minutes < 60) return `${minutes} 分前`;
   if (minutes < 60 * 24) return `${Math.floor(minutes / 60)} 時間前`;
   return `${Math.floor(minutes / (60 * 24))} 日前`;
-}
-
-/** repo 名から決まる色相（0〜359）。同じ repo はいつも同じ色になる */
-export function repoHue(repo: string): number {
-  let h = 0;
-  for (const c of repo) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return h % 360;
 }
 
 /** owner を除いた repo の名前 */

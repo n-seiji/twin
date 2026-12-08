@@ -113,7 +113,7 @@ export interface LineFacts {
 }
 
 /** 確認が見せている PR。見てほしいものの URL に合う PR、無ければ開いている PR が 1 つだけのとき、それ */
-function pullRequestOf(d: ConsultDetail): PullRequest | undefined {
+export function pullRequestOf(d: ConsultDetail): PullRequest | undefined {
   const linked = d.pullRequests.find((p) =>
     d.parsed.lookAt.some((l) => l.url === p.url),
   );

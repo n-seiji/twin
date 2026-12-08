@@ -64,7 +64,8 @@ export interface FlowState {
   phase: Phase;
 }
 
-export type FlowChange = 'entries' | 'phase' | 'tick';
+/** history は、保存してあった会話を読み込んだとき（読んでいる位置を動かさない） */
+export type FlowChange = 'entries' | 'history' | 'phase' | 'tick';
 
 export interface FlowApi {
   interpretReply(
@@ -146,9 +147,9 @@ export function createReplyFlow(
     phase = next;
     emit(change);
   };
-  const setEntries = (next: Entry[]) => {
+  const setEntries = (next: Entry[], change: FlowChange = 'entries') => {
     entries = next;
-    emit('entries');
+    emit(change);
   };
   const chat = (
     role: ChatMessage['role'],
@@ -396,12 +397,15 @@ export function createReplyFlow(
     },
     loadHistory(saved) {
       for (const [k, v] of anchors) anchors.set(k, v + saved.length);
-      setEntries([
-        ...saved.map(
-          (m): Entry => ({ kind: 'chat', message: m, local: false }),
-        ),
-        ...entries,
-      ]);
+      setEntries(
+        [
+          ...saved.map(
+            (m): Entry => ({ kind: 'chat', message: m, local: false }),
+          ),
+          ...entries,
+        ],
+        'history',
+      );
     },
     say,
     anchor(key) {

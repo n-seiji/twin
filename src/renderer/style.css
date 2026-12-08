@@ -7,7 +7,6 @@
  * 角は 4px（入力・ボタン・面）と 0（行）の 2 種類だけ。朱は「あなたの番」の印と、その言葉だけに使い、面の色にはしない。
  * 暗い配色は prefers-color-scheme で切り替える。
  */
-
 :root {
   color-scheme: light dark;
   --bg: #f8f6f1;
@@ -91,9 +90,7 @@ h1,
 h2,
 h3,
 h4,
-.consult-title,
-.ticket-title,
-.answer-headline {
+.ticket-title {
   text-wrap: balance;
 }
 
@@ -325,7 +322,7 @@ button:hover:not(
     .danger,
     .nav-item,
     .dg-row,
-    .home-row,
+    .working-row,
     .rec-head,
     .idle-recent-row,
     .chat-ref,
@@ -511,22 +508,6 @@ ol {
   white-space: nowrap;
 }
 
-.live-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--live);
-}
-
-.repo-square {
-  flex: none;
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-}
-
 .count {
   flex: none;
   font: 12px/16px var(--mono);
@@ -535,7 +516,7 @@ ol {
   white-space: nowrap;
 }
 
-/* ---- 右: ホーム（何も選んでいないとき）。列も枠も作らず、細い線で区切った一覧だけ ---- */
+/* ---- ホーム: 1 本の会話。中央の 1 列に、会話の履歴、いまの相談、一番下に入力欄。枠も面も作らず、細い線で区切る ---- */
 .main:has(.home-mode:not([hidden]), .diagram-mode:not([hidden])) {
   padding: 0;
   overflow: hidden;
@@ -549,21 +530,7 @@ ol {
   margin: 0;
 }
 
-/* ホームの左に状態ボード、右に「分身に聞く」。狭いときは、ボードの下に置く */
-.home-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 8px var(--chat-w, 356px);
-  height: 100%;
-}
-
-/* 広いウィンドウで中身が左に寄らないよう、左右の余白で列の中央に置く（子の margin は各部品が自分で使っている） */
-.home {
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px max(16px, calc((100% - 880px) / 2)) 32px;
-}
-
-/* 右の欄との境目（ホームの「分身に聞く」、ダイヤの右の面）。つかめる幅は 8px、見える線は 1px */
+/* ダイヤの右の面との境目。つかめる幅は 8px、見える線は 1px */
 .split-handle {
   position: relative;
   cursor: col-resize;
@@ -589,90 +556,280 @@ ol {
   outline: none;
 }
 
-@media (max-width: 1100px) {
-  .main:has(.home-mode:not([hidden])) {
-    overflow-y: auto;
-  }
-
-  .detail.home-mode {
-    flex: none;
-  }
-
-  .home-layout {
-    grid-template-columns: minmax(0, 1fr);
-    height: auto;
-  }
-
-  .home {
-    overflow-y: visible;
-  }
-}
-
-.home-summary {
-  display: flex;
-  gap: 16px;
-  margin: 0 0 16px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.summary-item b {
-  margin-left: 4px;
-  font: 500 14px/1 var(--mono);
-  color: var(--text);
-}
-
-.summary-item.running b {
-  color: var(--live);
-}
-
-/* 「このあとに N 件」は、相談のカードの真上に、静かに */
-.home-after {
-  margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.home-none {
-  margin: 0 0 24px;
-  color: var(--text-2);
-}
-
-/* ---- ホームの相談のカード: 画面で 1 つだけ強いもの。面と墨の太い線、広い余白 ---- */
-.consult {
+.conv {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin: 0 0 24px;
-  padding: 16px;
-  border: 1px solid var(--text);
-  border-radius: var(--radius);
-  background: var(--card);
+  height: 100%;
+  min-height: 0;
 }
 
-.consult-why {
-  margin: 0;
+.conv-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 0 24px;
+}
+
+/* 広いウィンドウでも、読む幅は 760px の 1 列を中央に置く */
+.conv-col {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.conv-foot {
+  flex: none;
+  border-top: 1px solid var(--text);
+  padding: 8px 0 16px;
+}
+
+/* 会話の 1 発言。左に誰か、右に文。本人の発言は太さで分ける */
+.msg {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.msg-who {
+  padding-top: 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.msg-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.msg.user .msg-text {
+  font-weight: 500;
+}
+
+.msg-status {
+  color: var(--text-2);
+}
+
+/* 答えた相談は、題と、何と答えたかの 1 行 */
+.past {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
   font-size: 12px;
   color: var(--muted);
 }
 
-.consult-title {
-  margin: 0;
+.past-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.past-said {
+  flex: none;
+  color: var(--text-2);
+}
+
+/* 相談 1 つ。枠も面も無く、上の墨の線で会話から分ける */
+.cv {
+  margin: 8px 0 24px;
+  padding-top: 12px;
+  border-top: 1px solid var(--text);
+}
+
+.cv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.cv-tag {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.cv-ref {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+.cv-title {
+  margin: 4px 0;
   font-size: 16px;
   font-weight: 500;
   line-height: 1.5;
   overflow-wrap: anywhere;
-  /* 聞かれていることの全文。長いときは 3 行で切る（全文は title に入れてある） */
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
 }
 
-.consult-lead {
+.cv-why {
   margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cv-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.cv-label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.cv-section > .cv-label {
+  color: var(--text);
+}
+
+.cv-text {
+  margin: 0;
+  line-height: 1.7;
   color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 選択肢は、そのまま言える形で並べる。ラジオもボタンも付けない */
+.cv-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cv-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cv-option-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.cv-option-no {
+  font-family: var(--mono);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.cv-option-tag {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.cv-option-effect {
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* 関所の枠。左右の二本線は、関所の印と同じ形。確定のボタンは、この枠の中に置く */
+.cv-gate {
+  padding: 8px 12px;
+  border: 1px solid var(--text);
+  border-left: 5px solid var(--accent);
+  border-right: 5px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.cv-gate .answer-section {
+  margin: 0;
+}
+
+.cv-gate-foot,
+.cv-confirm-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cv-gate-foot {
+  justify-content: flex-end;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.cv-split {
+  margin: 12px 0 0;
+}
+
+/* 分身がいま進めているもの。1 行が、そのチケットを開くボタン */
+.home-working {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.working-row {
+  display: grid;
+  grid-template-columns: 96px 56px minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+  height: auto;
+  padding: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+}
+
+.working-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.working-id {
+  font: 12px/1.5 var(--mono);
+  color: var(--muted);
+}
+
+.working-stage {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 入力欄の下の、静かな「あとで」 */
+.reply-box .chat-form > .link {
+  align-self: flex-start;
+  font-size: 12px;
+}
+
+/* ダイヤの右の面の下の入力欄 */
+.pane-foot {
+  flex: none;
+  padding: 8px 16px 16px;
+  border-top: 1px solid var(--text);
 }
 
 .consult-tickets {
@@ -731,15 +888,6 @@ ol {
   color: var(--muted);
 }
 
-.consult-actions {
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
-.consult-open {
-  margin: 0;
-}
-
 .consult-report {
   margin: 0 0 16px;
   padding: 8px 0;
@@ -751,144 +899,8 @@ ol {
   margin: 0;
 }
 
-.home-all {
-  margin: 0 0 24px;
-}
-
-.home-all + .home-section {
-  margin-top: 0;
-}
-
-.home-section + .home-section {
-  margin-top: 32px;
-}
-
-/* 組の見出し: 太い題、件数、その下に墨の線 */
-.home-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--text);
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.home-done > summary {
-  cursor: pointer;
-}
-
-/* 行はぜんたいがボタン。枠も面も付けず、下の細い線だけで区切る。1 行目は題と段階、2 行目は番号と聞かれていること */
-.home-row {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  width: 100%;
-  height: auto; /* button の既定の高さのままだと、2 行目が次の行に重なる */
-  margin: 0;
-  padding: 8px 0;
-  white-space: normal;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--fast);
-}
-
-.home-row:hover {
-  background: var(--hover);
-}
-
-.home-row:focus-visible {
-  outline-offset: -2px;
-}
-
-.row-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-
-.row-title {
-  display: -webkit-box;
-  overflow: hidden;
-  font-size: 14px;
-  font-weight: 500;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow-wrap: anywhere;
-}
-
-.row-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 12px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
 .row-num {
   font-family: var(--mono);
-  color: var(--muted);
-}
-
-.row-repo {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.row-ask {
-  flex: 1 1 240px;
-  min-width: 0;
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 12px;
-  color: var(--text);
-}
-
-.row-ask > * {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.row-ask > .ask-reco {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-
-.row-ask > .ask-headline,
-.row-ask > .live-dot,
-.row-ask > .ask-since {
-  flex: none;
-}
-
-.row-ask > .live-line {
-  flex: 0 1 auto;
-}
-
-.ask-headline {
-  font-weight: 500;
-  color: var(--accent);
-}
-
-.ask-label,
-.ask-since {
   color: var(--muted);
 }
 
@@ -904,24 +916,6 @@ ol {
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
-}
-
-.waiting .row-stage {
-  font-weight: 500;
-  color: var(--accent);
-}
-
-.running .row-stage,
-.running .row-ask {
-  color: var(--live);
-}
-
-.running .row-stage {
-  font-weight: 500;
-}
-
-.row-ask .live-dot {
-  margin-right: -4px;
 }
 
 /* 段階は 6 つの点を 1 本の線でつなぐ。線は点ごとに左右へ伸ばし、先頭と末尾は点の中心で止める */
@@ -1137,48 +1131,6 @@ ol {
   overflow-wrap: anywhere;
 }
 
-/* ---- 本人への確認に答える ---- */
-.answer-panel {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 24px;
-  padding: 16px;
-  border-radius: var(--radius);
-  border: 1px solid var(--text);
-  background: var(--card);
-}
-
-.answer-title {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.answer-headline {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.answer-why {
-  font-size: 12px;
-}
-
-.answer-paste {
-  font-family: var(--mono);
-  font-size: 12px;
-}
-
-.answer-panel .pr-list {
-  margin: 0;
-}
-
 .answer-section {
   display: flex;
   flex-direction: column;
@@ -1192,78 +1144,9 @@ ol {
   color: var(--muted);
 }
 
-.answer-background,
-.answer-reason {
-  margin: 0;
-  line-height: 1.7;
-  color: var(--text-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .answer-raw .body {
   max-height: 320px;
   overflow: auto;
-}
-
-.answer-options {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.answer-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: var(--radius);
-  border: 1px solid var(--line-strong);
-  background: var(--card);
-  color: var(--text);
-  cursor: pointer;
-  transition:
-    background-color var(--fast),
-    border-color var(--fast);
-}
-
-.answer-option:hover {
-  border-color: var(--text-2);
-}
-
-.answer-option input[type='radio'] {
-  flex: none;
-  margin: 4px 0 0;
-  accent-color: var(--text);
-}
-
-.answer-option:has(input:checked) {
-  border-color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--text);
-  background: var(--hover);
-}
-
-.answer-option:has(input:focus-visible) {
-  outline: 2px solid var(--text);
-  outline-offset: 2px;
-}
-
-.answer-option:has(input:disabled) {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.option-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.answer-compose {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .answer-explain p,
@@ -1306,34 +1189,6 @@ ol {
 .answer-permit pre.permit-raw {
   max-height: none;
   overflow: visible;
-}
-
-.option-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-weight: 500;
-}
-
-.option-no {
-  font-family: var(--mono);
-  font-weight: 400;
-  color: var(--muted);
-}
-
-.option-tag {
-  padding: 0 8px;
-  border-radius: var(--radius);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--text-2);
-}
-
-.option-effect {
-  color: var(--text-2);
-  font-size: 12px;
-  overflow-wrap: anywhere;
 }
 
 .answer-links a {
@@ -1381,10 +1236,6 @@ ol {
 
 .now h3 .count {
   font-family: var(--font);
-}
-
-.now h3 .live-dot {
-  margin-left: auto;
 }
 
 .now-thought {
@@ -1645,12 +1496,15 @@ code {
 .check.ok .badge {
   color: var(--ok);
 }
+
 .check.warn .badge {
   color: var(--warn);
 }
+
 .check.fail .badge {
   color: var(--fail);
 }
+
 .check.running .badge,
 .check.pending .badge,
 .check.skipped .badge {
@@ -1687,95 +1541,6 @@ code {
   color: var(--fail);
 }
 
-/* ---- 分身に聞く（ホームの右の列）。紙より 1 段明るい面、幅 356px ---- */
-.chat {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  background: var(--card);
-}
-
-@media (max-width: 1100px) {
-  .chat-resize {
-    display: none;
-  }
-
-  .chat {
-    height: 560px;
-    border-left: 0;
-    border-top: 1px solid var(--line);
-  }
-}
-
-.chat > .home-head {
-  flex: none;
-  align-items: center;
-  height: 48px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.chat-note {
-  flex: none;
-  margin: 0;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.chat-log {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  overflow-y: auto;
-  padding: 16px;
-}
-
-.chat-log > * {
-  flex: none;
-}
-
-.chat-msg {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.chat-who {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.chat-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* 本人の発言は暗い吹き出しで右へ。分身の答えは地の文 */
-.chat-msg.user {
-  position: relative;
-  align-self: flex-end;
-  max-width: 280px;
-  padding: 8px 12px;
-  border-radius: var(--radius);
-  background: var(--text);
-  color: var(--bg);
-}
-
-.chat-msg.user .chat-who {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
-.chat-msg.waiting .chat-text {
-  color: var(--muted);
-}
-
 .chat-ref {
   height: auto;
   padding: 0;
@@ -1808,24 +1573,11 @@ code {
   font-size: 12px;
 }
 
-.chat-error {
-  flex: none;
-  margin: 0;
-  padding: 0 16px;
-  color: var(--fail);
-  overflow-wrap: anywhere;
-}
-
-.chat-error[hidden] {
-  display: none;
-}
-
 .chat-form {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 16px 16px;
 }
 
 /* 入力と送るボタンは 1 つの枠（40px）に入れる */

@@ -1,4 +1,3 @@
-import { chatResizeHandle } from './chat-resize';
 import type {
   RunEvent,
   RunState,
@@ -6,9 +5,11 @@ import type {
   TicketAsk,
   TicketDetail,
 } from '../shared/types';
-import { mountChat } from './chat-view';
-import { homeView } from './home-view';
+import { mountHome } from './home-view';
 import { headlineDue, isWaiting } from './home';
+import { createReplyFlow, type FlowChange } from './reply-flow';
+import type { ConversationDeps } from './conversation-view';
+import { ticketKey, type ConsultDeps } from './consult-view';
 import {
   EMPTY_MEMORY,
   buildQueue,
@@ -16,7 +17,7 @@ import {
   separateTickets,
   type QueueEntry,
 } from './consultation-queue';
-import type { CardDeps, ConsultDetail } from './consultation-card';
+import type { ConsultDetail } from './consultation-send';
 import { waitForRun, type ApplyDeps } from './bundle-apply';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { clear, el, errorText, type OpenState } from './dom';
@@ -209,7 +210,6 @@ export function mountTickets(
 
   // 画面を開いているあいだだけ覚える、あとでとまとめから外したもの
   let queueMemory = EMPTY_MEMORY;
-  let showAllWaiting = false;
   const queueNow = () => {
     const entries: QueueEntry[] = tickets
       .filter((t) => isWaiting(t, runState.running))
@@ -247,14 +247,47 @@ export function mountTickets(
         now: Date.now,
       }),
   };
-  const cardDeps: CardDeps = {
-    detailOf,
-    headlineOf: (t) => askOf(t)?.headline || undefined,
-    open: (id) => openTicket(id),
-    defer: (c) => {
-      queueMemory = deferConsultation(queueMemory, c);
+  // 答えた相談の鍵。文で答えるときの「相談が変わっていないか」の確かめに使う
+  const liveKeys = (): Set<string> => {
+    const keys = tickets.flatMap((t) => {
+      const d = isWaiting(t, runState.running) ? details.get(t.id) : undefined;
+      return d ? [ticketKey(t, d.escalation)] : [];
+    });
+    const open = pane?.consult?.targetKey;
+    return new Set(open ? [...keys, open] : keys);
+  };
+  const ticketsOf = (key: string): Ticket[] =>
+    key
+      .split(' ')
+      .flatMap((k) => tickets.filter((t) => t.id === k.split('@')[0]));
+  const flow = createReplyFlow(window.twin, {
+    isCurrent: (key) => key.split(' ').every((k) => liveKeys().has(k)),
+    later: (target) => {
+      queueMemory = deferConsultation(queueMemory, {
+        tickets: ticketsOf(target.key),
+      });
       drawList();
     },
+    reload: (target) => {
+      // 一覧の更新日時が同じあいだは読み直さないので、読み直す相談の記憶を先に捨てる
+      for (const t of ticketsOf(target.key)) {
+        details.delete(t.id);
+        detailFailures.delete(t.id);
+      }
+      void renderList(true);
+      if (view === 'diagram') void renderPane();
+    },
+    answered: () => {
+      void renderList(true);
+      if (view === 'diagram') void renderPane();
+    },
+  });
+  const consultDeps: ConsultDeps = {
+    detailOf,
+    headlineOf: (t) => askOf(t)?.headline || undefined,
+    reasonOf: (t) =>
+      detailOf(t)?.escalation.marker?.attrs.reason ?? askOf(t)?.reason,
+    open: (id) => openTicket(id),
     leaveOut: (ts) => {
       queueMemory = separateTickets(queueMemory, ts);
     },
@@ -265,6 +298,16 @@ export function mountTickets(
     reread: (t) => window.twin.getTicket(t.id),
     errorOf: (t) => detailFailures.get(t.id)?.message,
     refresh: () => void renderList(true),
+    flow,
+  };
+  const conversation: ConversationDeps = {
+    flow,
+    tickets: () => tickets,
+    open: (id) => openTicket(id),
+    redraw: () => {
+      if (view === 'home') renderHome();
+      else pane?.consult?.redraw();
+    },
   };
 
   // 分身がもう動いた課題か（「始める」と「続きを進める」の出し分けと、空の案内に使う）
@@ -397,6 +440,7 @@ export function mountTickets(
         new CustomEvent('twin:waiting', { detail: { count: waiting } }),
       );
     }
+    flow.recheck();
     if (view === 'home') renderHome();
     else {
       drawMap();
@@ -473,42 +517,41 @@ export function mountTickets(
   };
 
   // ---- ホーム ----
-  // 「分身に聞く」は 1 度だけ作る（ホームは読み直しのたびに描き直すので、入力と会話を持たせておく）
-  const chat = mountChat({ tickets: () => tickets, open: openTicket });
-  const chatHandle = chatResizeHandle();
+  // 会話の外枠と入力欄は 1 度だけ作る（読み直しのたびに描き直すのは会話の中身だけ。入力の文字とスクロールの位置を保つ）
+  const home = mountHome(flow, conversation);
 
-  const renderHome = () => {
+  const renderHome = (change?: FlowChange) => {
     renderedId = undefined;
     pane = undefined;
     detailRoot.classList.remove('diagram-mode');
     detailRoot.classList.add('home-mode');
-    clear(
-      detailRoot,
-      el(
-        'div',
-        { class: 'home-layout' },
-        homeView({
-          tickets,
-          runningId: runState.running,
-          askOf,
-          ciWaitingId: ciWaitingId(),
-          runningSince: (id) => runningSince.get(id),
-          eventsOf: (id) => events.get(id) ?? [],
-          open: openTicket,
-          queue: queueNow(),
-          card: cardDeps,
-          showAll: showAllWaiting,
-          toggleShowAll: () => {
-            showAllWaiting = !showAllWaiting;
-            renderHome();
-          },
-        }),
-        chatHandle,
-        chat.root,
-      ),
+    if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
+    home.render(
+      {
+        tickets,
+        runningId: runState.running,
+        eventsOf: (id) => events.get(id) ?? [],
+        open: openTicket,
+        queue: queueNow(),
+        consult: consultDeps,
+        defer: (c) => {
+          queueMemory = deferConsultation(queueMemory, c);
+          drawList();
+        },
+      },
+      change,
     );
-    chat.refresh();
   };
+  flow.subscribe((change) => {
+    if (change === 'tick') return;
+    if (view === 'home') renderHome(change);
+    else pane?.consult?.redraw();
+  });
+  window.twin.chatHistory().then(
+    (saved) => flow.loadHistory(saved),
+    (e: unknown) =>
+      flow.say(`これまでの会話を読めませんでした: ${errorText(e)}`),
+  );
 
   // ---- ダイヤ ----
   // 左の路線図と右の面は、別々に描き直す（路線図は一覧や実行が変わるたびに、右の面は選び直したときなどだけ）
@@ -613,6 +656,8 @@ export function mountTickets(
       openState,
       previousConsult:
         renderedId === id && pane?.consult ? pane.consult : undefined,
+      consult: consultDeps,
+      conversation,
       close: () => select(undefined),
       start: () =>
         void startRun(id).catch((e: unknown) =>
@@ -666,6 +711,7 @@ export function mountTickets(
     clear(paneBox, next.root);
     renderedId = id;
     restoreFocus(paneBox, active);
+    flow.recheck();
     const { body, consult } = next;
     // 開いたときは、相談があればその頭、無ければ記録の最後まで送る。Issue の本文を畳むかの測り直し（次のフレーム）のあとで合わせる
     requestAnimationFrame(() => {
