@@ -1,6 +1,9 @@
-import type { ReviewGroup, TicketDiffResult } from '../shared/ticket-diff';
+import type { TicketDiffResult } from '../shared/ticket-diff';
 import { parseUnifiedDiff } from './diff-parse';
-import { reconcileReviewGroups } from './review-groups';
+import {
+  reconcileReviewGroups,
+  type StoredReviewGroups,
+} from './review-groups';
 import {
   assertWorkspaceGit,
   gitsFor,
@@ -39,9 +42,9 @@ const isSafeRef = (v: string): boolean =>
  * - --src-prefix / --dst-prefix: diff.noprefix や mnemonicPrefix の設定で、パスの接頭辞が変わるのを止める
  * - --attr-source=<空の木>: 作業用のコピーの .gitattributes（未コミットも含む。エージェントが書ける）が `-diff` や `diff=...` で、差分をバイナリ扱いにして本人から隠すのを止める
  * - -M: diff.renames の設定に関わらず、名前の変更を見つける
- * - 参照は refs/ から書く。--- の後ろには何も置かない（参照がパスとして読まれない）
+ * - 作業ブランチは、先に解決したコミットで指す（差分と head が、間にコミットが入っても食い違わない）。ベースの参照は refs/ から書く。--- の後ろには何も置かない（参照がパスとして読まれない）
  */
-function diffArgs(baseBranch: string, branch: string): string[] {
+function diffArgs(baseBranch: string, head: string): string[] {
   return [
     '-c',
     'core.quotePath=false',
@@ -54,7 +57,7 @@ function diffArgs(baseBranch: string, branch: string): string[] {
     '--src-prefix=a/',
     '--dst-prefix=b/',
     '--unified=3',
-    `refs/remotes/origin/${baseBranch}...refs/heads/${branch}`,
+    `refs/remotes/origin/${baseBranch}...${head}`,
     '--',
   ];
 }
@@ -95,8 +98,8 @@ export interface TicketDiffInput {
   branch: string;
   /** 設定のベースブランチ */
   baseBranch: string;
-  /** ⑤ のレビュアーが書いたグループ（実際の差分に突き合わせて返す）。無ければ空 */
-  groups?: ReviewGroup[];
+  /** ⑤ のレビュアーが書いたグループと、そのレビューが見たコミット。head が今の先頭と同じときだけ、実際の差分に突き合わせて使う */
+  stored?: StoredReviewGroups;
   timeoutMs?: number;
 }
 
@@ -120,10 +123,14 @@ export async function computeTicketDiff(
       return failure('no_worktree', '作業用のコピー（worktree）がありません');
     const trust = resolveGitTrust(found.root, found.workspace);
     assertWorkspaceGit(trust);
-    const read = await gitsFor(i.exec, trust, i.execCapped).ticketCapped(
-      diffArgs(i.baseBranch, i.branch),
-      { timeoutMs: i.timeoutMs ?? DIFF_TIMEOUT_MS, maxBytes: DIFF_MAX_BYTES },
-    );
+    const gits = gitsFor(i.exec, trust, i.execCapped);
+    const head = (
+      await gits.ticket(['rev-parse', '--verify', `refs/heads/${i.branch}`])
+    ).trim();
+    const read = await gits.ticketCapped(diffArgs(i.baseBranch, head), {
+      timeoutMs: i.timeoutMs ?? DIFF_TIMEOUT_MS,
+      maxBytes: DIFF_MAX_BYTES,
+    });
     const parsed = parseUnifiedDiff(read.stdout);
     if (parsed.files.length === 0)
       return failure('no_changes', 'ベースブランチからの変更がありません');
@@ -132,10 +139,13 @@ export async function computeTicketDiff(
       diff: {
         base: i.baseBranch,
         branch: i.branch,
+        head,
         files: parsed.files,
-        groups: i.groups?.length
-          ? reconcileReviewGroups(i.groups, parsed.files)
-          : [],
+        // 差し戻しのあとの新しいコミットに、前のラウンドのグループを当てない
+        groups: reconcileReviewGroups(
+          i.stored?.head === head ? i.stored.groups : [],
+          parsed.files,
+        ),
         truncated: parsed.truncated || read.truncated,
       },
     };

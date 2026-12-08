@@ -37,14 +37,19 @@ const isRecord = (v: unknown): v is ReviewGroupsRecord =>
   (v.head === undefined || typeof v.head === 'string') &&
   Array.isArray(v.groups);
 
-/** そのチケットの、いちばん新しいレビューのグループ。無ければ空。records は、ファイルの行そのまま（形は確かめる） */
+/** あるレビューのグループと、そのレビューが見たコミット */
+export interface StoredReviewGroups {
+  head?: string;
+  groups: ReviewGroup[];
+}
+
+/** そのチケットの、いちばん新しいレビューのグループ（見たコミットつき）。無ければ空。records は、ファイルの行そのまま（形は確かめる） */
 export function latestReviewGroups(
   records: unknown[],
   ticket: string,
-): ReviewGroup[] {
-  return parseReviewGroups(
-    records.filter(isRecord).findLast((r) => r.ticket === ticket)?.groups,
-  );
+): StoredReviewGroups {
+  const r = records.filter(isRecord).findLast((x) => x.ticket === ticket);
+  return { head: r?.head, groups: parseReviewGroups(r?.groups) };
 }
 
 /**

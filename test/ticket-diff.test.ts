@@ -80,7 +80,7 @@ const run = (
 
 describe('computeTicketDiff（本物の git で）', () => {
   it('merge base からの作業ブランチの差分を、構造化して返す（ベースが進んだ分は含めない）', async () => {
-    const { root } = repo();
+    const { root, ws } = repo();
     const r = await run(root);
     if (!r.ok) throw new Error(JSON.stringify(r.error));
     const byPath = Object.fromEntries(r.diff.files.map((f) => [f.path, f]));
@@ -112,16 +112,26 @@ describe('computeTicketDiff（本物の git で）', () => {
       base: 'main',
       branch: BRANCH,
       truncated: false,
-      groups: [],
     });
+    expect(r.diff.head).toBe(git(ws, 'rev-parse', 'HEAD').trim());
+    // グループの記録が無ければ、全部「そのほか」の 1 グループ（空の配列は返さない）
+    expect(r.diff.groups).toEqual([
+      expect.objectContaining({
+        title: 'そのほか',
+        files: expect.arrayContaining(['keep.txt']),
+      }),
+    ]);
   });
 
   it('グループは、実際の差分と突き合わせて返す', async () => {
-    const { root } = repo();
+    const { root, ws } = repo();
     const r = await run(root, {
-      groups: [
-        { title: '本文', summary: 's', files: ['keep.txt', 'ghost.txt'] },
-      ],
+      stored: {
+        head: git(ws, 'rev-parse', 'HEAD').trim(),
+        groups: [
+          { title: '本文', summary: 's', files: ['keep.txt', 'ghost.txt'] },
+        ],
+      },
     });
     if (!r.ok) throw new Error('failed');
     expect(r.diff.groups[0]).toEqual({
@@ -215,7 +225,10 @@ describe('computeTicketDiff（本物の git で）', () => {
     git(ws, 'add', '-A');
     git(ws, 'commit', '-qm', 'type change');
     const r = await run(root, {
-      groups: [{ title: 'x', summary: '', files: ['bin.dat'] }],
+      stored: {
+        head: git(ws, 'rev-parse', 'HEAD').trim(),
+        groups: [{ title: 'x', summary: '', files: ['bin.dat'] }],
+      },
     });
     if (!r.ok) throw new Error(JSON.stringify(r.error));
     const paths = r.diff.files.map((f) => f.path);

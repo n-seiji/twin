@@ -40,23 +40,29 @@ function setup() {
     { onRunEvent: () => {}, onRunState: () => {} },
     { workspaces: new Workspaces(exec), run: { exec } },
   );
-  return { service, home };
+  return { service, home, ws };
 }
 
 describe('ticketDiff RPC', () => {
-  it('チケットの id から、構造化した差分を返す（グループはまだ無いので空）', async () => {
-    const { service } = setup();
+  it('チケットの id から、構造化した差分を返す（グループはまだ無いので、全部「そのほか」）', async () => {
+    const { service, ws } = setup();
     const r = await service.ticketDiff('me/app#1');
     if (!r.ok) throw new Error(JSON.stringify(r.error));
     expect(r.diff.files.map((f) => f.path).sort()).toEqual(['a.txt', 'c.txt']);
-    expect(r.diff.groups).toEqual([]);
+    expect(r.diff.head).toBe(git(ws, 'rev-parse', 'HEAD').trim());
+    // 記録が無くても、画面が扱う形は 1 つ（全部「そのほか」）
+    expect(r.diff.groups.map((g) => [g.title, g.files.sort()])).toEqual([
+      ['そのほか', ['a.txt', 'c.txt']],
+    ]);
   });
 
   it('いちばん新しいレビューのグループを、差分と突き合わせて返す', async () => {
-    const { service, home } = setup();
+    const { service, home, ws } = setup();
+    const head = git(ws, 'rev-parse', 'HEAD').trim();
     const rec = (groups: unknown) => ({
       ticket: 'me/app#1',
       commentId: 1,
+      head,
       groups,
     });
     home.appendJsonl(
@@ -79,14 +85,49 @@ describe('ticketDiff RPC', () => {
     ]);
   });
 
-  it('null や形の違う行が混ざっていても、ある行だけでグループを返す', async () => {
+  it('レビューのあとに新しいコミットが入ったら（差し戻しのあと）、前のラウンドのグループは使わない', async () => {
+    const { service, home, ws } = setup();
+    const reviewed = git(ws, 'rev-parse', 'HEAD').trim();
+    home.appendJsonl('state/review-groups.jsonl', {
+      ticket: 'me/app#1',
+      commentId: 1,
+      head: reviewed,
+      groups: [{ title: '前のラウンド', summary: 's', files: ['a.txt'] }],
+    });
+    fs.writeFileSync(path.join(ws, 'd.txt'), 'd\n');
+    git(ws, 'add', 'd.txt');
+    git(ws, 'commit', '-qm', 'after send-back');
+    const r = await service.ticketDiff('me/app#1');
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    expect(r.diff.head).toBe(git(ws, 'rev-parse', 'HEAD').trim());
+    expect(r.diff.head).not.toBe(reviewed);
+    expect(r.diff.groups.map((g) => [g.title, g.files.sort()])).toEqual([
+      ['そのほか', ['a.txt', 'c.txt', 'd.txt']],
+    ]);
+  });
+
+  it('head の無い古い記録のグループは、どの差分か分からないので使わない', async () => {
     const { service, home } = setup();
+    home.appendJsonl('state/review-groups.jsonl', {
+      ticket: 'me/app#1',
+      commentId: 1,
+      groups: [{ title: '古い形式', summary: 's', files: ['a.txt'] }],
+    });
+    const r = await service.ticketDiff('me/app#1');
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    expect(r.diff.groups.map((g) => g.title)).toEqual(['そのほか']);
+  });
+
+  it('null や形の違う行が混ざっていても、ある行だけでグループを返す', async () => {
+    const { service, home, ws } = setup();
+    const head = git(ws, 'rev-parse', 'HEAD').trim();
     fs.writeFileSync(
       home.file('state/review-groups.jsonl'),
       [
         JSON.stringify({
           ticket: 'me/app#1',
           commentId: 1,
+          head,
           groups: [{ title: '有効', summary: 's', files: ['c.txt'] }],
         }),
         'null',
