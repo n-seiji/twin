@@ -1,4 +1,5 @@
 import type { RunEvent, Stage } from '../shared/types';
+import { CI_WAIT_TEXT } from './ci-wait';
 
 export interface Activity {
   stage?: Stage;
@@ -157,3 +158,15 @@ export function emptyLogText(started: boolean): string {
     ? '実行中の記録はまだありません。「続きを進める」を押すと、分身が Issue のコメントを読み直して、止まったところから進めます。'
     : 'まだ実行していません。「始める」を押すと、分身が Issue を読んで本当の課題を掘り下げ、結果を Issue のコメントに書きます。判断が必要なときだけ、あなたに聞きます。';
 }
+
+/** 実行が止まった理由の一言（ダイヤの右の面の実行の行） */
+export const RUN_STATUS_TEXT: Record<string, string> = {
+  done: '完了しました',
+  escalated: '本人の判断待ちで止まりました',
+  waiting: '本人の返答待ちです',
+  waiting_ci: CI_WAIT_TEXT,
+  failed: '失敗しました',
+  budget: '予算の上限で止まりました',
+  canceled: '中止しました',
+  paused: '一区切りで止まりました。もう一度実行すると続きから進めます',
+};

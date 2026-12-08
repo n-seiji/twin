@@ -8,6 +8,7 @@ import {
   type Entry,
   type FlowChange,
   type Mark,
+  type Place,
   type ReplyTarget,
 } from './conversation-log';
 import { errorText } from './dom';
@@ -18,6 +19,7 @@ export type {
   Entry,
   FlowChange,
   Mark,
+  Place,
   ReplyTarget,
 } from './conversation-log';
 
@@ -25,7 +27,8 @@ export type {
  * ホームとダイヤの面で共有する「文で答える」流れ（DOM に依存しない）。
  * 打った文 → interpretReply → 受け取った内容を見せる → 5 秒のあいだ取り消せる → sendTypedReply。
  * 打った文の返答は、answerTicket には渡さない（送れるのは、core が預かった返答の id だけ）。
- * 渡せるのは、その相談がいま見えている場所にいるあいだだけ。見えなくなったら、渡さずに捨てて、文を入力に戻す。
+ * 渡せるのは、文を打った場所で、数える行と「取り消す」が見えているあいだだけ。そこを離れたら（別の画面、別のチケット、設定、画面を閉じる）、
+ * 渡さずに捨てて、文を元の所（入力、「PR を見る」の指摘）に戻す。別の場所には引き継がない。
  * 会話（履歴、畳んだ相談、分身の一言）は conversation-log.ts が持つ。ここは、いま何をしているか（phase）と、入力の下書き
  */
 
@@ -47,15 +50,35 @@ const CANCEL_WORDS = /^(取り消して|やめて)[。.!！]*$/;
 export const isCancelWords = (text: string): boolean =>
   CANCEL_WORDS.test(text.trim());
 
-/** key は、その動きが向いている相談（相談が無いときの質問は空）。その相談が出ている所にだけ、動きを見せる */
+/**
+ * key は、その動きが向いている相談（相談が無いときの質問は空）。place は、文を打った場所。
+ * その場所の入力の真上にだけ、動きを見せる（understood は、数えている返答の、分身が受け取った内容）
+ */
 export type Phase =
   | { kind: 'idle' }
   | {
       kind: 'busy';
       what: 'interpreting' | 'asking' | 'sending';
       key: string;
+      place: Place;
     }
-  | { kind: 'countdown'; secondsLeft: number; key: string };
+  | {
+      kind: 'countdown';
+      secondsLeft: number;
+      key: string;
+      place: Place;
+      understood: string;
+    };
+
+/** 文を渡すときの、打った場所と、戻し方 */
+export interface Origin {
+  place: Place;
+  /**
+   * 渡せなかった文を、入力の下書きに戻さない（文の元が別の所に残っている。「PR を見る」の指摘は、一覧に残してある）。
+   * 戻すと、同じ指摘が、一覧と返答の下書きの両方に出て二重になる
+   */
+  keep?: boolean;
+}
 
 export interface FlowState {
   entries: readonly Entry[];
@@ -75,14 +98,17 @@ export interface FlowApi {
 }
 
 export interface FlowHost {
-  /** その相談は、いま画面に出ているか（ホームなら先頭の相談、ダイヤなら面の相談）。出ていないあいだは、渡さない */
-  isShown(key: string): boolean;
+  /**
+   * その場所で、その相談の入力と、数える行が、いま見えているか（画面が出ていて、ウィンドウが見えていて、入力が画面の中にある）。
+   * 見えていないあいだ、または分からないときは、渡さない
+   */
+  isShown(key: string, place: Place): boolean;
   /** 「あとで」: 相談の列の後ろへ */
   later(target: ReplyTarget): void;
   /** 相談を読み直す（変わっていた、送れなかった） */
   reload(target: ReplyTarget): void;
-  /** 返答を渡した。一覧を読み直す */
-  answered(target: ReplyTarget): void;
+  /** 返答を渡した（text は、渡した打った文）。一覧を読み直す */
+  answered(target: ReplyTarget, text: string): void;
 }
 
 export interface Forced {
@@ -98,7 +124,11 @@ export interface ReplyFlow {
   state(): FlowState;
   subscribe(listener: (change: FlowChange) => void): () => void;
   /** 渡せなかった文は、下書き（draft）に戻る */
-  submit(text: string, target: ReplyTarget | undefined): Promise<void>;
+  submit(
+    text: string,
+    target: ReplyTarget | undefined,
+    origin: Origin,
+  ): Promise<void>;
   cancel(): Promise<void>;
   /** 画面から離れる、「あとで」を押す。数えている最中なら、渡さずに捨てる */
   leave(): void;
@@ -106,8 +136,8 @@ export interface ReplyFlow {
   recheck(): void;
   /** 分身の一言の「この文をそのまま方針として渡す」 */
   direct(from: ChatEntry): Promise<void>;
-  /** その相談が、いま画面に出ているか */
-  shown(key: string): boolean;
+  /** その場所で、その相談が、いま見えているか */
+  shown(key: string, place: Place): boolean;
   /** 入力の下書き。相談ごと（相談が無いときは空の鍵）に持つので、ホームと面で同じ相談なら同じ文になる */
   draft(key: string): string;
   setDraft(key: string, text: string): void;
@@ -122,7 +152,8 @@ export interface ReplyFlow {
 
 interface Held {
   target: ReplyTarget;
-  /** 打った文。渡せなかったときに入力へ戻す */
+  origin: Origin;
+  /** 打った文。渡せなかったときに戻す */
   text: string;
   interpretationId: string;
   understood: string;
@@ -141,6 +172,8 @@ interface Ctx {
   drafts: Map<string, string>;
   forcedBy: Map<string, Forced>;
   unclear: Map<string, number>;
+  /** 渡せなかったとき、下書きに戻さない文（鍵と文）。戻すか、送り終えたら外す */
+  kept: Set<string>;
   phase: Phase;
   held: Held | undefined;
 }
@@ -154,6 +187,10 @@ function setPhase(ctx: Ctx, next: Phase, change: FlowChange = 'phase') {
 
 /** 渡せなかった文を、入力の下書きに戻す（その間に打ち足していたら、その前に） */
 function restoreDraft(ctx: Ctx, key: string, text: string) {
+  if (ctx.kept.delete(`${key}\n${text}`)) {
+    ctx.log.emit('draft');
+    return;
+  }
   const now = ctx.drafts.get(key);
   ctx.drafts.set(key, now ? `${text}\n${now}` : text);
   ctx.log.emit('draft');
@@ -188,23 +225,29 @@ async function cancelHeld(ctx: Ctx, line: string) {
 async function sendHeld(ctx: Ctx, h: Held) {
   ctx.held = undefined;
   const { target } = h;
-  if (!ctx.host.isShown(target.key)) {
+  if (!ctx.host.isShown(target.key, h.origin.place)) {
     setPhase(ctx, { kind: 'idle' });
     ctx.log.say(LEFT_LINE);
     restoreDraft(ctx, target.key, h.text);
     await discard(ctx, target, h.interpretationId);
     return;
   }
-  setPhase(ctx, { kind: 'busy', what: 'sending', key: target.key });
+  setPhase(ctx, {
+    kind: 'busy',
+    what: 'sending',
+    key: target.key,
+    place: h.origin.place,
+  });
   try {
     await ctx.api.sendTypedReply(target.ticketId, h.interpretationId);
+    ctx.kept.delete(`${target.key}\n${h.text}`);
     ctx.log.collapse(target.key, {
       kind: 'done',
       mark: target.mark,
       title: target.title,
       said: h.understood,
     });
-    ctx.host.answered(target);
+    ctx.host.answered(target, h.text);
   } catch (e) {
     ctx.log.say(errorText(e));
     restoreDraft(ctx, target.key, h.text);
@@ -216,21 +259,25 @@ async function sendHeld(ctx: Ctx, h: Held) {
   }
 }
 
+const countdownPhase = (h: Held): Phase => ({
+  kind: 'countdown',
+  secondsLeft: h.secondsLeft,
+  key: h.target.key,
+  place: h.origin.place,
+  understood: h.understood,
+});
+
 function schedule(ctx: Ctx, h: Held) {
   h.timer = setTimeout(() => {
     if (ctx.held !== h) return;
     // 数えているあいだに見えなくなった（設定の画面を開いた、など）ら、数えるのをやめる。見えない所で渡さない
-    if (!ctx.host.isShown(h.target.key)) {
+    if (!ctx.host.isShown(h.target.key, h.origin.place)) {
       void cancelHeld(ctx, LEFT_LINE);
       return;
     }
     h.secondsLeft -= 1;
     if (h.secondsLeft > 0) {
-      setPhase(
-        ctx,
-        { kind: 'countdown', secondsLeft: h.secondsLeft, key: h.target.key },
-        'tick',
-      );
+      setPhase(ctx, countdownPhase(h), 'tick');
       schedule(ctx, h);
     } else void sendHeld(ctx, h);
   }, COUNTDOWN_TICK_MS);
@@ -239,12 +286,14 @@ function schedule(ctx: Ctx, h: Held) {
 function startCountdown(
   ctx: Ctx,
   target: ReplyTarget,
+  origin: Origin,
   text: string,
   reply: Typed,
 ) {
   ctx.log.say(reply.understood);
   const h: Held = {
     target,
+    origin,
     text,
     interpretationId: reply.interpretationId,
     understood: reply.understood,
@@ -252,11 +301,7 @@ function startCountdown(
     timer: undefined as never,
   };
   ctx.held = h;
-  setPhase(ctx, {
-    kind: 'countdown',
-    secondsLeft: h.secondsLeft,
-    key: target.key,
-  });
+  setPhase(ctx, countdownPhase(h));
   schedule(ctx, h);
 }
 
@@ -264,11 +309,12 @@ function startCountdown(
 async function ask(
   ctx: Ctx,
   key: string,
+  place: Place,
   text: string,
   owner: ChatEntry,
   turns: ChatTurn[],
 ) {
-  setPhase(ctx, { kind: 'busy', what: 'asking', key });
+  setPhase(ctx, { kind: 'busy', what: 'asking', key, place });
   try {
     const reply = await ctx.api.askTwin(text, turns);
     ctx.log.replace(owner, { ...owner, local: false });
@@ -288,6 +334,7 @@ function sayUnclear(
   question: string,
   text: string,
   target: ReplyTarget,
+  place: Place,
   owner: ChatEntry,
   asDirection: boolean,
 ) {
@@ -297,7 +344,7 @@ function sayUnclear(
   ctx.log.say(
     question,
     !asDirection && count >= UNCLEAR_BEFORE_OFFER
-      ? { text, target, owner }
+      ? { text, target, place, owner }
       : undefined,
   );
 }
@@ -308,6 +355,7 @@ async function apply(
   r: ReplyInterpretation,
   text: string,
   target: ReplyTarget,
+  origin: Origin,
   owner: ChatEntry,
   asDirection: boolean,
 ) {
@@ -333,7 +381,7 @@ async function apply(
         log.say(BUNDLE_LINE);
         restoreDraft(ctx, target.key, text);
         await discard(ctx, target, r.interpretationId);
-      } else startCountdown(ctx, target, text, r);
+      } else startCountdown(ctx, target, origin, text, r);
       return;
     case 'needs_button': {
       const f = ctx.forcedBy.get(target.key) ?? NOTHING_FORCED;
@@ -350,10 +398,18 @@ async function apply(
       return;
     case 'question':
     case 'procedure':
-      return ask(ctx, target.key, text, owner, log.history());
+      return ask(ctx, target.key, origin.place, text, owner, log.history());
     case 'unclear':
       restoreDraft(ctx, target.key, text);
-      return sayUnclear(ctx, r.question, text, target, owner, asDirection);
+      return sayUnclear(
+        ctx,
+        r.question,
+        text,
+        target,
+        origin.place,
+        owner,
+        asDirection,
+      );
   }
 }
 
@@ -365,11 +421,17 @@ async function interpret(
   ctx: Ctx,
   text: string,
   target: ReplyTarget,
+  origin: Origin,
   existing: ChatEntry | undefined,
   asDirection: boolean,
 ) {
   const owner = existing ?? ctx.log.push(ctx.log.chat('user', text, true));
-  setPhase(ctx, { kind: 'busy', what: 'interpreting', key: target.key });
+  setPhase(ctx, {
+    kind: 'busy',
+    what: 'interpreting',
+    key: target.key,
+    place: origin.place,
+  });
   let r: ReplyInterpretation;
   try {
     r = asDirection
@@ -386,13 +448,16 @@ async function interpret(
         );
   } catch (e) {
     ctx.log.retract(owner);
-    ctx.log.say(errorText(e), asDirection ? undefined : { text, target });
+    ctx.log.say(
+      errorText(e),
+      asDirection ? undefined : { text, target, place: origin.place },
+    );
     restoreDraft(ctx, target.key, text);
     setPhase(ctx, { kind: 'idle' });
     return;
   }
   // 振り分けを待っているあいだに、相談が見えなくなったり変わったりしていたら、その答えは使わない
-  if (!ctx.host.isShown(target.key)) {
+  if (!ctx.host.isShown(target.key, origin.place)) {
     if (r.kind === 'answer' || r.kind === 'direction')
       await discard(ctx, target, r.interpretationId);
     ctx.log.retract(owner);
@@ -403,10 +468,15 @@ async function interpret(
     return;
   }
   setPhase(ctx, { kind: 'idle' });
-  await apply(ctx, r, text, target, owner, asDirection);
+  await apply(ctx, r, text, target, origin, owner, asDirection);
 }
 
-async function submit(ctx: Ctx, text: string, target: ReplyTarget | undefined) {
+async function submit(
+  ctx: Ctx,
+  text: string,
+  target: ReplyTarget | undefined,
+  origin: Origin,
+) {
   const key = target?.key ?? '';
   if (ctx.phase.kind === 'busy') return;
   if (ctx.held) {
@@ -414,29 +484,39 @@ async function submit(ctx: Ctx, text: string, target: ReplyTarget | undefined) {
       ctx.log.say(COUNTDOWN_REFUSAL);
       return;
     }
-    clearDraft(ctx, key);
+    if (!origin.keep) clearDraft(ctx, key);
     ctx.log.push(ctx.log.chat('user', text, true));
     await cancelHeld(ctx, CANCELED_LINE);
     return;
   }
-  clearDraft(ctx, key);
+  // 「PR を見る」の指摘は入力の下書きではないので、同じ相談の下書き（ホームや面で書きかけの文）を消さない
+  if (!origin.keep) clearDraft(ctx, key);
+  else ctx.kept.add(`${key}\n${text}`);
   if (!target) {
     const turns = ctx.log.history();
     const owner = ctx.log.push(ctx.log.chat('user', text, false));
-    return ask(ctx, key, text, owner, turns);
+    return ask(ctx, key, origin.place, text, owner, turns);
   }
-  return interpret(ctx, text, target, undefined, false);
+  return interpret(ctx, text, target, origin, undefined, false);
 }
 
 async function direct(ctx: Ctx, from: ChatEntry) {
   const offer = from.direction;
   const idle = ctx.phase.kind === 'idle' && !ctx.held;
-  if (!offer || !idle || !ctx.host.isShown(offer.target.key)) return;
+  if (!offer || !idle || !ctx.host.isShown(offer.target.key, offer.place))
+    return;
   ctx.log.replace(from, { ...from, direction: undefined });
   // 渡せなかった文を入力に戻してあるので、渡すものは入力から外す
   if (ctx.drafts.get(offer.target.key) === offer.text)
     clearDraft(ctx, offer.target.key);
-  await interpret(ctx, offer.text, offer.target, offer.owner, true);
+  await interpret(
+    ctx,
+    offer.text,
+    offer.target,
+    { place: offer.place },
+    offer.owner,
+    true,
+  );
 }
 
 export function createReplyFlow(
@@ -452,6 +532,7 @@ export function createReplyFlow(
     drafts: new Map(),
     forcedBy: new Map(),
     unclear: new Map(),
+    kept: new Set(),
     phase: { kind: 'idle' },
     held: undefined,
   };
@@ -461,14 +542,15 @@ export function createReplyFlow(
   return {
     state: () => ({ entries: log.entries(), phase: ctx.phase }),
     subscribe: log.subscribe,
-    submit: (text, target) => submit(ctx, text, target),
+    submit: (text, target, origin) => submit(ctx, text, target, origin),
     cancel: () => cancelHeld(ctx, CANCELED_LINE),
     leave: () => leave(LEFT_LINE),
     recheck() {
-      if (ctx.held && !host.isShown(ctx.held.target.key)) leave(LEFT_LINE);
+      const h = ctx.held;
+      if (h && !host.isShown(h.target.key, h.origin.place)) leave(LEFT_LINE);
     },
     direct: (from) => direct(ctx, from),
-    shown: (key) => host.isShown(key),
+    shown: (key, place) => host.isShown(key, place),
     draft: (key) => ctx.drafts.get(key) ?? '',
     setDraft(key, text) {
       if (text) ctx.drafts.set(key, text);

@@ -1,9 +1,10 @@
-import { splitTicketRefs, type ChatMessage } from '../shared/chat';
+import { splitTicketRefs } from '../shared/chat';
 import type { ChatProposal } from '../shared/route-change';
 import type { Ticket } from '../shared/types';
+import { clampText } from './clamp-text';
 import { el, errorText } from './dom';
 import { proposalCard } from './proposal-card';
-import type { ChatEntry, Entry, Phase, ReplyFlow } from './reply-flow';
+import type { ChatEntry, Entry, Place, ReplyFlow } from './reply-flow';
 
 /**
  * 会話の描画（ホームと、ダイヤの右の面で共有）。値は必ず textContent で入れる。
@@ -56,12 +57,38 @@ async function decide(
   else deps.redraw();
 }
 
-function messageBody(m: ChatMessage, deps: ConversationDeps): HTMLElement {
+/** 全文を開いている、本人の長い文（描き直しても開いたまま） */
+const openedUserText = new WeakSet<ChatEntry>();
+
+/** 本人の文。長いものは先頭の数行と「全文」にする（数える行や入力を、長い文が押し出さない） */
+function userBody(e: ChatEntry): HTMLElement {
   const body = el('div', { class: 'msg-text' });
-  if (m.role !== 'assistant') {
-    body.textContent = m.text;
+  const { shown, clipped } = clampText(e.message.text);
+  if (!clipped) {
+    body.textContent = e.message.text;
     return body;
   }
+  const text = el('span', {});
+  const toggle = el('button', { type: 'button', class: 'link' });
+  const sync = () => {
+    const open = openedUserText.has(e);
+    text.textContent = open ? e.message.text : shown;
+    toggle.textContent = open ? '畳む' : '全文';
+    toggle.setAttribute('aria-expanded', String(open));
+  };
+  toggle.addEventListener('click', () => {
+    if (!openedUserText.delete(e)) openedUserText.add(e);
+    sync();
+  });
+  sync();
+  body.append(text, ' ', toggle);
+  return body;
+}
+
+function messageBody(e: ChatEntry, deps: ConversationDeps): HTMLElement {
+  const m = e.message;
+  if (m.role !== 'assistant') return userBody(e);
+  const body = el('div', { class: 'msg-text' });
   for (const s of splitTicketRefs(m.text, deps.tickets()))
     body.append(
       'ref' in s
@@ -88,7 +115,7 @@ function directionButton(
   if (!offer) return null;
   const usable =
     deps.flow.state().phase.kind === 'idle' &&
-    deps.flow.shown(offer.target.key);
+    deps.flow.shown(offer.target.key, offer.place);
   return el(
     'button',
     {
@@ -111,7 +138,7 @@ function messageView(e: ChatEntry, deps: ConversationDeps): HTMLElement {
     el(
       'div',
       { class: 'msg-main' },
-      messageBody(m, deps),
+      messageBody(e, deps),
       directionButton(e, deps),
       proposal &&
         proposalCard(proposal, {
@@ -152,43 +179,60 @@ const BUSY_TEXT = {
 const countdownText = (secondsLeft: number): string =>
   `${secondsLeft} 秒後に分身に渡します`;
 
+export interface StatusSlot {
+  root: HTMLElement;
+  /** どの相談の動きを出すか（入力が向いている相談の鍵。相談が無いときは空）。向き先が変わったら、出していたものを消す */
+  follow(key: string): void;
+  /** flow を聞くのをやめる */
+  dispose(): void;
+}
+
 /**
- * いま分身がしていること（読み取り中、考え中、渡す前の 5 秒）。1 秒ごとに数が変わるが、描き直さず、この行の文字だけを直す
- * （相談の全文を描き直すと、読んでいる位置や選んだ文字が消える）。画面から外れた行は、聞くのをやめる
+ * いま分身がしていること（読み取り中、考え中、受け取った内容と渡す前の 5 秒と「取り消す」、渡している最中）を出す、入力の真上の 1 か所。
+ * 文を打った場所の入力ごとに 1 つ作り、スクロールする所には入れない（会話や指摘の一覧が長くなっても、数える行と「取り消す」が押し出されない）。
+ * 1 秒ごとに数が変わるが、描き直さず、この中の文字だけを直す（入力の文字とフォーカスを保つ）
  */
-export function statusRow(flow: ReplyFlow, key: string): HTMLElement | null {
-  const first = flow.state().phase;
-  // 数えている返答の取り消しは、その相談の下にだけ出す（別の相談の下に、取り消せないものを出さない）
-  if (first.kind === 'idle' || first.key !== key) return null;
-  const text = el('span', {}, '');
+export function statusSlot(flow: ReplyFlow, place: Place): StatusSlot {
+  const understood = el('p', { class: 'status-understood' });
+  const text = el('span', {});
   const cancel = el(
     'button',
-    {
-      type: 'button',
-      class: 'link',
-      onclick: () => void flow.cancel(),
-    },
+    { type: 'button', class: 'link', onclick: () => void flow.cancel() },
     '取り消す',
   );
-  const row = el(
+  const root = el(
     'div',
-    { class: 'msg assistant msg-status', role: 'status' },
-    el('span', { class: 'msg-who' }, WHO.assistant),
-    el('div', { class: 'msg-main' }, text, ' ', cancel),
+    { class: 'status-slot', role: 'status', hidden: true },
+    understood,
+    el('div', { class: 'status-line' }, text, ' ', cancel),
   );
-  const show = (phase: Phase) => {
-    cancel.hidden = phase.kind !== 'countdown';
-    text.textContent =
-      phase.kind === 'countdown'
-        ? countdownText(phase.secondsLeft)
-        : phase.kind === 'busy'
-          ? BUSY_TEXT[phase.what]
-          : '';
+  let key = '';
+  let connectedOnce = false;
+  const show = () => {
+    // 画面から外れた（面を作り直した）スロットは、聞くのをやめる
+    if (root.isConnected) connectedOnce = true;
+    else if (connectedOnce) return stop();
+    const phase = flow.state().phase;
+    const mine =
+      phase.kind !== 'idle' && phase.place === place && phase.key === key;
+    root.hidden = !mine;
+    if (!mine) return;
+    const counting = phase.kind === 'countdown';
+    cancel.hidden = !counting;
+    understood.hidden = !counting;
+    understood.textContent = counting ? phase.understood : '';
+    text.textContent = counting
+      ? countdownText(phase.secondsLeft)
+      : BUSY_TEXT[phase.what];
   };
-  show(first);
-  const stop = flow.subscribe(() => {
-    if (!row.isConnected) return stop();
-    show(flow.state().phase);
-  });
-  return row;
+  const stop: () => void = flow.subscribe(show);
+  show();
+  return {
+    root,
+    follow(next) {
+      key = next;
+      show();
+    },
+    dispose: stop,
+  };
 }

@@ -151,6 +151,25 @@
   line-height: 1.7;
 }
 
+/* 分身が書いた要約だと分かるよう、出どころを静かな文字で先に置く */
+.rv-sumlabel {
+  margin-right: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.rv-sumlabel::after {
+  content: '：';
+}
+
+/* 切り詰めた行の、すぐ後ろの断り */
+.rv-clipnote td {
+  padding: 2px 8px 2px 96px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--hover);
+}
+
 .rv-file {
   min-width: 0;
   margin-top: 12px;
@@ -396,7 +415,7 @@
 }
 
 .rv-thread {
-  max-height: 30vh;
+  max-height: 14vh;
   overflow: auto;
   margin-bottom: 8px;
   padding-bottom: 8px;
@@ -407,7 +426,7 @@
   margin: 0 0 4px;
   padding: 0;
   list-style: none;
-  max-height: 20vh;
+  max-height: 12vh;
   overflow: auto;
 }
 
@@ -471,4 +490,10 @@
     padding-top: 12px;
     border-bottom: 0;
   }
+}
+
+/* 全部見たあとの 1 文の中の、GitHub を開くリンクと「マージの確認へ」 */
+.rv-foot .rv-note a,
+.rv-foot .rv-note button {
+  margin-left: 8px;
 }

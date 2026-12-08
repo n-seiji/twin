@@ -1,5 +1,7 @@
 import { escapeHiddenChars } from '../shared/printable';
+import { statusSlot } from './conversation-view';
 import { clear, el } from './dom';
+import type { ReplyFlow } from './reply-flow';
 import type { LineRef } from './review-diff';
 import { placeOf, type ReviewComment } from './review-send';
 
@@ -21,6 +23,8 @@ export interface BandState {
   /** 渡している途中（読み取り中、5 秒の取り消し待ち、送信中） */
   busy: boolean;
   note: string | undefined;
+  /** 指摘を渡す相談の鍵（受け取った内容と数える行を、この相談の動きにだけ出す。相談が無ければ空） */
+  key: string;
 }
 
 export interface BandHandlers {
@@ -34,9 +38,10 @@ export interface BandHandlers {
 export interface Band {
   root: HTMLElement;
   sync(state: BandState): void;
-  /** 渡している途中の会話（分身の一言、数える行と取り消す） */
+  /** これまでの会話（分身の一言）。長くなるので、ここだけがスクロールする */
   thread(nodes: Node[]): void;
   focus(): void;
+  dispose(): void;
 }
 
 const NONE: BandState = {
@@ -46,9 +51,10 @@ const NONE: BandState = {
   cannotSend: undefined,
   busy: false,
   note: undefined,
+  key: '',
 };
 
-export function createBand(on: BandHandlers): Band {
+export function createBand(on: BandHandlers, flow: ReplyFlow): Band {
   let state = NONE;
   const thread = el('div', { class: 'rv-thread', role: 'status' });
   const list = el('ul', { class: 'rv-pending' });
@@ -76,6 +82,8 @@ export function createBand(on: BandHandlers): Band {
       el('div', { class: 'rv-actions' }, add, send),
     ),
   );
+  // 受け取った内容、数える行、「取り消す」は、入力の真上の 1 か所に出す（スクロールする thread や指摘の一覧の中に入れない）
+  const slot = statusSlot(flow, 'review');
   const root = el(
     'div',
     { class: 'rv-band' },
@@ -83,6 +91,7 @@ export function createBand(on: BandHandlers): Band {
     list,
     note,
     target,
+    slot.root,
     form,
   );
 
@@ -126,6 +135,7 @@ export function createBand(on: BandHandlers): Band {
     root,
     sync(next) {
       state = next;
+      slot.follow(next.key);
       clear(list, ...next.comments.map(item));
       list.hidden = !next.comments.length;
       const reason =
@@ -169,5 +179,6 @@ export function createBand(on: BandHandlers): Band {
       thread.hidden = !nodes.length;
     },
     focus: () => input.focus({ preventScroll: true }),
+    dispose: slot.dispose,
   };
 }

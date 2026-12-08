@@ -1,5 +1,6 @@
 import { el } from './dom';
-import type { ReplyFlow, ReplyTarget } from './reply-flow';
+import { statusSlot } from './conversation-view';
+import type { Place, ReplyFlow, ReplyTarget } from './reply-flow';
 
 /**
  * 文を打って送る欄（ホームの下、ダイヤの右の面の下）。入力の文は、描き直しても消えないよう、欄を 1 度だけ作って使い回す。
@@ -32,7 +33,11 @@ export const LOADING_LINE =
 const draftKey = (scope: ReplyScope): string =>
   scope.kind === 'ready' ? scope.target.key : '';
 
-export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
+export function replyBox(
+  flow: ReplyFlow,
+  label: string,
+  place: Place,
+): ReplyBox {
   let scope: ReplyScope = { kind: 'none' };
   let draftId = '';
   const input = el('textarea', {
@@ -50,7 +55,9 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
     el('div', { class: 'chat-ask' }, input, send),
     later,
   );
-  const root = el('div', { class: 'reply-box' }, form);
+  // 受け取った内容と、数える行と「取り消す」は、この入力の真上に出す（スクロールする会話の中には入れない）
+  const slot = statusSlot(flow, place);
+  const root = el('div', { class: 'reply-box' }, slot.root, form);
   let postpone: (() => void) | undefined;
   let shown = '';
   // 同じ例のときは作り直さない（押している最中のボタンを、描き直しで消さない）
@@ -92,7 +99,9 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
       return;
     }
     // 受け付けたら、flow が下書きを空にする。渡せなかった文は、flow が下書きに戻す
-    await flow.submit(text, scope.kind === 'ready' ? scope.target : undefined);
+    await flow.submit(text, scope.kind === 'ready' ? scope.target : undefined, {
+      place,
+    });
   };
   const syncBusy = () => {
     send.disabled = flow.state().phase.kind === 'busy';
@@ -126,6 +135,7 @@ export function replyBox(flow: ReplyFlow, label: string): ReplyBox {
     update(next) {
       scope = next.scope;
       draftId = draftKey(scope);
+      slot.follow(draftId);
       syncInput();
       postpone = next.later;
       later.hidden = !next.later || scope.kind === 'none';

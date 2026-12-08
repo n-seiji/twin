@@ -29,3 +29,19 @@ export function ticketFromHash(hash: string): string | undefined {
 export const reviewFromHash = (hash: string): boolean =>
   ticketFromHash(hash) !== undefined &&
   TICKET_HASH.exec(hash)?.[2] === '&review';
+
+/** 最後に見た画面（覚えていなければホーム） */
+export function loadView(): ViewId {
+  try {
+    return normalizeView(localStorage.getItem(VIEW_KEY));
+  } catch {
+    return 'home';
+  }
+}
+export function saveView(v: ViewId): void {
+  try {
+    localStorage.setItem(VIEW_KEY, v);
+  } catch {
+    // 覚えられなくても、画面は動く
+  }
+}

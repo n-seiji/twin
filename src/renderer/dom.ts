@@ -70,3 +70,18 @@ export function rememberedDetails(
   );
   return node;
 }
+
+/** 面を描き直したあと、触っていたものにフォーカスを戻す（使い回した欄はそのもの、作り直した見出しは同じキーのもの） */
+export function restoreFocus(
+  root: HTMLElement,
+  active: HTMLElement | undefined,
+) {
+  if (!active) return;
+  const key = active.dataset.key;
+  const target = active.isConnected
+    ? active
+    : key
+      ? root.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
+      : null;
+  target?.focus({ preventScroll: true });
+}

@@ -21,11 +21,7 @@ import {
   type ConsultDeps,
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
-import {
-  entryViews,
-  statusRow,
-  type ConversationDeps,
-} from './conversation-view';
+import { entryViews, type ConversationDeps } from './conversation-view';
 import { currentMark, type Row } from './diagram';
 import { markEl } from './diagram-view';
 import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
@@ -273,7 +269,6 @@ function paneConsultNodes(
     reportNotice(redraw, ticket.id),
     isApplyingTicket(ticket.id) ? applyingView() : consultationView(c, deps),
     ...entryViews(entries.slice(at), conversation),
-    statusRow(deps.flow, target?.key ?? ''),
   ];
 }
 
@@ -298,7 +293,7 @@ function consultSection(
     why: '',
     deferred: false,
   };
-  const box = replyBox(args.consult.flow, '返事を書く');
+  const box = replyBox(args.consult.flow, '返事を書く', 'pane');
   const deps: ConsultDeps = {
     ...args.consult,
     detailOf: (x) => (x.id === t.id ? read : args.consult.detailOf(x)),

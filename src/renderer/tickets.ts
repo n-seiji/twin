@@ -1,13 +1,12 @@
-import type {
-  RunEvent,
-  RunState,
-  Ticket,
-  TicketAsk,
-  TicketDetail,
-} from '../shared/types';
+import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
 import { mountHome } from './home-view';
-import { headlineDue, isWaiting } from './home';
-import { createReplyFlow, type FlowChange, type ReplyFlow } from './reply-flow';
+import { isWaiting } from './home';
+import {
+  createReplyFlow,
+  type FlowChange,
+  type Place,
+  type ReplyFlow,
+} from './reply-flow';
 import type { ConversationDeps } from './conversation-view';
 import {
   isApplying,
@@ -23,67 +22,34 @@ import {
   separateTickets,
   type QueueEntry,
 } from './consultation-queue';
-import type { ConsultDetail } from './consultation-send';
+import { createConsultLoader } from './consult-loader';
 import { waitForRun, type ApplyDeps } from './bundle-apply';
-import { askGroupOf } from '../shared/ask-group';
 import { currentEscalation, parseEscalation } from './escalation-view';
-import { clear, el, errorText, type OpenState } from './dom';
+import { clear, el, errorText, restoreFocus, type OpenState } from './dom';
 import { permitSignature } from '../shared/permit';
-import {
-  CI_GIVE_UP_TEXT,
-  CI_WAIT_TEXT,
-  ciWaitStep,
-  type CiWatch,
-} from './ci-wait';
+import { CI_GIVE_UP_TEXT, ciWaitStep, type CiWatch } from './ci-wait';
 import { latestWins, shouldRedrawDetail } from './latest';
 import { newTaskForm } from './new-task-form';
 import { buildDiagram, rowFor, type DiagramContext } from './diagram';
 import { diagramMap, idlePane } from './diagram-view';
 import { paneResizeHandle } from './pane-resize';
 import { ticketPane, type Pane } from './ticket-pane';
-import { createReviewHost } from './review-host';
-import { fixOption } from './review-send';
-import type { ReviewConsult } from './review-view';
-import { liveLine } from './run-view';
+import { onScreen } from './on-screen';
+import { isShownAt } from './place-shown';
+import { createReviewWiring } from './review-wiring';
+import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
-  VIEW_KEY,
-  normalizeView,
+  loadView,
   reviewFromHash,
+  saveView,
   ticketFromHash,
   ticketHash,
   type ViewId,
 } from './view-state';
 
-function loadView(): ViewId {
-  try {
-    return normalizeView(localStorage.getItem(VIEW_KEY));
-  } catch {
-    return 'home';
-  }
-}
-function saveView(v: ViewId): void {
-  try {
-    localStorage.setItem(VIEW_KEY, v);
-  } catch {
-    // 覚えられなくても、画面は動く
-  }
-}
-
 /** チケットの一覧と、ホーム・ダイヤの画面（仕様書 15 章）。データは GitHub Issue からだけ得る */
 
-const STATUS_TEXT: Record<string, string> = {
-  done: '完了しました',
-  escalated: '本人の判断待ちで止まりました',
-  waiting: '本人の返答待ちです',
-  waiting_ci: CI_WAIT_TEXT,
-  failed: '失敗しました',
-  budget: '予算の上限で止まりました',
-  canceled: '中止しました',
-  paused: '一区切りで止まりました。もう一度実行すると続きから進めます',
-};
-
 const AUTO_REFRESH_MS = 60_000;
-const DETAIL_RETRY_MS = 5 * 60_000;
 /** 何も選んでいないときの右の面に出す、最近動いたチケットの数 */
 const RECENT_MAX = 6;
 const events = new Map<string, RunEvent[]>();
@@ -99,18 +65,6 @@ const noteRunning = (s: RunState): void => {
 /** CI 待ちを自動で続けている課題（待ち始めと、直近に動かした時刻）。あきらめた課題は ciGaveUp に入れ、手で動かすまで続けない */
 const ciWatches = new Map<string, CiWatch>();
 const ciGaveUp = new Set<string>();
-
-/** 面を描き直したあと、触っていたものにフォーカスを戻す（使い回した欄はそのもの、作り直した見出しは同じキーのもの） */
-function restoreFocus(root: HTMLElement, active: HTMLElement | undefined) {
-  if (!active) return;
-  const key = active.dataset.key;
-  const target = active.isConnected
-    ? active
-    : key
-      ? root.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
-      : null;
-  target?.focus({ preventScroll: true });
-}
 
 /**
  * ホームとダイヤの 2 つの画面（detailRoot に出す）と、上の帯に置く道具（tools）。
@@ -132,108 +86,28 @@ export function mountTickets(
   const listReq = latestWins();
   // 開いた駅や全文など、開閉の記憶（描き直しても保つ）
   const openState: OpenState = new Map();
-  // 判断待ちの相談の見出しとおすすめ。ホームとダイヤに出す。詳細を読まないと分からないので、判断待ちのものだけ、一覧のあとで読む。
-  // 課題ごとに、更新日時が同じあいだは読み直さない（更新日時が変われば別の相談として扱う）
-  const asks = new Map<string, { updatedAt: string; ask: TicketAsk }>();
-  const headlinesLoading = new Set<string>();
-  const askOf = (t: Ticket): TicketAsk | undefined => {
-    // 更新日時が変わって読み直しているあいだは、前の相談のまま組分けする（読み終わるまで行が別の組へ跳ばないように）
-    return asks.get(t.id)?.ask;
-  };
-  // 読めなかった課題は、5 分は読みに行かない（読めない課題を、一覧を読み直すたびに試さない）
-  const headlineFailures = new Map<string, number>();
-  const loadHeadlines = () => {
-    for (const t of tickets) {
-      const key = `${t.id}@${t.updatedAt}`;
-      if (
-        headlinesLoading.has(key) ||
-        !headlineDue(
-          t,
-          asks.get(t.id)?.updatedAt,
-          headlineFailures.get(t.id),
-          Date.now(),
-        )
-      )
-        continue;
-      headlinesLoading.add(key);
-      void window.twin
-        .ticketAsk(t.id)
-        .then(
-          (ask) => {
-            headlineFailures.delete(t.id);
-            asks.set(t.id, { updatedAt: t.updatedAt, ask });
-            drawList();
-          },
-          // 見出しが無くても、行は題だけで使える
-          () => headlineFailures.set(t.id, Date.now()),
-        )
-        .finally(() => headlinesLoading.delete(key));
-    }
-  };
-
-  // 相談のカードに出す中身（背景、選択肢、確認のコメント）。判断待ちのものだけ、見出しのあとに 1 件ずつ読む。
-  // getTicket は PR や checks まで読むので、並べて呼ばず、更新日時が同じあいだは読み直さない
-  const details = new Map<string, ConsultDetail & { updatedAt: string }>();
-  const detailFailures = new Map<string, { at: number; message: string }>();
-  const detailsLoading = new Set<string>();
-  let detailChain: Promise<unknown> = Promise.resolve();
-  const detailOf = (t: Ticket): ConsultDetail | undefined => {
-    const d = details.get(t.id);
-    return d?.updatedAt === t.updatedAt ? d : undefined;
-  };
-  const loadDetails = () => {
-    for (const t of tickets) {
-      const failed = detailFailures.get(t.id);
-      if (
-        !isWaiting(t, runState.running) ||
-        detailOf(t) ||
-        detailsLoading.has(t.id) ||
-        (failed !== undefined && Date.now() - failed.at < DETAIL_RETRY_MS)
-      )
-        continue;
-      detailsLoading.add(t.id);
-      detailChain = detailChain.then(() =>
-        window.twin
-          .getTicket(t.id)
-          .then((d) => {
-            const escalation = currentEscalation(d.comments);
-            if (!escalation) throw new Error('相談のコメントがありません');
-            detailFailures.delete(t.id);
-            // 渡せなかった指摘があれば、この相談への返答の下書きに入れる
-            review.surface(
-              t.id,
-              ticketKey(t, escalation),
-              parseEscalation(escalation.body).options,
-              escalation.marker?.attrs.reason,
-            );
-            details.set(t.id, {
-              updatedAt: t.updatedAt,
-              escalation,
-              parsed: parseEscalation(escalation.body),
-              pullRequests: d.pullRequests,
-              permit: d.permit,
-              operations: d.operations,
-              canOpenPullRequest: d.canOpenPullRequest,
-            });
-            drawList();
-          })
-          // 読めなくても、その相談は中身なしで 1 件ずつ出る（まとめない）。理由はカードに出し、ログにも残す
-          .catch((e: unknown) => {
-            console.error(`[twin] 相談の中身を読めませんでした: ${t.id}`, e);
-            detailFailures.set(t.id, { at: Date.now(), message: errorText(e) });
-            drawList();
-          })
-          .finally(() => detailsLoading.delete(t.id)),
-      );
-    }
-  };
+  // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームとダイヤに出す
+  const loader = createConsultLoader({
+    tickets: () => tickets,
+    running: () => runState.running,
+    changed: () => drawList(),
+    // 渡せなかった指摘があれば、この相談への返答の下書きに入れる
+    loaded: (t, escalation) =>
+      review.surface(
+        t.id,
+        ticketKey(t, escalation),
+        parseEscalation(escalation.body).options,
+        escalation.marker?.attrs.reason,
+      ),
+  });
+  const { askOf, detailOf, loadHeadlines, loadDetails } = loader;
 
   // 画面を開いているあいだだけ覚える、あとでとまとめから外したもの
   let queueMemory = EMPTY_MEMORY;
   // 答えを渡した相談の鍵。一覧を読み直すまでの間、答えたばかりの相談を、また出さない
   const answeredKeys = new Set<string>();
   const answeredAlready = (t: Ticket): boolean => {
-    const d = details.get(t.id);
+    const d = loader.lastDetailOf(t);
     return Boolean(d && answeredKeys.has(ticketKey(t, d.escalation)));
   };
   const queueNow = () => {
@@ -286,21 +160,29 @@ export function mountTickets(
       (c) => replyTarget(c, consultDeps)?.key,
     );
   };
-  // 文で答えた相談が、いま見えているか。ホームなら先頭の相談、ダイヤなら面の相談。見えていないあいだは、渡さない
-  const isShown = (key: string): boolean => {
-    // 設定の画面を開いているあいだは、下の画面は隠れている。相談も見えていない
-    if (detailRoot.hidden) return false;
-    if (review.isOpen()) return review.isShown(key);
-    if (view === 'home') {
-      const first = homeQueue()[0];
-      return (
-        !isApplying() &&
-        Boolean(first) &&
-        replyTarget(first!, consultDeps)?.key === key
-      );
-    }
-    return renderedId === selected && pane?.consult?.targetKey === key;
-  };
+  // 文で答えた相談が、打った場所で見えているか（場所ごと。同じ相談がほかの場所に出ていても、そちらでは渡さない）
+  const isShown = (key: string, place: Place): boolean =>
+    isShownAt(
+      {
+        // 設定の画面を開いているあいだは、下の画面は隠れている
+        covered: () => Boolean(detailRoot.hidden),
+        reviewOpen: () => review.isOpen(),
+        reviewShows: (k) => review.isShown(k),
+        view: () => view,
+        homeKey: () => {
+          const first = homeQueue()[0];
+          return !isApplying() && first
+            ? replyTarget(first, consultDeps)?.key
+            : undefined;
+        },
+        paneKey: () =>
+          renderedId === selected ? pane?.consult?.targetKey : undefined,
+        inputVisible: (p) =>
+          onScreen(p === 'home' ? home.input : pane?.consult?.foot),
+      },
+      key,
+      place,
+    );
   const reloadAfter = () => {
     void renderList(true);
     if (view === 'diagram') void renderPane();
@@ -315,14 +197,12 @@ export function mountTickets(
     },
     reload: (target) => {
       // 一覧の更新日時が同じあいだは読み直さないので、読み直す相談の記憶を先に捨てる
-      for (const t of ticketsOf(target.key)) {
-        details.delete(t.id);
-        detailFailures.delete(t.id);
-      }
+      for (const t of ticketsOf(target.key)) loader.forget(t);
       reloadAfter();
     },
-    answered: (target) => {
-      for (const t of ticketsOf(target.key)) review.answered(t.id);
+    answered: (target, text) => {
+      // 答えた相談は、このあと一覧から外れる。指摘を渡せる選択肢が分かるうちに、渡した文に入っていた指摘を片付ける
+      for (const t of ticketsOf(target.key)) review.answered(t.id, text);
       for (const k of target.key.split(' ')) answeredKeys.add(k);
       reloadAfter();
     },
@@ -341,7 +221,7 @@ export function mountTickets(
     },
     apply: applyDeps,
     reread: (t) => window.twin.getTicket(t.id),
-    errorOf: (t) => detailFailures.get(t.id)?.message,
+    errorOf: loader.errorOf,
     refresh: () => void renderList(true),
     flow,
     openReview: (id) => void openReview(id),
@@ -385,12 +265,19 @@ export function mountTickets(
     flow.recheck();
   };
   const go = (next: ViewId) => {
+    // 画面を移るので、打った場所で数えていた返答は、その場で取り消す（移った先へ引き継がない）
+    if (next !== view) flow.leave();
     view = next;
     saveView(next);
     showView();
   };
   /** ダイヤで 1 件を選ぶ（選び直すと切り替わり、undefined で選びを外す） */
   const select = (id: string | undefined) => {
+    // 別のチケットに移る（開きかけの「PR を見る」も含めて）。数えていた返答は取り消し、開きかけは開かない
+    if (id !== selected) {
+      flow.leave();
+      review.close();
+    }
     selected = id;
     syncHash();
     diagramRoot.classList.toggle('has-sel', Boolean(id));
@@ -575,7 +462,7 @@ export function mountTickets(
     if (runState.running) return `${runState.running} を実行中`;
     if (ciGaveUp.has(id)) return CI_GIVE_UP_TEXT;
     return runState.lastStatus?.ticket === id
-      ? (STATUS_TEXT[runState.lastStatus.status] ?? '')
+      ? (RUN_STATUS_TEXT[runState.lastStatus.status] ?? '')
       : '';
   };
   const refreshRunRow = () => {
@@ -637,33 +524,16 @@ export function mountTickets(
     paneBox,
   );
 
-  /** 「PR を見る」に渡す、いまの相談。指摘を渡せる選択肢が無ければ、optionNumber は無い */
-  const reviewConsult = (t: Ticket): ReviewConsult | undefined => {
-    const d = detailOf(t);
-    if (!d || !isWaiting(t, runState.running) || answeredAlready(t))
-      return undefined;
-    const reason = consultDeps.reasonOf(t);
-    const group = askGroupOf(reason);
-    const target = replyTarget(
-      { id: t.id, tickets: [t], group, why: '', deferred: false },
-      consultDeps,
-    );
-    return target
-      ? {
-          target,
-          optionNumber: fixOption(d.parsed.options, reason)?.number,
-          isMerge: group === 'merge',
-        }
-      : undefined;
-  };
-  const review = createReviewHost({
+  const review = createReviewWiring({
     detailRoot,
     diagramRoot,
     tickets: () => tickets,
-    consultFor: reviewConsult,
+    selected: () => selected,
+    waiting: (t) => isWaiting(t, runState.running) && !answeredAlready(t),
+    detailOf,
+    consult: consultDeps,
     flow,
     conversation,
-    store: localStorage,
     changed: () => {
       syncHash();
       flow.recheck();
@@ -893,8 +763,9 @@ export function mountTickets(
     else refreshRunRow();
   });
   window.addEventListener('twin:config', () => void renderList());
-  // 設定の画面を開いたら、数えている返答は、見えない所で渡さない
+  // 設定の画面を開いたとき、ウィンドウが見えなくなったときも、数えている返答は、見えない所で渡さない
   window.addEventListener('twin:settings', () => flow.recheck());
+  document.addEventListener('visibilitychange', () => flow.recheck());
 
   void window.twin.runState().then((s) => {
     runState = s;

@@ -1,9 +1,5 @@
 import type { RunEvent, Ticket } from '../shared/types';
-import {
-  entryViews,
-  statusRow,
-  type ConversationDeps,
-} from './conversation-view';
+import { entryViews, type ConversationDeps } from './conversation-view';
 import {
   applyingView,
   consultationView,
@@ -88,6 +84,8 @@ function workingRows(args: HomeArgs): HTMLElement {
 
 export interface Home {
   root: HTMLElement;
+  /** 入力欄（受け取った内容と数える行を含む）。これが画面の中にあるときだけ、数えている返答を渡せる */
+  input: HTMLElement;
   render: (args: HomeArgs, change?: FlowChange) => void;
 }
 
@@ -128,7 +126,7 @@ export function mountHome(
 ): Home {
   const col = el('div', { class: 'conv-col' });
   const scroll = el('div', { class: 'conv-scroll' }, col);
-  const box = replyBox(flow, '分身への返事、質問、頼みごと');
+  const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
   const root = el(
     'div',
     { class: 'conv' },
@@ -161,7 +159,6 @@ export function mountHome(
       ...entryViews(entries.slice(0, at), conversation),
       shown,
       ...entryViews(entries.slice(at), conversation),
-      statusRow(flow, target?.key ?? ''),
       !shown ? workingRows(args) : null,
     );
     box.update({
@@ -177,5 +174,5 @@ export function mountHome(
     last = { key, end };
   }
 
-  return { root, render };
+  return { root, input: box.root, render };
 }

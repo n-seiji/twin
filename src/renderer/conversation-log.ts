@@ -12,6 +12,12 @@ import type { ChatProposal } from '../shared/route-change';
 
 export type Mark = 'judgement' | 'gate';
 
+/**
+ * 文を打った場所（入力欄のある 3 つの画面）。数える行と「取り消す」は、打った場所の入力の真上だけに出し、
+ * 渡せるのは、その場所のその行が見えているあいだだけ。ほかの場所へ引き継がない
+ */
+export type Place = 'home' | 'pane' | 'review';
+
 export interface ReplyTarget {
   /** どの相談か。チケットの id と確認のコメントの id から作る（まとめた相談は全件）。変わったら別の相談 */
   key: string;
@@ -28,6 +34,8 @@ export interface ReplyTarget {
 export interface DirectionOffer {
   text: string;
   target: ReplyTarget;
+  /** 文を打った場所。渡せるのは、そこが見えているあいだだけ */
+  place: Place;
   /** 画面にすでにある、本人の文の行（無ければ、渡すときに足す） */
   owner?: ChatEntry;
 }
@@ -127,7 +135,11 @@ export function createConversationLog(now: () => Date): ConversationLog {
       set(
         [
           ...saved.map(
-            (m): Entry => ({ kind: 'chat', message: m, local: false }),
+            (m): Entry => ({
+              kind: 'chat',
+              message: m,
+              local: false,
+            }),
           ),
           ...entries,
         ],
