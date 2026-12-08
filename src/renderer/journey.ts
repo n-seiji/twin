@@ -14,7 +14,7 @@ import { escalationHeadline } from './escalation-view';
 
 const PR_STATE: Record<PullRequest['state'], string> = {
   draft: '下書き',
-  open: 'レビュー待ち',
+  open: '開いている',
   merged: 'マージ済み',
   closed: 'クローズ',
 };
@@ -68,8 +68,6 @@ export function summarizeJourney(
   t: Ticket,
   comments: TicketComment[],
   pullRequests: PullRequest[],
-  /** 直近の実行が CI の結果待ちで終わったか。Issue には残らないので、アプリが覚えているものを渡す */
-  ciWaiting = false,
 ): string[] {
   const twin = comments.filter((c) => c.byTwin && c.marker);
   const markers = (kind: string) => twin.filter((c) => c.marker?.kind === kind);
@@ -105,18 +103,17 @@ export function summarizeJourney(
 
   const escalated = markers('escalation').at(-1);
   const merged = markers('merged').at(-1);
-  if (t.needsHuman && askGroupOf(escalated?.marker?.attrs.reason) === 'merge')
-    lines.push('マージ待ち: あなたの判断待ち');
-  else if (t.needsHuman && escalated) {
-    const headline = escalationHeadline([escalated]);
-    lines.push(
-      `${STAGE_LABEL[t.stage]}で止まっています${headline ? `: ${headline}` : ''}（${clock(escalated.createdAt)} から待っています）`,
-    );
-  } else if (ciWaiting && !merged)
-    lines.push('マージ待ち: CI の結果を待っています');
-  else if (merged)
+  // 「マージ待ち」「CI を待っている」「完了」は、頭の「いまの状況」の文（ticket-status.ts）が言うので、ここには並べない
+  if (t.needsHuman && escalated) {
+    // マージの確認は、頭の文が「聞いているのは、マージしてよいかです」と言う
+    if (askGroupOf(escalated.marker?.attrs.reason) !== 'merge') {
+      const headline = escalationHeadline([escalated]);
+      lines.push(
+        `${STAGE_LABEL[t.stage]}で止まっています${headline ? `: ${headline}` : ''}（${clock(escalated.createdAt)} から待っています）`,
+      );
+    }
+  } else if (merged)
     lines.push(`マージ: PR #${merged.marker?.attrs.pr} をマージしました`);
-  else if (t.stage === 'done') lines.push('完了');
 
   return lines.slice(0, MAX_LINES);
 }
