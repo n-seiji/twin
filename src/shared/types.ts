@@ -247,7 +247,7 @@ export interface TicketSummary {
 /** config.yaml（仕様書 5.2） */
 /**
  * 任せ方（last-blackhole/factory の ADR 0033 を参考）。どこまで本人を待たずに進めるか
- * - assist: ブランチの中の作業まで。PR を出す前に本人に聞く
+ * - assist: ブランチの中の作業まで。PR は出さず、マージもしない（エージェントが PR を出そうとしたら止めて聞く）
  * - supervised: PR（draft）を出すところまで。マージは本人
  * - dark: マージまで。デプロイは本人
  * どの段階でも、デプロイ・課金・データ削除・外部への送信は本人に聞く

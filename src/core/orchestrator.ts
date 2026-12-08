@@ -487,7 +487,7 @@ async function runTicketOnce(
       tracker.setSecrets(secrets);
     },
   });
-  // assist は PR を出す前に本人に聞く任せ方。アプリが勝手に PR を作らない（本人が「PR を作って続ける」を押したときだけ作る）
+  // assist は PR を出さない任せ方。アプリが勝手に PR を作らない（エージェントが出そうとしたらガードが止めて聞く。本人が「PR を作って続ける」を押したときだけ作る）
   const autoPr = config.autonomy !== 'assist';
 
   ticket = await tracker.getTicket(ref);

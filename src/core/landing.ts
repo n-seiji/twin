@@ -702,7 +702,7 @@ export async function landPullRequest(
     workflow,
   );
 
-  // 聞くときも、マージするときも ready にする（assist は PR を出す前に聞く決まりなので、本人が決めるまで ready にしない）。
+  // 聞くときも、マージするときも ready にする（assist は PR を出さない任せ方で、PR があるのは本人が作らせたときだけなので、本人が決めるまで ready にしない）。
   // draft の間は CI が飛ばされがちなので、チェックは ready にしたあとに読む
   let draft = status.draft;
   // ready の前に、チェックが 1 件でもあったか（skipped や neutral も）。draft のあいだに飛ばされたチェックの代わりに、ready のあとのチェックが走り出すのが遅れても、「無い」と読まないため

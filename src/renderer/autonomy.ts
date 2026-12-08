@@ -12,7 +12,7 @@ export const AUTONOMY_OPTIONS: {
 }[] = [
   {
     value: 'assist',
-    label: 'ブランチの中の作業まで任せる（PR を出す前に聞く）',
+    label: 'ブランチの中の作業まで任せる（PR は出さない）',
   },
   {
     value: 'supervised',
@@ -32,7 +32,7 @@ const INVESTIGATION_NOTE = '調査なら、報告を Issue にコメントしま
 export function afterCreateNote(autonomy: Autonomy): string {
   switch (autonomy) {
     case 'assist':
-      return `分身がすぐ着手し、ブランチの中の作業まで進めて、PR を出す前にあなたに聞きます。${INVESTIGATION_NOTE}`;
+      return `分身がすぐ着手し、ブランチの中の作業まで進めます。PR は出さず、マージもしません。${INVESTIGATION_NOTE}`;
     case 'supervised':
       return `分身がすぐ着手し、PR を出し、マージの前にあなたに聞きます。${INVESTIGATION_NOTE}`;
     case 'dark':
@@ -48,26 +48,33 @@ const station = (s: keyof typeof STAGE_LABEL): string =>
  * （landing の `confirmed || (autonomy === 'dark' && !humanNeeded)`。docs/spec.md 7.4、7.7）
  */
 export function autonomyMeaning(autonomy: Autonomy): string {
-  const work = `${station('implementation')}の変更はブランチの中に作ります。`;
   switch (autonomy) {
     case 'assist':
-      return `${work}PR を出す前と、${station('report')}の終わりのマージの前に、あなたに聞きます。`;
+      return `${station('implementation')}の変更はブランチの中に作るだけで、PR は出さず、マージもしません。分身が PR を出そうとしたら止めて、あなたに聞きます。`;
     case 'supervised':
       return `${station('implementation')}の変更を PR にして出すところまで、聞かずに進めます。${station('report')}の終わりで、マージするかを毎回あなたに聞きます。`;
     case 'dark':
-      return `${station('report')}の終わりのマージまで、聞かずに進めます。AI レビュアーが人の確認を求めたとき、変更が WORKFLOW.md の merge の基準（行数、ファイル数、守るパス）を超えたとき、確かめる手段が無いときは、マージの前に聞きます。`;
+      return `${station('report')}の終わりのマージまで、聞かずに進めます。AI レビュアーが人の確認を求めたとき、変更が WORKFLOW.md の merge の基準（行数、ファイル数、守るパス）を超えたとき、確かめる手段が無いとき、チェックの失敗やコンフリクトがあるときは、マージせずに聞きます。`;
   }
 }
 
-// PR を出す前に聞くかは任せ方で変わる（assist だけ）ので、「どの任せ方でも」の一覧には入れない。
-// ベースブランチへの操作は、分身の本体が行うマージ（dark では聞かずに進めうる）ではなく、エージェントが直接行うもの
-const ALWAYS_ASK_LABEL: Partial<Record<PermissionReason, string>> = {
-  merge_to_base: 'ベースブランチへの直接の push',
+// PR を出す前に聞くかは任せ方で変わる（assist だけ）ので、一覧には入れない（assist の文が言う）。
+// merge_to_base は、ベースブランチへの push と、エージェントが自分で PR をマージする操作（gh pr merge、gh api …/merge）の両方を止める
+const STOPPED_LABEL: Partial<Record<PermissionReason, string>> = {
+  merge_to_base: 'ベースブランチへの push と、分身自身による PR のマージ',
 };
 
-/** どの任せ方でも、止まって本人に聞く操作。ガードが止める種類（PERMISSION_REASONS）から作る */
-export const ALWAYS_ASK: { reason: PermissionReason; label: string }[] =
+export const STOPPED_HEADING = '分身が止めて、あなたに聞く操作';
+
+/** 止める操作が、コマンドの名前や形で見分けているだけであること（ガードの冒頭の断り書きと同じ） */
+export const STOPPED_NOTE =
+  'よくあるコマンドの形で見分けて止めます。これで全部を防げるわけではありません。';
+
+export const NOT_ASKED_HERE = 'このリポジトリでは聞きません';
+
+/** ガードが止めて本人に聞く種類（PERMISSION_REASONS）から作る。どの種類を実際に止めるかは、リポジトリの WORKFLOW.md（escalation.always）で変わる */
+export const STOPPED_OPERATIONS: { reason: PermissionReason; label: string }[] =
   PERMISSION_REASONS.filter((r) => r !== 'open_pr').map((reason) => ({
     reason,
-    label: ALWAYS_ASK_LABEL[reason] ?? (KIND_WORDS[reason] as string),
+    label: STOPPED_LABEL[reason] ?? (KIND_WORDS[reason] as string),
   }));
