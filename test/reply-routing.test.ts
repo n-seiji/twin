@@ -8,6 +8,7 @@ import { parseLandingReply } from '../src/core/landing';
 import { TwinService } from '../src/core/service';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
+import { MODEL_BUSY_MESSAGE, ModelBusyError } from '../src/core/readonly-model';
 import {
   REPLY_TIMEOUT_MESSAGE,
   UNCLEAR_NO_OPTION,
@@ -703,5 +704,67 @@ describe('interpretReply: モデルが返ってこないとき', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('interpretReply: 同時に読むのは 1 つだけ', () => {
+  const held = () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const agentFn = async (): Promise<AgentRunResult> => {
+      await gate;
+      return {
+        ok: true,
+        text: block({ kind: 'later' }),
+        costUsd: 0.01,
+        turns: 1,
+        blocked: [],
+      };
+    };
+    return { agentFn, release };
+  };
+
+  it('読み取り中にもう 1 回送ると、モデルを呼ばずに busy で断る。終われば、また送れる', async () => {
+    const { agentFn, release } = held();
+    const s = setup({ agentFn });
+    const first = interpret(s, 'あとで');
+    await vi.waitFor(() => expect(s.calls).toHaveLength(1));
+    const second = interpret(s, 'あとで');
+    await expect(second).rejects.toBeInstanceOf(ModelBusyError);
+    await expect(second).rejects.toThrow(MODEL_BUSY_MESSAGE);
+    expect(s.calls).toHaveLength(1);
+    release();
+    expect(await first).toMatchObject({ kind: 'later' });
+    expect(await interpret(s, 'あとで')).toMatchObject({ kind: 'later' });
+  });
+
+  it('「分身に聞く」の最中の振り分けも、振り分けの最中の「分身に聞く」も、busy', async () => {
+    const { agentFn, release } = held();
+    const s = setup({ agentFn });
+    const first = interpret(s, 'あとで');
+    await vi.waitFor(() => expect(s.calls).toHaveLength(1));
+    await expect(s.service.askTwin('q', [], auth)).rejects.toBeInstanceOf(
+      ModelBusyError,
+    );
+    release();
+    await first;
+  });
+
+  it('失敗して終わっても、鍵は戻る', async () => {
+    const s = setup({
+      agentFn: async () => ({
+        ok: false,
+        error: 'boom',
+        costUsd: 0,
+        turns: 0,
+        blocked: [],
+      }),
+    });
+    await expect(interpret(s, 'あとで')).rejects.toThrow(
+      'モデルの呼び出しに失敗',
+    );
+    await expect(interpret(s, 'あとで')).rejects.toThrow(
+      'モデルの呼び出しに失敗',
+    );
   });
 });

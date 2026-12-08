@@ -29,6 +29,7 @@ import { escalationAsk, parseEscalation } from '../shared/escalation';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
 import { loadChat } from './chat-store';
+import { ModelLock } from './readonly-model';
 import { interpretReply } from './reply-routing';
 import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
@@ -80,7 +81,8 @@ export class TwinService implements CoreRpc {
   private current?: { ticket: string; abort: AbortController };
   private lastStatus?: RunState['lastStatus'];
   private viewerLogin?: string;
-  private asking = false;
+  /** 読むだけのモデル呼び出し（分身に聞く、返答の振り分け）を、同時に 1 つにする */
+  private readonly modelLock = new ModelLock();
   /** 手順の変更の適用ややめるを、1 つずつ順に動かすための列（同じカードの読み書きが重ならないように） */
   private routeQueue: Promise<unknown> = Promise.resolve();
   private readonly agent?: typeof runAgent;
@@ -639,10 +641,8 @@ export class TwinService implements CoreRpc {
     history: unknown,
     auth: AuthCredentials,
   ): Promise<ChatMessage> {
-    if (this.asking) throw new Error('前の質問に答えている途中です');
-    this.asking = true;
-    try {
-      return await askTwin(
+    return this.modelLock.run(() =>
+      askTwin(
         {
           tracker: this.tracker,
           home: this.home,
@@ -652,10 +652,8 @@ export class TwinService implements CoreRpc {
         },
         question,
         history,
-      );
-    } finally {
-      this.asking = false;
-    }
+      ),
+    );
   }
 
   /**
@@ -678,6 +676,7 @@ export class TwinService implements CoreRpc {
         home: this.home,
         auth,
         agent: this.agent,
+        lock: this.modelLock,
       },
       ref,
       req,

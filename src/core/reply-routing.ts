@@ -14,7 +14,11 @@ import { runAgent } from './agent';
 import { chatErrorMessage } from './chat';
 import { trustedConsultation, trustedDenial } from './grants';
 import type { TwinHome } from './home';
-import { remainingBudget, runReadOnlyModel } from './readonly-model';
+import {
+  remainingBudget,
+  runReadOnlyModel,
+  type ModelLock,
+} from './readonly-model';
 import { redact } from './redact';
 import type { TicketRef } from './domain';
 import type { Tracker } from './tracker';
@@ -295,6 +299,8 @@ export interface ReplyDeps {
   /** テスト用に差し替えられるエージェント */
   agent?: typeof runAgent;
   now?: () => Date;
+  /** 「分身に聞く」と共有する、読むだけのモデル呼び出しの鍵 */
+  lock: ModelLock;
 }
 
 export async function interpretReply(
@@ -341,15 +347,17 @@ export async function interpretReply(
   const picked = numberOnly(req.text);
   if (picked !== undefined) return chooseOption(choice, picked, '');
 
-  const remaining = remainingBudget(home, now(), '返答を読み取れません');
-  const { result, timedOut } = await runReadOnlyModel({
-    home,
-    auth: deps.auth,
-    agent: deps.agent ?? runAgent,
-    now,
-    prompt: replyPrompt(escalation, req.text),
-    systemAppend: REPLY_SYSTEM_PROMPT,
-    remaining,
+  const { result, timedOut } = await deps.lock.run(async () => {
+    const remaining = remainingBudget(home, now(), '返答を読み取れません');
+    return runReadOnlyModel({
+      home,
+      auth: deps.auth,
+      agent: deps.agent ?? runAgent,
+      now,
+      prompt: replyPrompt(escalation, req.text),
+      systemAppend: REPLY_SYSTEM_PROMPT,
+      remaining,
+    });
   });
   if (timedOut) throw new Error(REPLY_TIMEOUT_MESSAGE);
   if (!result.ok) throw new Error(chatErrorMessage(result.error));

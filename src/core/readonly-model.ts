@@ -23,6 +23,36 @@ const CHAT_ABORT_GRACE_MS = 5_000;
 export const CHAT_TIMEOUT_MESSAGE =
   '答えが返ってきませんでした。もう一度聞いてください';
 
+export const MODEL_BUSY_MESSAGE =
+  '別の質問か返答を読み取っている途中です。終わってから、もう一度送ってください';
+
+/** 読むだけのモデル呼び出しが、いま動いているときに、もう 1 つ始めようとした */
+export class ModelBusyError extends Error {
+  readonly code = 'busy';
+  constructor() {
+    super(MODEL_BUSY_MESSAGE);
+    this.name = 'ModelBusyError';
+  }
+}
+
+/**
+ * 読むだけのモデル呼び出し（「分身に聞く」と返答の振り分け）は、同時に 1 つだけ。
+ * 並べると、どちらも予算の確認を通ってから呼ぶので、予算を超えて使える。待たせずに、後から来たほうを断る
+ */
+export class ModelLock {
+  private busy = false;
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.busy) throw new ModelBusyError();
+    this.busy = true;
+    try {
+      return await fn();
+    } finally {
+      this.busy = false;
+    }
+  }
+}
+
 /** 今月の予算の残り。尽きていれば、呼ぶ前に断る */
 export function remainingBudget(
   home: TwinHome,
