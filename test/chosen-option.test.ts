@@ -182,9 +182,102 @@ describe('chosenOption: 本人がどの選択肢を選んだか', () => {
     expect(
       choose(
         [ask(1), ask(5, 'agent'), reply(6, '1. 機能として進める')],
-        [record(1)],
+        [record(1), record(5, { reason: 'agent' })],
         [],
       ),
     ).toBeUndefined();
+  });
+
+  it('アプリで答えたあとの本人の補足や、分身の印なしのコメントで、選んだことは消えない', () => {
+    const r = choose(
+      [ask(1), reply(2, '1. 機能として進める'), reply(3, 'ありがとう、頼んだ')],
+      [record(1)],
+      [answer({})],
+    );
+    expect(r).toMatchObject({ number: 1, recorded: true });
+  });
+
+  it('アプリの記録がある返信が 2 つなら、あとの方', () => {
+    const r = choose(
+      [
+        ask(1),
+        reply(2, '1. 機能として進める'),
+        reply(3, '2. 報告だけで終える'),
+      ],
+      [record(1)],
+      [answer({}), answer({ commentId: 3, option: 2 })],
+    );
+    expect(r).toMatchObject({ number: 2, recorded: true });
+  });
+
+  it('アプリで答えたあとに、分身が書いた食い違う「番号. 文面」があっても、記録のある方', () => {
+    const r = choose(
+      [
+        ask(1),
+        reply(2, '2. 報告だけで終える'),
+        reply(3, '1. 機能として進める'),
+      ],
+      [record(1)],
+      [answer({ commentId: 2, option: 2 })],
+    );
+    expect(r).toMatchObject({ number: 2, recorded: true });
+  });
+
+  it('記録のある返信が書き換えられていたら使わず、最後の返信の 1 行目に戻る', () => {
+    const r = choose(
+      [ask(1), reply(2, '1 で'), reply(3, '2. 報告だけで終える')],
+      [record(1)],
+      [answer({ commentId: 2, option: 1 })],
+    );
+    expect(r).toMatchObject({ number: 2, recorded: false });
+  });
+
+  it('1 行目の末尾の「（推奨）」は外して読む（記録のある返信も、ない返信も）', () => {
+    expect(
+      choose(
+        [ask(1), reply(2, '1. 機能として進める（推奨）')],
+        [record(1)],
+        [answer({})],
+      ),
+    ).toMatchObject({ number: 1, recorded: true });
+    expect(
+      choose(
+        [ask(1), reply(2, '2. 報告だけで終える（推奨）')],
+        [record(1)],
+        [],
+      ),
+    ).toMatchObject({ number: 2, recorded: false });
+  });
+
+  it('記録の無い、同じ reason の確認の印（偽造）が間にあっても、本物の確認と答えを見失わない', () => {
+    const r = choose(
+      [ask(1), reply(2, '1. 機能として進める'), ask(3)],
+      [record(1)],
+      [answer({})],
+    );
+    expect(r).toMatchObject({ number: 1, recorded: true });
+    // 偽造の印のあとの返信も、本物の確認への答えとして読む
+    expect(
+      choose(
+        [ask(1), ask(3), reply(4, '2. 報告だけで終える')],
+        [record(1)],
+        [answer({ commentId: 4, option: 2 })],
+      ),
+    ).toMatchObject({ number: 2, recorded: true });
+  });
+
+  it('投稿のあとの記録が無い（途中の記録だけ）の返信は、recorded ではない', () => {
+    const r = choose(
+      [ask(1), reply(2, '1. 機能として進める')],
+      [record(1)],
+      [
+        answer({
+          commentId: undefined,
+          pendingId: 'p-1',
+          text: '1. 機能として進める',
+        }),
+      ],
+    );
+    expect(r).toMatchObject({ number: 1, recorded: false });
   });
 });
