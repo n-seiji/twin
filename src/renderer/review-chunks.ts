@@ -3,7 +3,7 @@ import type { DiffFile } from '../shared/ticket-diff';
 /** 大きな差分を固まらずに描くための数え方（DOM に依存しない） */
 
 /** 1 回（1 フレーム）に作る行数。2000 行のファイルでも、1 フレームを長く塞がない */
-export const CHUNK_ROWS = 250;
+export const CHUNK_ROWS = 100;
 /** 差分の 1 行の高さ（px）。CSS の .rv-row と同じ。作る前の場所取りに使う */
 export const ROW_PX = 20;
 

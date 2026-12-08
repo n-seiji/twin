@@ -1,0 +1,173 @@
+import { escapeHiddenChars } from '../shared/printable';
+import { clear, el } from './dom';
+import type { LineRef } from './review-diff';
+import { placeOf, type ReviewComment } from './review-send';
+
+/** 「PR を見る」画面の一番下（固定）の、指摘の入力。入力欄は 1 度だけ作り、状態が変わっても作り直さない（打ちかけの文と、フォーカスを残す） */
+
+export const NO_CONSULT_NOTE =
+  '分身がマージの確認を出したら、この指摘を渡せます';
+export const NO_OPTION_NOTE =
+  'いまの相談には、直してほしい点を渡す選択肢がありません。分身がマージの確認を出したら、この指摘を渡せます';
+export const STALE_COMMENT_NOTE = '前の版に付けた指摘';
+
+export interface BandState {
+  selected: LineRef | undefined;
+  comments: readonly ReviewComment[];
+  /** いまの変更の先頭のコミット。指摘のコミットと違えば、前の版に付けたもの */
+  head: string;
+  /** 渡せない理由（渡せるときは undefined） */
+  cannotSend: string | undefined;
+  /** 渡している途中（読み取り中、5 秒の取り消し待ち、送信中） */
+  busy: boolean;
+  note: string | undefined;
+}
+
+export interface BandHandlers {
+  /** 入力欄の文（「見た」「次」も含む）。返すと入力欄を空にする */
+  submit(text: string, andSend: boolean): boolean;
+  send(): void;
+  remove(id: string): void;
+  clearSelection(): void;
+}
+
+export interface Band {
+  root: HTMLElement;
+  sync(state: BandState): void;
+  /** 渡している途中の会話（分身の一言、数える行と取り消す） */
+  thread(nodes: Node[]): void;
+  focus(): void;
+}
+
+const NONE: BandState = {
+  selected: undefined,
+  comments: [],
+  head: '',
+  cannotSend: undefined,
+  busy: false,
+  note: undefined,
+};
+
+export function createBand(on: BandHandlers): Band {
+  let state = NONE;
+  const thread = el('div', { class: 'rv-thread', role: 'status' });
+  const list = el('ul', { class: 'rv-pending' });
+  const target = el('div', { class: 'rv-target' });
+  const note = el('p', { class: 'rv-note', role: 'status' });
+  const input = el('textarea', {
+    class: 'chat-input',
+    rows: '1',
+    'aria-label': '直してほしいところを分身に書く',
+    placeholder: '直してほしいところを分身に書く',
+  });
+  const add = el(
+    'button',
+    { type: 'button', class: 'secondary' },
+    '指摘に加える',
+  );
+  const send = el('button', { type: 'submit', class: 'chat-send' }, '');
+  const form = el(
+    'form',
+    { class: 'rv-form' },
+    el(
+      'div',
+      { class: 'chat-ask' },
+      input,
+      el('div', { class: 'rv-actions' }, add, send),
+    ),
+  );
+  const root = el(
+    'div',
+    { class: 'rv-band' },
+    thread,
+    list,
+    note,
+    target,
+    form,
+  );
+
+  const submit = (andSend: boolean) => {
+    if (on.submit(input.value, andSend)) input.value = '';
+  };
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (state.cannotSend === undefined) {
+      if (input.value.trim() || state.comments.length) submit(true);
+    } else submit(false);
+  });
+  add.addEventListener('click', () => submit(false));
+  input.addEventListener('keydown', (e) => {
+    // 日本語の変換を確定する Enter では送らない
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229)
+      return;
+    e.preventDefault();
+    form.requestSubmit();
+  });
+
+  const item = (c: ReviewComment) =>
+    el(
+      'li',
+      {},
+      placeOf(c)
+        ? el('code', {}, escapeHiddenChars(placeOf(c)!))
+        : el('span', { class: 'rv-whole' }, 'PR 全体'),
+      el('span', { class: 'rv-ctext' }, c.text),
+      state.head && c.head && c.head !== state.head
+        ? el('span', { class: 'rv-stale' }, STALE_COMMENT_NOTE)
+        : null,
+      el(
+        'button',
+        { type: 'button', class: 'link', onclick: () => on.remove(c.id) },
+        '消す',
+      ),
+    );
+
+  return {
+    root,
+    sync(next) {
+      state = next;
+      clear(list, ...next.comments.map(item));
+      list.hidden = !next.comments.length;
+      const reason =
+        next.cannotSend !== undefined && next.comments.length
+          ? next.cannotSend
+          : undefined;
+      note.textContent = next.note ?? reason ?? '';
+      note.hidden = !note.textContent;
+      clear(
+        target,
+        next.selected
+          ? el('code', {}, escapeHiddenChars(placeOf(next.selected)!))
+          : el(
+              'span',
+              { class: 'rv-hint' },
+              'PR 全体への指摘。行を押すと、その行に付きます',
+            ),
+        next.selected ? el('span', {}, 'への指摘') : null,
+        next.selected
+          ? el(
+              'button',
+              {
+                type: 'button',
+                class: 'secondary small',
+                onclick: on.clearSelection,
+              },
+              'PR 全体への指摘にする',
+            )
+          : null,
+      );
+      const sendable = next.cannotSend === undefined;
+      add.hidden = !sendable;
+      send.textContent = sendable
+        ? `分身に渡す${next.comments.length ? `（${next.comments.length} 件）` : ''}`
+        : '指摘に加える';
+      send.disabled = next.busy;
+      add.disabled = false;
+    },
+    thread: (nodes) => {
+      clear(thread, ...nodes);
+      thread.hidden = !nodes.length;
+    },
+    focus: () => input.focus({ preventScroll: true }),
+  };
+}
