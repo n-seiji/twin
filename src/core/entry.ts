@@ -128,6 +128,7 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
       const allowed = [
         'overview',
         'saveConfig',
+        'repoRoutes',
         'listTickets',
         'getTicket',
         'ticketAsk',

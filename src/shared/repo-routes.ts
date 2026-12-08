@@ -6,10 +6,3 @@ export interface RepoRoutes {
   routes?: Record<TicketKind, Stage[]>;
   error?: string;
 }
-
-// 手順の読み取りを renderer に渡す口（preload が出し、main が core に頼む）。まだ無い版でも画面は動くので、省けるものとして足す
-declare module './types' {
-  interface TwinApi {
-    repoRoutes?(): Promise<RepoRoutes[]>;
-  }
-}

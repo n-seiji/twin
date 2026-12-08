@@ -34,6 +34,8 @@ import {
 import { escalationAsk, parseEscalation } from '../shared/escalation';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
+import { readRepoRoutes } from './chat-routes';
+import type { RepoRoutes } from '../shared/repo-routes';
 import { loadChat } from './chat-store';
 import { ModelLock } from './readonly-model';
 import { interpretReply, recheckTypedReply } from './reply-routing';
@@ -144,6 +146,12 @@ export class TwinService implements CoreRpc {
   async saveConfig(config: TwinConfig): Promise<Overview> {
     this.home.saveConfig(normalizeConfig(config));
     return this.overview();
+  }
+
+  /** 手順の画面用。「分身に聞く」の材料と同じ読み方。読めない repo があっても、ほかは読む */
+  async repoRoutes(): Promise<RepoRoutes[]> {
+    const { repos, defaults } = this.home.loadConfig();
+    return readRepoRoutes(this.tracker, repos, defaults.base_branch);
   }
 
   async listTickets(): Promise<Ticket[]> {

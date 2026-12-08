@@ -4,6 +4,7 @@ import type { ChatMessage, ChatTurn } from './chat';
 import type { RecordedOperation } from './operations';
 import type { PermitOffer } from './permit';
 import type { ReplyInterpretation } from './reply';
+import type { RepoRoutes } from './repo-routes';
 import type { ChatProposal } from './route-change';
 import type { TicketDiffResult } from './ticket-diff';
 
@@ -313,6 +314,8 @@ export interface Overview {
 export interface CoreRpc {
   overview(): Promise<Overview>;
   saveConfig(config: TwinConfig): Promise<Overview>;
+  /** 設定の repo それぞれの、種類ごとの手順（読むだけ） */
+  repoRoutes(): Promise<RepoRoutes[]>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。Issue のコメントだけを読む */
@@ -446,6 +449,8 @@ export interface TwinApi {
   // ---- チケット ----
   overview(): Promise<Overview>;
   saveConfig(config: TwinConfig): Promise<Overview>;
+  /** 設定の repo それぞれの、種類ごとの手順（「手順と任せ方」の画面用） */
+  repoRoutes(): Promise<RepoRoutes[]>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。ホームの「あなたの番」用 */

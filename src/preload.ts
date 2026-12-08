@@ -34,6 +34,7 @@ const api: TwinApi = {
   },
   openLoginUrl: (url) => ipcRenderer.invoke('twin:openLoginUrl', url),
   overview: () => ipcRenderer.invoke('twin:overview'),
+  repoRoutes: () => ipcRenderer.invoke('twin:repoRoutes'),
   saveConfig: (config) => ipcRenderer.invoke('twin:saveConfig', config),
   listTickets: () => ipcRenderer.invoke('twin:listTickets'),
   getTicket: (id) => ipcRenderer.invoke('twin:getTicket', id),
