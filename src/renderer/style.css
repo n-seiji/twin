@@ -1401,23 +1401,24 @@ ol {
   color: var(--muted);
 }
 
-/* ---- 設定の画面 ---- */
+/* ---- 手順と任せ方の画面: 左寄せの 1 列。フォームは 880px まで、手順の線はもう少し広く使える ---- */
 .settings {
-  max-width: 640px;
+  max-width: 1040px;
   margin: 0;
 }
 
-.settings-head {
-  margin-bottom: 16px;
-}
-
 .settings section {
+  max-width: 880px;
   margin-bottom: 24px;
   padding-bottom: 24px;
   border-bottom: 1px solid var(--line);
 }
 
-.settings section:last-child {
+.settings section#procedure {
+  max-width: none;
+}
+
+.settings section:last-of-type {
   border-bottom: none;
 }
 
@@ -1430,11 +1431,13 @@ ol {
 /* 入力は中身の長さに合わせる。数字の欄を文章の欄と同じ幅にしない */
 .settings .field input[type='text'],
 .settings .field select,
-.settings .field textarea {
+.settings .field textarea,
+.settings > section > textarea {
   max-width: 480px;
 }
 
-.settings .field textarea {
+.settings .field textarea,
+.settings > section > textarea {
   field-sizing: content;
   min-height: 56px;
   max-height: 192px;
@@ -1447,6 +1450,122 @@ ol {
 
 .settings input[type='number'] {
   width: 12ch;
+}
+
+/* 任せ方: 選ぶ欄と、その意味を並べる。狭いと意味が下に回る */
+.deleg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 24px;
+}
+
+.deleg select {
+  width: 30em;
+  max-width: 100%;
+}
+
+.deleg-meaning {
+  flex: 1 1 20em;
+  max-width: 56ch;
+  margin: 4px 0 0;
+  color: var(--text-2);
+}
+
+.settings .ask-head {
+  margin: 16px 0 4px;
+}
+
+.ask-always {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* 手順: 駅の名前は 1 行だけ。種類ごとの行は 40px。線と丸はダイヤの .dg-cell と .mk を使う */
+.rt-cols,
+.rt-row {
+  display: grid;
+  grid-template-columns: 112px repeat(var(--n, 7), minmax(44px, 88px));
+}
+
+.rt-cols {
+  align-items: center;
+  height: 28px;
+  border-bottom: 1px solid var(--text);
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.rt-repo-name {
+  display: flex;
+  align-items: flex-end;
+  height: 24px;
+  margin: 0;
+  padding-bottom: 2px;
+  font-size: 12px;
+}
+
+h3.rt-repo-name {
+  font-weight: 700;
+}
+
+p.rt-repo-name {
+  color: var(--muted);
+}
+
+.rt-row {
+  height: 40px;
+  border-top: 1px solid var(--line);
+}
+
+.rt-kind {
+  display: flex;
+  align-items: center;
+}
+
+.rt-problem {
+  margin: 4px 0 8px;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.rt-foot {
+  margin-top: 12px;
+}
+
+.rt-foot .link {
+  margin-left: 8px;
+}
+
+.rt-keys {
+  display: flex;
+  gap: 16px;
+}
+
+.rt-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 設定の保存の帯。変更があるあいだ、画面の下に残る */
+.save-bar {
+  position: sticky;
+  bottom: -24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 880px;
+  margin-bottom: -24px;
+  padding: 8px 0 24px;
+  border-top: 1px solid var(--line-strong);
+  background: var(--bg);
 }
 
 .choice {

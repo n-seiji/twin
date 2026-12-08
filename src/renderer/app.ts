@@ -1,6 +1,7 @@
 import './style.css';
 import { mountConfig } from './config';
 import { mountMcp } from './mcp';
+import { mountProcedure } from './procedure-view';
 import { mountTickets } from './tickets';
 import { readinessProblem } from './readiness';
 import type {
@@ -51,13 +52,14 @@ app.innerHTML = `
   <div class="detail" id="detail"></div>
 
   <div class="settings" id="settings" hidden>
-  <div class="settings-head">
-    <button type="button" id="settingsBack" class="link back"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>戻る</button>
-  </div>
-  <section id="config"></section>
+  <section id="procedure"></section>
+  <section id="delegation"></section>
+  <section id="budget"></section>
+  <section id="repos"></section>
+  <section id="agentApp"></section>
   <section id="mcp"></section>
   <section>
-    <h2>Claude の認証</h2>
+    <h2>ログイン</h2>
     <form id="auth">
       <label class="choice">
         <input type="radio" name="mode" value="subscription" />
@@ -105,6 +107,8 @@ app.innerHTML = `
     </div>
     <ul id="checks"></ul>
   </section>
+  <p id="dataHome" class="muted"></p>
+  <div class="save-bar" id="saveBar" hidden></div>
   </div>
   </main>
   </div>
@@ -146,10 +150,6 @@ function showSettings(on: boolean): void {
   window.dispatchEvent(new CustomEvent('twin:settings', { detail: { on } }));
 }
 trustButton.addEventListener('click', () => showSettings(true));
-(document.getElementById('settingsBack') as HTMLButtonElement).addEventListener(
-  'click',
-  () => showSettings(false),
-);
 window.addEventListener('twin:view', (event) => {
   view = (event as CustomEvent<{ view: 'home' | 'diagram' }>).detail.view;
   showSettings(false);
@@ -177,8 +177,17 @@ markNav();
 ).addEventListener('click', () => showSettings(true));
 
 mountTickets(document.getElementById('tools') as HTMLElement, detail);
+const slot = (id: string) => document.getElementById(id) as HTMLElement;
+mountProcedure(slot('procedure'));
 mountConfig(
-  document.getElementById('config') as HTMLElement,
+  {
+    delegation: slot('delegation'),
+    budget: slot('budget'),
+    repos: slot('repos'),
+    agentApp: slot('agentApp'),
+    home: slot('dataHome'),
+    bar: slot('saveBar'),
+  },
   document.getElementById('overview') as HTMLSpanElement,
 );
 mountMcp(document.getElementById('mcp') as HTMLElement);
