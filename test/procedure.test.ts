@@ -61,6 +61,22 @@ describe('手順（repo ごとの、種類ごとの駅）', () => {
     expect(bug.filter((c) => c.last).map((c) => c.stage)).toEqual(['done']);
   });
 
+  it('通らない駅は、止まる駅のあいだにあるときだけ線が通る', () => {
+    const [block] = buildProcedure(['a/one'], [ok('a/one')]).repos;
+    if (!block || !('lines' in block)) throw new Error('lines expected');
+    const through = (i: number) =>
+      block.lines[i]!.cells.filter((c) => c.through).map((c) => c.stage);
+    // 調査: 課題と共有のあいだの 4 駅。記載の修正: 先頭の 3 駅は手順の外なので線も無い
+    expect(through(3)).toEqual([
+      'solutions',
+      'selection',
+      'implementation',
+      'review',
+    ]);
+    expect(through(2)).toEqual([]);
+    expect(through(0)).toEqual([]);
+  });
+
   it('読めなかった repo は、行の代わりに理由を持ち、ほかの repo は出る。駅の列は読めた repo の和', () => {
     const p = buildProcedure(
       ['a/one', 'a/two'],

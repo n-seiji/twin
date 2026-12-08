@@ -18,6 +18,8 @@ export interface ProcedureCell {
   /** 止まる最初と最後の駅（そこから外には線を引かない） */
   first: boolean;
   last: boolean;
+  /** 止まらない駅で、手順の途中にあるので線だけ通る */
+  through: boolean;
 }
 
 export interface ProcedureLine {
@@ -47,12 +49,16 @@ function lineOf(
   return {
     kind,
     name: KIND_NAME[kind],
-    cells: stations.map((stage, i) => ({
-      stage,
-      stops: route.includes(stage),
-      first: i === firstAt,
-      last: i === lastAt,
-    })),
+    cells: stations.map((stage, i) => {
+      const stops = route.includes(stage);
+      return {
+        stage,
+        stops,
+        first: stops && i === firstAt,
+        last: stops && i === lastAt,
+        through: !stops && i > firstAt && i < lastAt,
+      };
+    }),
   };
 }
 
