@@ -120,12 +120,7 @@ export function mountProcedure(section: HTMLElement): void {
   let seq = 0;
   const load = () => {
     const mine = ++seq;
-    const read = window.twin.repoRoutes;
-    void (
-      read
-        ? read()
-        : Promise.reject(new Error('この版では、手順を読む口がありません'))
-    ).then(
+    void window.twin.repoRoutes().then(
       (loaded) => {
         if (mine !== seq) return;
         clear(
