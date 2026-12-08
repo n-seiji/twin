@@ -149,4 +149,15 @@ describe('相談が来たとき、返答の下書きに入れる文', () => {
     expect(pendingReply(s, T, options, 'merge')).toBe('2. a.ts:3\nnull');
     expect(pendingReply(s, T, options, 'merge_head')).toBeUndefined();
   });
+  it('最後に見た先頭のコミットと違う版に付けた指摘は、前の版の行番号と印を付ける', () => {
+    const s = memory();
+    saveSeen(s, T, 'new-head', 'g', new Set());
+    savePending(s, T, [
+      { ...c({ path: 'a.ts', line: 3, text: 'null' }), head: 'old-head' },
+      { ...c({ path: 'b.ts', line: 4, text: 'ok' }), head: 'new-head' },
+    ]);
+    expect(pendingReply(s, T, options, 'merge')).toBe(
+      '2. a.ts:3（前の版の行番号）\nnull\n\nb.ts:4\nok',
+    );
+  });
 });

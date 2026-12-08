@@ -87,6 +87,15 @@ export function loadSeen(
   return { seen, changed: undefined };
 }
 
+/** 最後に見た変更の先頭のコミット（まだ開いていなければ undefined）。画面の外で指摘を文にするとき、前の版の指摘かの比べに使う */
+export function lastHead(
+  store: KeyValueStore,
+  ticket: string,
+): string | undefined {
+  const v = read(store, SEEN + ticket);
+  return isRecord(v) && typeof v.head === 'string' ? v.head : undefined;
+}
+
 function validComment(v: unknown): ReviewComment | undefined {
   if (!isRecord(v)) return undefined;
   const { id, text, head, path, line, removed } = v;
@@ -140,6 +149,6 @@ export function pendingReply(
   const comments = loadPending(store, ticket);
   const option = fixOption(options, reason);
   return comments.length && option
-    ? composeFixReply(option.number, comments)
+    ? composeFixReply(option.number, comments, lastHead(store, ticket))
     : undefined;
 }
