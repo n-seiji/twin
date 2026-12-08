@@ -6,6 +6,7 @@ import {
   gitsFor,
   resolveGitTrust,
   type Exec,
+  type ExecCapped,
   type Workspaces,
 } from './workspace';
 
@@ -14,6 +15,8 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 /** --attr-source を持つ最初の git */
 const MIN_GIT: readonly [number, number] = [2, 40];
 
+/** git の出力をここまで読んだら止める（この先は truncated）。パースしたあとの大きさの上限（diff-parse.ts）とは別に、読み込みのメモリを守る */
+export const DIFF_MAX_BYTES = 16 * 1024 * 1024;
 /** 差分の計算に git へ許す時間 */
 export const DIFF_TIMEOUT_MS = 30_000;
 /** git のエラーは、先頭がコマンドの行で、原因は末尾にあるので、末尾を残す */
@@ -85,6 +88,8 @@ async function assertGitVersion(exec: Exec): Promise<string | undefined> {
 export interface TicketDiffInput {
   workspaces: Pick<Workspaces, 'findWorkspace'>;
   exec: Exec;
+  /** 差分の読み取り。省けば本物の git を動かす */
+  execCapped?: ExecCapped;
   repo: string;
   /** 作業ブランチ（branchName で決めたもの） */
   branch: string;
@@ -115,11 +120,11 @@ export async function computeTicketDiff(
       return failure('no_worktree', '作業用のコピー（worktree）がありません');
     const trust = resolveGitTrust(found.root, found.workspace);
     assertWorkspaceGit(trust);
-    const text = await gitsFor(i.exec, trust).ticket(
+    const read = await gitsFor(i.exec, trust, i.execCapped).ticketCapped(
       diffArgs(i.baseBranch, i.branch),
-      { timeoutMs: i.timeoutMs ?? DIFF_TIMEOUT_MS },
+      { timeoutMs: i.timeoutMs ?? DIFF_TIMEOUT_MS, maxBytes: DIFF_MAX_BYTES },
     );
-    const parsed = parseUnifiedDiff(text);
+    const parsed = parseUnifiedDiff(read.stdout);
     if (parsed.files.length === 0)
       return failure('no_changes', 'ベースブランチからの変更がありません');
     return {
@@ -131,7 +136,7 @@ export async function computeTicketDiff(
         groups: i.groups?.length
           ? reconcileReviewGroups(i.groups, parsed.files)
           : [],
-        truncated: parsed.truncated,
+        truncated: parsed.truncated || read.truncated,
       },
     };
   } catch (error) {

@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { computeTicketDiff } from '../src/core/ticket-diff';
-import { execTool, Workspaces, type Exec } from '../src/core/workspace';
+import {
+  execTool,
+  execToolCapped,
+  Workspaces,
+  type Exec,
+} from '../src/core/workspace';
 
 const tmp = (p: string) =>
   fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `twin-${p}-`)));
@@ -190,6 +195,19 @@ describe('computeTicketDiff（本物の git で）', () => {
     expect(r).toMatchObject({ ok: false, error: { kind: 'git_too_old' } });
   });
 
+  it('上限を超える大きな差分は、git_failed ではなく、読めた分を truncated つきで返す', async () => {
+    const { root, ws } = repo();
+    // 18MB（git の出力がこの上限を超える）。行は短くして、行の数の上限ではなく、バイトの上限に当てる
+    write(ws, 'big.txt', 'abcdefghi\n'.repeat(1_800_000));
+    git(ws, 'add', 'big.txt');
+    git(ws, 'commit', '-qm', 'big');
+    const r = await run(root);
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    expect(r.diff.truncated).toBe(true);
+    const big = r.diff.files.find((f) => f.path === 'big.txt');
+    expect(big).toMatchObject({ status: 'added', truncated: true });
+  }, 60_000);
+
   it('worktree が無ければ no_worktree', async () => {
     const { root, ws } = repo();
     git(root, 'worktree', 'remove', '--force', ws);
@@ -243,18 +261,16 @@ describe('computeTicketDiff（本物の git で）', () => {
     expect(r).toMatchObject({ ok: false, error: { kind: 'git_failed' } });
   });
 
-  it('git にはタイムアウトを渡す', async () => {
+  it('git にはタイムアウトと読み取りの上限を渡す', async () => {
     const { root } = repo();
-    const seen: (number | undefined)[] = [];
-    const exec: Exec = (cmd, args, opts) => {
-      if (cmd === 'git' && args.includes('diff')) seen.push(opts.timeoutMs);
-      return execFor(root)(cmd, args, opts);
-    };
+    const seen: { timeoutMs?: number; maxBytes: number }[] = [];
     await run(root, {
-      exec,
-      workspaces: new Workspaces(exec),
+      execCapped: (cmd, args, opts) => {
+        seen.push({ timeoutMs: opts.timeoutMs, maxBytes: opts.maxBytes });
+        return execToolCapped(cmd, args, opts);
+      },
       timeoutMs: 1234,
     });
-    expect(seen).toEqual([1234]);
+    expect(seen).toEqual([{ timeoutMs: 1234, maxBytes: 16 * 1024 * 1024 }]);
   });
 });

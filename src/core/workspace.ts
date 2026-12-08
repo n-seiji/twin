@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { augmentedPath } from './env';
@@ -14,6 +14,12 @@ export type Exec = (
   opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
 ) => Promise<string>;
 
+const childEnv = (extra: Record<string, string> | undefined) => ({
+  ...process.env,
+  PATH: augmentedPath(process.env.PATH),
+  ...extra,
+});
+
 export const execTool: Exec = (cmd, args, opts) =>
   new Promise((resolve, reject) => {
     execFile(
@@ -21,11 +27,7 @@ export const execTool: Exec = (cmd, args, opts) =>
       args,
       {
         cwd: opts.cwd,
-        env: {
-          ...process.env,
-          PATH: augmentedPath(process.env.PATH),
-          ...opts.env,
-        },
+        env: childEnv(opts.env),
         maxBuffer: 16 * 1024 * 1024,
         ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}),
       },
@@ -39,6 +41,83 @@ export const execTool: Exec = (cmd, args, opts) =>
         else resolve(stdout);
       },
     );
+  });
+
+/** 上限を超える出力のコマンド向けに、stderr のうち残す末尾の大きさ。エラーの原因は末尾にある */
+const STDERR_TAIL_BYTES = 64 * 1024;
+
+export type ExecCapped = (
+  cmd: string,
+  args: string[],
+  opts: {
+    cwd?: string;
+    env?: Record<string, string>;
+    timeoutMs?: number;
+    /** stdout をここまで読んだら、コマンドを止める */
+    maxBytes: number;
+  },
+) => Promise<{ stdout: string; truncated: boolean }>;
+
+/**
+ * execTool と同じ起動（引数の配列、シェルなし、同じ env と cwd）で、stdout を流しながら読む。
+ * execFile の maxBuffer は超えるとエラーにするので、大きな出力を「途中まで」として扱えない。
+ * 上限、時間切れ、エラーのどれでも子プロセスを止める。上限で止めたときは、途中で切れた最後の行を落とす
+ */
+export const execToolCapped: ExecCapped = (cmd, args, opts) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd,
+      env: childEnv(opts.env),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const out: Buffer[] = [];
+    let size = 0;
+    let capped = false;
+    let timedOut = false;
+    let stderr = Buffer.alloc(0);
+    const timer = opts.timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          child.kill('SIGKILL');
+        }, opts.timeoutMs)
+      : undefined;
+    const fail = (message: string) => {
+      clearTimeout(timer);
+      child.kill('SIGKILL');
+      reject(new Error(`${cmd} ${args.join(' ')}: ${message}`));
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (capped) return;
+      const room = opts.maxBytes - size;
+      if (chunk.length > room) {
+        out.push(chunk.subarray(0, room));
+        size += room;
+        capped = true;
+        child.kill('SIGKILL');
+        return;
+      }
+      out.push(chunk);
+      size += chunk.length;
+    });
+    // 読まないと子が詰まるので読み捨てつつ、末尾だけ残す
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr = Buffer.concat([stderr, chunk]).subarray(-STDERR_TAIL_BYTES);
+    });
+    child.on('error', (error) => fail(error.message));
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const all = Buffer.concat(out);
+      if (capped) {
+        const lastNewline = all.lastIndexOf(0x0a);
+        resolve({
+          stdout: all.subarray(0, lastNewline + 1).toString('utf8'),
+          truncated: true,
+        });
+      } else if (timedOut) fail('（時間切れ）');
+      else if (code !== 0)
+        fail(stderr.toString('utf8').trim() || `終了コード ${String(code)}`);
+      else resolve({ stdout: all.toString('utf8'), truncated: false });
+    });
   });
 
 /**
@@ -107,12 +186,20 @@ export interface Gits {
   trust: GitTrust;
   /** 作業用のコピーの中の git（status、HEAD、差分）。.git の指す先を毎回確かめる */
   ticket: Git;
+  /** ticket と同じ git を、stdout の上限つきで動かす。上限で止めたら truncated */
+  ticketCapped: (
+    args: string[],
+    opts: { timeoutMs?: number; maxBytes: number },
+  ) => Promise<{ stdout: string; truncated: boolean }>;
   /** root clone での git（fetch、ls-remote、worktree、参照）。作業用のコピーのファイルを読まない */
   root: Git;
   assertWorkspace: () => void;
   /** 作業用のコピーで動かすフック（シェル）の中の git も、同じ安全な設定で動くようにする環境変数（.git の指す先を確かめてから渡す） */
   hookEnv: () => Record<string, string>;
 }
+
+const SAFE_ARGS = SAFE_CONFIG.flatMap((c) => ['-c', c]);
+const GIT_ENV = { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
 
 const runGit = (
   exec: Exec,
@@ -121,14 +208,18 @@ const runGit = (
   env: Record<string, string>,
   timeoutMs?: number,
 ): Promise<string> =>
-  exec('git', [...SAFE_CONFIG.flatMap((c) => ['-c', c]), ...args], {
+  exec('git', [...SAFE_ARGS, ...args], {
     cwd,
-    env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+    env: { ...env, ...GIT_ENV },
     timeoutMs,
   });
 
 /** 分身の本体が作業用のコピーで動かす git は、すべてここを通す */
-export function gitsFor(exec: Exec, t: GitTrust): Gits {
+export function gitsFor(
+  exec: Exec,
+  t: GitTrust,
+  execCapped: ExecCapped = execToolCapped,
+): Gits {
   const run = (
     args: string[],
     cwd: string,
@@ -149,6 +240,19 @@ export function gitsFor(exec: Exec, t: GitTrust): Gits {
         },
         opts?.timeoutMs,
       );
+    },
+    ticketCapped: async (args, opts) => {
+      assertWorkspaceGit(t);
+      return execCapped('git', [...SAFE_ARGS, ...args], {
+        cwd: t.workspace,
+        env: {
+          ...GIT_ENV,
+          GIT_DIR: t.gitDir,
+          GIT_COMMON_DIR: t.commonDir,
+          GIT_WORK_TREE: t.workspace,
+        },
+        ...opts,
+      });
     },
     root: (args) =>
       run(args, t.root, { GIT_DIR: t.commonDir, GIT_WORK_TREE: t.root }),
