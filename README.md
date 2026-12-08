@@ -25,8 +25,8 @@ pnpm dev              # アプリを開発モードで起動（mise run dev で�
 
 起動したら次の順に設定する。
 
-1. 右上の「設定」: 扱うリポジトリ（`owner/repo`）、任せ方、予算を保存する。Claude の認証（サブスクリプションでログインするか API キー）を選ぶ
-2. 同じ「設定」の下の「確認」: 「確認を実行」で、gh・ghq・hop と Agent SDK が使えるかを見る。起動時に、ツール（`tools`）と Entire だけは自動で確かめ、足りないものがあればホームの上に知らせる（費用のかかる Agent SDK の確認は押したときだけ）
+1. 上の帯の「手順と任せ方」: 扱うリポジトリ（`owner/repo`）、任せ方、予算を保存する。Claude の認証（サブスクリプションでログインするか API キー）を選ぶ
+2. 同じ画面の下の「確認」: 「確認を実行」で、gh・ghq・hop と Agent SDK が使えるかを見る。起動時に、ツール（`tools`）と Entire だけは自動で確かめ、足りないものがあればホームの上に知らせる（費用のかかる Agent SDK の確認は押したときだけ）
 3. 左の列: 「新しい課題を渡す」の「Issue を作って任せる」で、Issue を作ってそのまま分身を始める。既存の Issue を任せるか、チケットを選んで「始める」もできる
 
 分身は Issue に経緯（各ステージの成果、判断、AI レビュー、本人への質問）を書きながら進め、次のどれかで止まる。
@@ -52,7 +52,7 @@ pnpm dev              # アプリを開発モードで起動（mise run dev で�
 
 ### MCP
 
-「設定」の MCP から、MCP サーバーを追加・削除し、ブラウザでログインできる。中身は同梱の Claude Code の `claude mcp add / list / remove / login` で、設定は Claude Code のユーザー設定（`~/.claude.json`）に入る。
+「手順と任せ方」の MCP から、MCP サーバーを追加・削除し、ブラウザでログインできる。中身は同梱の Claude Code の `claude mcp add / list / remove / login` で、設定は Claude Code のユーザー設定（`~/.claude.json`）に入る。
 
 - 普段の Claude Code でつないだ MCP（claude.ai のコネクタを含む）も、そのまま分身が使える。分身のエージェントは Claude Code の設定（ユーザー・プロジェクト）を読み込んで動くため
 - ヘッダーや環境変数に入れた API キーは Claude Code の設定に渡すだけで、twin は保存しない。リモートの MCP は、なるべく「ブラウザでログイン」（OAuth）を使う
