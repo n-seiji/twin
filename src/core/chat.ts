@@ -1,7 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import {
   CHAT_TURN_MAX_CHARS,
   mentionedTickets,
@@ -23,7 +20,7 @@ import type {
   Ticket,
   TicketComment,
 } from '../shared/types';
-import { runAgent, type AgentRunResult } from './agent';
+import { runAgent } from './agent';
 import {
   buildChatContext,
   CHAT_MAX_MENTIONED,
@@ -32,7 +29,11 @@ import {
 import { readRepoRoutes, routesContext } from './chat-routes';
 import { appendChat, loadChat, CHAT_MAX_STORED } from './chat-store';
 import type { TwinHome } from './home';
-import { monthSpend, type RunRecord } from './orchestrator';
+import {
+  CHAT_TIMEOUT_MESSAGE,
+  remainingBudget,
+  runReadOnlyModel,
+} from './readonly-model';
 import { redact } from './redact';
 import { validateProposal } from './route-proposal';
 import { readRunLogs } from './run-log';
@@ -44,16 +45,11 @@ import type { Tracker } from './tracker';
  * 答えは文字として返すだけで、コマンドとして読まない。
  */
 
-/** 1 回の質問に使ってよい費用の上限。材料を渡して答えさせるだけなので、実行より小さい */
-export const CHAT_MAX_BUDGET_USD = 0.5;
-/** 道具が無いので 1 ターンで終わる */
-const CHAT_MAX_TURNS = 1;
-/** モデルの呼び出しを待つ上限。これを過ぎたら中止して、質問を受け付けられる状態に戻す */
-export const CHAT_TIMEOUT_MS = 120_000;
-/** 中止してから、モデルの呼び出しが結果（費用）を返すのを待つ上限 */
-const CHAT_ABORT_GRACE_MS = 5_000;
-export const CHAT_TIMEOUT_MESSAGE =
-  '答えが返ってきませんでした。もう一度聞いてください';
+export {
+  CHAT_MAX_BUDGET_USD,
+  CHAT_TIMEOUT_MESSAGE,
+  CHAT_TIMEOUT_MS,
+} from './readonly-model';
 /** 判断待ちの相談の見出しを読みに行く、チケットの数の上限（コメントを 1 件ずつ読むため） */
 const MAX_ASK_READS = 20;
 
@@ -131,11 +127,7 @@ export async function askTwin(
   const askedAt = now().toISOString();
 
   const config = home.loadConfig();
-  const remaining = config.claude.monthly_budget_usd - monthSpend(home, now());
-  if (remaining <= 0)
-    throw new Error(
-      `今月の予算（$${config.claude.monthly_budget_usd}）に達しています。設定で上限を変えるまで聞けません`,
-    );
+  const remaining = remainingBudget(home, now(), '聞けません');
 
   let tickets: Ticket[];
   let viewer: string;
@@ -234,71 +226,15 @@ export async function askTwin(
   });
   const fullContext = `${context}\n\n${routesContext(repoRoutes, loadChat(home, CHAT_MAX_STORED))}`;
 
-  const agent = deps.agent ?? runAgent;
-  // 道具が無いので作業用のコピーは要らない。空の一時ディレクトリを、cwd として渡すだけ
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-chat-'));
-  const abort = new AbortController();
-  let timedOut = false;
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      abort.abort();
-      resolve('timeout');
-    }, CHAT_TIMEOUT_MS);
+  const { result, timedOut } = await runReadOnlyModel({
+    home,
+    auth: deps.auth,
+    agent: deps.agent ?? runAgent,
+    now,
+    prompt: chatPrompt(fullContext, history, question),
+    systemAppend: CHAT_SYSTEM_PROMPT,
+    remaining,
   });
-  let result: AgentRunResult = {
-    ok: false,
-    error: CHAT_TIMEOUT_MESSAGE,
-    costUsd: 0,
-    turns: 0,
-    blocked: [],
-  };
-  try {
-    const running = agent({
-      prompt: chatPrompt(fullContext, history, question),
-      systemAppend: CHAT_SYSTEM_PROMPT,
-      cwd,
-      twinHome: home.dir,
-      auth: deps.auth,
-      guard: {
-        workspace: cwd,
-        baseBranch: config.defaults.base_branch,
-        readOnly: true,
-      },
-      noTools: true,
-      maxTurns: CHAT_MAX_TURNS,
-      model: config.claude.model,
-      maxBudgetUsd: Math.min(CHAT_MAX_BUDGET_USD, remaining),
-      signal: abort.signal,
-      onEvent: () => {},
-    });
-    const first = await Promise.race([running, timeout]);
-    if (first !== 'timeout') result = first;
-    else {
-      // 中止に応えて返ってくれば、使った費用を記録できる。返ってこなければ待たずに諦める
-      const grace = new Promise<undefined>((r) =>
-        setTimeout(r, CHAT_ABORT_GRACE_MS, undefined).unref(),
-      );
-      const settled = await Promise.race([
-        running.catch(() => undefined),
-        grace,
-      ]);
-      if (settled) result = { ...settled, ok: false };
-    }
-  } finally {
-    clearTimeout(timer);
-    fs.rmSync(cwd, { recursive: true, force: true });
-  }
-
-  home.appendJsonl('runs.jsonl', {
-    ticket: 'chat',
-    role: 'chat',
-    ok: result.ok,
-    costUsd: result.costUsd,
-    turns: result.turns,
-    at: now().toISOString(),
-  } satisfies RunRecord);
 
   if (timedOut) throw new Error(CHAT_TIMEOUT_MESSAGE);
   if (!result.ok) throw new Error(chatErrorMessage(result.error));
