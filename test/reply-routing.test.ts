@@ -88,15 +88,17 @@ function setup(
 ) {
   const body = opts.body ?? MERGE_BODY;
   const writes: string[] = [];
+  const bodies: unknown[] = [];
   const labels = [
     { name: 'twin' },
     { name: 'twin:kind/feature' },
     { name: 'twin:implementation' },
     ...(opts.needsHuman === false ? [] : [{ name: 'twin:needs-human' }]),
   ];
-  const gh: GhApi = async (method, p) => {
+  const gh: GhApi = async (method, p, sent) => {
     if (method !== 'GET') {
       writes.push(`${method} ${p}`);
+      bodies.push(sent);
       throw new Error(`書き込みは起きないはず: ${method} ${p}`);
     }
     if (p === 'user') return { login: 'me' };
@@ -180,7 +182,7 @@ function setup(
     { onRunEvent: () => {}, onRunState: () => {} },
     { tracker: new Tracker(gh), workspaces: {} as Workspaces, agent },
   );
-  return { service, home, calls, writes };
+  return { service, home, calls, writes, bodies };
 }
 
 const interpretRaw = (
@@ -962,17 +964,39 @@ describe('interpretReply: 選択肢を選ばず、方針として渡す', () => 
     expect(s.calls).toHaveLength(0);
   });
 
-  it('送ると、方針の返答として Issue に書く経路（sendTypedReply）に乗る', async () => {
+  it('送ると、方針の返答として Issue に書く経路（sendTypedReply）に乗り、書く文は方針の形（選択肢の選びではない）', async () => {
     const s = setup({
       body: AGENT_BODY('agent', ['A 案で進める', 'B 案で進める']),
       reply: { text: block({ kind: 'direction' }) },
     });
     const r = await s.service.interpretReply(ID, 10, NOT_OPTION, auth);
     if (r.kind !== 'direction') throw new Error('direction のはず');
-    // 書き込みの経路まで行くと、このテストの GitHub は書き込みを断る。断られる地点が、書き込みの直前であること
+    // このテストの GitHub は書き込みを断る。断られる地点（書き込みの直前）で、書こうとした本文を確かめる
     await expect(
       s.service.sendTypedReply(ID, r.interpretationId, auth),
     ).rejects.toThrow(/書き込みは起きないはず: POST/);
+    expect(s.writes).toEqual(['POST repos/me/app/issues/1/comments']);
+    expect(s.bodies).toEqual([{ body: composeDirection(NOT_OPTION) }]);
+  });
+
+  it('方針を渡せない確認（記録が変わって、渡せない reason になった）への預かり済みの方針は、送らない', async () => {
+    const s = setup({
+      body: AGENT_BODY('investigation_widen', [
+        '機能として進める',
+        '報告だけで終える',
+      ]),
+    });
+    const id = (
+      s.service as unknown as { typedReplies: TypedReplyStore }
+    ).typedReplies.put({
+      ticket: ID,
+      consultationId: 10,
+      text: composeDirection('まだ広げないで'),
+    });
+    await expect(s.service.sendTypedReply(ID, id, auth)).rejects.toThrow(
+      /方針だけを渡すことはできなくなっています/,
+    );
+    expect(s.writes).toEqual([]);
   });
 });
 

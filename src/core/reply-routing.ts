@@ -88,9 +88,6 @@ export const UNCLEAR_NO_OPTION =
 /** 選択肢が出ていない（許可の記録が無い許可の文面）ときの聞き返し */
 export const UNCLEAR_NOT_OFFERED =
   'その選択肢は、この画面には出ていません。ほかの番号か、方針を書いてください';
-/** 方針を渡せない確認（文を読まずに別の処理に倒れる確認）の聞き返し */
-export const UNCLEAR_NO_DIRECTION =
-  'この確認には、選択肢を選ばずに方針だけを渡すことはできません。番号で選んでください';
 /** 書いて答える選択肢だが、文では選べない（記録が無く、文面が表に無い）とき */
 export const DIRECTION_INSTEAD =
   'その選択肢は文では選べないので、選択肢は選ばず、この文を方針として分身に渡します';
@@ -310,7 +307,7 @@ const directionDecision = (
 export function decideDirection(c: ChoiceInput): Decision {
   const route = directionRoute(c.reason, c.escalation.options);
   if (route.kind === 'unclear')
-    return { kind: 'unclear', question: UNCLEAR_NO_DIRECTION };
+    return { kind: 'unclear', question: route.question };
   if (route.kind === 'option') return chooseOption(c, route.number, c.typed);
   return directionDecision(c);
 }

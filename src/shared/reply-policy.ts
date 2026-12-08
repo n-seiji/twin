@@ -195,22 +195,111 @@ export type DirectionRoute =
   /** この番号の「書く」選択肢に、入力として渡す */
   | { kind: 'option'; number: number }
   /** 渡せない（文が読まれない、または読まれ方が違う）。固定の聞き返しにする */
-  | { kind: 'unclear' };
+  | { kind: 'unclear'; question: string };
+
+/** 方針を渡せない確認の、一般の聞き返し */
+const NO_DIRECTION =
+  'この確認には、選択肢を選ばずに方針だけを渡すことはできません。番号で選んでください';
+const WIDEN_NO_DIRECTION =
+  'この確認には、方針だけを渡せません。「機能として進める」は画面のボタンで、「報告だけで終える」は、そう打つか番号で選んでください';
+const GAP_NO_DIRECTION =
+  'この確認には、方針だけを渡せません。「種類を元に戻してレビューする」か「変更を捨てて調査として報告する」を、番号か内容で選んでください';
+
+type DirectionRule =
+  /** 分身が返答の全文を読むだけ。選択肢を選ばない文も、方針として渡してよい */
+  | { hold: true; why: string }
+  /** この文面の「書く」選択肢に、入力として渡す（その確認が、この形の返答だけを読むため） */
+  | { option: string; why: string }
+  /** 渡さず、固定の文で聞き返す */
+  | { unclear: string; why: string };
+
+const AGENT_READS =
+  '次の実行で分身が返答の全文を読むだけで、プログラムが返答から決めることは無い';
+const GRANT_ONLY =
+  '許可は、アプリが記録した「許可する」の返答からだけ作られる。ほかの返答は許可にならず、分身に伝わるだけ';
 
 /**
- * 選択肢のどれも選ばない文の行き先を、相談の reason から決める。
- * 着地の確認（merge、merge_blocked）は、返答の 1 行目が選択肢でなければ「直す」に倒れ、書いた文は修正の依頼として使われるので、
- * 同じ形になる「直してほしい点を書く」に渡す。merge_head は、選択肢でない返答は文を読まずに再レビューに倒れるので、文を渡せない。
- * それ以外は、分身が返答の全文を読むだけで、選択肢を読む仕組みが無い（PR の作り直しの合図と許可は、別の形の返答だけを読む）
+ * 選択肢を選ばない文（方針）を、reason ごとにどう扱うか。次の実行が、返答の中身ではなく「返答があること」だけで動く確認では、
+ * 方針を渡すと、選んでいない選択肢が実行される。そういう確認は渡さない（聞き返す、または書く選択肢に入れる）。
+ * REASON_POLICY の reason を、すべて決める（足したら、型が、ここを決めるまで通らない）。
+ * 根拠は core/orchestrator.ts と landing.ts の、返答のあとの動き
+ */
+export const DIRECTION_POLICY = {
+  merge: {
+    option: FIX,
+    why: '着地は 1 行目が選択肢でなければ「直す」に倒れ、書いた文を修正の依頼にする',
+  },
+  merge_blocked: {
+    option: FIX,
+    why: '着地は 1 行目が選択肢でなければ「直す」に倒れ、書いた文を修正の依頼にする',
+  },
+  merge_head: {
+    unclear: NO_DIRECTION,
+    why: '選択肢でない返答は、文を読まずに再レビューに倒れるだけ',
+  },
+  open_pr: { hold: true, why: GRANT_ONLY },
+  merge_to_base: { hold: true, why: GRANT_ONLY },
+  deploy: { hold: true, why: GRANT_ONLY },
+  payment: { hold: true, why: GRANT_ONLY },
+  data_deletion: { hold: true, why: GRANT_ONLY },
+  external_send: { hold: true, why: GRANT_ONLY },
+  agent: { hold: true, why: AGENT_READS },
+  low_confidence: { hold: true, why: AGENT_READS },
+  wontdo: { hold: true, why: AGENT_READS },
+  review_gap: {
+    unclear: GAP_NO_DIRECTION,
+    why: '返答が何であっても、あると、レビューを飛ばして次のステージに進む（orchestrator の answeredEscalation）',
+  },
+  review_blocked: {
+    hold: true,
+    why: '次の実行は PR と作業用のコピーの実際の状態を読み直して決める。返答は分身に伝わる',
+  },
+  reviewer: {
+    hold: true,
+    why: '返答のあとはレビューをやり直す（承認は返答では作られない）。返答は分身に伝わる',
+  },
+  disagreement: {
+    hold: true,
+    why: '返答があると、指摘の回数が数え直しになるだけ。承認は返答では作られず、返答は分身に伝わる',
+  },
+  max_turns: {
+    hold: true,
+    why: '返答は上限を変えない（上限は設定で、本人が変える）。同じステージを、返答を伝えてやり直す',
+  },
+  no_route: { hold: true, why: AGENT_READS },
+  investigation_widen: {
+    unclear: WIDEN_NO_DIRECTION,
+    why: '返答が何であっても、あると、調査が機能に広がる（orchestrator の answeredEscalation）',
+  },
+  pr_failed: {
+    option: WRITE,
+    why: 'PR は返答に関係なくアプリが作る。「方針を書いて指示する」の形の返答だけが、方針を持った実装のやり直しとして読まれる',
+  },
+  pr_closed: {
+    option: WRITE,
+    why: '返答があると、実装の最初は閉じた PR を聞かずに通す。「方針を書いて指示する」の形の返答なら、方針を持った実装のやり直しになる',
+  },
+  request_cap: { hold: true, why: GRANT_ONLY },
+} as const satisfies Record<keyof typeof REASON_POLICY, DirectionRule>;
+
+/**
+ * 選択肢のどれも選ばない文の行き先を、相談の reason から決める（DIRECTION_POLICY）。
+ * 記録が無い確認（reason が undefined）は、選択肢が読み取れない相談と同じに、方針として渡す。
+ * 表に無い reason は、プログラムが何を読むか分からないので渡さない
  */
 export function directionRoute(
   reason: string | undefined,
   options: { number: number; text: string; needsInput: boolean }[],
 ): DirectionRoute {
-  if (reason === 'merge' || reason === 'merge_blocked') {
-    const fix = options.find((o) => o.text === FIX && o.needsInput);
-    return fix ? { kind: 'option', number: fix.number } : { kind: 'unclear' };
-  }
-  if (reason === 'merge_head') return { kind: 'unclear' };
-  return { kind: 'direction' };
+  if (reason === undefined) return { kind: 'direction' };
+  if (!Object.hasOwn(DIRECTION_POLICY, reason))
+    return { kind: 'unclear', question: NO_DIRECTION };
+  const rule: DirectionRule =
+    DIRECTION_POLICY[reason as keyof typeof DIRECTION_POLICY];
+  if ('hold' in rule) return { kind: 'direction' };
+  if ('unclear' in rule) return { kind: 'unclear', question: rule.unclear };
+  const target = options.find((o) => o.text === rule.option && o.needsInput);
+  return target
+    ? { kind: 'option', number: target.number }
+    : { kind: 'unclear', question: NO_DIRECTION };
 }

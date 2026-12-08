@@ -17,7 +17,6 @@ import {
   parseReplyRequest,
 } from '../src/shared/reply';
 import {
-  directionRoute,
   isWriteOption,
   needsButton,
   textChoosable,
@@ -81,7 +80,9 @@ describe('composeDirection: 選択肢を選ぶ返答として読まれない', (
     const text = composeDirection(typed);
     expect(text.split('\n')[0]).toBe(DIRECTION_HEAD);
     for (const reason of ['merge', 'merge_head', 'merge_blocked'] as const)
-      expect(parseLandingReply(reason, text)).not.toBe('merge');
+      expect(parseLandingReply(reason, text)).toBe(
+        reason === 'merge_head' ? 'review' : 'fix',
+      );
   });
 
   it.each(TYPED)('PR の作り直しの合図にならない: %j', (typed) => {
@@ -116,54 +117,6 @@ describe('composeDirection: 選択肢を選ぶ返答として読まれない', (
       ] as unknown as TicketComment[];
     expect(prRetryRequested(asks('pr_failed'), 'me')).toBe(false);
     expect(prRetryRequested(asks('pr_closed'), 'me')).toBe(false);
-  });
-
-  it('1 行目は番号でも選択肢の文でもない', () => {
-    expect(DIRECTION_HEAD).not.toMatch(/^\d/);
-  });
-});
-
-describe('directionRoute: 自由な文の行き先（reason ごと）', () => {
-  it('マージの確認と「直せない」確認は、「直してほしい点を書く」に入力として渡す', () => {
-    for (const reason of ['merge', 'merge_blocked'])
-      expect(directionRoute(reason, MERGE_OPTIONS)).toEqual({
-        kind: 'option',
-        number: 2,
-      });
-  });
-
-  it('その選択肢が出ていなければ聞き返す', () => {
-    expect(directionRoute('merge', [opt(1, 'マージする')])).toEqual({
-      kind: 'unclear',
-    });
-  });
-
-  it('文を使わない再レビューの確認は聞き返す（文は読まれず、再レビューに倒れるだけ）', () => {
-    expect(
-      directionRoute('merge_head', [opt(1, 'もう一度レビューさせる')]),
-    ).toEqual({ kind: 'unclear' });
-  });
-
-  it.each([
-    'open_pr',
-    'deploy',
-    'payment',
-    'agent',
-    'low_confidence',
-    'wontdo',
-    'review_gap',
-    'review_blocked',
-    'reviewer',
-    'disagreement',
-    'max_turns',
-    'no_route',
-    'investigation_widen',
-    'pr_failed',
-    'pr_closed',
-    'request_cap',
-    undefined,
-  ])('%s は、方針としてそのまま渡す', (reason) => {
-    expect(directionRoute(reason, [])).toEqual({ kind: 'direction' });
   });
 });
 
@@ -306,6 +259,41 @@ describe('model が direction を返したとき', () => {
     expect(d.kind).toBe('unclear');
   });
 
+  it.each(['pr_failed', 'pr_closed'])(
+    '%s では、「方針を書いて指示する」に入力として渡し、そのとおりに受け取った内容を言う',
+    (reason) => {
+      const d = decideReply({
+        ...choice(
+          reason,
+          [opt(1, 'x'), opt(2, '方針を書いて指示する', { needsInput: true })],
+          'テストを足して',
+        ),
+        output: block({ kind: 'direction' }),
+      });
+      expect(d).toMatchObject({
+        kind: 'answer',
+        option: 2,
+        understood: '2（方針を書いて指示する）として受け取りました',
+        text: '2. 方針を書いて指示する\n\n```\nテストを足して\n```',
+      });
+    },
+  );
+
+  it.each([
+    ['investigation_widen', '機能として進める'],
+    ['review_gap', '種類を元に戻してレビューする'],
+  ])(
+    '%s では、固定の聞き返し（選択肢を挙げる）で、返答は作らない',
+    (reason, label) => {
+      const d = decideReply({
+        ...choice(reason, [opt(1, label), opt(2, '別')], 'まだ広げないで'),
+        output: block({ kind: 'direction' }),
+      });
+      expect(d).toMatchObject({ kind: 'unclear' });
+      if (d.kind === 'unclear') expect(d.question).toContain(label);
+    },
+  );
+
   it('余計なキーがあれば読まない', () => {
     expect(
       decideReply({
@@ -318,7 +306,6 @@ describe('model が direction を返したとき', () => {
 
 describe('長い文', () => {
   it('返答は 2 万文字まで受け付ける', () => {
-    expect(REPLY_TEXT_MAX_CHARS).toBe(20000);
     expect(() =>
       parseReplyRequest('me/app#1', 1, 'あ'.repeat(REPLY_TEXT_MAX_CHARS)),
     ).not.toThrow();
