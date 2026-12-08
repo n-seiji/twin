@@ -54,6 +54,7 @@ app.innerHTML = `
   <div class="settings" id="settings" hidden>
   <section id="procedure"></section>
   <section id="delegation"></section>
+  <section id="stopped"></section>
   <section id="budget"></section>
   <section id="repos"></section>
   <section id="agentApp"></section>
@@ -178,7 +179,7 @@ markNav();
 
 mountTickets(document.getElementById('tools') as HTMLElement, detail);
 const slot = (id: string) => document.getElementById(id) as HTMLElement;
-mountProcedure(slot('procedure'));
+mountProcedure(slot('procedure'), slot('stopped'));
 mountConfig(
   {
     delegation: slot('delegation'),

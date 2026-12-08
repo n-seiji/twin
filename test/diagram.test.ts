@@ -6,6 +6,7 @@ import {
   type Row,
 } from '../src/renderer/diagram';
 import { DEFAULT_ROUTES } from '../src/core/domain';
+import { buildProcedure } from '../src/renderer/procedure';
 import type { Stage, Ticket, TicketAsk, TicketKind } from '../src/shared/types';
 
 const NOW = Date.parse('2026-12-01T01:00:00Z');
@@ -200,6 +201,31 @@ describe('buildDiagram: 行の印', () => {
     // 解決策と選択は手順に無いが、課題と実装のあいだなので線を通す
     expect(cells[1]!.line).toBe(true);
     expect(cells[2]!.line).toBe(true);
+    // 飛ばす駅には印を付けない。「まだ着いていない駅」の印（todo、中空の丸）とは別に読めるようにする
+    expect(cells[1]!.mark).toBeUndefined();
+    expect(cells[2]!.mark).toBeUndefined();
+    expect(cells[3]!.mark).toBe('todo');
+  });
+
+  it('飛ばす駅は、手順の画面の「通らない駅」（through）と同じ駅になる', () => {
+    for (const kind of ['bug', 'docs', 'investigation'] as const) {
+      const row = rowOf(
+        build([t(1, 'problem', { kind, route: DEFAULT_ROUTES[kind] })]),
+        1,
+      );
+      const [block] = buildProcedure([
+        { repo: 'me/app', routes: DEFAULT_ROUTES },
+      ]).repos;
+      if (!block || !('lines' in block)) throw new Error('lines expected');
+      const line = block.lines.find((l) => l.kind === kind)!;
+      // 手順の画面は、手順に載る駅すべてを列にするので、ダイヤの列（このチケットだけ）に出る駅どうしで比べる
+      const stations = row.cells.map((c) => c.stage);
+      expect(row.cells.filter((c) => c.line).map((c) => c.stage)).toEqual(
+        line.cells
+          .filter((c) => c.through && stations.includes(c.stage))
+          .map((c) => c.stage),
+      );
+    }
   });
 
   it('いまの段階が手順に無いときも、その駅にいまの印を付け、前を済み、後を中空にする', () => {

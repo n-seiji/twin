@@ -1472,10 +1472,6 @@ ol {
   color: var(--text-2);
 }
 
-.settings .ask-head {
-  margin: 16px 0 4px;
-}
-
 .ask-always {
   display: flex;
   flex-wrap: wrap;
@@ -1484,11 +1480,26 @@ ol {
   color: var(--text-2);
 }
 
-/* 手順: 駅の名前は 1 行だけ。種類ごとの行は 40px。線と丸はダイヤの .dg-cell と .mk を使う */
+/* 外された種類は、聞かないことが読めるよう、弱く出して理由を添える */
+.ask-always .ask-off {
+  color: var(--muted);
+}
+
+.ask-always .ask-off .muted {
+  margin-left: 8px;
+}
+
+/* 手順: 駅の名前は 1 行だけ。種類ごとの行は 40px。線と丸はダイヤの .dg-cell と .mk を使う。
+   駅の列が 44px を下回らないよう、狭いときは枠の中で横に送る（ページごとはみ出させない） */
+.rt {
+  overflow-x: auto;
+}
+
 .rt-cols,
 .rt-row {
   display: grid;
   grid-template-columns: 112px repeat(var(--n, 7), minmax(44px, 88px));
+  min-width: calc(112px + var(--n, 7) * 44px);
 }
 
 .rt-cols {
@@ -1540,17 +1551,6 @@ p.rt-repo-name {
 
 .rt-foot .link {
   margin-left: 8px;
-}
-
-.rt-keys {
-  display: flex;
-  gap: 16px;
-}
-
-.rt-key {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
 }
 
 /* 設定の保存の帯。変更があるあいだ、画面の下に残る */
@@ -2124,6 +2124,31 @@ code {
 .dg-row.fin .dg-cell.il::before,
 .dg-row.fin .dg-cell.ir::after {
   background: var(--muted);
+}
+
+/* 手順に無い駅（飛ばす駅）は、印が無く、線が点線になる。まだ着いていない駅の印（中空の丸）とは別。ダイヤと手順の画面で同じ */
+.dg-cell.thru::before {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--rail) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+.dg-cell.thru.il::before {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--text) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+.dg-row.fin .dg-cell.thru.il::before {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--muted) 0 4px,
+    transparent 4px 8px
+  );
 }
 
 .dg-cell > .mk {

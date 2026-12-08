@@ -1,26 +1,30 @@
 import { KIND_NAME, STAGE_LABEL, type Stage } from '../shared/types';
-import '../shared/repo-routes';
+import { NOT_ASKED_HERE, STOPPED_HEADING, STOPPED_NOTE } from './autonomy';
 import { clear, el, errorText } from './dom';
 import {
   buildProcedure,
+  buildStopped,
   type Procedure,
   type ProcedureLine,
   type RepoProcedure,
+  type RepoStopped,
 } from './procedure';
+import type { RepoRoutes } from '../shared/repo-routes';
 
 /**
  * 「手順と任せ方」の手順。repo ごとに、種類ごとの手順を、ダイヤと同じ駅と線で描く。
- * 塗りの丸は止まる駅、中空の丸は通らない駅。朱は「あなたの番」だけに使うので、ここには出さない
+ * 塗りの丸は手順にある駅。手順の途中で手順に無い駅は、印を付けず、点線の線だけが通る（ダイヤの飛ばした駅と同じ。
+ * 中空の丸は「まだ着いていない駅」の印なので、ここでは使わない）。朱は「あなたの番」だけに使うので、ここには出さない
  */
 
 /** 手順の変更を頼む例。「分身に聞く」が提案にできる形（バグの手順に、無い駅を足す）にしてある */
 export const CHANGE_EXAMPLE = `${KIND_NAME.bug}の手順に${STAGE_LABEL.solutions}を足して`;
 
-const dot = (stage: Stage, stops: boolean): HTMLElement =>
+const dot = (stage: Stage): HTMLElement =>
   el('i', {
-    class: `mk ${stops ? 'passed' : 'todo'}`,
+    class: 'mk passed',
     role: 'img',
-    'aria-label': `${STAGE_LABEL[stage]}: ${stops ? '止まる' : '通らない'}`,
+    'aria-label': `${STAGE_LABEL[stage]}: 通る`,
   });
 
 function lineRow(line: ProcedureLine): HTMLElement {
@@ -36,8 +40,13 @@ function lineRow(line: ProcedureLine): HTMLElement {
           : '';
       return el(
         'span',
-        { class: `dg-cell${lines}`, title: STAGE_LABEL[c.stage] },
-        dot(c.stage, c.stops),
+        {
+          class: `dg-cell${lines}`,
+          title: c.stops
+            ? STAGE_LABEL[c.stage]
+            : `${STAGE_LABEL[c.stage]}（通らない）`,
+        },
+        c.stops ? dot(c.stage) : null,
       );
     }),
   );
@@ -49,13 +58,15 @@ function repoBlock(r: RepoProcedure, several: boolean): HTMLElement {
     { class: 'rt-repo' },
     el(several ? 'h3' : 'p', { class: 'rt-repo-name' }, r.repo),
     'lines' in r
-      ? el('div', {}, ...r.lines.map(lineRow))
+      ? el(
+          'div',
+          {},
+          ...r.lines.map(lineRow),
+          r.ignored ? el('p', { class: 'rt-problem' }, r.ignored) : null,
+        )
       : el('p', { class: 'rt-problem' }, r.problem),
   );
 }
-
-const key = (stops: boolean, text: string): HTMLElement =>
-  el('span', { class: 'rt-key' }, dot('problem', stops), text);
 
 function howToChange(): HTMLElement {
   return el(
@@ -79,12 +90,6 @@ function howToChange(): HTMLElement {
         },
         'ホームで頼む',
       ),
-    ),
-    el(
-      'p',
-      { class: 'rt-keys muted' },
-      key(true, '止まる'),
-      key(false, '通らない'),
     ),
   );
 }
@@ -112,11 +117,51 @@ function procedureView(p: Procedure): HTMLElement[] {
   ];
 }
 
+function stoppedBlock(r: RepoStopped, several: boolean): HTMLElement {
+  return el(
+    'div',
+    { class: 'rt-repo' },
+    several ? el('h3', { class: 'rt-repo-name' }, r.repo) : null,
+    'ops' in r
+      ? el(
+          'ul',
+          { class: 'ask-always' },
+          ...r.ops.map((o) =>
+            el(
+              'li',
+              { class: o.asks ? '' : 'ask-off' },
+              o.label,
+              o.asks ? null : el('span', { class: 'muted' }, NOT_ASKED_HERE),
+            ),
+          ),
+        )
+      : el('p', { class: 'rt-problem' }, r.problem),
+  );
+}
+
+/** 止める操作は、WORKFLOW.md の escalation.always で repo ごとに変わるので、repo ごとに出す */
+function stoppedView(loaded: RepoRoutes[]): HTMLElement[] {
+  const stopped = buildStopped(loaded);
+  if (!stopped.length)
+    return [
+      el('h2', {}, STOPPED_HEADING),
+      el('p', { class: 'muted' }, '扱うリポジトリを設定すると、ここに出ます'),
+    ];
+  return [
+    el('h2', {}, STOPPED_HEADING),
+    el('p', { class: 'muted' }, STOPPED_NOTE),
+    ...stopped.map((r) => stoppedBlock(r, stopped.length > 1)),
+  ];
+}
+
 /**
- * 設定の画面を開いたとき、設定を保存したときに読み直す。読み直すのは手順の部分だけで、下の設定の入力には触れない。
+ * 設定の画面を開いたとき、設定を保存したときに読み直す。読み直すのは手順と止める操作の部分だけで、下の設定の入力には触れない。
  * 読めるまでは前の表示を残す
  */
-export function mountProcedure(section: HTMLElement): void {
+export function mountProcedure(
+  section: HTMLElement,
+  stopped: HTMLElement,
+): void {
   let seq = 0;
   const load = () => {
     const mine = ++seq;
@@ -126,24 +171,19 @@ export function mountProcedure(section: HTMLElement): void {
         clear(
           section,
           el('h2', {}, '手順'),
-          ...procedureView(
-            buildProcedure(
-              loaded.map((r) => r.repo),
-              loaded,
-            ),
-          ),
+          ...procedureView(buildProcedure(loaded)),
         );
+        clear(stopped, ...stoppedView(loaded));
       },
       (error: unknown) => {
         if (mine !== seq) return;
+        const problem = (text: string) =>
+          el('p', { class: 'rt-problem' }, `${text}: ${errorText(error)}`);
+        clear(section, el('h2', {}, '手順'), problem('手順を読めませんでした'));
         clear(
-          section,
-          el('h2', {}, '手順'),
-          el(
-            'p',
-            { class: 'rt-problem' },
-            `手順を読めませんでした: ${errorText(error)}`,
-          ),
+          stopped,
+          el('h2', {}, STOPPED_HEADING),
+          problem('止める操作を読めませんでした'),
         );
       },
     );

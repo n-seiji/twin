@@ -1,4 +1,5 @@
 import type { RepoRoutes } from '../shared/repo-routes';
+import { STOPPED_OPERATIONS } from './autonomy';
 import {
   KIND_NAME,
   STAGE_LABEL,
@@ -15,10 +16,10 @@ export interface ProcedureCell {
   stage: Stage;
   /** この種類の手順にある駅。無い駅は通らない */
   stops: boolean;
-  /** 止まる最初と最後の駅（そこから外には線を引かない） */
+  /** 手順の最初と最後の駅（そこから外には線を引かない） */
   first: boolean;
   last: boolean;
-  /** 止まらない駅で、手順の途中にあるので線だけ通る */
+  /** 手順に無い駅で、手順の途中にあるので、線だけが通る（印は付けない。点線で描く） */
   through: boolean;
 }
 
@@ -29,7 +30,11 @@ export interface ProcedureLine {
 }
 
 export type RepoProcedure = { repo: string } & (
-  | { lines: ProcedureLine[] }
+  | {
+      lines: ProcedureLine[];
+      /** 手順の決まりを守っていないので使わなかった上書きを、repo につき 1 行で */
+      ignored?: string;
+    }
   | { problem: string }
 );
 
@@ -65,29 +70,51 @@ function lineOf(
 export const unreadable = (error: string | undefined): string =>
   `WORKFLOW.md を読めなかったので、手順を出せません${error ? `: ${error}` : ''}`;
 
-/** 設定の repo の順に、読んだ手順を行にする。読めなかった repo と、結果に無い repo は、行の代わりに理由を持つ */
-export function buildProcedure(
-  repos: readonly string[],
-  loaded: readonly RepoRoutes[],
-): Procedure {
-  const byRepo = new Map(loaded.map((r) => [r.repo, r]));
-  const readable = repos.flatMap((repo) => {
-    const routes = byRepo.get(repo)?.routes;
-    return routes ? [routes] : [];
-  });
+const ignoredLine = (ignored: NonNullable<RepoRoutes['ignoredRoutes']>) =>
+  `WORKFLOW.md の${ignored
+    .map(
+      (i) =>
+        `「${KIND_NAME[i.kind]}」の手順は、決まりに合わないので使っていません（${i.reason}）`,
+    )
+    .join('。')}。そこは既定の手順で描いています`;
+
+/** 読んだ手順を、設定の repo の順（repoRoutes が返す順）に行にする。読めなかった repo は、行の代わりに理由を持つ */
+export function buildProcedure(loaded: readonly RepoRoutes[]): Procedure {
+  const readable = loaded.flatMap((r) => (r.routes ? [r.routes] : []));
   const stations = ORDER.filter((s) =>
     readable.some((routes) => TICKET_KINDS.some((k) => routes[k].includes(s))),
   );
   return {
     stations,
-    repos: repos.map((repo): RepoProcedure => {
-      const found = byRepo.get(repo);
-      if (!found?.routes) return { repo, problem: unreadable(found?.error) };
-      const { routes } = found;
+    repos: loaded.map((found): RepoProcedure => {
+      const { repo, routes, ignoredRoutes } = found;
+      if (!routes) return { repo, problem: unreadable(found.error) };
       return {
         repo,
         lines: TICKET_KINDS.map((k) => lineOf(k, routes[k], stations)),
+        ...(ignoredRoutes?.length
+          ? { ignored: ignoredLine(ignoredRoutes) }
+          : {}),
       };
     }),
   };
+}
+
+/** 止める操作を、repo ごとに。外した種類は、聞かないことが分かるように asks を偽にする */
+export type RepoStopped = { repo: string } & (
+  | { ops: { reason: string; label: string; asks: boolean }[] }
+  | { problem: string }
+);
+
+export function buildStopped(loaded: readonly RepoRoutes[]): RepoStopped[] {
+  return loaded.map(({ repo, escalationAlways, error }): RepoStopped => {
+    if (!escalationAlways) return { repo, problem: unreadable(error) };
+    return {
+      repo,
+      ops: STOPPED_OPERATIONS.map((o) => ({
+        ...o,
+        asks: escalationAlways.includes(o.reason),
+      })),
+    };
+  });
 }
