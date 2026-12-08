@@ -12,6 +12,15 @@ import {
 import { loadPending, savePending } from '../src/renderer/review-store';
 import type { ReviewView } from '../src/renderer/review-view';
 
+const FIX_OPTIONS = [
+  {
+    number: 2,
+    text: '直してほしい点を書く',
+    consequence: '',
+    needsInput: true,
+  },
+];
+
 const ID = 'me/app#1';
 const KEY = 'me/app#1@10';
 const target: ReplyTarget = {
@@ -213,7 +222,7 @@ describe('answered: 渡した返答に入っていた指摘だけが、役目を
     const sent = composeFixReply(2, [a]);
     savePending(t.store, ID, [a, b]);
     t.views[0]!.removeSent = vi.fn();
-    expect(t.host.answered(ID, sent)).toBe(true);
+    expect(t.host.answered(ID, KEY, sent)).toBe(true);
     expect(t.views[0]!.removeSent).toHaveBeenCalledWith(['a']);
   });
 
@@ -222,15 +231,15 @@ describe('answered: 渡した返答に入っていた指摘だけが、役目を
     savePending(t.store, ID, [a]);
     const sent = composeFixReply(2, [a]);
     savePending(t.store, ID, [a, b]);
-    expect(t.host.answered(ID, sent)).toBe(true);
+    expect(t.host.answered(ID, KEY, sent)).toBe(true);
     expect(loadPending(t.store, ID).map((c) => c.id)).toEqual(['b']);
   });
 
   it('指摘を含まない返答（ほかの選択肢、質問への答え）では、指摘を消さず、何も外していないと返す', () => {
     const t = setup();
     savePending(t.store, ID, [a, b]);
-    expect(t.host.answered(ID, '1')).toBe(false);
-    expect(t.host.answered(ID, '3. 書き直して')).toBe(false);
+    expect(t.host.answered(ID, KEY, '1')).toBe(false);
+    expect(t.host.answered(ID, KEY, '3. 書き直して')).toBe(false);
     expect(loadPending(t.store, ID)).toHaveLength(2);
   });
 
@@ -238,7 +247,36 @@ describe('answered: 渡した返答に入っていた指摘だけが、役目を
     const t = setup();
     t.setConsult({ optionNumber: undefined });
     savePending(t.store, ID, [a]);
-    expect(t.host.answered(ID, composeFixReply(2, [a]))).toBe(false);
+    expect(t.host.answered(ID, KEY, composeFixReply(2, [a]))).toBe(false);
+    expect(loadPending(t.store, ID)).toHaveLength(1);
+  });
+
+  it('返答を渡すと実行が始まり、相談が待っているものでなくなっても、見ていたあいだに控えた選択肢の番号で片付ける', async () => {
+    const t = setup();
+    savePending(t.store, ID, [a, b]);
+    await t.host.open(ID);
+    // 相談を見ているあいだ（数えているあいだの 1 秒ごとの確認、一覧の読み直し）に番号を控える
+    expect(t.host.isShown(KEY)).toBe(true);
+    // 実行が始まり、返事より先に実行の知らせが届いた
+    t.setConsult(undefined);
+    expect(t.host.answered(ID, KEY, composeFixReply(2, [a]))).toBe(true);
+    expect(t.views[0]!.removeSent).toHaveBeenCalledWith(['a']);
+  });
+
+  it('相談の画面の外（ホームや面）で見た相談の番号も、surface のときに控える', () => {
+    const t = setup();
+    t.setConsult(undefined);
+    savePending(t.store, ID, [a]);
+    t.host.surface(ID, KEY, FIX_OPTIONS, 'merge');
+    expect(t.host.answered(ID, KEY, composeFixReply(2, [a]))).toBe(true);
+    expect(loadPending(t.store, ID)).toHaveLength(0);
+  });
+
+  it('控えていない相談では、片付けない（失うより、二重に渡すほうが安い）', () => {
+    const t = setup();
+    t.setConsult(undefined);
+    savePending(t.store, ID, [a]);
+    expect(t.host.answered(ID, KEY, composeFixReply(2, [a]))).toBe(false);
     expect(loadPending(t.store, ID)).toHaveLength(1);
   });
 
@@ -246,20 +284,13 @@ describe('answered: 渡した返答に入っていた指摘だけが、役目を
     const t = setup();
     savePending(t.store, ID, [a, b]);
     const sent = `${composeFixReply(2, [a])}\n\nあと、テストも`;
-    expect(t.host.answered(ID, sent)).toBe(true);
+    expect(t.host.answered(ID, KEY, sent)).toBe(true);
     expect(loadPending(t.store, ID).map((c) => c.id)).toEqual(['b']);
   });
 });
 
 describe('surface: 渡せなかった指摘を、相談の返答の下書きに入れる', () => {
-  const options = [
-    {
-      number: 2,
-      text: '直してほしい点を書く',
-      consequence: '',
-      needsInput: true,
-    },
-  ];
+  const options = FIX_OPTIONS;
   it('相談を初めて見たときに 1 度だけ。見たときに指摘が無かった相談には、あとから足した指摘を入れない（画面で渡せる）', () => {
     const t = setup();
     expect(t.host.surface(ID, KEY, options, 'merge')).toBe(false);

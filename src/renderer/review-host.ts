@@ -4,7 +4,7 @@ import type { TicketDiffResult } from '../shared/ticket-diff';
 import type { ConversationDeps } from './conversation-view';
 import { errorText } from './dom';
 import type { ReplyFlow } from './reply-flow';
-import { sentComments } from './review-send';
+import { fixOption, sentComments } from './review-send';
 import {
   loadPending,
   pendingReply,
@@ -54,10 +54,12 @@ export interface ReviewHost {
   /** 実行が止まった。変更の先頭のコミットが変わっていれば、読み直す */
   ran(id: string): void;
   /**
-   * 打った文の返答を渡し終えた（text は、渡した文）。その文に入っていた指摘だけが役目を終える。
-   * 文に入っていない指摘（渡している間に足した、別の返答だった）は残す。何か外したら true
+   * 打った文の返答を渡し終えた（key はその相談、text は渡した文）。その文に入っていた指摘だけが役目を終える。
+   * 文に入っていない指摘（渡している間に足した、別の返答だった）は残す。何か外したら true。
+   * 返答を渡すと実行が始まり、返事より先に実行の知らせが届くので、そのときにはもう相談は「待っている」ものではなくなっている。
+   * 指摘を渡せる選択肢の番号は、相談を見ているあいだに控えたものを使う
    */
-  answered(id: string, text: string): boolean;
+  answered(id: string, key: string, text: string): boolean;
   /** 相談が出たとき、渡せなかった指摘を返答の下書きに入れる（相談ごとに 1 度。書きかけの下書きは上書きしない） */
   surface(
     ticketId: string,
@@ -78,6 +80,13 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
   let current: { id: string; view: ReviewView } | undefined;
   let opening: string | undefined;
   const surfaced = new Set<string>();
+  /** 相談（鍵）ごとの、指摘を渡せる選択肢の番号。見ていたあいだに控える */
+  const fixOptions = new Map<string, number>();
+  const note = (c: ReviewConsult | undefined) => {
+    if (c?.optionNumber !== undefined)
+      fixOptions.set(c.target.key, c.optionNumber);
+    return c;
+  };
 
   const ticketOf = (id: string) => deps.tickets().find((t) => t.id === id);
 
@@ -142,17 +151,23 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
       return Boolean(
         t &&
         current &&
-        deps.consultFor(t)?.target.key === key &&
+        note(deps.consultFor(t))?.target.key === key &&
         deps.onScreen(current.view.input),
       );
     },
-    refresh: () => current?.view.refresh(),
+    refresh() {
+      const t = current && ticketOf(current.id);
+      if (t) note(deps.consultFor(t));
+      current?.view.refresh();
+    },
     ran: (id) => {
       if (current?.id === id) void current.view.reload(true);
     },
-    answered(id, text) {
+    answered(id, key, text) {
       const ticket = ticketOf(id);
-      const option = ticket && deps.consultFor(ticket)?.optionNumber;
+      const option =
+        fixOptions.get(key) ??
+        (ticket ? deps.consultFor(ticket)?.optionNumber : undefined);
       if (option === undefined) return false;
       const view = current?.id === id ? current.view : undefined;
       const pending = view ? view.comments() : loadPending(store, id);
@@ -168,6 +183,8 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
       return true;
     },
     surface(ticketId, key, options, reason) {
+      const fix = fixOption(options, reason)?.number;
+      if (fix !== undefined) fixOptions.set(key, fix);
       if (surfaced.has(key)) return false;
       // 初めて見たときだけ。そのとき指摘が無ければ、あとから溜めた指摘は画面から渡す（読み直しのたびに下書きへ入れると、二重になる）
       surfaced.add(key);

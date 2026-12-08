@@ -639,6 +639,14 @@ describe('元が別の所に残る文（「PR を見る」の指摘）は、入�
     expect(flow.draft(target.key)).toBe('');
   });
 
+  it('読み取りが失敗しても、「そのまま方針として渡す」の道は付けない（選んだ選択肢としては渡らない）', async () => {
+    const { flow } = setup(new Error('モデルが使えません'));
+    await flow.submit('2. 指摘', target, REVIEW);
+    const last = flow.state().entries.at(-1);
+    expect(last).toMatchObject({ kind: 'chat' });
+    expect(last).not.toHaveProperty('direction');
+  });
+
   it('読み取りが失敗しても、戻さない', async () => {
     const { flow } = setup(new Error('モデルが使えません'));
     await flow.submit('2. 指摘', target, REVIEW);

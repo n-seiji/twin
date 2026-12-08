@@ -408,7 +408,7 @@ async function apply(
         target,
         origin.place,
         owner,
-        asDirection,
+        asDirection || Boolean(origin.keep),
       );
   }
 }
@@ -450,7 +450,10 @@ async function interpret(
     ctx.log.retract(owner);
     ctx.log.say(
       errorText(e),
-      asDirection ? undefined : { text, target, place: origin.place },
+      // 指摘の文（keep）は、方針として渡し直しても、選んだ選択肢（直してほしい点）としては渡らないので、道を付けない
+      asDirection || origin.keep
+        ? undefined
+        : { text, target, place: origin.place },
     );
     restoreDraft(ctx, target.key, text);
     setPhase(ctx, { kind: 'idle' });

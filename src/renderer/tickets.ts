@@ -202,7 +202,8 @@ export function mountTickets(
     },
     answered: (target, text) => {
       // 答えた相談は、このあと一覧から外れる。指摘を渡せる選択肢が分かるうちに、渡した文に入っていた指摘を片付ける
-      for (const t of ticketsOf(target.key)) review.answered(t.id, text);
+      for (const t of ticketsOf(target.key))
+        review.answered(t.id, target.key, text);
       for (const k of target.key.split(' ')) answeredKeys.add(k);
       reloadAfter();
     },

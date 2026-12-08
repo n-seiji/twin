@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_DIFF_LIMITS } from '../src/core/diff-parse';
 import type { DiffFile, TicketDiff } from '../src/shared/ticket-diff';
 import {
+  LINE_CLIP_CHARS,
   allSeenText,
   countText,
   omitted,
@@ -41,6 +43,10 @@ const diff = (files: DiffFile[], truncated = false): TicketDiff => ({
 const BASE = '全部のまとまりを見ました。承認の操作はありません。';
 
 describe('出せなかった分の数え方', () => {
+  it('切る長さは、core が切る長さと同じ', () => {
+    expect(LINE_CLIP_CHARS).toBe(DEFAULT_DIFF_LIMITS.maxLineChars);
+  });
+
   it('全部出せていれば、何も言わない', () => {
     const o = omitted(diff([file()]));
     expect(o.any).toBe(false);
