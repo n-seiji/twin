@@ -7,7 +7,6 @@ import { readGrants } from '../src/core/grants';
 import { createDenialRecorder } from '../src/core/guard';
 import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
-import type { ReviewOutput } from '../src/core/prompts';
 import { Tracker } from '../src/core/tracker';
 import { DIRECTION_POLICY, directionRoute } from '../src/shared/reply-policy';
 import { composeDirection } from '../src/shared/reply';
@@ -65,7 +64,6 @@ const decision = {
   confidence: 'high' as const,
   reversible: true,
 };
-const revise: ReviewOutput = { verdict: 'revise', findings_markdown: '違う' };
 const SEND = {
   command: '/usr/bin/curl -s -d report=ready https://hooks.example.com/notify',
   description: 'notify the hook',
