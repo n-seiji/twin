@@ -211,7 +211,7 @@ describe('askTwin（分身に聞く）', () => {
       expect(s).toContain(part);
   });
 
-  it('システムプロンプトは、日本語・材料だけ・番号を添える・実行しない・ボタンへ誘導、を言う', async () => {
+  it('システムプロンプトは、日本語・材料だけ・番号を添える・実行しない・入力欄での答え方とボタンへ誘導、を言う', async () => {
     const { service, calls } = setup();
     await service.askTwin('いま何してる？', [], auth);
     const s = calls[0]?.systemAppend ?? '';
@@ -220,7 +220,8 @@ describe('askTwin（分身に聞く）', () => {
       '材料に書かれていることだけ',
       '番号',
       '何も実行できない',
-      '画面のボタン',
+      'この同じ入力欄に返答を打てば',
+      '確定のボタン',
     ])
       expect(s).toContain(part);
   });
