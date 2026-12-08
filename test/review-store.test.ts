@@ -38,56 +38,68 @@ const c = (over: Partial<ReviewComment> = {}): ReviewComment => ({
 });
 
 describe('見た印は、チケットと変更の先頭のコミットごとに覚える', () => {
-  it('同じコミットなら、覚えた印を返す', () => {
+  const G = 'g1';
+
+  it('同じコミットで、まとまりの分け方も同じなら、覚えた印を返す', () => {
     const s = memory();
-    saveSeen(s, T, 'h1', new Set([0, 2]));
-    expect(loadSeen(s, T, 'h1', 3)).toEqual({
+    saveSeen(s, T, 'h1', G, new Set([0, 2]));
+    expect(loadSeen(s, T, 'h1', G, 3)).toEqual({
       seen: new Set([0, 2]),
-      updated: false,
+      changed: undefined,
     });
   });
 
-  it('コミットが変わったら、印は消え、「更新された」と言える。そのあとの開き直しでは言わない', () => {
+  it('コミットが変わったら、印は消え、「コミットが更新された」と言える。そのあとの開き直しでは言わない', () => {
     const s = memory();
-    saveSeen(s, T, 'h1', new Set([0]));
-    expect(loadSeen(s, T, 'h2', 3)).toEqual({ seen: new Set(), updated: true });
-    expect(loadSeen(s, T, 'h2', 3)).toEqual({
+    saveSeen(s, T, 'h1', G, new Set([0]));
+    expect(loadSeen(s, T, 'h2', G, 3)).toEqual({
       seen: new Set(),
-      updated: false,
+      changed: 'head',
+    });
+    expect(loadSeen(s, T, 'h2', G, 3)).toEqual({
+      seen: new Set(),
+      changed: undefined,
     });
   });
 
-  it('別のチケットの印は混ざらない。初めてなら、更新とは言わない', () => {
+  it('同じコミットでも、まとまりの分け方が変わったら（レビューのあと）、番号の印は別のまとまりを指すので消す', () => {
     const s = memory();
-    saveSeen(s, T, 'h1', new Set([0]));
-    expect(loadSeen(s, 'me/app#2', 'h1', 3)).toEqual({
+    saveSeen(s, T, 'h1', 'only-other', new Set([0]));
+    expect(loadSeen(s, T, 'h1', 'reviewed', 3)).toEqual({
       seen: new Set(),
-      updated: false,
+      changed: 'groups',
     });
+  });
+
+  it('別のチケットの印は混ざらない。初めてなら、更新とは言わず、あとで言えるよう、いまのコミットを覚える', () => {
+    const s = memory();
+    saveSeen(s, T, 'h1', G, new Set([0]));
+    expect(loadSeen(s, 'me/app#2', 'h1', G, 3)).toEqual({
+      seen: new Set(),
+      changed: undefined,
+    });
+    expect(loadSeen(s, 'me/app#2', 'h2', G, 3).changed).toBe('head');
   });
 
   it('読み戻した値は確かめる: 壊れた JSON、形の違う値、まとまりの数を超える番号は捨てる', () => {
     const s = memory();
     s.setItem(`twin.review.seen.${T}`, '{broken');
-    expect(loadSeen(s, T, 'h1', 3).seen).toEqual(new Set());
+    expect(loadSeen(s, T, 'h1', G, 3).seen).toEqual(new Set());
     s.setItem(
       `twin.review.seen.${T}`,
-      JSON.stringify({ head: 'h1', seen: [0, 1.5, -1, 9, 'x', 2] }),
+      JSON.stringify({ head: 'h1', groups: G, seen: [0, 1.5, -1, 9, 'x', 2] }),
     );
-    expect(loadSeen(s, T, 'h1', 3).seen).toEqual(new Set([0, 2]));
+    expect(loadSeen(s, T, 'h1', G, 3).seen).toEqual(new Set([0, 2]));
     s.setItem(`twin.review.seen.${T}`, JSON.stringify([1, 2]));
-    expect(loadSeen(s, T, 'h1', 3)).toEqual({
-      seen: new Set(),
-      updated: false,
-    });
+    expect(loadSeen(s, T, 'h1', G, 3).seen).toEqual(new Set());
   });
 
   it('覚えられない環境でも、例外にしない', () => {
-    expect(loadSeen(broken, T, 'h1', 3)).toEqual({
+    expect(loadSeen(broken, T, 'h1', G, 3)).toEqual({
       seen: new Set(),
-      updated: false,
+      changed: undefined,
     });
-    expect(() => saveSeen(broken, T, 'h1', new Set([0]))).not.toThrow();
+    expect(() => saveSeen(broken, T, 'h1', G, new Set([0]))).not.toThrow();
   });
 });
 

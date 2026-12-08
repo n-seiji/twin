@@ -105,11 +105,100 @@ function* rowsOf(file: DiffFile): Generator<HTMLTableRowElement> {
   }
 }
 
+const noteEl = (text: string) => el('p', { class: 'rv-note' }, text);
+
+/** 行を、1 フレーム CHUNK_ROWS 行ずつ tbody に足す。足した行は、行番号で引けるよう built に控える。足し終えたら done */
+function appendChunked(
+  file: DiffFile,
+  tbody: HTMLElement,
+  built: Map<string, HTMLTableRowElement>,
+  alive: () => boolean,
+  done: () => void,
+): void {
+  const it = rowsOf(file);
+  const ranges = chunkRanges(rowCount(file), CHUNK_ROWS);
+  const next = (i: number) => {
+    if (!alive()) return;
+    const [from, to] = ranges[i]!;
+    const frag = document.createDocumentFragment();
+    for (let k = from; k < to; k++) {
+      const tr = it.next().value as HTMLTableRowElement;
+      const ln = tr.dataset.ln;
+      if (ln)
+        built.set(
+          rowKey({
+            path: file.path,
+            line: Number(ln),
+            removed: 'old' in tr.dataset,
+          }),
+          tr,
+        );
+      frag.append(tr);
+    }
+    tbody.append(frag);
+    if (i + 1 < ranges.length) requestAnimationFrame(() => next(i + 1));
+    else done();
+  };
+  next(0);
+}
+
+interface BodyCtx {
+  built: Map<string, HTMLTableRowElement>;
+  alive: () => boolean;
+  /** 本文を作り終えた（選んだ行と指摘の印を付ける） */
+  done: () => void;
+  folded: () => boolean;
+}
+
+/** ファイルの本文の枠と、それを作る関数（畳んでいるあいだと、作り始めたあとは何もしない） */
+function fileBody(file: DiffFile, ctx: BodyCtx) {
+  const rows = rowCount(file);
+  // まだ作っていない本文にも、できあがりの高さを取っておく（取らないと、全部の枠が画面の近くに見えて、全部をいっぺんに作ってしまう）
+  const body = el('div', {
+    class: 'rv-fbody',
+    style:
+      rows && !file.binary ? `min-height:${placeholderHeight(rows)}px` : '',
+  });
+  let started = false;
+  const build = () => {
+    if (started || ctx.folded()) return;
+    started = true;
+    if (file.binary) return body.append(noteEl(BINARY_TEXT));
+    if (!rows)
+      return body.append(
+        noteEl(
+          file.truncated
+            ? CUT_TEXT
+            : '表示できる変更がありません（名前や権限だけが変わりました）',
+        ),
+      );
+    const tbody = el('tbody', {});
+    body.append(
+      el('div', { class: 'rv-scroll' }, el('table', { class: 'rv-df' }, tbody)),
+    );
+    appendChunked(file, tbody, ctx.built, ctx.alive, () => {
+      body.style.minHeight = '';
+      if (file.truncated) body.append(noteEl(CUT_TEXT));
+      ctx.done();
+    });
+  };
+  return { body, build };
+}
+
+function commentRow(c: ReviewComment): HTMLTableRowElement {
+  return el(
+    'tr',
+    { class: 'rv-cm' },
+    el('td', { colspan: '4' }, el('div', {}, el('span', {}, 'あなた'), c.text)),
+  );
+}
+
 export function diffBoxes(
   files: readonly DiffFile[],
   deps: DiffDeps,
 ): DiffBoxes {
   const built = new Map<string, HTMLTableRowElement>();
+  const builders = new Map<Element, () => void>();
   let marked: HTMLElement | undefined;
   let disposed = false;
 
@@ -124,99 +213,35 @@ export function diffBoxes(
   const syncComments = () => {
     for (const old of document.querySelectorAll('.rv-cm')) old.remove();
     for (const c of deps.comments()) {
-      const row =
-        c.path !== undefined && c.line !== undefined
-          ? built.get(
-              rowKey({ path: c.path, line: c.line, removed: !!c.removed }),
-            )
-          : undefined;
-      if (!row) continue;
-      row.after(
-        el(
-          'tr',
-          { class: 'rv-cm' },
-          el(
-            'td',
-            { colspan: '4' },
-            el('div', {}, el('span', {}, 'あなた'), c.text),
-          ),
-        ),
-      );
+      if (c.path === undefined || c.line === undefined) continue;
+      built
+        .get(rowKey({ path: c.path, line: c.line, removed: !!c.removed }))
+        ?.after(commentRow(c));
     }
   };
 
   const box = (file: DiffFile): HTMLElement => {
-    const rows = rowCount(file);
-    // まだ作っていない本文にも、できあがりの高さを取っておく（取らないと、全部の枠が画面の近くに見えて、全部をいっぺんに作ってしまう）
-    const body = el('div', {
-      class: 'rv-fbody',
-      style:
-        rows && !file.binary ? `min-height:${placeholderHeight(rows)}px` : '',
+    const folded = () => deps.collapsed.get(file.path) === true;
+    const { body, build } = fileBody(file, {
+      built,
+      alive: () => !disposed,
+      done: () => {
+        markRow(deps.selected());
+        syncComments();
+      },
+      folded,
     });
-    const tbody = el('tbody', {});
-    let started = false;
-    const note = (text: string) =>
-      body.append(el('p', { class: 'rv-note' }, text));
-    const finish = () => {
-      body.style.minHeight = '';
-      if (file.truncated) note(CUT_TEXT);
-      markRow(deps.selected());
-      syncComments();
-    };
-    const build = () => {
-      if (started || deps.collapsed.get(file.path)) return;
-      started = true;
-      if (file.binary) return void note(BINARY_TEXT);
-      if (!rows) {
-        if (file.truncated) note(CUT_TEXT);
-        else note('表示できる変更がありません（名前や権限だけが変わりました）');
-        return;
-      }
-      body.append(
-        el(
-          'div',
-          { class: 'rv-scroll' },
-          el('table', { class: 'rv-df' }, tbody),
-        ),
-      );
-      const it = rowsOf(file);
-      const ranges = chunkRanges(rows, CHUNK_ROWS);
-      const next = (i: number) => {
-        if (disposed) return;
-        const [from, to] = ranges[i]!;
-        const frag = document.createDocumentFragment();
-        for (let k = from; k < to; k++) {
-          const tr = it.next().value as HTMLTableRowElement;
-          const ln = tr.dataset.ln;
-          if (ln)
-            built.set(
-              rowKey({
-                path: file.path,
-                line: Number(ln),
-                removed: 'old' in tr.dataset,
-              }),
-              tr,
-            );
-          frag.append(tr);
-        }
-        tbody.append(frag);
-        if (i + 1 < ranges.length) requestAnimationFrame(() => next(i + 1));
-        else finish();
-      };
-      next(0);
-    };
     const head = el(
       'button',
       {
         type: 'button',
         class: 'rv-fhd',
-        'aria-expanded': String(!deps.collapsed.get(file.path)),
+        'aria-expanded': String(!folded()),
         onclick: () => {
-          const folded = !deps.collapsed.get(file.path);
-          deps.collapsed.set(file.path, folded);
-          head.setAttribute('aria-expanded', String(!folded));
-          wrap.classList.toggle('folded', folded);
-          if (!folded) build();
+          deps.collapsed.set(file.path, !folded());
+          head.setAttribute('aria-expanded', String(!folded()));
+          wrap.classList.toggle('folded', folded());
+          if (!folded()) build();
         },
       },
       el('span', { class: 'rv-fname' }, fileTitle(file)),
@@ -228,30 +253,23 @@ export function diffBoxes(
     const wrap = el(
       'div',
       {
-        class: `rv-file${deps.collapsed.get(file.path) ? ' folded' : ''}`,
+        class: `rv-file${folded() ? ' folded' : ''}`,
         'data-path': file.path,
       },
       head,
       body,
     );
-    observe(wrap, build);
+    builders.set(wrap, build);
+    io.observe(wrap);
     return wrap;
   };
 
-  const callbacks = new Map<Element, () => void>();
   const io = new IntersectionObserver(
     (entries) => {
-      for (const e of entries)
-        if (e.isIntersecting) {
-          callbacks.get(e.target)?.();
-        }
+      for (const e of entries) if (e.isIntersecting) builders.get(e.target)?.();
     },
     { root: deps.scroller, rootMargin: '800px 0px' },
   );
-  const observe = (node: Element, build: () => void) => {
-    callbacks.set(node, build);
-    io.observe(node);
-  };
 
   return {
     nodes: files.map(box),
@@ -260,7 +278,7 @@ export function diffBoxes(
     dispose() {
       disposed = true;
       io.disconnect();
-      callbacks.clear();
+      builders.clear();
     },
   };
 }

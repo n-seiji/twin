@@ -416,16 +416,12 @@ export function mountTickets(
   };
   window.addEventListener('twin:go-home', () => go('home'));
   window.addEventListener('twin:go-diagram', (e) => {
-    // 「PR を見る」を開いているときは、それを閉じてチケットの面に戻る（選びは外さない）
+    // 帯の「ダイヤ」を押したら（設定の画面から戻るときは除く）、「PR を見る」を閉じてチケットの面に戻る。選びは外さない
+    const reset = (e as CustomEvent<{ reset?: boolean }>).detail?.reset;
     const reviewing = review.isOpen();
-    review.close();
+    if (reset) review.close();
     // ダイヤにいるときにもう一度押すと、選びを外す（狭い窓で一覧に戻る道）
-    if (
-      !reviewing &&
-      (e as CustomEvent<{ reset?: boolean }>).detail?.reset &&
-      view === 'diagram'
-    )
-      selected = undefined;
+    if (reset && !reviewing && view === 'diagram') selected = undefined;
     go('diagram');
   });
 

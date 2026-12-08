@@ -44,34 +44,47 @@ export function saveSeen(
   store: KeyValueStore,
   ticket: string,
   head: string,
+  groups: string,
   seen: ReadonlySet<number>,
 ): void {
-  write(store, SEEN + ticket, { head, seen: [...seen] });
+  write(store, SEEN + ticket, { head, groups, seen: [...seen] });
 }
 
 /**
- * 見た印。覚えていたコミットと違えば、印は無く、updated（前に見たときから更新された）。
- * 新しいコミットは、ここで覚え直す（「更新された」と言うのは、そのあと最初に開いたときの 1 回だけ）
+ * 見た印。覚えていたコミットと違えば（分身が直した）、まとまりの分け方と違えば（同じコミットでも、レビューのあとで分け方が変わる。
+ * 印は番号なので、別のまとまりを指してしまう）、印は無く、changed がその理由。
+ * いまの状態は、ここで覚え直す（「更新された」と言うのは、そのあと最初に開いたときの 1 回だけ）。初めて開いたときも、いまの状態を覚える
  */
 export function loadSeen(
   store: KeyValueStore,
   ticket: string,
   head: string,
+  groups: string,
   total: number,
-): { seen: Set<number>; updated: boolean } {
+): { seen: Set<number>; changed: 'head' | 'groups' | undefined } {
   const v = read(store, SEEN + ticket);
-  if (!isRecord(v) || typeof v.head !== 'string' || !Array.isArray(v.seen))
-    return { seen: new Set(), updated: false };
-  if (v.head !== head) {
-    saveSeen(store, ticket, head, new Set());
-    return { seen: new Set(), updated: true };
+  const known =
+    isRecord(v) &&
+    typeof v.head === 'string' &&
+    typeof v.groups === 'string' &&
+    Array.isArray(v.seen);
+  if (!known) {
+    saveSeen(store, ticket, head, groups, new Set());
+    return { seen: new Set(), changed: undefined };
+  }
+  const changed =
+    v.head !== head ? 'head' : v.groups !== groups ? 'groups' : undefined;
+  if (changed) {
+    saveSeen(store, ticket, head, groups, new Set());
+    return { seen: new Set(), changed };
   }
   const seen = new Set(
-    v.seen.filter(
-      (n): n is number => Number.isInteger(n) && n >= 0 && n < total,
+    (v.seen as unknown[]).filter(
+      (n): n is number =>
+        Number.isInteger(n) && (n as number) >= 0 && (n as number) < total,
     ),
   );
-  return { seen, updated: false };
+  return { seen, changed: undefined };
 }
 
 function validComment(v: unknown): ReviewComment | undefined {

@@ -4,6 +4,7 @@ import {
   commandOf,
   firstUnseen,
   groupStats,
+  groupsKey,
   placeFromText,
   step,
   toggleSeen,
@@ -141,5 +142,17 @@ describe('言葉で指した場所', () => {
       path: 'src/a/index.ts',
       line: 5,
     });
+  });
+});
+
+describe('まとまりの分け方の見分け', () => {
+  const a: ReviewGroup = { title: 'A', summary: 's', files: ['x.ts', 'y.ts'] };
+  it('題とファイルの並びが同じなら同じ。要約だけの違いは同じ分け方', () => {
+    expect(groupsKey([a])).toBe(groupsKey([{ ...a, summary: '別の文' }]));
+  });
+  it('題・ファイル・まとまりの数が違えば違う', () => {
+    expect(groupsKey([a])).not.toBe(groupsKey([{ ...a, title: 'B' }]));
+    expect(groupsKey([a])).not.toBe(groupsKey([{ ...a, files: ['x.ts'] }]));
+    expect(groupsKey([a])).not.toBe(groupsKey([a, a]));
   });
 });

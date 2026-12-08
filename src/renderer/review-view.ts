@@ -26,6 +26,7 @@ import {
   commandOf,
   firstUnseen,
   groupStats,
+  groupsKey,
   placeFromText,
   step,
   toggleSeen,
@@ -88,8 +89,11 @@ const ERROR_TEXT = {
 } as const;
 
 const LOADING_TEXT = '差分を読み込んでいます…';
-const UPDATED_TEXT =
-  '前に見たときから、変更が更新されています。見た印は付け直しです';
+const UPDATED_TEXT = {
+  head: '前に見たときから、変更が更新されています。見た印は付け直しです',
+  groups:
+    '分身のレビューで、変更のまとまりの分け方が更新されました。見た印は付け直しです',
+} as const;
 const SENT_TEXT =
   '分身に渡しました。直し終わると、この画面の差分を新しい版に読み直します';
 const TOO_LONG_TEXT =
@@ -108,7 +112,9 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   let failure: string | undefined;
   let loading = true;
   let pos: ReviewPosition = { current: 0, seen: new Set() };
-  let updated = false;
+  let updated: 'head' | 'groups' | undefined;
+  /** 渡している返答に入れた指摘（渡し終えたら、これだけを一覧から外す。渡している間に足した指摘は残す） */
+  let sentIds = new Set<string>();
   let comments = loadPending(store, ticket.id);
   let selected: LineRef | undefined;
   let note: string | undefined;
@@ -144,7 +150,8 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   // ---- 状態 ----
   const total = () => groups().length;
   const savePosition = () => {
-    if (diff) saveSeen(store, ticket.id, diff.head, pos.seen);
+    if (diff)
+      saveSeen(store, ticket.id, diff.head, groupsKey(diff.groups), pos.seen);
   };
 
   const cannotSend = (): string | undefined => {
@@ -179,6 +186,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   }
 
   function update(next: ReviewComment[]) {
+    note = undefined;
     comments = next;
     savePending(store, ticket.id, comments);
     boxes?.syncComments();
@@ -230,7 +238,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
         ),
       ),
       updated
-        ? el('p', { class: 'rv-note', role: 'status' }, UPDATED_TEXT)
+        ? el('p', { class: 'rv-note', role: 'status' }, UPDATED_TEXT[updated])
         : null,
       checked ? el('p', { class: 'rv-note', role: 'status' }, checked) : null,
       diff?.truncated
@@ -437,8 +445,10 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   function submit(text: string, andSend: boolean): boolean {
     const said = commandOf(text);
     if (said) {
-      if (said === 'seen') mark(false);
-      else go(step(pos, total()), false);
+      // 見た印を付けるだけ（付いているまとまりに言っても、外さない）
+      if (said === 'seen') {
+        if (!pos.seen.has(pos.current)) mark(false);
+      } else go(step(pos, total()), false);
       return true;
     }
     if (text.trim()) addComment(text);
@@ -449,11 +459,14 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
 
   function send() {
     const c = deps.consult();
+    // 渡している途中に、もう 1 つ渡さない（渡す文と、外す指摘がずれる）
+    if (flow.state().phase.kind !== 'idle') return;
     if (!c || c.optionNumber === undefined || !comments.length) return;
     const typed = composeFixReply(c.optionNumber, comments);
     note = tooLong(typed) ? TOO_LONG_TEXT : undefined;
     if (note) return syncBand();
     sentText = typed;
+    sentIds = new Set(comments.map((x) => x.id));
     void flow.submit(typed, c.target);
   }
 
@@ -466,6 +479,9 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
       if (draft.startsWith(sentText)) {
         flow.setDraft(key, draft.slice(sentText.length).replace(/^\n/, ''));
         sentText = undefined;
+        sentIds = new Set();
+        // flow は下書きを変えても知らせないので、戻された文を先に写した返答の欄は、描き直して空にする
+        deps.conversation.redraw();
       }
     }
     if (change === 'tick') return;
@@ -480,18 +496,25 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
 
   function adopt(next: TicketDiff) {
     const first = !diff;
-    const changed = !first && diff!.head !== next.head;
-    const loaded = loadSeen(store, ticket.id, next.head, next.groups.length);
+    const headMoved = !first && diff!.head !== next.head;
+    const loaded = loadSeen(
+      store,
+      ticket.id,
+      next.head,
+      groupsKey(next.groups),
+      next.groups.length,
+    );
     diff = next;
     failure = undefined;
-    updated = loaded.updated || changed;
+    note = undefined;
+    updated = loaded.changed ?? (headMoved ? 'head' : undefined);
     pos = {
       seen: loaded.seen,
       current: first
         ? firstUnseen(loaded.seen, next.groups.length)
         : Math.min(pos.current, next.groups.length - 1),
     };
-    if (changed) {
+    if (headMoved) {
       collapsed.clear();
       selected = undefined;
     }
@@ -524,7 +547,11 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
       );
       return drawAll();
     }
-    if (diff && diff.head === result.diff.head) {
+    if (
+      diff &&
+      diff.head === result.diff.head &&
+      groupsKey(diff.groups) === groupsKey(result.diff.groups)
+    ) {
       checked = silent ? undefined : UNCHANGED_TEXT;
       return drawHead();
     }
@@ -541,8 +568,14 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
     refresh: syncBand,
     answered() {
       sentText = undefined;
+      // 渡した指摘だけを外す。渡している間に足した指摘は、まだ渡していない
+      const kept = sentIds.size
+        ? comments.filter((c) => !sentIds.has(c.id))
+        : [];
+      sentIds = new Set();
+      update(kept);
       note = SENT_TEXT;
-      update([]);
+      syncBand();
     },
     dispose() {
       disposed = true;

@@ -74,3 +74,17 @@ export function placeFromText(
   );
   return found ? { path: hits[0]!.path, line } : undefined;
 }
+
+/**
+ * まとまりの分け方の見分け（題とファイルの並び。要約は含めない）。レビューの前は「そのほか」だけ、あとは本来のまとまり、と
+ * 同じコミットでも分け方が変わるので、番号で覚えた見た印は、これが同じときだけ使う。短い文字列にするため、ハッシュにする
+ */
+export function groupsKey(groups: readonly ReviewGroup[]): string {
+  let h = 5381;
+  for (const ch of groups
+    .map((g) => `${g.title}\n${g.files.join('\n')}`)
+    .join('\0')) {
+    h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+  }
+  return `${groups.length}:${h.toString(36)}`;
+}

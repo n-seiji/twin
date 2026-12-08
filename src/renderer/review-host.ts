@@ -123,8 +123,9 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
       if (current?.id === id) void current.view.reload(true);
     },
     answered(id) {
-      savePending(store, id, []);
+      // 開いている画面は、自分が渡した指摘だけを外す。画面の外で答えた（相談の返答欄に入れた指摘を送った）ときは、すべて役目を終える
       if (current?.id === id) current.view.answered();
+      else savePending(store, id, []);
     },
     surface(ticketId, key, options, reason) {
       if (surfaced.has(key)) return false;
