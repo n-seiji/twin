@@ -303,6 +303,11 @@ export function mountTickets(
     await review.open(id);
   };
   window.addEventListener('twin:go-home', () => go('home'));
+  // 手順の画面の「ホームで頼む」。ホームを開き、頼みごとの例を入力欄に置く（送るのは本人）
+  window.addEventListener('twin:ask-home', (e) => {
+    go('home');
+    home.prefill((e as CustomEvent<{ text: string }>).detail.text);
+  });
   window.addEventListener('twin:go-diagram', (e) => {
     // 帯の「ダイヤ」を押したら（設定の画面から戻るときは除く）、「PR を見る」を閉じてチケットの面に戻る。選びは外さない
     const reset = (e as CustomEvent<{ reset?: boolean }>).detail?.reset;

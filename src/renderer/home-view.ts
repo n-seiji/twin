@@ -87,6 +87,8 @@ export interface Home {
   /** 入力欄（受け取った内容と数える行を含む）。これが画面の中にあるときだけ、数えている返答を渡せる */
   input: HTMLElement;
   render: (args: HomeArgs, change?: FlowChange) => void;
+  /** 入力欄が空のとき、文を入れてカーソルを置く（送らない） */
+  prefill: (text: string) => void;
 }
 
 /** 入力の宛先。答えている最中は、どの相談にも向けない（打った文は「分身に聞く」へ）。中身を読めていない相談には、まだ向けられない */
@@ -174,5 +176,5 @@ export function mountHome(
     last = { key, end };
   }
 
-  return { root, input: box.root, render };
+  return { root, input: box.root, render, prefill: box.prefill };
 }

@@ -24,6 +24,8 @@ export interface ReplyBox {
     examples?: string[];
   }): void;
   focus(): void;
+  /** 欄が空のときだけ文を入れ（送らない）、カーソルを置く。打ちかけの文は消さない */
+  prefill(text: string): void;
 }
 
 export const LOADING_LINE =
@@ -146,5 +148,12 @@ export function replyBox(
       setExamples(next.examples ?? []);
     },
     focus: () => input.focus(),
+    prefill(text) {
+      if (!input.value) {
+        input.value = text;
+        flow.setDraft(draftId, text);
+      }
+      input.focus();
+    },
   };
 }
