@@ -14,9 +14,9 @@ import { PERMIT_OPTION_TEXT } from './permit';
 
 /** 着地の確認の「マージする」。選ぶとマージが起きる */
 export const MERGE_LABEL = 'マージする';
-/** 「PR を作れなかった」の「もう一度試す」。選ぶとアプリが PR を作る */
+/** 「PR を作れなかった」の「もう一度試す」。選ぶとアプリが PR を作る。core/pull-request.ts の選択肢の文と答えの読み戻しも、この定数を使う */
 export const PR_RETRY_LABEL = 'もう一度試す';
-/** 「閉じた PR がある」の「PR を再オープンした」。選ぶとアプリが PR を確かめて続ける */
+/** 「閉じた PR がある」の「PR を再オープンした」。選ぶとアプリが PR を確かめて続ける。core/pull-request.ts と共通 */
 export const PR_REOPENED_LABEL = 'PR を再オープンした';
 
 /**

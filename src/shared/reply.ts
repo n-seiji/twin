@@ -73,8 +73,8 @@ export function parseReplyRequest(
   };
 }
 
-/** 貼った文字を囲むコードの囲み。中の ``` より長くして、囲みを閉じさせない（renderer の escalation-view.ts と同じ形） */
-function fenced(text: string): string {
+/** 貼った文字を囲むコードの囲み。中の ``` より長くして、囲みを閉じさせない（renderer と core の両方が使う） */
+export function fenced(text: string): string {
   const longest = Math.max(
     0,
     ...(text.match(/`+/g) ?? []).map((m) => m.length),

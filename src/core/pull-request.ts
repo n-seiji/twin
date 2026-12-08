@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PR_REOPENED_LABEL, PR_RETRY_LABEL } from '../shared/reply-policy';
 import type { Ticket, TicketComment, TicketKind } from '../shared/types';
 import type { AgentToken, MintOptions } from './agent-identity';
 import { FOOTER, type Escalation } from './prompts';
@@ -19,8 +20,6 @@ import { Tracker, type BranchPull, type GhApi } from './tracker';
  * エージェントの出力からは決めない。
  */
 
-/** 「もう一度試す」の選択肢の文。答えをこの文で読み戻す */
-export const PR_RETRY_LABEL = 'もう一度試す';
 /** PR を作れなかった確認の reason（orchestrator.ts の escalate('pr_failed', ...) と同じ。test/ask-group.test.ts がソースから拾う） */
 export const PR_FAILED_REASON = 'pr_failed';
 
@@ -371,8 +370,6 @@ export function prFailedEscalation(
 
 /** 本人が閉じた PR がある。新しい PR は作らず、本人に決めてもらう */
 export const PR_CLOSED_REASON = 'pr_closed';
-/** 閉じた PR の確認の「再オープンした」の選択肢の文。答えをこの文で読み戻す */
-export const PR_REOPENED_LABEL = 'PR を再オープンした';
 
 export function prClosedEscalation(pr: {
   number: number;

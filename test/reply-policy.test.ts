@@ -16,8 +16,6 @@ import type { StageOutput } from '../src/core/prompts';
 import {
   PR_CLOSED_REASON,
   PR_FAILED_REASON,
-  PR_REOPENED_LABEL,
-  PR_RETRY_LABEL,
   prClosedEscalation,
   prFailedEscalation,
 } from '../src/core/pull-request';
@@ -26,6 +24,8 @@ import { REASON_POLICY } from '../src/shared/ask-group';
 import { PERMIT_OPTION_TEXT } from '../src/shared/permit';
 import {
   GATED_LABELS,
+  PR_REOPENED_LABEL,
+  PR_RETRY_LABEL,
   REPLY_POLICY,
   MERGE_LABEL,
   textChoosable,

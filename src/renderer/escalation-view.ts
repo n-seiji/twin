@@ -6,6 +6,7 @@ import {
   type Escalation,
 } from '../shared/escalation';
 import { PERMIT_SUBMIT_LABEL, isPermitOption } from '../shared/permit';
+import { fenced } from '../shared/reply';
 import type { PullRequest } from '../shared/types';
 
 export {
@@ -54,16 +55,6 @@ export function explanationRows(
 }
 
 type Option = Escalation['options'][number];
-
-/** 貼った文字を囲むコードの囲み。貼った文字の中の ``` より長くして、囲みを閉じさせない */
-function fenced(text: string): string {
-  const longest = Math.max(
-    0,
-    ...(text.match(/`+/g) ?? []).map((m) => m.length),
-  );
-  const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${fence}\n${text}\n${fence}`;
-}
 
 /** 送る返答。選んだ選択肢の行に、補足と、貼った文字（コードの囲み）を続ける。選んでいなければ、書いた方針だけ */
 export function answerText(
