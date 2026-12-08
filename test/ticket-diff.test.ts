@@ -127,7 +127,7 @@ describe('computeTicketDiff（本物の git で）', () => {
     expect(r.diff.groups.at(-1)!.title).toBe('そのほか');
   });
 
-  it('diff.external や textconv を設定してあっても、unified diff を返す（旗を渡している）', async () => {
+  it('diff.external を設定してあっても、unified diff を返す（旗を渡している）', async () => {
     const { root, base } = repo();
     const script = path.join(base, 'garbage.sh');
     fs.writeFileSync(script, '#!/bin/sh\necho GARBAGE-NOT-A-DIFF\n', {
@@ -141,7 +141,7 @@ describe('computeTicketDiff（本物の git で）', () => {
     expect(r.diff.files.map((f) => f.path)).toContain('keep.txt');
   });
 
-  it('diff.noprefix や diff.mnemonicPrefix の設定があっても、パスを正しく読む', async () => {
+  it('diff.noprefix の設定があっても、パスを正しく読む', async () => {
     const { root } = repo();
     git(root, 'config', 'diff.noprefix', 'true');
     const r = await run(root);

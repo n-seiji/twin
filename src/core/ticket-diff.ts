@@ -11,6 +11,7 @@ import {
 
 /** 差分の計算に git へ許す時間 */
 export const DIFF_TIMEOUT_MS = 30_000;
+/** git のエラーは、先頭がコマンドの行で、原因は末尾にあるので、末尾を残す */
 const ERROR_MESSAGE_CHARS = 500;
 
 /**
@@ -53,7 +54,7 @@ const failure = (
   message: string,
 ): TicketDiffResult => ({
   ok: false,
-  error: { kind, message: message.slice(0, ERROR_MESSAGE_CHARS) },
+  error: { kind, message: message.slice(-ERROR_MESSAGE_CHARS) },
 });
 
 export interface TicketDiffInput {

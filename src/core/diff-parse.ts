@@ -16,6 +16,8 @@ export interface DiffLimits {
   maxLinesPerFile: number;
   /** 全ファイルの行の文字数の合計 */
   maxTotalChars: number;
+  /** 全ファイルで残す行の数（短い行や空行は文字数をほとんど使わないので、文字数の上限だけでは行の数を抑えられない） */
+  maxTotalLines: number;
   maxLineChars: number;
 }
 
@@ -23,6 +25,7 @@ export const DEFAULT_DIFF_LIMITS: DiffLimits = {
   maxFiles: 500,
   maxLinesPerFile: 2000,
   maxTotalChars: 2_000_000,
+  maxTotalLines: 20_000,
   maxLineChars: 2000,
 };
 
@@ -151,6 +154,7 @@ export function parseUnifiedDiff(
   const files: DiffFile[] = [];
   let truncated = false;
   let totalChars = 0;
+  let totalLines = 0;
   // 「ファイル数の上限を超えたので、次の diff --git までは読み飛ばす」とき true
   let skipping = false;
   let cur: Draft | undefined;
@@ -181,6 +185,7 @@ export function parseUnifiedDiff(
     const stored = clipped ? body.slice(0, lim.maxLineChars) : body;
     if (
       d.storedLines >= lim.maxLinesPerFile ||
+      totalLines >= lim.maxTotalLines ||
       totalChars + stored.length > lim.maxTotalChars
     ) {
       d.truncated = true;
@@ -196,6 +201,7 @@ export function parseUnifiedDiff(
     lastLine = line;
     d.storedLines++;
     totalChars += stored.length;
+    totalLines++;
   };
 
   for (const raw of rows) {

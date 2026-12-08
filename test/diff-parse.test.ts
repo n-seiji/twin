@@ -340,6 +340,26 @@ describe('parseUnifiedDiff', () => {
     expect(r.truncated).toBe(true);
   });
 
+  it('全体の行数の上限（短い行や空行でも効く）を超えたら、以降の行を省く', () => {
+    const file = (n: string) => [
+      `diff --git a/${n} b/${n}`,
+      `--- a/${n}`,
+      `+++ b/${n}`,
+      '@@ -0,0 +1,3 @@',
+      '+',
+      '+',
+      '+',
+    ];
+    const r = parseUnifiedDiff(diff(...file('1'), ...file('2')), {
+      maxTotalLines: 4,
+    });
+    expect(
+      r.files.flatMap((f) => f.hunks.flatMap((h) => h.lines)),
+    ).toHaveLength(4);
+    expect(r.files[1]).toMatchObject({ added: 3, truncated: true });
+    expect(r.truncated).toBe(true);
+  });
+
   it('ファイル数の上限を超えたら、超えた分は一覧に入れず truncated', () => {
     const file = (n: string) => [
       `diff --git a/${n} b/${n}`,

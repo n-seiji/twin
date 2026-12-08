@@ -27,7 +27,9 @@ export function latestReviewGroups(
   records: ReviewGroupsRecord[],
   ticket: string,
 ): ReviewGroup[] {
-  return records.findLast((r) => r.ticket === ticket)?.groups ?? [];
+  return parseReviewGroups(
+    records.findLast((r) => r.ticket === ticket)?.groups,
+  );
 }
 
 /** どのグループにも入らなかった変更ファイルの受け皿（最後に置く） */
