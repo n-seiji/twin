@@ -15,6 +15,7 @@ import {
   type TicketKind,
   type TwinConfig,
 } from '../shared/types';
+import type { TicketDiffResult } from '../shared/ticket-diff';
 import {
   belongsToTicket,
   branchName,
@@ -62,8 +63,10 @@ import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { redact } from './redact';
 import { applyProposal, cancelProposal } from './route-apply';
 import { readRunLog } from './run-log';
+import { latestReviewGroups, type ReviewGroupsRecord } from './review-groups';
+import { computeTicketDiff } from './ticket-diff';
 import { Tracker, ghCli } from './tracker';
-import { Workspaces } from './workspace';
+import { execTool, Workspaces } from './workspace';
 
 /**
  * コアの操作をまとめたもの。Electron に依存しない（将来 CLI からも使う）。
@@ -352,6 +355,27 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     return readRunLog(this.home, id);
+  }
+
+  /**
+   * 「PR を見る」のための差分。チケットの id だけを受け取り、ブランチとベースは設定とチケットの番号から決める。
+   * 返す中身はエージェントが書いたコードそのままなので、画面はテキストとして描画する
+   */
+  async ticketDiff(id: string): Promise<TicketDiffResult> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    const { defaults } = this.home.loadConfig();
+    return computeTicketDiff({
+      workspaces: this.workspaces,
+      exec: this.runDeps.exec ?? execTool,
+      repo: ref.repo,
+      branch: branchName(ref, defaults.branch_prefix),
+      baseBranch: defaults.base_branch,
+      groups: latestReviewGroups(
+        this.home.readJsonl<ReviewGroupsRecord>('state/review-groups.jsonl'),
+        id,
+      ),
+    });
   }
 
   async createTicket(

@@ -4,6 +4,7 @@ import type { ChatMessage, ChatTurn } from './chat';
 import type { RecordedOperation } from './operations';
 import type { PermitOffer } from './permit';
 import type { ChatProposal } from './route-change';
+import type { TicketDiffResult } from './ticket-diff';
 
 /** Claude をどう認証するか */
 export type AuthMode = 'subscription' | 'apiKey';
@@ -303,6 +304,8 @@ export interface CoreRpc {
   ticketAsk(id: string): Promise<TicketAsk>;
   /** 直近 7 日の logs から、そのチケットの実行の記録（最後の 500 件） */
   runLog(id: string): Promise<RunEvent[]>;
+  /** 「PR を見る」のための、作業ブランチの変更（ベースとの merge base から）。失敗は例外ではなく、種類つきのエラーで返る */
+  ticketDiff(id: string): Promise<TicketDiffResult>;
   /** 「分身に聞く」。読むだけ（道具を渡さない）。質問と履歴は core の境界で検証する */
   askTwin(
     question: string,

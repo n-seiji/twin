@@ -11,7 +11,7 @@ import { augmentedPath } from './env';
 export type Exec = (
   cmd: string,
   args: string[],
-  opts: { cwd?: string; env?: Record<string, string> },
+  opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
 ) => Promise<string>;
 
 export const execTool: Exec = (cmd, args, opts) =>
@@ -27,12 +27,13 @@ export const execTool: Exec = (cmd, args, opts) =>
           ...opts.env,
         },
         maxBuffer: 16 * 1024 * 1024,
+        ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}),
       },
       (error, stdout, stderr) => {
         if (error)
           reject(
             new Error(
-              `${cmd} ${args.join(' ')}: ${(stderr || error.message).trim()}`,
+              `${cmd} ${args.join(' ')}: ${(stderr || error.message).trim()}${error.killed ? '（時間切れ）' : ''}`,
             ),
           );
         else resolve(stdout);
@@ -97,7 +98,10 @@ const SAFE_CONFIG = [
   'submodule.recurse=false',
 ];
 
-export type Git = (args: string[]) => Promise<string>;
+export type Git = (
+  args: string[],
+  opts?: { timeoutMs?: number },
+) => Promise<string>;
 
 export interface Gits {
   trust: GitTrust;
@@ -115,25 +119,36 @@ const runGit = (
   args: string[],
   cwd: string,
   env: Record<string, string>,
+  timeoutMs?: number,
 ): Promise<string> =>
   exec('git', [...SAFE_CONFIG.flatMap((c) => ['-c', c]), ...args], {
     cwd,
     env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+    timeoutMs,
   });
 
 /** 分身の本体が作業用のコピーで動かす git は、すべてここを通す */
 export function gitsFor(exec: Exec, t: GitTrust): Gits {
-  const run = (args: string[], cwd: string, env: Record<string, string>) =>
-    runGit(exec, args, cwd, env);
+  const run = (
+    args: string[],
+    cwd: string,
+    env: Record<string, string>,
+    timeoutMs?: number,
+  ) => runGit(exec, args, cwd, env, timeoutMs);
   return {
     trust: t,
-    ticket: async (args) => {
+    ticket: async (args, opts) => {
       assertWorkspaceGit(t);
-      return run(args, t.workspace, {
-        GIT_DIR: t.gitDir,
-        GIT_COMMON_DIR: t.commonDir,
-        GIT_WORK_TREE: t.workspace,
-      });
+      return run(
+        args,
+        t.workspace,
+        {
+          GIT_DIR: t.gitDir,
+          GIT_COMMON_DIR: t.commonDir,
+          GIT_WORK_TREE: t.workspace,
+        },
+        opts?.timeoutMs,
+      );
     },
     root: (args) =>
       run(args, t.root, { GIT_DIR: t.commonDir, GIT_WORK_TREE: t.root }),
@@ -174,6 +189,39 @@ export class Workspaces {
     }
     if (!root) throw new Error(`ghq で ${repo} を見つけられませんでした`);
     return root;
+  }
+
+  /**
+   * 作業ブランチの worktree が既にあれば、root clone と worktree のパス。無ければ undefined。
+   * ensure と違い、何も作らない（clone も、worktree も、ブランチも）。読むだけの画面のための問い合わせ
+   */
+  async findWorkspace(
+    repo: string,
+    branch: string,
+  ): Promise<{ root: string; workspace: string } | undefined> {
+    const root = (
+      await this.exec('ghq', ['list', '-p', '-e', `github.com/${repo}`], {})
+    )
+      .split('\n')
+      .map((l) => l.trim())
+      .find(Boolean);
+    if (!root) return undefined;
+    const listing = await runGit(
+      this.exec,
+      ['worktree', 'list', '--porcelain'],
+      root,
+      { GIT_DIR: path.join(root, '.git'), GIT_WORK_TREE: root },
+    );
+    const block = listing
+      .split('\n\n')
+      .find((b) => b.split('\n').includes(`branch refs/heads/${branch}`));
+    const workspace = block
+      ?.split('\n')
+      .find((l) => l.startsWith('worktree '))
+      ?.slice('worktree '.length);
+    return workspace && fs.existsSync(workspace)
+      ? { root, workspace }
+      : undefined;
   }
 
   /**
