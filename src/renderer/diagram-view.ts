@@ -114,6 +114,69 @@ export function diagramMap(args: {
   );
 }
 
+function idleRunning(
+  running: Ticket,
+  liveLine: (id: string) => string,
+  open: (id: string) => void,
+  stop: () => void,
+): HTMLElement {
+  return el(
+    'section',
+    { class: 'idle-running' },
+    el(
+      'div',
+      { class: 'row between' },
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'link idle-id',
+          onclick: () => open(running.id),
+        },
+        `${repoName(running.repo)}#${running.number}`,
+      ),
+      el(
+        'button',
+        { type: 'button', class: 'danger small', onclick: stop },
+        '止める',
+      ),
+    ),
+    el('p', { class: 'idle-title' }, running.title),
+    el(
+      'p',
+      { class: 'live-line muted', 'data-ticket': running.id },
+      liveLine(running.id),
+    ),
+  );
+}
+
+const idleRecent = (recent: Row[], open: (id: string) => void): HTMLElement =>
+  el(
+    'ul',
+    { class: 'idle-recent' },
+    ...recent.map((r) =>
+      el(
+        'li',
+        {},
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'idle-recent-row',
+            onclick: () => open(r.ticket.id),
+          },
+          el('span', { class: 'idle-time' }, agoLabel(r.ticket.updatedAt)),
+          el('span', { class: 'idle-id' }, r.label),
+          el(
+            'span',
+            { class: 'idle-what' },
+            r.lead ? `${r.lead}${r.note ? ` ・ ${r.note}` : ''}` : r.note,
+          ),
+        ),
+      ),
+    ),
+  );
+
 /**
  * 何も選んでいないときの右の面。いま分身が進めているもの（止めるボタン付き）と、最近動いたチケット。
  * 最近のものは、実行の記録（アプリを開き直すと空になる）ではなく、チケットの一覧が持つ更新の時刻から出す
@@ -129,66 +192,7 @@ export function idlePane(args: {
   return el(
     'div',
     { class: 'pane-idle' },
-    running
-      ? el(
-          'section',
-          { class: 'idle-running' },
-          el(
-            'div',
-            { class: 'row between' },
-            el(
-              'button',
-              {
-                type: 'button',
-                class: 'link idle-id',
-                onclick: () => open(running.id),
-              },
-              `${repoName(running.repo)}#${running.number}`,
-            ),
-            el(
-              'button',
-              { type: 'button', class: 'danger small', onclick: stop },
-              '止める',
-            ),
-          ),
-          el('p', { class: 'idle-title' }, running.title),
-          el(
-            'p',
-            { class: 'live-line muted', 'data-ticket': running.id },
-            liveLine(running.id),
-          ),
-        )
-      : null,
-    recent.length
-      ? el(
-          'ul',
-          { class: 'idle-recent' },
-          ...recent.map((r) =>
-            el(
-              'li',
-              {},
-              el(
-                'button',
-                {
-                  type: 'button',
-                  class: 'idle-recent-row',
-                  onclick: () => open(r.ticket.id),
-                },
-                el(
-                  'span',
-                  { class: 'idle-time' },
-                  agoLabel(r.ticket.updatedAt),
-                ),
-                el('span', { class: 'idle-id' }, r.label),
-                el(
-                  'span',
-                  { class: 'idle-what' },
-                  r.lead ? `${r.lead}${r.note ? ` ・ ${r.note}` : ''}` : r.note,
-                ),
-              ),
-            ),
-          ),
-        )
-      : null,
+    running ? idleRunning(running, liveLine, open, stop) : null,
+    recent.length ? idleRecent(recent, open) : null,
   );
 }

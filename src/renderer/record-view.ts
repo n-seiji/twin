@@ -7,7 +7,7 @@ import type {
 import type { Mark } from './diagram';
 import { markEl } from './diagram-view';
 import { localizeStages, stationName } from './home';
-import { clear, el } from './dom';
+import { clear, el, rememberedDetails, type OpenState } from './dom';
 import { commentBody } from './body-view';
 import {
   describeAction,
@@ -29,7 +29,12 @@ const eventLine = (e: RunEvent) =>
   );
 
 /** 連続する tool は 1 つの <details> に畳む。最新のまとまりだけ開いておき、過去分は閉じたままにする */
-function eventBody(entries: RunEvent[], latest: boolean): Node[] {
+function eventBody(
+  entries: RunEvent[],
+  latest: boolean,
+  openState: OpenState,
+  keyBase: string,
+): Node[] {
   const nodes: Node[] = [];
   for (let i = 0; i < entries.length; ) {
     const e = entries[i]!;
@@ -37,13 +42,16 @@ function eventBody(entries: RunEvent[], latest: boolean): Node[] {
       nodes.push(el('p', { class: 'thought' }, e.text));
       i++;
     } else if (e.kind === 'tool') {
+      const first = i;
       const run: RunEvent[] = [];
       while (i < entries.length && entries[i]!.kind === 'tool')
         run.push(entries[i++]!);
       nodes.push(
-        el(
-          'details',
-          { class: 'tools', open: latest && i === entries.length },
+        rememberedDetails(
+          openState,
+          `${keyBase}:tools:${first}`,
+          latest && i === entries.length,
+          { class: 'tools' },
           el('summary', {}, `道具を ${run.length} 回使った`),
           ...run.map(eventLine),
         ),
@@ -57,7 +65,11 @@ function eventBody(entries: RunEvent[], latest: boolean): Node[] {
 }
 
 /** 実行中の、いま考えていること（最新の発言と、していること） */
-function nowBox(events: RunEvent[]): HTMLElement | null {
+function nowBox(
+  events: RunEvent[],
+  openState: OpenState,
+  key: string,
+): HTMLElement | null {
   const current = currentActivity(events);
   if (!current) return null;
   return el(
@@ -74,8 +86,10 @@ function nowBox(events: RunEvent[]): HTMLElement | null {
       ? el('div', { class: 'now-action' }, describeAction(current.action))
       : null,
     current.action
-      ? el(
-          'details',
+      ? rememberedDetails(
+          openState,
+          key,
+          false,
           { class: 'now-raw' },
           el('summary', {}, '詳細'),
           el('pre', {}, current.action),
@@ -97,13 +111,40 @@ export interface RecordArgs {
   running: () => boolean;
   /** 分身がもう動いたチケットか（空のときの案内の出し分け） */
   started: boolean;
-  /** 開いている駅（描き直しても保つ） */
-  expanded: Set<string>;
+  /** 開閉の記憶（描き直しても、本人が開いた駅や畳んだ記録を保つ） */
+  openState: OpenState;
 }
 
 /** 記録コメントの先頭の見出し（「### 実装」）は、駅の名前と同じなので外す */
 const commentText = (c: TicketComment) =>
   stripMarkers(c.body).replace(/^###\s.*\n+/, '');
+
+function stationBody(
+  args: RecordArgs,
+  r: StationRecord,
+  last: boolean,
+): HTMLElement {
+  const keyBase = stageKey(args.ticketId, r.stage);
+  const parts: Node[] = [
+    ...r.comments.map((c) => commentBody(commentText(c))),
+    ...(r.current && args.running()
+      ? [nowBox(r.events, args.openState, `${keyBase}:now-raw`)]
+      : []
+    ).filter((n): n is HTMLElement => n !== null),
+    ...eventBody(r.events, last, args.openState, keyBase),
+  ];
+  if (!parts.length && r.current)
+    parts.push(
+      el(
+        'p',
+        { class: 'empty' },
+        args.running()
+          ? '分身が作業を始めています。記録がここに出てきます。'
+          : emptyLogText(args.started),
+      ),
+    );
+  return el('div', { class: 'rec-body' }, ...parts);
+}
 
 /**
  * 駅の記録。通った駅は「駅名＋成果の 1 行」に畳み、押すと考えたこと・したこと（分身のコメントと実行の記録）が開く。
@@ -113,63 +154,50 @@ export function recordView(args: RecordArgs): {
   root: HTMLElement;
   redraw: () => void;
 } {
-  const { ticketId, kind, expanded } = args;
+  const { ticketId, kind, openState } = args;
   const root = el('ol', { class: 'rec' });
 
-  const body = (r: StationRecord, last: boolean): HTMLElement => {
-    const parts: Node[] = [
-      ...r.comments.map((c) => commentBody(commentText(c))),
-      ...(r.current && args.running() ? [nowBox(r.events)] : []).filter(
-        (n): n is HTMLElement => n !== null,
-      ),
-      ...eventBody(r.events, last),
-    ];
-    if (!parts.length && r.current)
-      parts.push(
-        el(
-          'p',
-          { class: 'empty' },
-          args.running()
-            ? '分身が作業を始めています。記録がここに出てきます。'
-            : emptyLogText(args.started),
-        ),
-      );
-    return el('div', { class: 'rec-body' }, ...parts);
+  const item = (r: StationRecord, last: boolean): HTMLElement => {
+    const key = stageKey(ticketId, r.stage);
+    const open = r.current || openState.get(key) === true;
+    const name = r.stage ? stationName(r.stage, kind) : 'その他';
+    const head = r.current
+      ? el('div', { class: 'rec-head' }, el('b', {}, name))
+      : el(
+          'button',
+          {
+            type: 'button',
+            class: 'rec-head',
+            'data-key': key,
+            'aria-expanded': String(open),
+            onclick: () => {
+              openState.set(key, !open);
+              redraw();
+            },
+          },
+          el('b', {}, name),
+          el('span', {}, r.outcome),
+        );
+    return el(
+      'li',
+      { class: `rec-item${r.current ? ' current' : ''}` },
+      r.stage ? markEl(args.markOf(r.stage, r.current), r.stage) : null,
+      head,
+      open ? stationBody(args, r, last) : null,
+    );
   };
 
   const redraw = () => {
+    // 作り直すと、押した見出しからキーボードのフォーカスが外れるので、同じ見出しに戻す
+    const focused = root.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.key
+      : undefined;
     const records = args.records();
-    clear(
-      root,
-      ...records.map((r, i) => {
-        const open = r.current || expanded.has(stageKey(ticketId, r.stage));
-        const name = r.stage ? stationName(r.stage, kind) : 'その他';
-        const head = r.current
-          ? el('div', { class: 'rec-head' }, el('b', {}, name))
-          : el(
-              'button',
-              {
-                type: 'button',
-                class: 'rec-head',
-                'aria-expanded': String(open),
-                onclick: () => {
-                  const key = stageKey(ticketId, r.stage);
-                  if (!expanded.delete(key)) expanded.add(key);
-                  redraw();
-                },
-              },
-              el('b', {}, name),
-              el('span', {}, r.outcome),
-            );
-        return el(
-          'li',
-          { class: `rec-item${r.current ? ' current' : ''}` },
-          r.stage ? markEl(args.markOf(r.stage, r.current), r.stage) : null,
-          head,
-          open ? body(r, i === records.length - 1) : null,
-        );
-      }),
-    );
+    clear(root, ...records.map((r, i) => item(r, i === records.length - 1)));
+    if (focused)
+      root
+        .querySelector<HTMLElement>(`[data-key="${CSS.escape(focused)}"]`)
+        ?.focus();
   };
   redraw();
   return { root, redraw };

@@ -19,7 +19,7 @@ import {
 import type { CardDeps, ConsultDetail } from './consultation-card';
 import { waitForRun, type ApplyDeps } from './bundle-apply';
 import { currentEscalation, parseEscalation } from './escalation-view';
-import { clear, el, errorText } from './dom';
+import { clear, el, errorText, type OpenState } from './dom';
 import { permitSignature } from '../shared/permit';
 import {
   CI_GIVE_UP_TEXT,
@@ -88,6 +88,18 @@ const noteRunning = (s: RunState): void => {
 const ciWatches = new Map<string, CiWatch>();
 const ciGaveUp = new Set<string>();
 
+/** 面を描き直したあと、触っていたものにフォーカスを戻す（使い回した欄はそのもの、作り直した見出しは同じキーのもの） */
+function restoreFocus(root: HTMLElement, active: HTMLElement | undefined) {
+  if (!active) return;
+  const key = active.dataset.key;
+  const target = active.isConnected
+    ? active
+    : key
+      ? root.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
+      : null;
+  target?.focus({ preventScroll: true });
+}
+
 /**
  * ホームとダイヤの 2 つの画面（detailRoot に出す）と、上の帯に置く道具（tools）。
  * 画面は、ホーム（相談を 1 つずつ）かダイヤ（全チケットの路線図と、選んだ 1 件の面）。最後に見た方を覚える
@@ -104,8 +116,8 @@ export function mountTickets(
   let tickets: Ticket[] = [];
   const detailReq = latestWins();
   const listReq = latestWins();
-  // 開いている駅の記録（描き直しても保つ）
-  const expanded = new Set<string>();
+  // 開いた駅や全文など、開閉の記憶（描き直しても保つ）
+  const openState: OpenState = new Map();
   // 判断待ちの相談の見出しとおすすめ。ホームとダイヤに出す。詳細を読まないと分からないので、判断待ちのものだけ、一覧のあとで読む。
   // 課題ごとに、更新日時が同じあいだは読み直さない（更新日時が変われば別の相談として扱う）
   const asks = new Map<string, { updatedAt: string; ask: TicketAsk }>();
@@ -526,20 +538,27 @@ export function mountTickets(
   };
 
   const renderDiagram = () => {
-    renderedId = undefined;
-    pane = undefined;
     detailRoot.classList.remove('home-mode');
     detailRoot.classList.add('diagram-mode');
     diagramRoot.classList.toggle('has-sel', Boolean(selected));
-    clear(detailRoot, diagramRoot);
+    // 設定の画面から戻ったときは、描いてある面がそのまま残っている。選びが同じなら作り直さない
+    // （書きかけの返答と、スクロールの位置を壊さない）
+    const shown = diagramRoot.parentElement === detailRoot;
+    if (!shown) {
+      renderedId = undefined;
+      pane = undefined;
+      clear(detailRoot, diagramRoot);
+    }
     drawMap();
-    void renderPane();
+    if (selected !== renderedId || !selected) void renderPane();
   };
 
   /** 何も選んでいないときの右の面 */
   const renderIdle = () => {
     pane = undefined;
     renderedId = undefined;
+    // 60 秒ごとの読み直しで、読んでいる位置を失わない
+    const keep = paneBox.querySelector('.pane-idle')?.scrollTop ?? 0;
     const recent = buildDiagram(tickets, diagramContext())
       .groups.flatMap((g) => g.rows)
       .filter((r) => r.state !== 'running')
@@ -558,6 +577,59 @@ export function mountTickets(
         stop: () => void window.twin.stopRun(),
       }),
     );
+    const idle = paneBox.querySelector('.pane-idle');
+    if (idle) idle.scrollTop = keep;
+  };
+
+  /** チケットの詳細を読む。アプリを起動し直すと画面の記録は空になるので、無いときだけ、保存したログから読み戻す */
+  const loadDetail = async (id: string): Promise<TicketDetail> => {
+    const restored = events.has(id)
+      ? undefined
+      : window.twin.runLog(id).catch(() => [] as RunEvent[]);
+    const detail = await window.twin.getTicket(id);
+    if (restored && !events.has(id)) events.set(id, await restored);
+    return detail;
+  };
+
+  const buildPane = (id: string, detail: TicketDetail): Pane => {
+    const t = detail.ticket;
+    started = t.stage !== 'problem' || detail.comments.some((c) => c.byTwin);
+    // いまの相談の種類は、開いたチケットのコメントから分かる（一覧の見出しを待たない）
+    const reason = currentEscalation(detail.comments)?.marker?.attrs.reason;
+    const row = rowFor(t, {
+      ...diagramContext(),
+      askOf: (x) =>
+        x.id === id && reason ? { headline: '', reason } : askOf(x),
+    });
+    return ticketPane({
+      detail,
+      row,
+      events: () => events.get(id) ?? [],
+      busy: Boolean(runState.running) && runState.running !== id,
+      started,
+      running: runState.running === id,
+      runNote: runNoteText(id),
+      ciWaiting: ciWaitingId() === id,
+      openState,
+      previousConsult:
+        renderedId === id && pane?.consult ? pane.consult : undefined,
+      close: () => select(undefined),
+      start: () =>
+        void startRun(id).catch((e: unknown) =>
+          addEvent({
+            ticket: id,
+            kind: 'error',
+            text: errorText(e),
+            at: new Date().toISOString(),
+          }),
+        ),
+      stop: () => void window.twin.stopRun(),
+      // 種類が変わると、路線図の組も変わる
+      refresh: () => {
+        void renderList(true);
+        void renderPane();
+      },
+    });
   };
 
   const renderPane = async () => {
@@ -572,12 +644,7 @@ export function mountTickets(
       clear(paneBox, el('p', { class: 'muted pane-loading' }, '読み込み中…'));
     let detail: TicketDetail;
     try {
-      // アプリを起動し直すと画面の記録は空になる。無いときだけ、保存したログから読み戻す
-      const restored = events.has(id)
-        ? undefined
-        : window.twin.runLog(id).catch(() => [] as RunEvent[]);
-      detail = await window.twin.getTicket(id);
-      if (restored && !events.has(id)) events.set(id, await restored);
+      detail = await loadDetail(id);
     } catch (error) {
       if (detailReq.isLatest(seq))
         clear(
@@ -587,48 +654,23 @@ export function mountTickets(
       return;
     }
     if (!detailReq.isLatest(seq) || view !== 'diagram') return;
-    const t = detail.ticket;
-    started = t.stage !== 'problem' || detail.comments.some((c) => c.byTwin);
-    // 開いたばかりか、描き直しか。描き直しでは、見ていた位置を保つ
+    // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
     const reopened = renderedId !== id;
     const keep =
       paneBox.querySelector<HTMLElement>('.pane-body')?.scrollTop ?? 0;
-    // いまの相談の種類は、開いたチケットのコメントから分かる（一覧の見出しを待たない）
-    const reason = currentEscalation(detail.comments)?.marker?.attrs.reason;
-    const row = rowFor(t, {
-      ...diagramContext(),
-      askOf: (x) =>
-        x.id === id && reason ? { headline: '', reason } : askOf(x),
-    });
-    pane = ticketPane({
-      detail,
-      row,
-      events: () => events.get(id) ?? [],
-      busy: Boolean(runState.running) && runState.running !== id,
-      started,
-      runNote: runNoteText(id),
-      ciWaiting: ciWaitingId() === id,
-      expanded,
-      close: () => select(undefined),
-      start: () =>
-        void startRun(id).catch((e: unknown) =>
-          addEvent({
-            ticket: id,
-            kind: 'error',
-            text: errorText(e),
-            at: new Date().toISOString(),
-          }),
-        ),
-      stop: () => void window.twin.stopRun(),
-      refresh: () => void renderPane(),
-    });
-    clear(paneBox, pane.root);
+    const active = paneBox.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement)
+      : undefined;
+    const next = buildPane(id, detail);
+    pane = next;
+    clear(paneBox, next.root);
     renderedId = id;
-    const { body, consult } = pane;
+    restoreFocus(paneBox, active);
+    const { body, consult } = next;
     // 開いたときは、相談があればその頭、無ければ記録の最後まで送る。Issue の本文を畳むかの測り直し（次のフレーム）のあとで合わせる
     requestAnimationFrame(() => {
       if (!reopened) body.scrollTop = keep;
-      else if (consult) body.scrollTop = consult.offsetTop - 8;
+      else if (consult) body.scrollTop = consult.node.offsetTop - 8;
       else body.scrollTop = body.scrollHeight;
     });
   };

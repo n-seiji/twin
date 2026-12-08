@@ -12,11 +12,12 @@ import { answerPanel } from './answer-panel';
 import { commentBody, pullRequestSection } from './body-view';
 import { currentMark, type Row } from './diagram';
 import { markEl } from './diagram-view';
-import { el, errorText } from './dom';
+import { el, errorText, rememberedDetails, type OpenState } from './dom';
 import { stationName } from './home';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
 import { stationRecords } from './record';
 import { recordView } from './record-view';
+import { currentEscalation } from './escalation-view';
 import { stripMarkers } from './run-view';
 
 /** ダイヤの右の面（選んだチケット 1 件）の描画。値は必ず textContent で入れる */
@@ -59,11 +60,17 @@ function kindSelect(
 }
 
 /** Issue 本人の文章（依頼）。長いときは数行で畳み、「全文を読む」で開く */
-function requestSection(body: string): HTMLElement {
+function requestSection(
+  body: string,
+  openState: OpenState,
+  key: string,
+): HTMLElement {
   const text = stripMarkers(body);
+  // 本人が全文を開いていたら、描き直しても開いたままにする
+  const expanded = openState.get(key) === true;
   const box = el(
     'div',
-    { class: 'request-body clamped' },
+    { class: expanded ? 'request-body' : 'request-body clamped' },
     text ? commentBody(text) : el('p', { class: 'muted' }, '本文はありません'),
   );
   const toggle = el(
@@ -71,19 +78,21 @@ function requestSection(body: string): HTMLElement {
     {
       type: 'button',
       class: 'link more',
-      hidden: true,
+      hidden: !expanded,
       onclick: () => {
         const folded = box.classList.toggle('clamped');
+        openState.set(key, !folded);
         toggle.textContent = folded ? '全文を読む' : '閉じる';
       },
     },
-    '全文を読む',
+    expanded ? '閉じる' : '全文を読む',
   );
   // 描いたあとで高さを測り、はみ出すときだけ畳んで見せる
-  requestAnimationFrame(() => {
-    if (box.scrollHeight > box.clientHeight + 1) toggle.hidden = false;
-    else box.classList.remove('clamped');
-  });
+  if (!expanded)
+    requestAnimationFrame(() => {
+      if (box.scrollHeight > box.clientHeight + 1) toggle.hidden = false;
+      else box.classList.remove('clamped');
+    });
   return el(
     'section',
     { class: 'request' },
@@ -161,8 +170,12 @@ export interface PaneArgs {
   started: boolean;
   runNote: string;
   ciWaiting: boolean;
-  /** 開いている駅（描き直しても保つ） */
-  expanded: Set<string>;
+  /** 実行中か（実行の状態から。Issue を閉じたあとも動いていることがある） */
+  running: boolean;
+  /** 開閉の記憶（描き直しても保つ） */
+  openState: OpenState;
+  /** 前に描いた答える欄。同じ相談なら作り直さず、これを使う（書きかけの返答を消さない） */
+  previousConsult: { key: string; node: HTMLElement } | undefined;
   close: () => void;
   start: () => void;
   stop: () => void;
@@ -173,65 +186,62 @@ export interface PaneArgs {
 export interface Pane {
   root: HTMLElement;
   body: HTMLElement;
-  /** 本人の返答待ちのとき、その答える欄 */
-  consult: HTMLElement | undefined;
+  /** 本人の返答待ちのとき、その答える欄と、どの相談かを表す印 */
+  consult: { key: string; node: HTMLElement } | undefined;
   runButton: HTMLButtonElement | undefined;
   runNote: HTMLElement;
   /** 実行の記録が増えたので、駅の記録を作り直す */
   redrawRecord: () => void;
 }
 
-export function ticketPane(args: PaneArgs): Pane {
-  const { detail, row, events } = args;
-  const t = detail.ticket;
-  const running = row.state === 'running';
-  // 実行中は、Issue のラベルがまだ残っていても答えさせない
-  const answering = t.state === 'open' && t.needsHuman && !running;
+/** どの相談の答える欄か。同じなら、描き直しても同じ欄を使う */
+const consultKeyOf = (detail: TicketDetail): string =>
+  JSON.stringify([
+    detail.ticket.id,
+    currentEscalation(detail.comments)?.id,
+    detail.permit,
+    detail.operations,
+    detail.pullRequests,
+    detail.canOpenPullRequest,
+  ]);
 
-  const runNote = el('span', { class: 'muted' }, args.runNote);
-  const runButton =
-    running || t.stage === 'done' || t.state === 'closed' || answering
-      ? undefined
-      : el(
-          'button',
-          { type: 'button', disabled: args.busy, onclick: args.start },
-          args.started ? '続きを進める' : '始める',
-        );
+function consultSection(args: PaneArgs, answering: boolean): Pane['consult'] {
+  if (!answering) return undefined;
+  const { detail, previousConsult } = args;
+  const key = consultKeyOf(detail);
+  if (previousConsult?.key === key) return previousConsult;
+  const t = detail.ticket;
+  return {
+    key,
+    node: el(
+      'section',
+      { class: 'pane-consult' },
+      answerPanel(
+        t,
+        detail.comments,
+        detail.pullRequests,
+        detail.permit,
+        detail.operations,
+        detail.canOpenPullRequest,
+      ),
+    ),
+  };
+}
+
+function paneHead(
+  args: PaneArgs,
+  runControl: HTMLElement | undefined,
+  runNote: HTMLElement,
+): HTMLElement {
+  const { detail, row, running } = args;
+  const t = detail.ticket;
   const journey = summarizeJourney(
     t,
     detail.comments,
     detail.pullRequests,
     args.ciWaiting,
   );
-
-  const record = recordView({
-    ticketId: t.id,
-    kind: t.kind,
-    records: () => stationRecords(t, detail.comments, events()),
-    markOf: (stage: Stage | undefined, current: boolean) =>
-      row.cells.find((c) => c.stage === stage)?.mark ??
-      (current ? currentMark(row.state) : 'passed'),
-    running: () => running,
-    started: args.started,
-    expanded: args.expanded,
-  });
-
-  const consult = answering
-    ? el(
-        'section',
-        { class: 'pane-consult' },
-        answerPanel(
-          t,
-          detail.comments,
-          detail.pullRequests,
-          detail.permit,
-          detail.operations,
-          detail.canOpenPullRequest,
-        ),
-      )
-    : undefined;
-
-  const head = el(
+  return el(
     'header',
     { class: 'pane-head' },
     el(
@@ -257,33 +267,32 @@ export function ticketPane(args: PaneArgs): Pane {
       ? el('ul', { class: 'journey' }, ...journey.map((l) => el('li', {}, l)))
       : null,
     stationLine(row),
-    el(
-      'div',
-      { class: 'row run-row' },
-      running
-        ? el(
-            'button',
-            { type: 'button', class: 'danger', onclick: args.stop },
-            '中止',
-          )
-        : runButton,
-      runNote,
-    ),
+    el('div', { class: 'row run-row' }, runControl, runNote),
   );
+}
 
-  const body = el(
+function paneBody(
+  args: PaneArgs,
+  record: HTMLElement,
+  consult: HTMLElement | undefined,
+): HTMLElement {
+  const { detail, openState } = args;
+  const t = detail.ticket;
+  return el(
     'div',
     { class: 'pane-body' },
-    requestSection(t.body),
-    record.root,
+    requestSection(t.body, openState, `${t.id}:request`),
+    record,
     // 相談に答えるときは、PR は相談の中に出している
     pullRequestSection(
-      answering ? [] : detail.pullRequests,
+      consult ? [] : detail.pullRequests,
       detail.pullRequestErrors,
     ),
     detail.comments.length
-      ? el(
-          'details',
+      ? rememberedDetails(
+          openState,
+          `${t.id}:comments`,
+          false,
           { class: 'pane-comments' },
           el('summary', {}, `Issue のコメント ${detail.comments.length} 件`),
           el('ol', { class: 'comments' }, ...detail.comments.map(commentItem)),
@@ -291,9 +300,50 @@ export function ticketPane(args: PaneArgs): Pane {
       : null,
     consult ?? null,
   );
+}
+
+export function ticketPane(args: PaneArgs): Pane {
+  const { detail, row, events, running } = args;
+  const t = detail.ticket;
+  // 実行中は、Issue のラベルがまだ残っていても答えさせない
+  const answering = t.state === 'open' && t.needsHuman && !running;
+
+  const runNote = el('span', { class: 'muted' }, args.runNote);
+  const runButton =
+    running || t.stage === 'done' || t.state === 'closed' || answering
+      ? undefined
+      : el(
+          'button',
+          { type: 'button', disabled: args.busy, onclick: args.start },
+          args.started ? '続きを進める' : '始める',
+        );
+  const stopButton = el(
+    'button',
+    { type: 'button', class: 'danger', onclick: args.stop },
+    '中止',
+  );
+
+  const record = recordView({
+    ticketId: t.id,
+    kind: t.kind,
+    records: () => stationRecords(t, detail.comments, events()),
+    markOf: (stage: Stage | undefined, current: boolean) =>
+      row.cells.find((c) => c.stage === stage)?.mark ??
+      (current ? currentMark(row.state) : 'passed'),
+    running: () => running,
+    started: args.started,
+    openState: args.openState,
+  });
+  const consult = consultSection(args, answering);
+  const body = paneBody(args, record.root, consult?.node);
 
   return {
-    root: el('div', { class: 'pane-ticket' }, head, body),
+    root: el(
+      'div',
+      { class: 'pane-ticket' },
+      paneHead(args, running ? stopButton : runButton, runNote),
+      body,
+    ),
     body,
     consult,
     runButton,
