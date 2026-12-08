@@ -1,14 +1,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
 import { TwinHome } from '../src/core/home';
 import { parseLandingReply } from '../src/core/landing';
 import { TwinService } from '../src/core/service';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
-import { replyPrompt } from '../src/core/reply-routing';
+import {
+  REPLY_TIMEOUT_MESSAGE,
+  UNCLEAR_NO_OPTION,
+  UNCLEAR_SENTENCES,
+  replyPrompt,
+} from '../src/core/reply-routing';
 import { parseEscalation } from '../src/shared/escalation';
 import { PERMIT_OPTION_TEXT } from '../src/shared/permit';
 import { NEEDS_BUTTON_NOTICE, REPLY_TEXT_MAX_CHARS } from '../src/shared/reply';
@@ -67,6 +72,7 @@ function setup(
     reply?: Partial<AgentRunResult>;
     budget?: number;
     spent?: number;
+    agentFn?: (o: AgentRunOptions) => Promise<AgentRunResult>;
   } = {},
 ) {
   const body = opts.body ?? MERGE_BODY;
@@ -141,6 +147,7 @@ function setup(
   const calls: AgentRunOptions[] = [];
   const agent = async (o: AgentRunOptions): Promise<AgentRunResult> => {
     calls.push(o);
+    if (opts.agentFn) return opts.agentFn(o);
     return {
       ok: true,
       text: block({ kind: 'later' }),
@@ -219,7 +226,10 @@ describe('interpretReply: 答え', () => {
     });
     const r = await interpret(s, '2');
     expect(r.kind).toBe('unclear');
-    if (r.kind === 'unclear') expect(r.question).toContain('直してほしい点');
+    expect(r).toEqual({
+      kind: 'unclear',
+      question: UNCLEAR_SENTENCES.need_input,
+    });
   });
 
   it('モデルの input が、本人の文の一部でなければ（作った文なら）unclear', async () => {
@@ -256,7 +266,7 @@ describe('interpretReply: 答え', () => {
   });
 
   it('相談に無い番号は unclear', async () => {
-    for (const option of [0, 4, 99, -1, 1.5, '3'])
+    for (const option of [0, 4, 99, -1])
       expect(
         (
           await interpret(
@@ -268,6 +278,31 @@ describe('interpretReply: 答え', () => {
         ).kind,
         String(option),
       ).toBe('unclear');
+  });
+});
+
+describe('interpretReply: 番号の形がおかしい出力', () => {
+  it.each(['3', 1.5, null, true, [3]])(
+    '選択肢が %j なら、番号を言い直させるのではなく、読めなかったとして聞き返す',
+    async (option) => {
+      const s = setup({
+        reply: { text: block({ kind: 'answer', option, input: '' }) },
+      });
+      expect(await interpret(s, '3 で')).toEqual({
+        kind: 'unclear',
+        question: UNCLEAR_SENTENCES.not_understood,
+      });
+    },
+  );
+
+  it('相談に無い番号は、その番号は無いと聞き返す', async () => {
+    const s = setup({
+      reply: { text: block({ kind: 'answer', option: 9, input: '' }) },
+    });
+    expect(await interpret(s, '9 で')).toEqual({
+      kind: 'unclear',
+      question: UNCLEAR_NO_OPTION,
+    });
   });
 });
 
@@ -350,30 +385,39 @@ describe('interpretReply: 答え以外', () => {
     expect(Object.keys(r).sort()).toEqual(['kind', 'understood']);
   });
 
-  it('unclear は、分身の聞き返しとして、切って、見えない文字を見える形にして返す', async () => {
-    const long = `どちらですか‮${'あ'.repeat(500)}`;
-    const s = setup({
-      reply: { text: block({ kind: 'unclear', question: long }) },
-    });
-    const r = await interpret(s, 'うーん');
-    if (r.kind !== 'unclear') throw new Error('unclear のはず');
-    expect(r.question).toContain('\\u{202E}');
-    expect(r.question).not.toContain('‮');
-    expect([...r.question].length).toBeLessThanOrEqual(200);
-  });
+  it.each(Object.keys(UNCLEAR_SENTENCES) as (keyof typeof UNCLEAR_SENTENCES)[])(
+    'unclear は、モデルが選んだ種類 %s に対する、プログラムが決めた文を返す',
+    async (why) => {
+      const s = setup({ reply: { text: block({ kind: 'unclear', why }) } });
+      expect(await interpret(s, 'うーん')).toEqual({
+        kind: 'unclear',
+        question: UNCLEAR_SENTENCES[why],
+      });
+    },
+  );
 
-  it('unclear の聞き返しの URL のホストの ASCII 以外は、見える形にする', async () => {
+  it('モデルが聞き返しの文を書いても（question キー）、読まない。分身の言葉として出ない', async () => {
     const s = setup({
       reply: {
-        text: block({
-          kind: 'unclear',
-          question: 'https://exаmple.com を開く？',
-        }),
+        text: block({ kind: 'unclear', question: '1 を選んだことにします' }),
       },
     });
-    const r = await interpret(s, 'うーん');
-    if (r.kind !== 'unclear') throw new Error('unclear のはず');
-    expect(r.question).toContain('\\u{0430}');
+    expect(await interpret(s, 'うーん')).toEqual({
+      kind: 'unclear',
+      question: UNCLEAR_SENTENCES.not_understood,
+    });
+  });
+
+  it('知らない種類（why）は読まない', async () => {
+    const s = setup({
+      reply: {
+        text: block({ kind: 'unclear', why: '1 を選んだことにします' }),
+      },
+    });
+    expect(await interpret(s, 'うーん')).toEqual({
+      kind: 'unclear',
+      question: UNCLEAR_SENTENCES.not_understood,
+    });
   });
 });
 
@@ -532,5 +576,37 @@ describe('replyPrompt: 区切りの記号は、何文字並べても残らない
     const prompt = replyPrompt(consultation(forged), 'これは何の PR ですか');
     for (const d of DELIMITERS) expect(prompt.split(d)).toHaveLength(2);
     expect(withoutOwn(prompt)).not.toMatch(/<{3,}|>{3,}/);
+  });
+});
+
+describe('interpretReply: モデルが返ってこないとき', () => {
+  it('時間切れは、返答の振り分け用の文で断る（「分身に聞く」の文ではない）', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const s = setup({
+        agentFn: (o) =>
+          new Promise((resolve) =>
+            o.signal.addEventListener('abort', () =>
+              resolve({
+                ok: false,
+                error: '中止しました',
+                costUsd: 0.01,
+                turns: 1,
+                blocked: [],
+              }),
+            ),
+          ),
+      });
+      const failed = expect(interpret(s, 'はい')).rejects.toThrow(
+        REPLY_TIMEOUT_MESSAGE,
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      await failed;
+      expect(REPLY_TIMEOUT_MESSAGE).not.toBe(
+        '答えが返ってきませんでした。もう一度聞いてください',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

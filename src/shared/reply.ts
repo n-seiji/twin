@@ -40,7 +40,7 @@ export type ReplyInterpretation =
   | { kind: 'question'; understood: string }
   /** 手順の変更の依頼。本人の文を、そのまま「分身に聞く」に送る（手順の変更の提案は、そちらが検証して出す） */
   | { kind: 'procedure'; understood: string }
-  /** 決められなかった。question は分身の聞き返しとして見せる（モデルの文を切って、見えない文字を見える形にしたもの） */
+  /** 決められなかった。question は分身の聞き返しとして見せる、プログラムが決めた文（モデルの文は使わない。core/reply-routing.ts の UNCLEAR_SENTENCES） */
   | { kind: 'unclear'; question: string };
 
 export interface ReplyRequest {
