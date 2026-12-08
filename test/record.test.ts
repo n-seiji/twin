@@ -85,6 +85,12 @@ describe('stationRecords', () => {
     expect(r[1]!.current).toBe(true);
   });
 
+  it('段階が完了の実行の記録（「完了しました」）は、その他に出す', () => {
+    const r = stationRecords(ticket('done'), [], [ev('done', '完了しました')]);
+    const other = r.find((x) => x.stage === undefined);
+    expect(other?.events.map((e) => e.text)).toEqual(['完了しました']);
+  });
+
   it('成果の 1 行は、その駅の最後の記録コメントの、見出しと目印を除いた最初の文', () => {
     const r = stationRecords(
       ticket('review'),

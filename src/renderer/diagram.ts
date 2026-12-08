@@ -109,7 +109,8 @@ function noteOf(
     case 'gate':
       return {
         lead: WAITING_LEAD,
-        note: ask?.headline || askKindName(ask?.reason),
+        // 相談の中身を読むまでは、種類を言わない（言うと、読めたときに言い直しになる）
+        note: ask ? ask.headline || askKindName(ask.reason) : '',
       };
     case 'finished':
       return {
@@ -139,12 +140,15 @@ export const currentMark = (state: RowState): Mark => CURRENT_MARK[state];
 function cellsOf(t: Ticket, state: RowState, stations: Stage[]): Cell[] {
   // 完了なら手順の全部が済み。完了前に閉じたものは、いまの段階までが済み
   const progress = t.stage === 'done' ? Infinity : order(t.stage);
-  const onRoute = t.route.map(order);
+  // 種類を変えたあとなどで、いまの段階が手順に無いこともある。その駅にもいまの印を付ける
+  const route =
+    t.stage === 'done' ? t.route : [...new Set([...t.route, t.stage])];
+  const onRoute = route.map(order);
   const firstAt = Math.min(...onRoute);
   const lastAt = Math.max(...onRoute);
   return stations.map((stage): Cell => {
     const at = order(stage);
-    const on = t.route.includes(stage);
+    const on = route.includes(stage);
     const mark: Mark | undefined = on
       ? at < progress
         ? 'passed'
@@ -169,8 +173,11 @@ export const rowFor = (t: Ticket, ctx: DiagramContext): Row =>
   buildDiagram([t], ctx).groups[0]!.rows[0]!;
 
 export function buildDiagram(tickets: Ticket[], ctx: DiagramContext): Diagram {
+  // 手順に無い段階にいるチケットの、いまの駅も列に出す
   const stations = STAGES.map((s) => s.id).filter((id) =>
-    tickets.some((t) => t.route.includes(id)),
+    tickets.some(
+      (t) => t.route.includes(id) || (t.stage === id && id !== 'done'),
+    ),
   );
   const rowOf = (t: Ticket): Row => {
     const ask = ctx.askOf(t);

@@ -89,7 +89,8 @@ export function stationRecords(
       ...own,
     };
   });
-  const loose = events.filter((e) => !e.stage);
+  // 「完了しました」など、段階が完了の記録も落とさない（完了は駅として出さないので、その他に置く）
+  const loose = events.filter((e) => !e.stage || e.stage === 'done');
   return loose.length
     ? [
         ...stations,

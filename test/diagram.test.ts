@@ -202,7 +202,7 @@ describe('buildDiagram: 行の印', () => {
     expect(cells[2]!.line).toBe(true);
   });
 
-  it('いまの段階が手順に無いときは、それより前の駅だけを済みにする', () => {
+  it('いまの段階が手順に無いときも、その駅にいまの印を付け、前を済み、後を中空にする', () => {
     const r = rowOf(
       build([
         t(1, 'solutions', {
@@ -212,10 +212,25 @@ describe('buildDiagram: 行の印', () => {
       1,
     );
     expect(r.cells.find((c) => c.stage === 'problem')!.mark).toBe('passed');
+    expect(r.cells.find((c) => c.stage === 'solutions')!.mark).toBe('paused');
     expect(r.cells.find((c) => c.stage === 'implementation')!.mark).toBe(
       'todo',
     );
-    expect(r.cells.some((c) => c.mark === 'paused')).toBe(false);
+  });
+
+  it('手順の外のいまの駅の列も出す（他に誰も使っていなくても）', () => {
+    const d = build([
+      t(1, 'solutions', { kind: 'bug', route: DEFAULT_ROUTES.bug }),
+    ]);
+    expect(d.stations).toContain('solutions');
+    expect(marks(rowOf(d, 1))[d.stations.indexOf('solutions')]).toBe('paused');
+  });
+
+  it('完了したチケットは、手順に無い駅の列を足さない', () => {
+    const d = build([
+      t(1, 'done', { kind: 'docs', route: DEFAULT_ROUTES.docs }),
+    ]);
+    expect(d.stations).toEqual(['implementation', 'review', 'report', 'done']);
   });
 
   it('線の端: 手順の最初の駅の左と、最後の駅の右には線を引かない', () => {
@@ -243,6 +258,12 @@ describe('buildDiagram: 2 行目', () => {
       ask: () => ({ headline: '', reason: 'merge' }),
     });
     expect(r.note).toBe('マージの確認');
+  });
+
+  it('相談の中身がまだ読めていないあいだは、種類の名前を出さない', () => {
+    const r = rows(t(1, 'review', { needsHuman: true }));
+    expect(r.lead).toBe(WAITING_LEAD);
+    expect(r.note).toBe('');
   });
 
   it('実行中の文は画面が実行の記録から出すので、ここでは空にする', () => {
