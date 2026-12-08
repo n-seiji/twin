@@ -53,6 +53,57 @@ describe('investigation_widen: 「機能として進める」を選んだとき�
     expect(asks(g, 'investigation_widen')).toBe(1);
   });
 
+  it('広げたあとで種類を調査に戻して、また実装へ戻ると言われたら、前の答えでは広げず、もう一度聞く', async () => {
+    const g = await asked();
+    env.answerOption(g, 1, '1. 機能として進める');
+    await env.run(g.gh, scriptedAgent(always(back('implementation'))).agent);
+    expect(widened(g)).toBe(true);
+    g.issue.labels = [
+      { name: 'twin' },
+      { name: 'twin:kind/investigation' },
+      { name: 'twin:problem' },
+    ];
+    expect(
+      await env.run(g.gh, scriptedAgent([back('implementation')]).agent),
+    ).toBe('escalated');
+    expect(asks(g, 'investigation_widen')).toBe(2);
+    expect(labelsOf(g)).not.toContain('twin:kind/feature');
+  });
+
+  it('「報告だけで終える」と答えたあと、結果共有のリードが実装に戻ると言っても、聞き直さず、報告を完了する', async () => {
+    const g = await asked();
+    env.answerOption(g, 2, '2. 報告だけで終える');
+    const { agent, calls } = scriptedAgent([back('implementation')]);
+    expect(await env.run(g.gh, agent)).toBe('done');
+    expect(calls).toHaveLength(1);
+    expect(asks(g, 'investigation_widen')).toBe(1);
+    expect(widened(g)).toBe(false);
+  });
+
+  it('「報告だけで終える」と答えたあと、結果共有に進む前に落ちても、次の実行で結果共有に進む', async () => {
+    const g = await asked();
+    env.answerOption(g, 2, '2. 報告だけで終える');
+    g.setWorkflow('---\nroutes: [broken\n---\n');
+    await expect(env.run(g.gh, scriptedAgent([]).agent)).rejects.toThrow();
+    g.setWorkflow(undefined);
+    const { agent, calls } = scriptedAgent([advance('報告')]);
+    expect(await env.run(g.gh, agent)).toBe('done');
+    expect(calls[0]!.prompt).toContain('今のステージ: ⑥ 結果共有');
+  });
+
+  it('調査ではない種類のチケットでは、「報告だけで終える」の答えを読まない', async () => {
+    const g = await asked();
+    env.answerOption(g, 2, '2. 報告だけで終える');
+    g.issue.labels = [
+      { name: 'twin' },
+      { name: 'twin:kind/feature' },
+      { name: 'twin:problem' },
+    ];
+    const { agent, calls } = scriptedAgent([advance('課題')]);
+    await env.run(g.gh, agent);
+    expect(calls[0]!.prompt).not.toContain('今のステージ: ⑥ 結果共有');
+  });
+
   it('Issue に直接書いた「2. 報告だけで終える」も、報告に進む（広げない側なので、アプリの記録は要らない）', async () => {
     const g = await asked();
     g.reply('2. 報告だけで終える');

@@ -569,13 +569,19 @@ async function runTicketOnce(
    * 調査を機能に広げてよいか。広げるとコミット、push、PR が許されるので、アプリで「機能として進める」を選んだ記録がある場合だけ。
    * Issue に直接書いた返信は、本人の名前で分身も書けるので使わない
    */
-  const widenChosen = () => recordedChoice('investigation_widen', WIDEN_LABEL);
+  const widenChosen = () => {
+    const c = chosenFor('investigation_widen');
+    if (c?.recorded !== true || c.label !== WIDEN_LABEL) return false;
+    // 1 回の答えで広げるのは 1 回だけ。広げたあとに種類が調査へ戻されたら、答えは使い切っている
+    const at = comments.findIndex((x) => x.id === c.reply.id);
+    return !comments.some(
+      (x, i) => i > at && x.author === owner && x.marker?.kind === 'route',
+    );
+  };
   let notes: string[] = [];
   /** 許可は要らない、または本人が答えた依頼を伝えて、同じステージをやり直したステージ（1 回の実行で 1 回まで） */
   const rerunForRequests = new Set<Stage>();
 
-  /** 調査の広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める */
-  let reportOnly = false;
   // エスカレーション中なら、本人の返答を待つ（11.2）
   if (ticket.needsHuman) {
     const { escalation, replies } = humanRepliesAfterEscalation(
@@ -601,10 +607,15 @@ async function runTicketOnce(
     });
     ticket = await tracker.setNeedsHuman(ticket, false);
     log('info', '本人の返答を受け取りました。続きから進めます');
-    reportOnly =
-      escalation?.marker?.attrs.reason === 'investigation_widen' &&
-      chosenFor('investigation_widen')?.label === REPORT_ONLY_LABEL;
   }
+  /**
+   * 調査の広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める。
+   * 毎回の実行で記録から決める（返答待ちを解いたあとに落ちても、次の実行で結果共有に進めるように）。
+   * 広げない側の効果なので、Issue に直接書いた返信でも認める
+   */
+  const reportOnly = () =>
+    (ticket as Ticket).kind === 'investigation' &&
+    chosenFor('investigation_widen')?.label === REPORT_ONLY_LABEL;
 
   // ワークスペース（8 章）
   const known = home.readJsonl<{ branch: string; path: string }>(
@@ -632,7 +643,7 @@ async function runTicketOnce(
   const routes = workflow.routes;
   // 「報告だけで終える」は、種類を広げずに結果共有へ進む。同じステージを回すと、また同じ変更を求めて同じ確認が出る
   if (
-    reportOnly &&
+    reportOnly() &&
     routeFor(ticket.kind, routes).includes('report') &&
     ticket.stage !== 'report'
   ) {
@@ -1418,7 +1429,18 @@ async function runTicketOnce(
       }
       if (out.outcome === 'wontdo')
         return escalate('wontdo', wontdoEscalation(stage, out));
-      if (out.outcome === 'back') {
+      // 「報告だけで終える」と答えたあとは、同じ確認を聞き直さない。結果共有のリードが手順の外へ戻りたいと言っても、報告をここで完了する
+      const refusedBack =
+        out.outcome === 'back' &&
+        stage === 'report' &&
+        reportOnly() &&
+        !route.includes(out.back_to ?? defaultBack(stage, route));
+      if (refusedBack)
+        log(
+          'info',
+          '報告だけで終えると決まっているので、実装には戻らず、報告を完了します',
+        );
+      if (out.outcome === 'back' && !refusedBack) {
         let to: Stage = out.back_to ?? defaultBack(stage, route);
         // 同じステージに戻ると、同じことを繰り返す。手順の外（記載の修正の ① など）へ広げて戻れるなら戻り、無理なら聞く
         if (to === stage) {
