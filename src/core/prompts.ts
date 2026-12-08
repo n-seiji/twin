@@ -272,6 +272,7 @@ ${i.repoInstructions ? `\n## このリポジトリの指示（WORKFLOW.md）\n${
   }
 ## 最後に
 ステージの成果を JSON で返す。summary_markdown はそのまま Issue のコメントになる。
+ticket_summary には、このチケットが何かを、声に出して読める話し言葉の日本語（です・ます）で 1〜2 文（200 文字まで）書く。何のための件かと、分かっていれば原因や方針を 1 句。このステージの差分ではなく、チケット全体を毎回書き直す。Markdown、ID、パス、URL は、無いと伝わらないときだけ。今の状況（進み具合、PR、本人への確認）は書かない。それは本体が決まった文で付ける。
 decision は、複数の候補から本当に選んだときだけ埋める。選ぶ余地の無かった作業では書かない。後から見返す価値のある選択だけ notable: true にする。確信度が low でも、元に戻せて試せるなら reversible: true にして自分で決める。
 ${ESCALATION_GUIDE}`;
 }
@@ -284,6 +285,12 @@ const STAGE_SCHEMA = {
     summary_markdown: {
       type: 'string',
       description: 'このステージの成果。Issue にそのまま書く Markdown',
+    },
+    // 形と長さは ticket-summary.ts の parseTicketSummary が境界で直す。壊れた値でステージごと失敗しないよう、required にも長さの制約にもしない
+    ticket_summary: {
+      type: 'string',
+      description:
+        'このチケットが何かを、声に出して読める話し言葉の日本語で 1〜2 文（200 文字まで）。今の状況は書かない',
     },
     outcome: {
       type: 'string',
@@ -670,6 +677,8 @@ export function isEscalation(v: unknown): v is Escalation {
 
 export interface StageOutput {
   summary_markdown: string;
+  /** このチケットが何か。エージェントの文なので、読むときは parseTicketSummary を通す */
+  ticket_summary?: unknown;
   outcome: 'advance' | 'back' | 'escalate' | 'wontdo';
   back_to?: 'problem' | 'solutions' | 'implementation';
   decision?: {

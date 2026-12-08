@@ -227,6 +227,17 @@ export interface TicketDetail {
    * answer: 相談への答えが「PR を作る」こと（PR を作れなかった確認など）。replaces: 分身が自分で書いた確認で、PR の作成は答えの代わり（相談には答えない）
    */
   canOpenPullRequest?: OpenPullRequestOffer;
+  /** 分身が最後に書いた「このチケットは何か」。まだ書いていなければ無い */
+  summary?: TicketSummary;
+}
+
+/** 分身が書いた、チケットが何かの 1〜2 文（14 章 getTicket）。信用できない文なので、画面はテキストとして描画する */
+export interface TicketSummary {
+  text: string;
+  /** 書いたステージ */
+  stage: Stage;
+  /** 書いた時刻（ISO） */
+  at: string;
 }
 
 /** config.yaml（仕様書 5.2） */

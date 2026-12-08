@@ -96,6 +96,7 @@ import { chosenOption, isOwnerReply } from './chosen-option';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import { sanitizeLine, sanitizeProse } from './public-text';
 import { parseReviewGroups, saveReviewGroups } from './review-groups';
+import { parseTicketSummary, saveTicketSummary } from './ticket-summary';
 import { ghCli, type GhApi, type Tracker } from './tracker';
 import {
   ensurePullRequestWithRetry,
@@ -1253,6 +1254,22 @@ async function runTicketOnce(
       const out: StageOutput = lead.output;
       pullProposal = parsePullProposal(out.pull_request);
       notes = [];
+      // 画面のチケットの面だけが読む。公開のコメントにも、相談の文脈にも載せない。書けなくてもステージは続ける
+      const summary = parseTicketSummary(out.ticket_summary);
+      if (summary)
+        try {
+          saveTicketSummary(home, {
+            ticket: id,
+            text: summary,
+            stage,
+            at: new Date().toISOString(),
+          });
+        } catch (error) {
+          log(
+            'error',
+            `チケットの要約を保存できませんでした: ${String(error)}`,
+          );
+        }
 
       // 分身が試す前に求めた許可は、起きた拒否と同じに、本物のガードで判定する（9.3.1）
       const requests = classifyRequests(

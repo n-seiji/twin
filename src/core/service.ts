@@ -12,6 +12,7 @@ import {
   type TicketAsk,
   type TicketComment,
   type TicketDetail,
+  type TicketSummary,
   type TicketKind,
   type TwinConfig,
 } from '../shared/types';
@@ -73,6 +74,7 @@ import { redact } from './redact';
 import { applyProposal, cancelProposal } from './route-apply';
 import { readRunLog } from './run-log';
 import { latestReviewGroups, type StoredReviewGroups } from './review-groups';
+import { TICKET_SUMMARIES_FILE, latestTicketSummary } from './ticket-summary';
 import { computeTicketDiff } from './ticket-diff';
 import { Tracker, ghCli } from './tracker';
 import { execTool, Workspaces } from './workspace';
@@ -198,6 +200,7 @@ export class TwinService implements CoreRpc {
         .catch(() => false))
         ? recover.offer
         : undefined;
+    const summary = this.storedTicketSummary(id);
     return {
       ticket,
       comments,
@@ -206,7 +209,24 @@ export class TwinService implements CoreRpc {
       ...(permit ? { permit } : {}),
       ...(operations ? { operations } : {}),
       ...(canOpenPullRequest ? { canOpenPullRequest } : {}),
+      ...(summary ? { summary } : {}),
     };
+  }
+
+  /** 要約は表示の補助なので、読めなくてもチケットは返す。読めなかったことは記録に残す */
+  private storedTicketSummary(id: string): TicketSummary | undefined {
+    try {
+      return latestTicketSummary(
+        this.home.readJsonl<unknown>(TICKET_SUMMARIES_FILE),
+        id,
+      );
+    } catch (error) {
+      this.logInfo(
+        id,
+        `ticket-summaries.jsonl を読めませんでした: ${String(error)}`,
+      );
+      return undefined;
+    }
   }
 
   /** いまの確認について、コアの記録から分かること（文面は読まない）。recoverOffer に渡す */
