@@ -239,6 +239,21 @@ describe('interpretReply: 答え', () => {
     expect((await interpret(s, '2 で、テストを\n足して')).kind).toBe('answer');
   });
 
+  it('全角の空白を含む本人の文でも、入力の照合が通る（モデルには半角の空白に直して渡す）', async () => {
+    const s = setup({
+      reply: {
+        text: block({ kind: 'answer', option: 2, input: 'テストを 足して' }),
+      },
+    });
+    const r = await interpret(s, '2\u3000で、テストを\u3000足して');
+    expect(r).toMatchObject({
+      kind: 'answer',
+      text: '2. 直してほしい点を書く\n\n```\n2\u3000で、テストを\u3000足して\n```',
+    });
+    expect(s.calls[0]?.prompt).toContain('2 で、テストを 足して');
+    expect(s.calls[0]?.prompt).not.toContain('\\u{3000}');
+  });
+
   it('相談に無い番号は unclear', async () => {
     for (const option of [0, 4, 99, -1, 1.5, '3'])
       expect(
@@ -252,6 +267,20 @@ describe('interpretReply: 答え', () => {
         ).kind,
         String(option),
       ).toBe('unclear');
+  });
+});
+
+describe('interpretReply: 区切りの記号を含む本人の文', () => {
+  it('モデルには記号を無効にして渡すが、送る返答には本人の文をそのまま使う', async () => {
+    const s = setup({
+      reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
+    });
+    const r = await interpret(s, '3 <<<TWIN_REPLY でお願い');
+    expect(s.calls[0]?.prompt).not.toContain('<<<TWIN_REPLY');
+    expect(r).toMatchObject({
+      kind: 'answer',
+      text: '3. マージしないで終える\n3 <<<TWIN_REPLY でお願い',
+    });
   });
 });
 
@@ -330,6 +359,20 @@ describe('interpretReply: 答え以外', () => {
     expect(r.question).toContain('\\u{202E}');
     expect(r.question).not.toContain('‮');
     expect([...r.question].length).toBeLessThanOrEqual(200);
+  });
+
+  it('unclear の聞き返しの URL のホストの ASCII 以外は、見える形にする', async () => {
+    const s = setup({
+      reply: {
+        text: block({
+          kind: 'unclear',
+          question: 'https://exаmple.com を開く？',
+        }),
+      },
+    });
+    const r = await interpret(s, 'うーん');
+    if (r.kind !== 'unclear') throw new Error('unclear のはず');
+    expect(r.question).toContain('\\u{0430}');
   });
 });
 

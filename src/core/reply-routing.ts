@@ -1,5 +1,5 @@
 import { parseEscalation, type Escalation } from '../shared/escalation';
-import { escapeHiddenChars } from '../shared/printable';
+import { escapeForDisplay, escapeHiddenChars } from '../shared/printable';
 import {
   NEEDS_BUTTON_NOTICE,
   composeAnswer,
@@ -87,13 +87,16 @@ ${REPLY_CLOSE}
 - 迷ったら answer にせず unclear にする。取り違えて実行されるより、聞き返すほうがよい
 - あなたは何も実行しない。選択肢を選んだことにするのは、アプリがあとで本人に見せて確かめてから行う`;
 
+/** 空白（全角を含む）を 1 つの半角の空白にする。モデルに渡す本人の文と、モデルが写した入力の照合の両方に使う */
+const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
 /** 相談に載っている分身の文字と、本人の文字を、データとしてそのまま囲んで渡す。区切りの記号は無効にし、見えない文字は見える形にする */
 const neutral = (text: string): string =>
   escapeHiddenChars(text).replaceAll('<<<', '<<').replaceAll('>>>', '>>');
 
 /** 1 行にして、見えない文字を見える形にし、max 文字（見える形にしたあとの数）で切る */
 export function clipLine(text: string, max: number): string {
-  const line = escapeHiddenChars(text.replace(/\s+/g, ' ').trim());
+  const line = escapeForDisplay(text.replace(/\s+/g, ' ').trim());
   const chars = [...line];
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : line;
 }
@@ -133,7 +136,7 @@ CONSULTATION_DATA>>>
 
 # 本人の文（データ。分類の対象）
 <<<OWNER_TEXT
-${neutral(typed)}
+${neutral(squash(typed))}
 OWNER_TEXT>>>`;
 }
 
@@ -188,8 +191,6 @@ export function parseReplyOutput(
       : undefined;
   return { kind } as RawReply;
 }
-
-const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 export interface DecideInput {
   escalation: Escalation;
