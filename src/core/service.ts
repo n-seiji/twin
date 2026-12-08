@@ -35,6 +35,7 @@ import { escalationAsk, parseEscalation } from '../shared/escalation';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
 import { readRepoRoutes } from './chat-routes';
+import { TicketRoutes } from './ticket-routes';
 import type { RepoRoutes } from '../shared/repo-routes';
 import { loadChat } from './chat-store';
 import { ModelLock } from './readonly-model';
@@ -97,6 +98,7 @@ export class TwinService implements CoreRpc {
   private readonly typedReplies = new TypedReplyStore();
   /** 手順の変更の適用ややめるを、1 つずつ順に動かすための列（同じカードの読み書きが重ならないように） */
   private routeQueue: Promise<unknown> = Promise.resolve();
+  private readonly ticketRoutes: TicketRoutes;
   private readonly agent?: typeof runAgent;
   /** テスト用に差し替えられる、チケットの実行のエージェントと外部コマンド */
   private readonly runDeps: Partial<
@@ -129,6 +131,15 @@ export class TwinService implements CoreRpc {
     this.agent = deps?.agent;
     this.runDeps = deps?.run ?? {};
     this.tracker = deps?.tracker ?? new Tracker(ghCli());
+    this.ticketRoutes = new TicketRoutes(this.tracker, (repo, why) => {
+      const at = new Date().toISOString();
+      this.home.appendJsonl(`logs/${at.slice(0, 10)}.jsonl`, {
+        ticket: 'tickets',
+        event: 'error',
+        text: `${repo} の手順を読めなかったので、既定の手順で描きます: ${why}`,
+        at,
+      });
+    });
     this.workspaces = deps?.workspaces ?? new Workspaces();
   }
 
@@ -155,8 +166,11 @@ export class TwinService implements CoreRpc {
   }
 
   async listTickets(): Promise<Ticket[]> {
-    const { repos } = this.home.loadConfig();
-    return this.tracker.listTickets(repos);
+    const { repos, defaults } = this.home.loadConfig();
+    return this.ticketRoutes.apply(
+      await this.tracker.listTickets(repos),
+      defaults.base_branch,
+    );
   }
 
   async getTicket(id: string): Promise<TicketDetail> {

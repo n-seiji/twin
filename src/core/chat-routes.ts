@@ -27,7 +27,7 @@ export interface RepoRoutes {
 const ERROR_MAX_CHARS = 200;
 
 /** 原因の文を、材料とログに入れられる形にする（秘密を伏せ、改行を畳み、長さを切る） */
-const describeError = (error: unknown): string =>
+export const describeError = (error: unknown): string =>
   [
     ...redact(error instanceof Error ? error.message : String(error))
       .replace(/\s+/g, ' ')

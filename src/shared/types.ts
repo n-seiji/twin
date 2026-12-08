@@ -175,7 +175,7 @@ export interface Ticket {
   stage: Stage;
   /** 種類のラベル（twin:kind/...）から。無ければ未判定 */
   kind?: TicketKind;
-  /** 通るステージ。種類が無ければ機能の手順。done で終わる */
+  /** 通るステージ。一覧では、その repo の WORKFLOW.md の手順（読めなければ既定）。種類が無ければ機能の手順。done で終わる */
   route: Stage[];
   needsHuman: boolean;
   updatedAt: string;
