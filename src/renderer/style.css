@@ -2034,7 +2034,7 @@ code {
 .dg-row {
   display: grid;
   grid-template-columns:
-    120px minmax(200px, 1fr)
+    96px minmax(0, 1fr)
     repeat(var(--n, 7), minmax(40px, 52px));
 }
 
@@ -2420,8 +2420,6 @@ button.rec-head:hover {
 
 .pane-consult {
   margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--text);
 }
 
 /* 何も選んでいないとき */
