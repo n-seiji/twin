@@ -2,7 +2,9 @@
  * twin の見た目
  * 方向: 引き継ぎ書。温かい紙の色の面に、墨の字。朱は「本人の判断を待っているもの」だけに使う。
  * 緑は実行中、琥珀と赤は注意と失敗だけ。
- * 間隔は 4px の格子。字は 12 / 14 / 15 / 16 / 18 / 28、太さは 400 / 500 / 700。
+ * 間隔は 4px の格子（2px は印の中の微調整だけ）。字は 12（補足・件数・路線図）/ 14（本文）/ 16（題）/ 18（チケットの題）、
+ * 太さは 400 / 500 / 700。700 はチケットの題と組の見出しだけ。上下は大きさと色で分ける。
+ * 角は 4px（入力・ボタン・面）と 0（行）の 2 種類だけ。朱は「あなたの番」の印と、その言葉だけに使い、面の色にはしない。
  * 暗い配色は prefers-color-scheme で切り替える。
  */
 
@@ -21,17 +23,16 @@
   --rail: color-mix(in srgb, var(--text) 28%, var(--bg));
   --hover-solid: color-mix(in srgb, var(--text) 5%, var(--bg));
   --accent: #b3391f;
-  --accent-soft: rgb(179 57 31 / 0.16);
   --on-accent: #ffffff;
-  --accent-tint: color-mix(in srgb, var(--accent) 7%, var(--card));
   --btn-bg: #1f1b16;
   --btn-fg: #fdfbf7;
   --ok: #476a2e;
   --warn: #8a5a0b;
   --fail: #a32630;
   --live: #476a2e;
-  --live-soft: rgb(71 106 46 / 0.18);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 120ms var(--ease);
+  --radius: 4px;
   --font:
     'Hiragino Sans', 'Hiragino Kaku Gothic ProN', -apple-system, system-ui,
     sans-serif;
@@ -51,7 +52,6 @@
     --line-strong: rgb(239 233 222 / 0.2);
     --hover: rgb(239 233 222 / 0.06);
     --accent: #e8795f;
-    --accent-soft: rgb(232 121 95 / 0.16);
     --on-accent: #161513;
     --btn-bg: #efe9de;
     --btn-fg: #161513;
@@ -59,7 +59,6 @@
     --warn: #d9a45a;
     --fail: #ee8a84;
     --live: #8fb56a;
-    --live-soft: rgb(143 181 106 / 0.18);
   }
 }
 
@@ -91,9 +90,18 @@ body {
 h1,
 h2,
 h3,
+h4,
+.consult-title,
+.ticket-title,
+.answer-headline {
+  text-wrap: balance;
+}
+
+h1,
+h2,
+h3,
 h4 {
   font-weight: 700;
-  text-wrap: balance;
 }
 
 h1 {
@@ -101,11 +109,7 @@ h1 {
   margin: 0;
 }
 
-h2 {
-  font-size: 14px;
-  margin: 0 0 8px;
-}
-
+h2,
 h3 {
   font-size: 14px;
   margin: 0 0 8px;
@@ -133,15 +137,15 @@ h3 {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 24px;
-  min-height: 44px;
-  padding: 4px 24px;
+  min-height: 40px;
+  padding: 4px 16px;
   background: var(--side);
   border-bottom: 1px solid var(--line-strong);
 }
 
 .brand {
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .nav {
@@ -161,6 +165,7 @@ h3 {
   background: transparent;
   color: var(--text-2);
   font-weight: 400;
+  transition: color var(--fast);
 }
 
 .nav-item:hover {
@@ -169,29 +174,45 @@ h3 {
 
 .nav-item.active {
   color: var(--text);
-  font-weight: 700;
+  font-weight: 500;
   border-bottom-color: var(--text);
 }
 
 .waiting-count {
   margin-left: -4px;
   color: var(--accent);
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .topbar-tools {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 16px;
+  gap: 4px 8px;
   margin-left: auto;
 }
 
-.tool-link {
+/* 帯の右の道具（読み直す、新しい課題）は同じ静かな操作にそろえる。下線の文字と、ただの文字が並ばないように */
+.tool-link,
+.new summary {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  color: var(--text-2);
   font-size: 12px;
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-  text-underline-offset: 3px;
+  font-weight: 400;
+  cursor: pointer;
+  transition:
+    background-color var(--fast),
+    color var(--fast);
+}
+
+.tool-link:hover,
+.new summary:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 
 #overview {
@@ -205,7 +226,7 @@ h3 {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 32px 40px;
+  padding: 24px;
   background: var(--bg);
 }
 
@@ -227,9 +248,8 @@ h3 {
   max-width: 820px;
   margin: 0 auto 16px;
   padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--line-strong);
-  border-left: 4px solid var(--warn);
+  border-radius: var(--radius);
+  border: 1px solid var(--warn);
   background: var(--card);
 }
 
@@ -242,7 +262,7 @@ h3 {
 .main:has(.home-mode:not([hidden]), .diagram-mode:not([hidden])) .readiness {
   width: auto;
   max-width: none;
-  margin: 16px 40px 0;
+  margin: 8px 16px 0;
 }
 
 /* ---- 共通の部品 ---- */
@@ -282,19 +302,37 @@ button {
   flex-shrink: 0;
   white-space: nowrap;
   font: inherit;
-  height: 34px;
+  height: 32px;
   padding: 0 16px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   border: 1px solid var(--btn-bg);
   background: var(--btn-bg);
   color: var(--btn-fg);
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color 150ms var(--ease),
-    border-color 150ms var(--ease),
-    color 150ms var(--ease),
-    opacity 150ms var(--ease);
+    background-color var(--fast),
+    border-color var(--fast),
+    color var(--fast),
+    opacity var(--fast);
+}
+
+/* 塗りのボタンだけ。ほかの種類は、自分で背景の変化を持つ */
+button:hover:not(
+    :disabled,
+    .secondary,
+    .link,
+    .danger,
+    .nav-item,
+    .dg-row,
+    .home-row,
+    .rec-head,
+    .idle-recent-row,
+    .chat-ref,
+    .chat-example,
+    .kind-tag
+  ) {
+  opacity: 0.88;
 }
 
 button:disabled {
@@ -329,7 +367,7 @@ button.link {
   border-radius: 4px;
 }
 
-button.link:hover {
+button.link:hover:not(:disabled) {
   color: var(--text);
 }
 
@@ -358,10 +396,19 @@ input[type='number'] {
   width: 100%;
   padding: 4px 8px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--card);
   color: var(--text);
   font: inherit;
+  transition: border-color var(--fast);
+}
+
+textarea:hover,
+select:hover,
+input[type='text']:hover,
+input[type='password']:hover,
+input[type='number']:hover {
+  border-color: var(--text-2);
 }
 
 textarea {
@@ -372,7 +419,7 @@ input[type='text'],
 input[type='password'],
 input[type='number'],
 select {
-  height: 34px;
+  height: 32px;
 }
 
 input[type='number'] {
@@ -398,22 +445,6 @@ input[type='radio'] {
 .row > .field {
   flex: 1;
   min-width: 0;
-}
-
-.new summary {
-  display: flex;
-  align-items: center;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
-  color: var(--text-2);
-  cursor: pointer;
-  transition: background-color 150ms var(--ease);
-}
-
-.new summary:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 
 .new[open] summary {
@@ -453,7 +484,7 @@ pre {
   padding: 8px;
   font: 12px/1.6 var(--mono);
   background: var(--side);
-  border-radius: 8px;
+  border-radius: var(--radius);
   overflow: auto;
   max-height: 180px;
   white-space: pre-wrap;
@@ -529,7 +560,7 @@ ol {
 .home {
   min-height: 0;
   overflow-y: auto;
-  padding: 28px max(40px, calc((100% - 880px) / 2)) 48px;
+  padding: 16px max(16px, calc((100% - 880px) / 2)) 32px;
 }
 
 /* 右の欄との境目（ホームの「分身に聞く」、ダイヤの右の面）。つかめる幅は 8px、見える線は 1px */
@@ -544,7 +575,7 @@ ol {
   position: absolute;
   inset: 0 3px 0 4px;
   background: var(--line);
-  transition: background-color 150ms var(--ease);
+  transition: background-color var(--fast);
 }
 
 .split-handle:hover::after,
@@ -611,11 +642,11 @@ ol {
 .consult {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   margin: 0 0 24px;
-  padding: 24px;
-  border: 1.5px solid var(--text);
-  border-radius: 12px;
+  padding: 16px;
+  border: 1px solid var(--text);
+  border-radius: var(--radius);
   background: var(--card);
 }
 
@@ -627,8 +658,8 @@ ol {
 
 .consult-title {
   margin: 0;
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 500;
   line-height: 1.5;
   overflow-wrap: anywhere;
   /* 聞かれていることの全文。長いときは 3 行で切る（全文は title に入れてある） */
@@ -689,7 +720,7 @@ ol {
 }
 
 .consult-ticket-title {
-  font-weight: 700;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -711,9 +742,9 @@ ol {
 
 .consult-report {
   margin: 0 0 16px;
-  padding: 12px 16px;
-  border-left: 3px solid var(--accent);
-  background: var(--accent-tint);
+  padding: 8px 0;
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
 }
 
 .consult-report p {
@@ -739,7 +770,7 @@ ol {
   gap: 8px;
   margin: 0;
   padding-bottom: 8px;
-  border-bottom: 1.5px solid var(--text);
+  border-bottom: 1px solid var(--text);
   font-size: 14px;
   font-weight: 700;
 }
@@ -766,6 +797,7 @@ ol {
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--fast);
 }
 
 .home-row:hover {
@@ -787,8 +819,8 @@ ol {
 .row-title {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 500;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
@@ -851,7 +883,7 @@ ol {
 }
 
 .ask-headline {
-  font-weight: 700;
+  font-weight: 500;
   color: var(--accent);
 }
 
@@ -875,7 +907,7 @@ ol {
 }
 
 .waiting .row-stage {
-  font-weight: 700;
+  font-weight: 500;
   color: var(--accent);
 }
 
@@ -885,7 +917,7 @@ ol {
 }
 
 .running .row-stage {
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .row-ask .live-dot {
@@ -951,13 +983,12 @@ ol {
 }
 
 .node.waiting::after {
+  border-radius: 0;
   background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .node.running::after {
   background: var(--live);
-  box-shadow: 0 0 0 3px var(--live-soft);
 }
 
 .node.current::after {
@@ -980,6 +1011,7 @@ ol {
 
 .ticket-title {
   font-size: 18px;
+  font-weight: 700;
   line-height: 1.5;
   margin: 8px 0 4px;
   font-feature-settings: 'palt';
@@ -1050,7 +1082,7 @@ ol {
 .pr {
   padding: 8px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--card);
 }
 
@@ -1112,26 +1144,15 @@ ol {
   flex-direction: column;
   gap: 12px;
   margin-bottom: 24px;
-  padding: 16px 16px 16px 20px;
-  border-radius: 12px;
-  border: 1px solid var(--accent);
-  background: var(--accent-tint);
-}
-
-.answer-panel::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 4px;
-  border-radius: 11px 0 0 11px;
-  background: var(--accent);
+  padding: 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--text);
+  background: var(--card);
 }
 
 .answer-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1139,8 +1160,8 @@ ol {
 
 .answer-headline {
   margin: 0;
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 500;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -1196,12 +1217,14 @@ ol {
   align-items: flex-start;
   gap: 12px;
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   border: 1px solid var(--line-strong);
   background: var(--card);
   color: var(--text);
   cursor: pointer;
-  transition: border-color 150ms var(--ease);
+  transition:
+    background-color var(--fast),
+    border-color var(--fast);
 }
 
 .answer-option:hover {
@@ -1211,33 +1234,23 @@ ol {
 .answer-option input[type='radio'] {
   flex: none;
   margin: 4px 0 0;
-  accent-color: var(--accent);
+  accent-color: var(--text);
 }
 
 .answer-option:has(input:checked) {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-  background: var(--accent-tint);
+  border-color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--text);
+  background: var(--hover);
 }
 
 .answer-option:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--text);
   outline-offset: 2px;
 }
 
 .answer-option:has(input:disabled) {
   opacity: 0.6;
   cursor: default;
-}
-
-.answer-option.recommended {
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-
-.answer-option.recommended:has(input:checked) {
-  box-shadow:
-    inset 0 0 0 1px var(--accent),
-    inset 3px 0 0 var(--accent);
 }
 
 .option-body {
@@ -1259,7 +1272,7 @@ ol {
 }
 
 .answer-explain ul {
-  padding-left: 18px;
+  padding-left: 16px;
 }
 
 .answer-explain-item + .answer-explain-item {
@@ -1299,7 +1312,7 @@ ol {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .option-no {
@@ -1310,11 +1323,11 @@ ol {
 
 .option-tag {
   padding: 0 8px;
-  border-radius: 4px;
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
   font-size: 12px;
-  font-weight: 500;
-  background: var(--accent);
-  color: var(--on-accent);
+  font-weight: 400;
+  color: var(--text-2);
 }
 
 .option-effect {
@@ -1346,9 +1359,9 @@ ol {
 /* ---- いま考えていること ---- */
 .now {
   margin-bottom: 24px;
-  padding: 12px 16px;
+  padding: 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--card);
 }
 
@@ -1496,7 +1509,7 @@ ol {
 .c-heading {
   margin: 4px 0;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--text-2);
 }
 
@@ -1513,18 +1526,18 @@ ol {
 }
 
 /* ---- 設定の画面 ---- */
-.settings-head {
-  margin-bottom: 24px;
+.settings {
+  max-width: 640px;
+  margin: 0;
 }
 
-.settings-head h2 {
-  margin: 0;
-  font-size: 18px;
+.settings-head {
+  margin-bottom: 16px;
 }
 
 .settings section {
-  margin-bottom: 32px;
-  padding-bottom: 32px;
+  margin-bottom: 24px;
+  padding-bottom: 24px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -1533,8 +1546,31 @@ ol {
 }
 
 .settings section p.muted {
+  max-width: 60ch;
   margin: 4px 0 8px;
-  line-height: 1.7;
+  line-height: 1.6;
+}
+
+/* 入力は中身の長さに合わせる。数字の欄を文章の欄と同じ幅にしない */
+.settings .field input[type='text'],
+.settings .field select,
+.settings .field textarea {
+  max-width: 480px;
+}
+
+.settings .field textarea {
+  field-sizing: content;
+  min-height: 56px;
+  max-height: 192px;
+}
+
+.settings .row > .field {
+  flex: none;
+  width: 160px;
+}
+
+.settings input[type='number'] {
+  width: 12ch;
 }
 
 .choice {
@@ -1552,7 +1588,7 @@ ol {
 
 #apiKey {
   margin: 0 0 8px 24px;
-  width: calc(100% - 24px);
+  width: min(360px, calc(100% - 24px));
 }
 
 .login {
@@ -1675,15 +1711,15 @@ code {
 .chat > .home-head {
   flex: none;
   align-items: center;
-  height: 60px;
-  padding: 0 20px;
+  height: 48px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
 }
 
 .chat-note {
   flex: none;
   margin: 0;
-  padding: 12px 20px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -1694,7 +1730,7 @@ code {
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;
-  padding: 20px;
+  padding: 16px;
 }
 
 .chat-log > * {
@@ -1723,7 +1759,7 @@ code {
   align-self: flex-end;
   max-width: 280px;
   padding: 8px 12px;
-  border-radius: 12px 12px 4px 12px;
+  border-radius: var(--radius);
   background: var(--text);
   color: var(--bg);
 }
@@ -1775,7 +1811,7 @@ code {
 .chat-error {
   flex: none;
   margin: 0;
-  padding: 0 20px;
+  padding: 0 16px;
   color: var(--fail);
   overflow-wrap: anywhere;
 }
@@ -1789,19 +1825,24 @@ code {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 20px 20px;
+  padding: 8px 16px 16px;
 }
 
-/* 入力と送るボタンは 1 つの枠（44px）に入れる */
+/* 入力と送るボタンは 1 つの枠（40px）に入れる */
 .chat-ask {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 4px 5px 4px 14px;
+  min-height: 40px;
+  padding: 3px 3px 3px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--card);
+  transition: border-color var(--fast);
+}
+
+.chat-ask:hover {
+  border-color: var(--text-2);
 }
 
 .chat-input {
@@ -1822,10 +1863,12 @@ code {
 
 .chat-ask:focus-within {
   border-color: var(--text);
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 .chat-send {
-  height: 34px;
+  height: 32px;
 }
 
 /* まとめた相談では 1 件ごとの背景が長く、カードが相談 1 つの大きさを超える。2 行で切り、全文は title とチケットの画面で読む */
@@ -1840,11 +1883,11 @@ code {
 .proposal {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   margin-top: 8px;
-  padding: 12px 14px;
+  padding: 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--card);
 }
 
@@ -1856,7 +1899,7 @@ code {
 .proposal-row {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px;
 }
 
 .proposal-row-label {
@@ -1869,7 +1912,7 @@ code {
 .proposal-stages {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 6px;
+  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1878,8 +1921,8 @@ code {
 .proposal-stage {
   padding: 2px 8px;
   border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  font-size: 13px;
+  border-radius: var(--radius);
+  font-size: 12px;
 }
 
 .proposal-stage.removed {
@@ -1890,7 +1933,7 @@ code {
 .proposal-stage.added {
   border-color: var(--ok);
   color: var(--ok);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .proposal-effects {
@@ -1898,14 +1941,14 @@ code {
   flex-direction: column;
   gap: 4px;
   margin: 0;
-  padding-left: 1.2em;
-  font-size: 13px;
+  padding-left: 16px;
+  font-size: 14px;
 }
 
 .proposal-note,
 .proposal-status {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .proposal-status.ok {
@@ -1943,9 +1986,9 @@ code {
   width: 360px;
   max-width: calc(100vw - 48px);
   margin-top: 4px;
-  padding: 12px 16px 16px;
+  padding: 16px;
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--card);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
 }
@@ -2019,7 +2062,7 @@ code {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 0 24px 24px;
+  padding: 0 16px 16px;
   container: diagram / inline-size;
 }
 
@@ -2076,6 +2119,10 @@ code {
   white-space: normal;
 }
 
+.dg-row:focus-visible {
+  outline-offset: -2px;
+}
+
 .dg-row:hover,
 .dg-row.sel {
   --rb: var(--hover-solid);
@@ -2121,7 +2168,7 @@ code {
 }
 
 .dg-note b {
-  font-weight: 700;
+  font-weight: 500;
   color: var(--accent);
 }
 
@@ -2229,7 +2276,7 @@ code {
 
 .pane-head {
   flex: none;
-  padding: 12px 24px 12px 20px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--text);
 }
 
@@ -2308,7 +2355,7 @@ code {
 
 .pane-line li.cur {
   color: var(--text);
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .pane-body {
@@ -2316,11 +2363,11 @@ code {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 24px 24px 20px;
+  padding: 12px 16px 24px;
 }
 
 .pane-loading {
-  padding: 16px 20px;
+  padding: 16px;
 }
 
 /* 駅ごとの記録。通った駅は 1 行、いまの駅は開いている。墨の線が駅をつなぐ */
@@ -2397,7 +2444,7 @@ button.rec-head:hover {
 
 .rec-body {
   padding: 0 0 12px 80px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .rec-body .now {
@@ -2426,7 +2473,7 @@ button.rec-head:hover {
 .pane-idle {
   height: 100%;
   overflow-y: auto;
-  padding: 16px 24px 24px 20px;
+  padding: 12px 16px 24px;
 }
 
 .idle-running {
@@ -2509,6 +2556,6 @@ button.rec-head:hover {
   .pane-head,
   .pane-body,
   .pane-idle {
-    padding-left: 24px;
+    padding-left: 16px;
   }
 }
