@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { reviewSchema, reviewerPrompt } from '../src/core/prompts';
+import { saveReviewGroups } from '../src/core/review-groups';
 import { advance, approve, scriptedAgent } from './helpers';
 import { landingEnv } from './landing-env';
 
@@ -103,5 +105,39 @@ describe('レビュアーへの指示とスキーマ', () => {
       (reviewSchema('selection').properties as Record<string, unknown>)
         .review_groups,
     ).toBeUndefined();
+  });
+});
+
+describe('state/review-groups.jsonl は、チケットごとに最新の 1 行だけ', () => {
+  const rec = (ticket: string, commentId: number) => ({
+    ticket,
+    commentId,
+    head: `h${commentId}`,
+    groups: [{ title: `t${commentId}`, summary: '', files: ['a'] }],
+  });
+
+  it('同じチケットのレビューをやり直すと置き換え、ほかのチケットは残す。0600 で、一時ファイルは残さない', () => {
+    saveReviewGroups(env.home, rec('me/app#1', 1));
+    saveReviewGroups(env.home, rec('me/app#2', 2));
+    saveReviewGroups(env.home, rec('me/app#1', 3));
+    const stored = env.home.readJsonl<{ ticket: string; commentId: number }>(
+      'state/review-groups.jsonl',
+    );
+    expect(stored.map((r) => [r.ticket, r.commentId])).toEqual([
+      ['me/app#2', 2],
+      ['me/app#1', 3],
+    ]);
+    const file = env.home.file('state/review-groups.jsonl');
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.existsSync(`${file}.tmp`)).toBe(false);
+  });
+
+  it('形の違う行は、書き直すときに捨てる', () => {
+    fs.writeFileSync(
+      env.home.file('state/review-groups.jsonl'),
+      'null\n{"ticket":5}\n',
+    );
+    saveReviewGroups(env.home, rec('me/app#1', 1));
+    expect(env.home.readJsonl('state/review-groups.jsonl')).toHaveLength(1);
   });
 });

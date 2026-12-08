@@ -90,7 +90,7 @@ import {
 } from './landing';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import { sanitizeLine, sanitizeProse } from './public-text';
-import { parseReviewGroups, type ReviewGroupsRecord } from './review-groups';
+import { parseReviewGroups, saveReviewGroups } from './review-groups';
 import { ghCli, type GhApi, type Tracker } from './tracker';
 import {
   ensurePullRequestWithRetry,
@@ -1588,12 +1588,12 @@ async function runTicketOnce(
       } satisfies ApprovalRecord);
       // 画面の「PR を見る」だけが読む。公開のコメントにも、相談の文脈にも載せない
       if (stage === 'review')
-        home.appendJsonl('state/review-groups.jsonl', {
+        saveReviewGroups(home, {
           ticket: id,
           commentId: posted.id,
           head: reviewedHead,
           groups: parseReviewGroups(r.review_groups),
-        } satisfies ReviewGroupsRecord);
+        });
       if (r.verdict === 'escalate') {
         return escalate(
           'reviewer',

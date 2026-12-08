@@ -15,7 +15,7 @@ import {
   type TicketKind,
   type TwinConfig,
 } from '../shared/types';
-import type { TicketDiffResult } from '../shared/ticket-diff';
+import type { ReviewGroup, TicketDiffResult } from '../shared/ticket-diff';
 import {
   belongsToTicket,
   branchName,
@@ -63,7 +63,7 @@ import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { redact } from './redact';
 import { applyProposal, cancelProposal } from './route-apply';
 import { readRunLog } from './run-log';
-import { latestReviewGroups, type ReviewGroupsRecord } from './review-groups';
+import { latestReviewGroups } from './review-groups';
 import { computeTicketDiff } from './ticket-diff';
 import { Tracker, ghCli } from './tracker';
 import { execTool, Workspaces } from './workspace';
@@ -371,11 +371,24 @@ export class TwinService implements CoreRpc {
       repo: ref.repo,
       branch: branchName(ref, defaults.branch_prefix),
       baseBranch: defaults.base_branch,
-      groups: latestReviewGroups(
-        this.home.readJsonl<ReviewGroupsRecord>('state/review-groups.jsonl'),
-        id,
-      ),
+      groups: this.storedReviewGroups(id),
     });
+  }
+
+  /** グループは表示の補助なので、読めなくても差分は返す。読めなかったことは記録に残す */
+  private storedReviewGroups(id: string): ReviewGroup[] {
+    try {
+      return latestReviewGroups(
+        this.home.readJsonl<unknown>('state/review-groups.jsonl'),
+        id,
+      );
+    } catch (error) {
+      this.logInfo(
+        id,
+        `review-groups.jsonl を読めませんでした: ${String(error)}`,
+      );
+      return [];
+    }
   }
 
   async createTicket(

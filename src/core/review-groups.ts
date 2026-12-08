@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import type { TwinHome } from './home';
 import type { DiffFile, ReviewGroup } from '../shared/ticket-diff';
 
 /**
@@ -22,14 +24,48 @@ export interface ReviewGroupsRecord {
   groups: ReviewGroup[];
 }
 
-/** そのチケットの、いちばん新しいレビューのグループ。無ければ空 */
+const FILE = 'state/review-groups.jsonl';
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** 読むときの形の確認。ファイルは壊れうるので、形の合わない行は使わずに捨てる */
+const isRecord = (v: unknown): v is ReviewGroupsRecord =>
+  isObject(v) &&
+  typeof v.ticket === 'string' &&
+  typeof v.commentId === 'number' &&
+  (v.head === undefined || typeof v.head === 'string') &&
+  Array.isArray(v.groups);
+
+/** そのチケットの、いちばん新しいレビューのグループ。無ければ空。records は、ファイルの行そのまま（形は確かめる） */
 export function latestReviewGroups(
-  records: ReviewGroupsRecord[],
+  records: unknown[],
   ticket: string,
 ): ReviewGroup[] {
   return parseReviewGroups(
-    records.findLast((r) => r.ticket === ticket)?.groups,
+    records.filter(isRecord).findLast((r) => r.ticket === ticket)?.groups,
   );
+}
+
+/**
+ * チケットごとに、いちばん新しい 1 行だけを残して書く（読むのは「PR を見る」を開くたびに全体なので、増やし続けない）。
+ * 書き換えの途中で壊れないよう、一時ファイルに書いてから置き換える
+ */
+export function saveReviewGroups(
+  home: TwinHome,
+  record: ReviewGroupsRecord,
+): void {
+  const kept = home
+    .readJsonl<unknown>(FILE)
+    .filter(isRecord)
+    .filter((r) => r.ticket !== record.ticket);
+  const tmp = home.file(`${FILE}.tmp`);
+  fs.writeFileSync(
+    tmp,
+    [...kept, record].map((r) => JSON.stringify(r)).join('\n') + '\n',
+    { mode: 0o600 },
+  );
+  fs.renameSync(tmp, home.file(FILE));
 }
 
 /** どのグループにも入らなかった変更ファイルの受け皿（最後に置く） */
@@ -40,9 +76,6 @@ const clip = (s: string, max: number): string => {
   const chars = [...s.trim()];
   return chars.length > max ? chars.slice(0, max).join('') : chars.join('');
 };
-
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const cleanPath = (v: unknown): string | undefined => {
   if (typeof v !== 'string') return undefined;

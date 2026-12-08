@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TwinHome } from '../src/core/home';
 import { TwinService } from '../src/core/service';
 import { execTool, Workspaces, type Exec } from '../src/core/workspace';
@@ -77,6 +77,39 @@ describe('ticketDiff RPC', () => {
       ['新しい', ['c.txt']],
       ['そのほか', ['a.txt']],
     ]);
+  });
+
+  it('null や形の違う行が混ざっていても、ある行だけでグループを返す', async () => {
+    const { service, home } = setup();
+    fs.writeFileSync(
+      home.file('state/review-groups.jsonl'),
+      [
+        JSON.stringify({
+          ticket: 'me/app#1',
+          commentId: 1,
+          groups: [{ title: '有効', summary: 's', files: ['c.txt'] }],
+        }),
+        'null',
+        '"文字列"',
+        '[1]',
+        '42',
+        JSON.stringify({ ticket: 1, groups: 'x' }),
+        '',
+      ].join('\n'),
+    );
+    const r = await service.ticketDiff('me/app#1');
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    expect(r.diff.groups.map((g) => g.title)).toEqual(['有効', 'そのほか']);
+  });
+
+  it('グループの記録を読めなくても、差分は返す（グループは空の突き合わせ）', async () => {
+    const { service, home } = setup();
+    vi.spyOn(home, 'readJsonl').mockImplementation(() => {
+      throw new Error('EIO');
+    });
+    const r = await service.ticketDiff('me/app#1');
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    expect(r.diff.files).toHaveLength(2);
   });
 
   it('設定にないリポジトリと、形の違う id は、境界で断る', async () => {
