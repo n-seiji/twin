@@ -198,7 +198,7 @@ $TWIN_HOME/
   profile.md         判断基準（12 章）
   feedback.jsonl     回収したフィードバック
   chat.jsonl         「分身に聞く」の会話（15 章。1 行 1 件。400 件を超えたら新しい 200 件に書き直す）
-  state/             実行中の状態（再起動時に消えてよい。approvals.jsonl、consultations.jsonl、answers.jsonl は 7.7 の記録で、消えるとマージ前に本人に聞く。denials.jsonl と grants.jsonl は 9.3.1 の記録で、30 日を過ぎたものは捨てる。消えると許可の選択肢が出なくなり、渡していない許可は使えなくなる。verified.jsonl は確認コマンドが通ったコミットで、消えると確認をやり直す）
+  state/             実行中の状態（再起動時に消えてよい。approvals.jsonl、consultations.jsonl、answers.jsonl は 7.7 の記録で、消えるとマージ前に本人に聞く。denials.jsonl と grants.jsonl は 9.3.1 の記録で、30 日を過ぎたものは捨てる。消えると許可の選択肢が出なくなり、渡していない許可は使えなくなる。verified.jsonl は確認コマンドが通ったコミットで、消えると確認をやり直す。review-groups.jsonl は ⑤ のレビュアーが書いた変更のまとまり（10.1）で、消えると「PR を見る」のグループが空になるだけ）
   logs/              構造化ログ
 ```
 
@@ -498,6 +498,7 @@ PR へのレビューコメントへの対応は、この手順に含まない�
 2. root clone で `command hop <branch> --create` を実行し、標準出力の絶対パスを `workspace_path` とする。空なら失敗
 3. 以後の作業は `workspace_path` で行う。root clone で作業してはならない（MUST NOT）
 
+- 読むだけの問い合わせ（`ticketDiff`）は、何も作らない。root clone は `ghq list` だけで探し（`ghq get` しない）、worktree は `git worktree list --porcelain` から、作業ブランチを持つものを探す。無ければ `no_worktree` を返す
 - ブランチ名は `twin/<repo>-<number>`。チケット間で共有してはならない（MUST NOT）
 - 削除は `twin:done` のチケットの PR がマージされた後に `hop rm` で行う。dirty なものを `--force` で消してはならない（MUST NOT）
 
@@ -655,6 +656,8 @@ PR のタイトルと本文、Issue のコメント（ステージの成果 `sum
 
 ⑤ の `approve` は、あわせて `human_review`（`not_needed` / `needed`）、`human_review_reason`（1 文）、`look_at`（`{file, lines?, why}`、`needed` なら 1 件以上）を返さなければならない（MUST）。マージの前に人が見るべきかの判断で、実装役には任せない（7.7）。コメントには、印に `head=<レビューした sha>` と `human_review=...` を、理由と場所は印の隣の `twin:review-detail` と本文の「人が見るべきか」に書く。
 
+⑤ のレビュアーは、変更が意味のあるまとまりにどう分かれるかを `review_groups`（`{title, summary, files[]}` の配列。「これらのファイルは、この理由で一緒に変わった」）にも書く（任意。承認しない判定でも書く）。`title` は 40 文字まで、`summary` は 1〜2 文（200 文字まで）の、声に出して読める短い日本語、`files` は差分のパスで、変更ファイルはどれもちょうど 1 つのまとまりに入れるよう指示する。エージェントの文なので、本体が境界で確かめる（`parseReviewGroups`）: 配列でなければ空、壊れた要素は落とし、長さと件数（20 グループ、1 グループ 200 ファイル、パス 500 文字）は切り詰める。スキーマで必須にせず、壊れていてもステージは失敗にしない。レビューのたびに `state/review-groups.jsonl`（TWIN_HOME、0600）へ `{ticket, commentId, head, groups}` を 1 行足す（空でも足す。いちばん新しい行が有効）。GitHub のコメントには書かず、読み取り専用の相談（15 章）の文脈にも入れない。画面に返すときは、実際の差分と突き合わせる（14 章 `ticketDiff`）。
+
 ### 10.2 検証の証拠
 
 - ⑤ の成果には、実行したテストのコマンドと結果（証拠）を書かなければならない（MUST）
@@ -799,6 +802,7 @@ Issue に次の形式のコメントを書き、`twin:needs-human` を付ける�
 - 本人は返答をアプリで入力し、アプリがそれを本人のコメントとして Issue に書いて、実行を再開する（`answerTicket`）。Issue に直接返信しても同じに扱う。記録は Issue に一本化する（MVP）
 - 実装の段階で本人の返答待ちで、ブランチは GitHub にあるのに PR が（閉じたものも含めて）無く、いまの相談の種類が PR の作成で答えになりうるチケットには、「PR を作って続ける」を出す（チケットの画面と、ホームの相談のカード）。分身が書いた確認では、答えの代わりのボタンとして、そう分かる名前で出す。RPC `openPullRequestAndContinue` は、チケットの id だけを受け取る（7.4.1）
 - `askTwin(question, history)` は「分身に聞く」（15 章）の質問を受け、答えを返す。`question` は 1000 文字まで、`history` は直前のやり取りの `{role, text}` を 10 件まで、1 件 4000 文字まで。型と大きさは core の入口で検証し、違えば断る（MUST）。`chatHistory()` は保存した会話の新しい 100 件を返す。どちらも GitHub に書かず、実行も承認もマージも起こさない
+- `ticketDiff(id)` は「PR を見る」のための、チケットの作業ブランチの変更。チケットの id だけを受け取り（形式と repos は他の RPC と同じに検証する）、ブランチ名とベースは設定とチケットの番号から決める（エージェントが書いた値は git の引数にしない）。ベースブランチとの merge base から作業ブランチの先頭まで（PR が見せる三点の差分: `refs/remotes/origin/<base>...refs/heads/<branch>`）を、作業用のコピーの git（8.3）で、引数の配列（シェルを通さない）、30 秒の時間切れ、`--no-ext-diff --no-textconv --no-color -M --src-prefix=a/ --dst-prefix=b/ -c core.quotePath=false`、末尾の `--` で動かす（本人の `diff.external` などの設定が、unified diff でない出力を作らないように）。コミットしていない変更は含まない（レビューもコミットしたものを見る）。結果は `{ok: true, diff}` か `{ok: false, error: {kind, message}}`（`kind`: `no_worktree` / `no_changes` / `invalid_ref` / `git_failed`）で、失敗を例外にしない。`diff` は `{base, branch, files, groups, truncated}`。`files` は `{oldPath, newPath, path, status: added|deleted|renamed|modified, binary, added, removed, hunks, truncated}`、hunk は行（`kind`: added / removed / context、`oldLine`、`newLine`、`text`、`noNewlineAtEnd?`）を持つ。大きさには上限があり（500 ファイル、1 ファイル 2000 行、全体で行の文字数の合計 200 万、1 行 2000 文字）、超えた分は黙って捨てず `truncated`（ファイルと全体）を立てる。`added` / `removed` は、省いた行も含めた実数。`groups` は ⑤ のレビュアーの `review_groups`（10.1）を差分に突き合わせたもので、差分にないファイルは落とし、複数に書かれたファイルは最初のグループだけに残し、どこにも入らない変更ファイルは最後の「そのほか」に入れる（レビュー前や、書かれていなければ空）。中身（パス、行）はエージェントが書いたコードそのままの信用できない文字列なので、画面はテキストとして描画しなければならない（MUST。HTML やマークダウンとして解釈しない）。何も書き込まず、GitHub を呼ばない
 - `applyRouteProposal(id)` は、会話に保存した手順の変更のカード（15 章）の「この手順に変える」。受け取るのはカードの id（UUID の形）だけで、repo・種類・手順は保存したカードから決める（自由な値は受け取らない。MUST）。待っている（pending）カードだけを動かし、適用済み・やめた・失敗したカードは断る。書き込みは、ベースブランチの WORKFLOW.md への Contents API の PUT 1 回だけ（5.3）。`cancelRouteProposal(id)` は、カードをやめたものにするだけで、何も書かない
 
 ## 15. 画面（MVP: Electron）
