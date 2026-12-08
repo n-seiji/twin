@@ -438,6 +438,8 @@ export interface TwinApi {
   ticketAsk(id: string): Promise<TicketAsk>;
   /** 再起動後も実行の記録を見せるため、logs から読み戻す */
   runLog(id: string): Promise<RunEvent[]>;
+  /** 「PR を見る」のための、作業ブランチの変更。失敗は例外ではなく、種類つきのエラーで返る。中身はエージェントが書いたコードそのまま */
+  ticketDiff(id: string): Promise<TicketDiffResult>;
   /** 「分身に聞く」。会話のこれまでのやり取りを添えて送る。答えは文字として返るだけで、何も実行しない */
   askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
   /** 本人が打った 1 文の振り分け。読むだけで、何も送らない（仕様書 11.3 章）。direction が true なら、モデルを呼ばず、選択肢を選ばない方針として渡す返答にする */

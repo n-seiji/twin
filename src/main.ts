@@ -286,6 +286,9 @@ ipcMain.handle('twin:ticketAsk', (_e, id: string) =>
   rpc('ticketAsk', String(id)),
 );
 ipcMain.handle('twin:runLog', (_e, id: string) => rpc('runLog', String(id)));
+ipcMain.handle('twin:ticketDiff', (_e, id: string) =>
+  rpc('ticketDiff', String(id)),
+);
 // 質問と履歴の検証は core（境界）。ここでは認証情報を付けるだけ
 ipcMain.handle('twin:askTwin', async (_e, question: string, history: unknown) =>
   rpc('askTwin', question, history as never, await getAuthCredentials()),
