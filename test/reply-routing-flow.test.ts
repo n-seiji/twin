@@ -6,6 +6,7 @@ import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
 import { createDenialRecorder } from '../src/core/guard';
 import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
+import { parseEscalation } from '../src/shared/escalation';
 import { TwinService } from '../src/core/service';
 import { Tracker } from '../src/core/tracker';
 import type { RunState } from '../src/shared/types';
@@ -106,6 +107,19 @@ const serviceFor = (
   );
 
 describe('振り分けと answerTicket', () => {
+  it('core が確認を出すとき、書いた選択肢の文面を記録に残す（書き換えを見つけるため）', async () => {
+    const { comment } = await raise();
+    const record = home
+      .readJsonl<{ commentId: number; labels?: string[] }>(
+        'state/consultations.jsonl',
+      )
+      .find((r) => r.commentId === comment.id);
+    expect(record?.labels).toEqual(
+      parseEscalation(comment.body).options.map((o) => o.text),
+    );
+    expect(record?.labels?.length).toBeGreaterThan(0);
+  });
+
   it('許可の選択肢は、モデルが選んでも言葉では選べない（許可の記録があっても、なくても）', async () => {
     const { g, comment } = await raise();
     const service = serviceFor(

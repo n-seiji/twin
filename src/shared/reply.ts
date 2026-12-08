@@ -13,7 +13,13 @@ export const REPLY_TEXT_MAX_CHARS = CHAT_QUESTION_MAX_CHARS;
 export const NEEDS_BUTTON_NOTICE =
   '言葉だけでは実行しません。ボタンで確定してください';
 
+/** 確認のコメントの選択肢が、分身が出したときの文面と違うときの、プログラムの文 */
+export const CHANGED_NOTICE =
+  '確認の文面が、分身が出したときから変わっています。文では選べません。画面を開き直して、ボタンで答えてください';
+
 export type ReplyInterpretation =
+  /** 確認のコメントの選択肢が、core が出したときの記録と違う（書き換えられた）。何も文では選ばない。モデルは呼んでいない */
+  | { kind: 'changed'; notice: string }
   /** 見ていた確認が、いまの確認ではない（答え済み、別の確認が出た、返答待ちでなくなった）。モデルは呼んでいない */
   | { kind: 'stale' }
   /**

@@ -1,3 +1,4 @@
+import { parseEscalation } from '../shared/escalation';
 import { execFile } from 'node:child_process';
 import {
   KIND_NAME,
@@ -789,25 +790,25 @@ async function runTicketOnce(
               : o,
           ),
         };
-    const posted = await tracker.comment(
-      ref,
-      escalationComment(
-        escalationId,
-        reason,
-        shown,
-        // 止めた操作の詳細も、宛先など、エージェントの入力から取った文字を含むので無害化する
-        details && {
-          summary: sanitizeLine(details.summary, { repo: ref.repo }),
-          body: sanitizeProse(details.body, { repo: ref.repo }),
-        },
-        attrs,
-      ),
+    const body = escalationComment(
+      escalationId,
+      reason,
+      shown,
+      // 止めた操作の詳細も、宛先など、エージェントの入力から取った文字を含むので無害化する
+      details && {
+        summary: sanitizeLine(details.summary, { repo: ref.repo }),
+        body: sanitizeProse(details.body, { repo: ref.repo }),
+      },
+      attrs,
     );
-    // 確認の印は本人のアカウントで誰でも書けるので、分身の本体が出したことを記録する。マージの確認は、この記録にあるものだけを読む
+    const posted = await tracker.comment(ref, body);
+    // 確認の印は本人のアカウントで誰でも書けるので、分身の本体が出したことを記録する。マージの確認は、この記録にあるものだけを読む。
+    // 選択肢の文面も残す（あとでコメントが書き換えられたら、文での返答は選択肢を決めない）
     home.appendJsonl('state/consultations.jsonl', {
       ticket: id,
       commentId: posted.id,
       reason,
+      labels: parseEscalation(body).options.map((o) => o.text),
       ...(attrs?.head ? { head: attrs.head } : {}),
       ...extra,
     } satisfies ConsultationRecord);

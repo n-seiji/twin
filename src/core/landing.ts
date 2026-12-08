@@ -205,6 +205,8 @@ export interface ConsultationRecord {
   declineOption?: number;
   /** 相談が見せた操作の入力（正規化した JSON）。公開コメントにはコマンドの文字を書かないので、アプリは全文をここから出す */
   operations?: { n: number; tool: string; input: string; sha256: string }[];
+  /** 書いた選択肢の文面（読み戻した順）。コメントが書き換えられていないかを、文での返答が確かめる（core/reply-routing.ts） */
+  labels?: string[];
   /** 止めた操作の種類（ガードの判定。止めた操作を見せる相談だけ）。「PR を作って続ける」が、PR の作成だけの相談かを見分けるのに使う */
   kinds?: string[];
 }

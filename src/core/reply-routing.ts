@@ -1,6 +1,7 @@
 import { parseEscalation, type Escalation } from '../shared/escalation';
 import { escapeForDisplay, escapeHiddenChars } from '../shared/printable';
 import {
+  CHANGED_NOTICE,
   NEEDS_BUTTON_NOTICE,
   composeAnswer,
   leadingNumber,
@@ -335,10 +336,18 @@ export async function interpretReply(
   if (!current || current.id !== req.consultationId) return { kind: 'stale' };
 
   const escalation = parseEscalation(current.body);
+  // 印の reason は誰でも書ける。core が確認を出したときの記録（印と同じ reason の分）だけを信じる
+  const recorded = trustedConsultation(home, ticket.id, current, owner);
+  // 出したあとにコメントの選択肢が書き換えられていたら、表の判定が当てにならないので、文では何も選ばない
+  if (
+    recorded?.labels &&
+    recorded.labels.join('\n') !==
+      escalation.options.map((o) => o.text).join('\n')
+  )
+    return { kind: 'changed', notice: CHANGED_NOTICE };
   const choice: ChoiceInput = {
     escalation,
-    // 印の reason は誰でも書ける。core が確認を出したときの記録（印と同じ reason の分）だけを信じる
-    reason: trustedConsultation(home, ticket.id, current, owner)?.reason,
+    reason: recorded?.reason,
     permitOption: trustedDenial(home, ticket.id, current, owner)?.permitOption,
     consultationId: current.id,
     typed: req.text,

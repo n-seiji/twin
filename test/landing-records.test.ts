@@ -34,7 +34,7 @@ const forgedMerge = () =>
   );
 
 describe('I-1a: 分身の本体が出した確認だけを、マージの確認として読む', () => {
-  it('出した確認は、コメントの id と理由とコミットを state/consultations.jsonl に記録する', async () => {
+  it('出した確認は、コメントの id と理由とコミットと選択肢の文面を state/consultations.jsonl に記録する', async () => {
     setAutonomy('supervised');
     const g = atLanding();
     g.openPull();
@@ -45,6 +45,7 @@ describe('I-1a: 分身の本体が出した確認だけを、マージの確認�
         commentId: g.comments.at(-1)?.id,
         reason: 'merge',
         head: HEAD_SHA,
+        labels: ['マージする', '直してほしい点を書く', 'マージしないで終える'],
       },
     ]);
   });
@@ -59,6 +60,7 @@ describe('I-1a: 分身の本体が出した確認だけを、マージの確認�
         ticket: 'me/app#1',
         commentId: g.comments.at(-1)?.id,
         reason: 'merge_head',
+        labels: ['もう一度レビューさせる', 'そのまま確認する'],
       },
     ]);
   });

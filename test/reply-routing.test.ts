@@ -9,6 +9,7 @@ import { TwinService } from '../src/core/service';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
 import { MODEL_BUSY_MESSAGE, ModelBusyError } from '../src/core/readonly-model';
+import { CHANGED_NOTICE } from '../src/shared/reply';
 import {
   REPLY_TIMEOUT_MESSAGE,
   UNCLEAR_NO_OPTION,
@@ -69,6 +70,8 @@ function setup(
     body?: string;
     /** core の記録の reason（undefined なら記録を書かない） */
     recordReason?: string | null;
+    /** core の記録の選択肢の文面（undefined なら本文から作る。null なら記録に書かない） */
+    recordLabels?: string[] | null;
     needsHuman?: boolean;
     reply?: Partial<AgentRunResult>;
     budget?: number;
@@ -135,6 +138,13 @@ function setup(
       ticket: ID,
       commentId: 10,
       reason: recordReason,
+      ...(opts.recordLabels === null
+        ? {}
+        : {
+            labels:
+              opts.recordLabels ??
+              parseEscalation(body).options.map((o) => o.text),
+          }),
     });
   if (opts.spent)
     home.appendJsonl('runs.jsonl', {
@@ -304,6 +314,42 @@ describe('interpretReply: 番号の形がおかしい出力', () => {
       kind: 'unclear',
       question: UNCLEAR_NO_OPTION,
     });
+  });
+});
+
+describe('interpretReply: 確認の文面が書き換えられていたら、文では選ばない', () => {
+  const EDITED = ['マージする', '直してほしい点を書く', '何でもやる'];
+
+  it('core が出したときの選択肢の文面と違えば changed。モデルは呼ばない', async () => {
+    const s = setup({
+      recordLabels: EDITED,
+      reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
+    });
+    expect(await interpret(s, 'マージはせず、終わりにして')).toEqual({
+      kind: 'changed',
+      notice: CHANGED_NOTICE,
+    });
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('番号だけの文も、同じ', async () => {
+    const s = setup({ recordLabels: EDITED });
+    expect((await interpret(s, '3')).kind).toBe('changed');
+  });
+
+  it('選択肢の数が違っても changed', async () => {
+    const s = setup({ recordLabels: ['マージする'] });
+    expect((await interpret(s, '1')).kind).toBe('changed');
+  });
+
+  it('文面が同じなら、これまでどおり', async () => {
+    const s = setup();
+    expect((await interpret(s, '3')).kind).toBe('answer');
+  });
+
+  it('記録に文面が無い（古い記録）なら、比べない', async () => {
+    const s = setup({ recordLabels: null });
+    expect((await interpret(s, '3')).kind).toBe('answer');
   });
 });
 
