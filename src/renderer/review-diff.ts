@@ -7,6 +7,7 @@ import {
   placeholderHeight,
   rowCount,
 } from './review-chunks';
+import { CLIPPED_LINE_TEXT } from './review-omitted';
 import type { ReviewComment } from './review-send';
 
 /**
@@ -97,11 +98,22 @@ const hunkRow = (h: DiffHunk): HTMLTableRowElement =>
     el('td', { colspan: '4' }, escapeHiddenChars(h.header)),
   );
 
-/** hunk の区切りの行と本文の行を、順に 1 行ずつ返す */
+/** 長すぎて後ろを切った行の、すぐ後ろに出す断り（行の末尾に何があったかは、ここには無い） */
+const clipRow = (): HTMLTableRowElement =>
+  el(
+    'tr',
+    { class: 'rv-clipnote' },
+    el('td', { colspan: '4' }, CLIPPED_LINE_TEXT),
+  );
+
+/** hunk の区切りの行と本文の行を、順に 1 行ずつ返す（切った行のあとに断りの行） */
 function* rowsOf(file: DiffFile): Generator<HTMLTableRowElement> {
   for (const h of file.hunks) {
     yield hunkRow(h);
-    for (const line of h.lines) yield lineRow(file, line);
+    for (const line of h.lines) {
+      yield lineRow(file, line);
+      if (line.clipped) yield clipRow();
+    }
   }
 }
 

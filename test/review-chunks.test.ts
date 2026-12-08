@@ -38,6 +38,12 @@ describe('大きな差分を、固まらずに描くための数え方', () => {
     expect(rowCount(fileOf([]))).toBe(0);
   });
 
+  it('切り詰めた行の後ろに断りの行が入るので、その分も数える（数えないと、最後の行が描かれない）', () => {
+    const f = fileOf([3]);
+    f.hunks[0]!.lines[1]!.clipped = true;
+    expect(rowCount(f)).toBe(5);
+  });
+
   it('1 回に作る行数で区切る。端数は最後の 1 回にまとめ、0 行なら区切りは無い', () => {
     expect(chunkRanges(0, 100)).toEqual([]);
     expect(chunkRanges(250, 100)).toEqual([
