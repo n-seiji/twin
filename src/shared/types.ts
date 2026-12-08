@@ -438,6 +438,16 @@ export interface TwinApi {
   runLog(id: string): Promise<RunEvent[]>;
   /** 「分身に聞く」。会話のこれまでのやり取りを添えて送る。答えは文字として返るだけで、何も実行しない */
   askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
+  /** 本人が打った 1 文の振り分け。読むだけで、何も送らない（仕様書 11.3 章） */
+  interpretReply(
+    id: string,
+    consultationId: number,
+    text: string,
+  ): Promise<ReplyInterpretation>;
+  /** 打った文で選んだ返答を送る。interpretReply の answer の interpretationId だけを渡す */
+  sendTypedReply(id: string, interpretationId: string): Promise<RunState>;
+  /** 預かった返答を捨てる */
+  cancelTypedReply(id: string, interpretationId: string): Promise<void>;
   chatHistory(): Promise<ChatMessage[]>;
   /** 手順の変更のカードの「この手順に変える」。ベースブランチの WORKFLOW.md の routes を 1 つ、本人の名前でコミットする */
   applyRouteProposal(id: string): Promise<ChatProposal>;

@@ -41,6 +41,12 @@ const api: TwinApi = {
   runLog: (id) => ipcRenderer.invoke('twin:runLog', id),
   askTwin: (question, history) =>
     ipcRenderer.invoke('twin:askTwin', question, history),
+  interpretReply: (id, consultationId, text) =>
+    ipcRenderer.invoke('twin:interpretReply', id, consultationId, text),
+  sendTypedReply: (id, interpretationId) =>
+    ipcRenderer.invoke('twin:sendTypedReply', id, interpretationId),
+  cancelTypedReply: (id, interpretationId) =>
+    ipcRenderer.invoke('twin:cancelTypedReply', id, interpretationId),
   chatHistory: () => ipcRenderer.invoke('twin:chatHistory'),
   applyRouteProposal: (id) => ipcRenderer.invoke('twin:applyRouteProposal', id),
   cancelRouteProposal: (id) =>

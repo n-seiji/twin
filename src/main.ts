@@ -290,6 +290,22 @@ ipcMain.handle('twin:runLog', (_e, id: string) => rpc('runLog', String(id)));
 ipcMain.handle('twin:askTwin', async (_e, question: string, history: unknown) =>
   rpc('askTwin', question, history as never, await getAuthCredentials()),
 );
+// 型と大きさの検証は core（境界）。ここでは認証情報を付けるだけ。cancelTypedReply はモデルを呼ばないので付けない
+ipcMain.handle(
+  'twin:interpretReply',
+  async (_e, id: string, consultationId: number, text: string) =>
+    rpc('interpretReply', id, consultationId, text, await getAuthCredentials()),
+);
+ipcMain.handle(
+  'twin:sendTypedReply',
+  async (_e, id: string, interpretationId: string) =>
+    rpc('sendTypedReply', id, interpretationId, await getAuthCredentials()),
+);
+ipcMain.handle(
+  'twin:cancelTypedReply',
+  (_e, id: string, interpretationId: string) =>
+    rpc('cancelTypedReply', id, interpretationId),
+);
 ipcMain.handle('twin:chatHistory', () => rpc('chatHistory'));
 ipcMain.handle('twin:applyRouteProposal', (_e, id: string) =>
   rpc('applyRouteProposal', String(id)),
