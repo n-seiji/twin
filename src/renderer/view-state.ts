@@ -8,11 +8,14 @@ export const VIEW_KEY = 'twin.view';
 export const normalizeView = (raw: string | null): ViewId =>
   raw === 'diagram' || raw === 'board' ? 'diagram' : 'home';
 
-export const ticketHash = (id: string | undefined): string =>
-  id ? `#ticket=${encodeURIComponent(id)}` : '';
+/** 「PR を見る」画面を開いているときは、チケットの id のあとに &review を付ける（id の中の & は encode されるので、混ざらない） */
+export const ticketHash = (id: string | undefined, review = false): string =>
+  id ? `#ticket=${encodeURIComponent(id)}${review ? '&review' : ''}` : '';
+
+const TICKET_HASH = /^#ticket=([^&]+)(&review)?$/;
 
 export function ticketFromHash(hash: string): string | undefined {
-  const m = /^#ticket=(.+)$/.exec(hash);
+  const m = TICKET_HASH.exec(hash);
   if (!m) return undefined;
   try {
     return decodeURIComponent(m[1]!);
@@ -21,3 +24,8 @@ export function ticketFromHash(hash: string): string | undefined {
     return undefined;
   }
 }
+
+/** ハッシュが「PR を見る」画面を指しているか（チケットが読めるときだけ） */
+export const reviewFromHash = (hash: string): boolean =>
+  ticketFromHash(hash) !== undefined &&
+  TICKET_HASH.exec(hash)?.[2] === '&review';
