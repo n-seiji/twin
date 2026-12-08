@@ -18,6 +18,8 @@
   --line: rgb(31 27 22 / 0.09);
   --line-strong: rgb(31 27 22 / 0.2);
   --hover: rgb(31 27 22 / 0.05);
+  --rail: color-mix(in srgb, var(--text) 28%, var(--bg));
+  --hover-solid: color-mix(in srgb, var(--text) 5%, var(--bg));
   --accent: #b3391f;
   --accent-soft: rgb(179 57 31 / 0.16);
   --on-accent: #ffffff;
@@ -118,113 +120,90 @@ h3 {
   flex: none;
 }
 
-/* ---- 画面の枠: 左に名前と一覧と設定、右に選んだチケット（または設定の画面） ---- */
+/* ---- 画面の枠: 上の帯に 3 つの行き先（ホーム、ダイヤ、手順と任せ方）と道具、その下に選んだ画面 ---- */
 .layout {
-  display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   height: 100vh;
 }
 
-.side {
+.topbar {
+  flex: none;
   display: flex;
-  flex-direction: column;
-  min-height: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  min-height: 44px;
+  padding: 4px 24px;
   background: var(--side);
-  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-strong);
 }
 
 .brand {
-  flex: none;
-  padding: 20px 24px 12px;
+  font-size: 16px;
+  font-weight: 700;
 }
 
-/* 見た目は文字のまま。押すとホームへ戻る */
-.brand-button {
-  height: auto;
-  padding: 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
-  border-radius: 4px;
-}
-
-/* 「ホーム」: 一覧の行と同じ高さの行。一覧が長くなっても、いつも見える所に置く */
-.nav-home {
-  flex: none;
+.nav {
   display: flex;
+  gap: 4px;
+}
+
+.nav-item {
+  display: inline-flex;
   align-items: center;
-  height: 34px;
-  margin: 0 12px 2px;
+  gap: 8px;
+  height: 32px;
   padding: 0 12px;
-  border-color: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
   background: transparent;
   color: var(--text-2);
   font-weight: 400;
-  text-align: left;
 }
 
-#boardButton {
-  margin-bottom: 8px;
-}
-
-.nav-home:hover {
-  background: var(--hover);
+.nav-item:hover {
   color: var(--text);
 }
 
-.nav-home.active {
-  background: var(--card);
+.nav-item.active {
   color: var(--text);
-  font-weight: 500;
+  font-weight: 700;
+  border-bottom-color: var(--text);
 }
 
-.sidebar {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0 12px 16px;
+.waiting-count {
+  margin-left: -4px;
+  color: var(--accent);
+  font-weight: 700;
 }
 
-.side-foot {
-  flex: none;
+.topbar-tools {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 12px 16px;
-  border-top: 1px solid var(--line);
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-left: auto;
 }
 
-.side-foot #overview {
-  padding: 4px 12px;
-  line-height: 1.5;
+.tool-link {
+  font-size: 12px;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+#overview {
   overflow-wrap: anywhere;
 }
 
-.side-foot button.secondary {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  border-color: transparent;
-  background: transparent;
-  color: var(--text-2);
-}
-
-.side-foot button.secondary:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-}
-
-#settingsButton.active {
-  background: var(--card);
-  color: var(--text);
-  font-weight: 500;
-}
-
 .main {
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
   padding: 32px 40px;
   background: var(--bg);
@@ -260,16 +239,10 @@ h3 {
   overflow-wrap: anywhere;
 }
 
-.main:has(.home-mode:not([hidden]), .board-mode:not([hidden])) .readiness {
+.main:has(.home-mode:not([hidden]), .diagram-mode:not([hidden])) .readiness {
   width: auto;
   max-width: none;
   margin: 16px 40px 0;
-}
-
-@media (max-width: 1100px) {
-  .layout {
-    grid-template-columns: 208px minmax(0, 1fr);
-  }
 }
 
 /* ---- 共通の部品 ---- */
@@ -448,9 +421,9 @@ input[type='radio'] {
   font-weight: 500;
 }
 
-.new > input,
-.new > textarea,
-.new > .field {
+.new-panel > input,
+.new-panel > textarea,
+.new-panel > .field {
   margin: 8px 0;
 }
 
@@ -515,55 +488,6 @@ ol {
   background: var(--live);
 }
 
-/* ---- 左: チケット一覧。1 チケット 1 行。印は右端の小さな丸だけ ---- */
-.list-tools {
-  margin: 4px 0 0;
-  min-height: 28px;
-  padding: 0 12px;
-}
-
-.list-tools button {
-  height: 28px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text-2);
-  font-size: 12px;
-  font-weight: 400;
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-  text-underline-offset: 3px;
-}
-
-.list-tools button:hover:not(:disabled) {
-  background: none;
-  color: var(--text);
-  text-decoration-color: currentColor;
-}
-
-.group {
-  margin-bottom: 8px;
-}
-
-.group h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  padding: 24px 12px 8px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-}
-
-.repo-name {
-  flex: 1;
-  min-width: 48px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .repo-square {
   flex: none;
   display: inline-block;
@@ -580,99 +504,14 @@ ol {
   white-space: nowrap;
 }
 
-.tickets {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.done-group {
-  margin: 4px 0 0;
-}
-
-.done-group summary {
-  min-height: 28px;
-  padding: 0 12px;
-  font-size: 12px;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.ticket {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  color: var(--text-2);
-  cursor: pointer;
-  transition: background-color 150ms var(--ease);
-}
-
-.ticket:hover {
-  background: var(--hover);
-}
-
-.ticket.selected {
-  background: var(--card);
-  color: var(--text);
-}
-
-.ticket-num {
-  flex: none;
-  font: 12px/1 var(--mono);
-  color: var(--muted);
-}
-
-.ticket-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ticket.focus .ticket-name {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.ticket-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-/* 判断待ちは静かな輪。朱で塗るのは、ホームがいま出している相談のチケットだけ */
-.ticket-dot.waiting {
-  box-sizing: border-box;
-  width: 7px;
-  height: 7px;
-  border: 1.5px solid var(--muted);
-  background: transparent;
-}
-
-.ticket-dot.waiting.focus {
-  width: 8px;
-  height: 8px;
-  border-color: var(--accent);
-  background: var(--accent);
-}
-
-.ticket-dot.running {
-  background: var(--live);
-}
-
 /* ---- 右: ホーム（何も選んでいないとき）。列も枠も作らず、細い線で区切った一覧だけ ---- */
-.main:has(.home-mode:not([hidden]), .board-mode:not([hidden])) {
+.main:has(.home-mode:not([hidden]), .diagram-mode:not([hidden])) {
   padding: 0;
   overflow: hidden;
 }
 
 .detail.home-mode,
-.detail.board-mode {
+.detail.diagram-mode {
   flex: 1;
   min-height: 0;
   max-width: none;
@@ -693,14 +532,14 @@ ol {
   padding: 28px max(40px, calc((100% - 880px) / 2)) 48px;
 }
 
-/* ホームと「分身に聞く」の境目。つかめる幅は 8px、見える線は 1px */
-.chat-resize {
+/* 右の欄との境目（ホームの「分身に聞く」、ダイヤの右の面）。つかめる幅は 8px、見える線は 1px */
+.split-handle {
   position: relative;
   cursor: col-resize;
   touch-action: none;
 }
 
-.chat-resize::after {
+.split-handle::after {
   content: '';
   position: absolute;
   inset: 0 3px 0 4px;
@@ -708,14 +547,14 @@ ol {
   transition: background-color 150ms var(--ease);
 }
 
-.chat-resize:hover::after,
-.chat-resize:focus-visible::after,
-.chat-resize.dragging::after {
+.split-handle:hover::after,
+.split-handle:focus-visible::after,
+.split-handle.dragging::after {
   inset: 0 2px;
   background: var(--line-strong);
 }
 
-.chat-resize:focus-visible {
+.split-handle:focus-visible {
   outline: none;
 }
 
@@ -1139,92 +978,11 @@ ol {
   display: none;
 }
 
-/* ---- 右: 選んだチケット ---- */
-.detail-head {
-  margin-bottom: 24px;
-}
-
 .ticket-title {
   font-size: 18px;
   line-height: 1.5;
   margin: 8px 0 4px;
   font-feature-settings: 'palt';
-}
-
-.detail-head p {
-  margin: 0;
-}
-
-.stagebar {
-  display: flex;
-  gap: 4px;
-  margin: 16px 0;
-}
-
-/* 段階の線: 済んだ分は濃く、いまは太く、これからは薄い */
-.stagebar li {
-  flex: 1;
-  padding-top: 8px;
-  border-top: 2px solid var(--line-strong);
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.stagebar li.past {
-  border-top-color: var(--text-2);
-  color: var(--text-2);
-}
-
-.stagebar.has-note {
-  margin-bottom: 36px;
-}
-
-.stagebar li {
-  position: relative;
-}
-
-/* 止まっている段階の下に一言。藍は本人の番のために取ってある */
-.stage-note {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  margin-top: 4px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--accent);
-}
-
-.stagebar li.late .stage-note {
-  left: auto;
-  right: 0;
-}
-
-.stagebar li.current {
-  border-top: 4px solid var(--text);
-  padding-top: 4px;
-  color: var(--text);
-  font-weight: 700;
-}
-
-/* 種類の札。アクセントは本人の番のために取ってあるので、グレーのままにする */
-.stage-row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.stage-row .stagebar {
-  flex: 1;
-}
-
-.kind-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  font-size: 12px;
-  color: var(--muted);
 }
 
 .kind-tag {
@@ -1244,24 +1002,10 @@ ol {
 
 /* ---- ここまでの流れ ---- */
 .journey {
-  margin-bottom: 24px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--card);
-}
-
-.journey h3 {
-  margin: 0 0 4px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.journey ul {
-  margin: 0;
+  margin: 4px 0 0;
   padding-left: 16px;
   list-style: disc;
+  font-size: 12px;
   color: var(--text-2);
 }
 
@@ -1652,52 +1396,6 @@ ol {
 
 .now-raw summary {
   cursor: pointer;
-}
-
-/* ---- 記録と経緯のタブ ---- */
-.tabs {
-  display: flex;
-  gap: 16px;
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.tab {
-  height: 32px;
-  padding: 0;
-  border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--muted);
-}
-
-.tab:hover {
-  color: var(--text);
-}
-
-.tab.active {
-  color: var(--text);
-  border-bottom-color: var(--text);
-  font-weight: 700;
-}
-
-.log {
-  max-height: 50vh;
-  overflow: auto;
-}
-
-.stage-group h4 {
-  margin: 16px 0 4px;
-  padding-bottom: 4px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-2);
-  border-bottom: 1px solid var(--line);
-}
-
-.stage-group:first-child h4 {
-  margin-top: 0;
 }
 
 .thought {
@@ -2232,197 +1930,587 @@ code {
   opacity: 0.85;
 }
 
-/* ---- 右: ボード（全チケットを段階の列で）。列は自分で縦に、ボードぜんたいは横にスクロールする ---- */
-.board-screen {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
+/* ---- 上の帯の「新しい課題を渡す」: 開くと、帯の下に欄が重なる ---- */
+.new {
+  position: relative;
 }
 
-.board-summary {
-  flex: none;
-  display: flex;
-  gap: 16px;
-  padding: 16px 24px 0;
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.summary-item.yours b {
-  color: var(--accent);
-}
-
-.board {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: stretch;
-  gap: 16px;
-  padding: 16px 24px 24px;
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-
-.col {
-  flex: 1 0 216px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-top: 1px solid var(--line-strong);
-}
-
-/* 空の列は細く、静かに。段階の順だけ読めればよい */
-.col.is-empty {
-  flex: 0 0 72px;
-  border-top-color: var(--line);
-}
-
-.col-head {
-  flex: none;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 0;
-  padding: 8px 0 12px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.col.is-empty .col-head {
-  font-weight: 400;
-  color: var(--muted);
-}
-
-.col-cards {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
-  padding-bottom: 8px;
-}
-
-.card {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-  width: 100%;
-  height: auto;
-  margin: 0;
-  padding: 12px;
-  white-space: normal;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.card:hover {
-  background: var(--hover);
-}
-
-.card.waiting {
-  border-left: 3px solid var(--accent);
-  padding-left: 10px;
-}
-
-.card.finished {
-  color: var(--text-2);
-}
-
-.card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.card-title {
-  display: -webkit-box;
-  overflow: hidden;
-  font-weight: 500;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow-wrap: anywhere;
-}
-
-.card.waiting .card-title {
-  font-weight: 700;
-}
-
-.card-status {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+.new-panel {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 20;
+  width: 360px;
+  max-width: calc(100vw - 48px);
   margin-top: 4px;
-  font-size: 12px;
-  color: var(--muted);
+  padding: 12px 16px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
 }
 
-.card.waiting .card-status {
-  color: var(--text);
-}
-
-.card.running .card-status {
-  color: var(--text-2);
-}
-
-.card-text {
-  min-width: 0;
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow-wrap: anywhere;
-}
-
-.card-dot {
+/* ---- 駅の印。形で分ける: 丸は分身、四角はあなたの判断、二本線は関所。色は墨と朱の 2 つだけ ---- */
+.mk {
+  display: inline-block;
   flex: none;
-  align-self: flex-start;
-  width: 8px;
-  height: 8px;
-  margin-top: 5px;
-  border-radius: 50%;
 }
 
-.card-dot.waiting {
+.mk.passed {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.mk.working {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 4px solid var(--text);
+  background: var(--rb, var(--bg));
+}
+
+.mk.judgement {
+  width: 13px;
+  height: 13px;
   background: var(--accent);
 }
 
-.card-dot.running {
-  background: var(--live);
+.mk.gate {
+  width: 15px;
+  height: 18px;
+  border-left: 5px solid var(--accent);
+  border-right: 5px solid var(--accent);
+  background: var(--rb, var(--bg));
 }
 
-.card-dot.stopped,
-.card-dot.finished {
-  box-shadow: inset 0 0 0 1px var(--muted);
+/* いまの駅にいるが、動いてもいないし、あなたを待ってもいない */
+.mk.paused {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--muted);
 }
 
-.col-more {
-  flex: none;
-  align-self: flex-start;
+.mk.todo {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--rail);
+  background: var(--rb, var(--bg));
+}
+
+.nav-item .mk.judgement {
+  width: 10px;
+  height: 10px;
+}
+
+/* ---- ダイヤ: 左に全チケットの路線図、右に選んだ 1 件の面 ---- */
+.diagram {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1fr) 8px
+    clamp(360px, var(--pane-w, 420px), calc(100% - 420px));
+  height: 100%;
+}
+
+.diagram-map {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 24px 24px;
+  container: diagram / inline-size;
+}
+
+.diagram-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dg-cols,
+.dg-row {
+  display: grid;
+  grid-template-columns:
+    120px minmax(200px, 1fr)
+    repeat(var(--n, 7), minmax(40px, 52px));
+}
+
+.dg-cols {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  align-items: center;
   height: 28px;
-  padding: 0;
+  border-bottom: 1px solid var(--text);
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.dg-kind {
+  display: flex;
+  align-items: flex-end;
+  height: 24px;
+  margin: 0;
+  padding-bottom: 2px;
   font-size: 12px;
 }
 
-/* 横にスクロールするとき、右端の余白が切れるので、末尾に置く */
-.board::after {
+.dg-row {
+  --rb: var(--bg);
+  width: 100%;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--rb);
+  color: var(--text);
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+
+.dg-row:hover,
+.dg-row.sel {
+  --rb: var(--hover-solid);
+}
+
+.dg-row.sel {
+  box-shadow: inset 3px 0 0 var(--text);
+}
+
+.dg-id {
+  display: flex;
+  align-items: center;
+  padding-left: 8px;
+  overflow: hidden;
+  font: 12px/1 var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.dg-row.sel .dg-id {
+  color: var(--text);
+}
+
+.dg-title {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding-right: 12px;
+  line-height: 1.35;
+}
+
+.dg-name,
+.dg-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dg-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dg-note b {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.dg-id-inline {
+  display: none;
+  margin-right: 8px;
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+
+/* 終わったチケットは灰にする */
+.dg-row.fin .dg-title,
+.dg-row.fin .dg-id {
+  color: var(--muted);
+}
+
+.dg-row.fin .mk.passed {
+  background: var(--muted);
+}
+
+.dg-cell {
+  position: relative;
+}
+
+.dg-cell.l::before,
+.dg-cell.r::after,
+.dg-cell.thru::before {
   content: '';
+  position: absolute;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--rail);
+}
+
+.dg-cell.l::before {
+  left: 0;
+  width: 50%;
+}
+
+.dg-cell.r::after {
+  left: 50%;
+  width: 50%;
+}
+
+.dg-cell.thru::before {
+  left: 0;
+  width: 100%;
+}
+
+/* 分身が通った分の線は墨にする */
+.dg-cell.il::before,
+.dg-cell.ir::after {
+  background: var(--text);
+}
+
+.dg-row.fin .dg-cell.il::before,
+.dg-row.fin .dg-cell.ir::after {
+  background: var(--muted);
+}
+
+.dg-cell > .mk {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  transform: translate(-50%, -50%);
+}
+
+/* 路線図の幅が 700px より狭いとき: 駅の名前の行と番号の列を消し、題の前に番号を出す */
+@container diagram (max-width: 699px) {
+  .dg-cols {
+    display: none;
+  }
+
+  .dg-row {
+    grid-template-columns: 0 minmax(0, 1fr) repeat(var(--n, 7), 22px);
+  }
+
+  .dg-id {
+    display: none;
+  }
+
+  .dg-title {
+    grid-column: 2;
+    padding-left: 8px;
+  }
+
+  .dg-id-inline {
+    display: inline;
+  }
+
+  .dg-kind {
+    border-top: 1px solid var(--text);
+  }
+}
+
+/* ---- 右の面: 選んだチケット 1 件。上は固定、記録は自分でスクロールする ---- */
+.pane-ticket {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.pane-head {
   flex: none;
-  width: 8px;
+  padding: 12px 24px 12px 20px;
+  border-bottom: 1px solid var(--text);
+}
+
+.pane-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pane-id {
+  font-family: var(--mono);
+}
+
+.pane-close {
+  margin-left: auto;
+}
+
+.pane-head .ticket-title {
+  margin: 8px 0 4px;
+}
+
+.pane-line {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  margin: 12px 0 4px;
+}
+
+.pane-line li {
+  position: relative;
+  padding-top: 20px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.pane-line li::before {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--rail);
+}
+
+.pane-line li.done::before {
+  background: var(--text);
+}
+
+.pane-line li:first-child::before {
+  left: 50%;
+  width: 50%;
+}
+
+.pane-line li:last-child::before {
+  width: 50%;
+}
+
+.pane-line li:only-child::before {
+  display: none;
+}
+
+.pane-line .mk {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 1;
+  transform: translate(-50%, -50%);
+}
+
+.pane-line li.cur {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.pane-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 24px 24px 20px;
+}
+
+.pane-loading {
+  padding: 16px 20px;
+}
+
+/* 駅ごとの記録。通った駅は 1 行、いまの駅は開いている。墨の線が駅をつなぐ */
+.rec-item {
+  position: relative;
+  padding-left: 28px;
+}
+
+.rec-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 7px;
+  width: 2px;
+  background: var(--text);
+}
+
+.rec-item:first-child::before {
+  top: 14px;
+}
+
+.rec-item:last-child::before {
+  bottom: auto;
+  height: 14px;
+}
+
+.rec-item:only-child::before {
+  display: none;
+}
+
+.rec-item > .mk {
+  position: absolute;
+  top: 14px;
+  left: 8px;
+  z-index: 1;
+  transform: translate(-50%, -50%);
+}
+
+.rec-head {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  line-height: 1.5;
+}
+
+button.rec-head {
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+
+button.rec-head:hover {
+  background: var(--hover);
+}
+
+.rec-head b {
+  white-space: nowrap;
+}
+
+.rec-head span {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rec-body {
+  padding: 0 0 12px 80px;
+  font-size: 13px;
+}
+
+.rec-body .now {
+  margin: 0 0 12px;
+}
+
+.pane-comments {
+  margin-top: 16px;
+}
+
+.pane-comments summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.pane-comments .comments {
+  margin-top: 8px;
+}
+
+.pane-consult {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--text);
+}
+
+/* 何も選んでいないとき */
+.pane-idle {
+  height: 100%;
+  overflow-y: auto;
+  padding: 16px 24px 24px 20px;
+}
+
+.idle-running {
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.idle-id {
+  font: 12px var(--mono);
+}
+
+.idle-title {
+  margin: 4px 0 0;
+  font-weight: 500;
+}
+
+.idle-running .live-line {
+  margin: 4px 0 0;
+}
+
+.idle-recent-row {
+  display: grid;
+  grid-template-columns: 64px 88px minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+  height: auto;
+  padding: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+}
+
+.idle-recent-row:hover {
+  background: var(--hover);
+}
+
+.idle-time {
+  color: var(--muted);
+}
+
+/* 幅 1040px より狭いとき: チケットを選ぶと、右の面が全面になる。「閉じる」か帯の「ダイヤ」で一覧へ戻る */
+@media (max-width: 1039px) {
+  .diagram {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .diagram .split-handle {
+    display: none;
+  }
+
+  .diagram-map {
+    overflow: visible;
+  }
+
+  .diagram-pane {
+    border-top: 1px solid var(--text);
+  }
+
+  .diagram.has-sel {
+    overflow: hidden;
+  }
+
+  .diagram.has-sel .diagram-map {
+    display: none;
+  }
+
+  .diagram.has-sel .diagram-pane {
+    height: 100%;
+    border-top: 0;
+  }
+
+  .pane-head,
+  .pane-body,
+  .pane-idle {
+    padding-left: 24px;
+  }
 }

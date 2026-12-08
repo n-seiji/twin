@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   agoLabel,
-  groupByRepo,
   headlineDue,
   homeBoard,
   localizeStages,
-  routeSteps,
+  stationName,
   repoHue,
   repoName,
   stageNow,
@@ -337,67 +336,13 @@ describe('localizeStages', () => {
   });
 });
 
-describe('routeSteps（ステージバー）', () => {
-  it('手順のステージだけを出し、いまと済んだ分に印を付ける', () => {
-    expect(
-      routeSteps(['implementation', 'review', 'report', 'done'], 'review'),
-    ).toEqual([
-      { id: 'implementation', label: '実装', state: 'past' },
-      { id: 'review', label: 'レビュー', state: 'current' },
-      { id: 'report', label: '共有', state: '' },
-      { id: 'done', label: '完了', state: '' },
-    ]);
-  });
-
-  it('手順に無いステージにいるときは、順序で前のものだけ済みにする', () => {
-    expect(
-      routeSteps(['implementation', 'review', 'report', 'done'], 'problem').map(
-        (s) => s.state,
-      ),
-    ).toEqual(['', '', '', '']);
-    expect(
-      routeSteps(['problem', 'implementation', 'done'], 'solutions').map(
-        (s) => s.state,
-      ),
-    ).toEqual(['past', '', '']);
-  });
-});
-
-describe('groupByRepo', () => {
-  it('repo ごとに、最初に出た順にまとめ、完了したものは別にする', () => {
-    const groups = groupByRepo([
-      t(1, 'problem'),
-      t(2, 'done'),
-      t(3, 'review', { repo: 'me/other', id: 'me/other#3' }),
-      t(4, 'implementation'),
-      t(5, 'done', { repo: 'me/other', id: 'me/other#5' }),
-    ]);
-    expect(groups.map((g) => g.repo)).toEqual(['me/app', 'me/other']);
-    expect(groups[0]?.active.map((x) => x.number)).toEqual([1, 4]);
-    expect(groups[0]?.done.map((x) => x.number)).toEqual([2]);
-    expect(groups[1]?.active.map((x) => x.number)).toEqual([3]);
-    expect(groups[1]?.done.map((x) => x.number)).toEqual([5]);
-  });
-
-  it('閉じた Issue も完了に入れる', () => {
-    const [g] = groupByRepo([t(1, 'review', { state: 'closed' })]);
-    expect(g?.done).toHaveLength(1);
-    expect(g?.active).toHaveLength(0);
-  });
-});
-
-describe('調査のステージバーの呼び名', () => {
-  it('調査だけ、課題を「調べる」、共有を「報告する」と表示する。id は変えない', () => {
-    expect(
-      routeSteps(['problem', 'report', 'done'], 'problem', 'investigation'),
-    ).toEqual([
-      { id: 'problem', label: '調べる', state: 'current' },
-      { id: 'report', label: '報告する', state: '' },
-      { id: 'done', label: '完了', state: '' },
-    ]);
-    expect(
-      routeSteps(['problem', 'report', 'done'], 'problem', 'bug')[0]?.label,
-    ).toBe('課題');
+describe('stationName（駅の名前）', () => {
+  it('調査だけ、課題を「調べる」、共有を「報告する」と言う。id は変えない', () => {
+    expect(stationName('problem', 'investigation')).toBe('調べる');
+    expect(stationName('report', 'investigation')).toBe('報告する');
+    expect(stationName('implementation', 'investigation')).toBe('実装');
+    expect(stationName('problem', 'bug')).toBe('課題');
+    expect(stationName('problem')).toBe('課題');
   });
 });
 

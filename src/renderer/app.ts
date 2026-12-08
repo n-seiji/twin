@@ -12,7 +12,7 @@ import type {
   LoginEvent,
 } from '../shared/types';
 
-// 画面の枠: 左に名前とチケットの一覧と「設定」、右に選んだチケット（または設定の画面）。
+// 画面の枠: 上の帯に、ホーム・ダイヤ・手順と任せ方の 3 つの行き先と道具、その下に選んだ画面。
 
 const CHECKS: { id: CheckId; title: string }[] = [
   { id: 'tools', title: 'mise で入れたツールを見つけられるか' },
@@ -33,16 +33,16 @@ const STATUS_LABEL: Record<CheckResult['status'], string> = {
 const app = document.getElementById('app') as HTMLDivElement;
 app.innerHTML = `
   <div class="layout">
-  <aside class="side">
-    <h1 class="brand"><button type="button" id="brandButton" class="brand-button" aria-label="twin（ホームへ）">twin</button></h1>
-    <button type="button" id="homeButton" class="nav-home">ホーム</button>
-    <button type="button" id="boardButton" class="nav-home">ボード</button>
-    <div class="sidebar" id="sidebar"></div>
-    <div class="side-foot">
-      <span id="overview" class="muted"></span>
-      <button type="button" id="settingsButton" class="secondary">設定</button>
-    </div>
-  </aside>
+  <header class="topbar">
+    <span class="brand">twin</span>
+    <nav class="nav" aria-label="画面">
+      <button type="button" id="homeButton" class="nav-item">ホーム<i id="waitingMark" class="mk judgement" role="img" aria-label="返事を待っている相談" hidden></i><b id="waitingCount" class="waiting-count" hidden></b></button>
+      <button type="button" id="diagramButton" class="nav-item">ダイヤ</button>
+      <button type="button" id="trustButton" class="nav-item">手順と任せ方</button>
+    </nav>
+    <div class="topbar-tools" id="tools"></div>
+    <span id="overview" class="muted"></span>
+  </header>
   <main class="main" id="main">
   <div class="readiness" id="readiness" role="status" hidden>
     <span id="readinessText"></span>
@@ -118,21 +118,21 @@ const readinessText = document.getElementById(
   'readinessText',
 ) as HTMLSpanElement;
 const settings = document.getElementById('settings') as HTMLDivElement;
-const settingsButton = document.getElementById(
-  'settingsButton',
-) as HTMLButtonElement;
 const homeButton = document.getElementById('homeButton') as HTMLButtonElement;
-const boardButton = document.getElementById('boardButton') as HTMLButtonElement;
-// 「ホーム」「ボード」を選んだ印は、設定を開いておらず、チケットも選んでいないとき、出ている方だけ
-let ticketOpen = false;
-let idleView: 'home' | 'board' = 'home';
+const diagramButton = document.getElementById(
+  'diagramButton',
+) as HTMLButtonElement;
+const trustButton = document.getElementById('trustButton') as HTMLButtonElement;
+// 3 つの行き先のうち、いま出している 1 つに選んだ印を付ける。設定の画面（手順と任せ方）を開いているときは、それだけ
+let view: 'home' | 'diagram' = 'home';
 function markNav(): void {
-  const idle = settings.hidden && !ticketOpen;
+  const open = settings.hidden ? view : 'trust';
   for (const [button, id] of [
     [homeButton, 'home'],
-    [boardButton, 'board'],
+    [diagramButton, 'diagram'],
+    [trustButton, 'trust'],
   ] as const) {
-    const on = idle && idleView === id;
+    const on = open === id;
     button.classList.toggle('active', on);
     if (on) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -142,41 +142,41 @@ function showSettings(on: boolean): void {
   settings.hidden = !on;
   detail.hidden = on;
   readiness.hidden = on || !readinessText.textContent;
-  settingsButton.classList.toggle('active', on);
   (document.getElementById('main') as HTMLElement).scrollTop = 0;
   markNav();
 }
-settingsButton.addEventListener('click', () =>
-  showSettings(Boolean(settings.hidden)),
-);
+trustButton.addEventListener('click', () => showSettings(true));
 (document.getElementById('settingsBack') as HTMLButtonElement).addEventListener(
   'click',
   () => showSettings(false),
 );
-window.addEventListener('twin:ticket-selected', (event) => {
-  const detail = (
-    event as CustomEvent<{ id?: string; view?: 'home' | 'board' }>
-  ).detail;
-  ticketOpen = Boolean(detail?.id);
-  idleView = detail?.view ?? 'home';
+window.addEventListener('twin:view', (event) => {
+  view = (event as CustomEvent<{ view: 'home' | 'diagram' }>).detail.view;
   showSettings(false);
 });
-// 「ホーム」と「twin」の名前は、どの画面からでもホームへ、「ボード」はボードへ
-for (const [id, event] of [
-  ['homeButton', 'twin:go-home'],
-  ['brandButton', 'twin:go-home'],
-  ['boardButton', 'twin:go-board'],
-] as const)
-  (document.getElementById(id) as HTMLButtonElement).addEventListener(
-    'click',
-    () => window.dispatchEvent(new CustomEvent(event)),
-  );
+// 返事を待っている相談の数。「ホーム」の横に、朱の四角と数を出す（無いときは出さない）
+const waitingMark = document.getElementById('waitingMark') as HTMLElement;
+const waitingCount = document.getElementById('waitingCount') as HTMLElement;
+window.addEventListener('twin:waiting', (event) => {
+  const count = (event as CustomEvent<{ count: number }>).detail.count;
+  waitingMark.hidden = waitingCount.hidden = count === 0;
+  waitingCount.textContent = String(count);
+});
+homeButton.addEventListener('click', () =>
+  window.dispatchEvent(new CustomEvent('twin:go-home')),
+);
+// ダイヤにいるときに押すと、選んだチケットを外す。設定の画面からは、選びを残したままダイヤへ戻る
+diagramButton.addEventListener('click', () =>
+  window.dispatchEvent(
+    new CustomEvent('twin:go-diagram', { detail: { reset: settings.hidden } }),
+  ),
+);
 markNav();
 (
   document.getElementById('readinessButton') as HTMLButtonElement
 ).addEventListener('click', () => showSettings(true));
 
-mountTickets(document.getElementById('sidebar') as HTMLElement, detail);
+mountTickets(document.getElementById('tools') as HTMLElement, detail);
 mountConfig(
   document.getElementById('config') as HTMLElement,
   document.getElementById('overview') as HTMLSpanElement,

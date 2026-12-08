@@ -15,27 +15,15 @@ export const STAGES: { id: Stage; label: string }[] = (
 export const stageLabel = (s: Stage): string =>
   STAGES.find((x) => x.id === s)?.label ?? s;
 
-/** 調査は変更せず調べて報告するだけなので、ステージバーでは何をする段階かを動詞で言う（id は変えない） */
+/** 調査は変更せず調べて報告するだけなので、何をする段階かを動詞で言う */
 const INVESTIGATION_LABEL: Partial<Record<Stage, string>> = {
   problem: '調べる',
   report: '報告する',
 };
 
-/** ステージバーに出す手順。手順に無いステージにいるときは、順序で前のものだけを済みにする */
-export function routeSteps(
-  route: Stage[],
-  current: Stage,
-  kind?: TicketKind,
-): { id: Stage; label: string; state: 'past' | 'current' | '' }[] {
-  const order = (s: Stage) => STAGES.findIndex((x) => x.id === s);
-  return route.map((id) => ({
-    id,
-    label:
-      (kind === 'investigation' && INVESTIGATION_LABEL[id]) || stageLabel(id),
-    state:
-      id === current ? 'current' : order(id) < order(current) ? 'past' : '',
-  }));
-}
+/** 駅の名前。調査は変更せず調べて報告するだけなので、動詞で言う（id は変えない） */
+export const stationName = (s: Stage, kind?: TicketKind): string =>
+  (kind === 'investigation' && INVESTIGATION_LABEL[s]) || stageLabel(s);
 
 const STAGE_ID = new RegExp(
   `(?<![A-Za-z_])(${STAGES.map((s) => s.id).join('|')})(?![A-Za-z_])`,
@@ -170,10 +158,8 @@ export function stageTrack(
   });
 }
 
-/** いまの段階の名前。調査は変更せず調べて報告するだけなので、動詞で言う */
-export const stageNow = (t: Ticket): string =>
-  (t.kind === 'investigation' && INVESTIGATION_LABEL[t.stage]) ||
-  stageLabel(t.stage);
+/** いまの段階の名前 */
+export const stageNow = (t: Ticket): string => stationName(t.stage, t.kind);
 
 /** 「12 分前」のような言い方。時計のずれで未来になっても「たった今」 */
 export function agoLabel(iso: string, now: number = Date.now()): string {
@@ -193,25 +179,6 @@ export function repoHue(repo: string): number {
 
 /** owner を除いた repo の名前 */
 export const repoName = (repo: string): string => repo.split('/')[1] ?? repo;
-
-export interface RepoGroup {
-  repo: string;
-  active: Ticket[];
-  /** 完了したもの、閉じたもの。左の一覧では畳む */
-  done: Ticket[];
-}
-
-/** 左の一覧用。repo ごとに、一覧（更新が新しい順）に最初に出た順でまとめる */
-export function groupByRepo(tickets: Ticket[]): RepoGroup[] {
-  return [...new Set(tickets.map((t) => t.repo))].map((repo) => {
-    const items = tickets.filter((t) => t.repo === repo);
-    return {
-      repo,
-      active: items.filter((t) => !isFinished(t)),
-      done: items.filter(isFinished),
-    };
-  });
-}
 
 const HEADLINE_RETRY_MS = 5 * 60_000;
 

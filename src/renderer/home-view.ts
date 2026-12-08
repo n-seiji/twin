@@ -6,6 +6,7 @@ import {
 } from '../shared/types';
 import {
   agoLabel,
+  repoHue,
   repoName,
   homeBoard,
   stageNow,
@@ -22,7 +23,13 @@ import { track, type RowStatus } from './track-view';
 import { recommendWords } from '../shared/escalation';
 import { el } from './dom';
 import { liveLine } from './run-view';
-import { repoSquare } from './ticket-list';
+
+/** repo を見分ける小さな色の四角。色は repo 名から決まる */
+const repoSquare = (repo: string): HTMLElement =>
+  el('i', {
+    class: 'repo-square',
+    style: `background:hsl(${repoHue(repo)} 24% 56%)`,
+  });
 
 /** ホーム画面の描画（何も選んでいないとき）。値は必ず textContent で入れる。どの課題がどの段階か、誰の番か、何を聞かれているかを 1 画面で見せる */
 

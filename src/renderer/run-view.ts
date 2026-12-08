@@ -1,33 +1,27 @@
 import type { RunEvent, Stage } from '../shared/types';
 
-export interface RunSummary {
-  /** 最新の agent の文（考えていること）と、その後の最新の tool（している操作） */
-  current?: { stage?: Stage; thought?: string; action?: string };
-  /** stage が同じ連続したイベントのまとまり。同じ stage に戻ってきても別のまとまりにする（時系列を崩さない） */
-  stages: { stage?: Stage; entries: RunEvent[] }[];
+export interface Activity {
+  stage?: Stage;
+  /** 最新の agent の文（考えていること） */
+  thought?: string;
+  /** その後の最新の tool（している操作） */
+  action?: string;
 }
 
-export function summarizeRun(events: RunEvent[]): RunSummary {
-  const stages: RunSummary['stages'] = [];
-  for (const e of events) {
-    const last = stages[stages.length - 1];
-    if (last && last.stage === e.stage) last.entries.push(e);
-    else stages.push({ stage: e.stage, entries: [e] });
-  }
-
+/** いま何をしているか。考えていること（最新の agent の文）と、その後のしている操作。実行の記録が空なら undefined */
+export function currentActivity(events: RunEvent[]): Activity | undefined {
   const thoughtAt = events.findLastIndex((e) => e.kind === 'agent');
   const action = events.slice(thoughtAt + 1).findLast((e) => e.kind === 'tool');
   const thought = thoughtAt >= 0 ? events[thoughtAt] : undefined;
   const source = thought ?? action;
-  const current = source
+  return source
     ? { stage: source.stage, thought: thought?.text, action: action?.text }
     : undefined;
-  return { current, stages };
 }
 
 /** いま何をしているか。考えていることがあればそれ、無ければ操作の言い方 */
 export function liveLine(events: RunEvent[]): string {
-  const { current } = summarizeRun(events);
+  const current = currentActivity(events);
   if (current?.thought) return current.thought;
   return current?.action ? describeAction(current.action) : '作業しています';
 }
@@ -163,7 +157,3 @@ export function emptyLogText(started: boolean): string {
     ? '実行中の記録はまだありません。「続きを進める」を押すと、分身が Issue のコメントを読み直して、止まったところから進めます。'
     : 'まだ実行していません。「始める」を押すと、分身が Issue を読んで本当の課題を掘り下げ、結果を Issue のコメントに書きます。判断が必要なときだけ、あなたに聞きます。';
 }
-
-/** まだコメントが無いときの案内 */
-export const EMPTY_COMMENTS_TEXT =
-  '分身が書いたコメントと、あなたの返答がここに並びます。「始める」を押すと、最初のコメントが付きます。';

@@ -43,26 +43,3 @@ export function errorText(error: unknown): string {
     '',
   );
 }
-
-/** 線のアイコン（16px、線の太さ 1.5、色は文字の色）。lucide の chevron-left */
-export function chevronLeft(): SVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  for (const [k, v] of Object.entries({
-    class: 'icon',
-    width: '16',
-    height: '16',
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '1.5',
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-    'aria-hidden': 'true',
-  }))
-    svg.setAttribute(k, v);
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'm15 18-6-6 6-6');
-  svg.append(path);
-  return svg;
-}

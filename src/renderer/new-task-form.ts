@@ -2,7 +2,7 @@ import type { Autonomy } from '../shared/types';
 import { afterCreateNote } from './autonomy';
 import { clear, el, errorText } from './dom';
 
-/** 左の一覧の上の「新しい課題を渡す」。Issue を作ったら、そのまま分身を始める */
+/** 上の帯の「新しい課題を渡す」。Issue を作ったら、そのまま分身を始める */
 export function newTaskForm(deps: {
   /** Issue を作ったあと、一覧を読み直す */
   refresh: () => Promise<void>;
@@ -46,7 +46,7 @@ export function newTaskForm(deps: {
                 `Issue は作りましたが、分身を始められませんでした: ${errorText(e)}`,
             );
             formStatus.textContent = started;
-            deps.open(t.id);
+            openIssue(t.id);
           })
           .catch((e: unknown) => (formStatus.textContent = errorText(e)))
           .finally(() => (createButton.disabled = false));
@@ -55,38 +55,48 @@ export function newTaskForm(deps: {
     'Issue を作って任せる',
   );
 
+  // 開いたら、帯の上に開いたままの欄を残さない
+  const openIssue = (id: string) => {
+    root.open = false;
+    deps.open(id);
+  };
+
   const root = el(
     'details',
     { class: 'new' },
     el('summary', {}, '新しい課題を渡す'),
-    el('label', { class: 'field' }, el('span', {}, 'リポジトリ'), repoSelect),
-    title,
-    body,
-    el('div', { class: 'row' }, createButton, formStatus),
-    note,
-    el('p', { class: 'muted' }, 'または、既存の Issue を任せる'),
     el(
       'div',
-      { class: 'adopt' },
-      adoptInput,
+      { class: 'new-panel' },
+      el('label', { class: 'field' }, el('span', {}, 'リポジトリ'), repoSelect),
+      title,
+      body,
+      el('div', { class: 'row' }, createButton, formStatus),
+      note,
+      el('p', { class: 'muted' }, 'または、既存の Issue を任せる'),
       el(
-        'button',
-        {
-          type: 'button',
-          class: 'secondary',
-          onclick: () => {
-            formStatus.textContent = 'ラベルを付けています…';
-            void window.twin
-              .adoptTicket(adoptInput.value)
-              .then((t) => {
-                adoptInput.value = '';
-                formStatus.textContent = '';
-                void deps.refresh().then(() => deps.open(t.id));
-              })
-              .catch((e: unknown) => (formStatus.textContent = errorText(e)));
+        'div',
+        { class: 'adopt' },
+        adoptInput,
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'secondary',
+            onclick: () => {
+              formStatus.textContent = 'ラベルを付けています…';
+              void window.twin
+                .adoptTicket(adoptInput.value)
+                .then((t) => {
+                  adoptInput.value = '';
+                  formStatus.textContent = '';
+                  void deps.refresh().then(() => openIssue(t.id));
+                })
+                .catch((e: unknown) => (formStatus.textContent = errorText(e)));
+            },
           },
-        },
-        '任せる',
+          '任せる',
+        ),
       ),
     ),
   );
