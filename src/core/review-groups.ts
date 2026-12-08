@@ -105,7 +105,9 @@ export function reconcileReviewGroups(
     });
     return own.length ? [{ ...g, files: own }] : [];
   });
-  const rest = files.map((f) => f.path).filter((p) => !claimed.has(p));
+  const rest = [...new Set(files.map((f) => f.path))].filter(
+    (p) => !claimed.has(p),
+  );
   return rest.length
     ? [
         ...kept,

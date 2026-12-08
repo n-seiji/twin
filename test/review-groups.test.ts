@@ -90,6 +90,13 @@ describe('parseReviewGroups（レビュアーの文は外から来るデータ�
 });
 
 describe('reconcileReviewGroups（実際の差分と突き合わせる）', () => {
+  it('同じパスの変更が 2 つ渡されても、「そのほか」には 1 回だけ入れる', () => {
+    const r = reconcileReviewGroups([], [file('a.ts'), file('a.ts')]);
+    expect(r).toEqual([
+      expect.objectContaining({ title: OTHER_GROUP_TITLE, files: ['a.ts'] }),
+    ]);
+  });
+
   const files = [file('a.ts'), file('b.ts'), file('c.ts')];
 
   it('差分にないファイルを落とし、中身が空になったグループも落とす', () => {

@@ -208,6 +208,24 @@ describe('computeTicketDiff（本物の git で）', () => {
     expect(big).toMatchObject({ status: 'added', truncated: true });
   }, 60_000);
 
+  it('ファイルがシンボリックリンクに変わっても（種類の変更）、パスは 1 つにまとめ、「そのほか」にも 1 回だけ出す', async () => {
+    const { root, ws } = repo();
+    fs.rmSync(path.join(ws, 'keep.txt'));
+    fs.symlinkSync('new name.txt', path.join(ws, 'keep.txt'));
+    git(ws, 'add', '-A');
+    git(ws, 'commit', '-qm', 'type change');
+    const r = await run(root, {
+      groups: [{ title: 'x', summary: '', files: ['bin.dat'] }],
+    });
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    const paths = r.diff.files.map((f) => f.path);
+    expect(new Set(paths).size).toBe(paths.length);
+    expect(paths.filter((p) => p === 'keep.txt')).toHaveLength(1);
+    const listed = r.diff.groups.flatMap((g) => g.files);
+    expect(new Set(listed).size).toBe(listed.length);
+    expect(listed.sort()).toEqual([...paths].sort());
+  });
+
   it('worktree が無ければ no_worktree', async () => {
     const { root, ws } = repo();
     git(root, 'worktree', 'remove', '--force', ws);

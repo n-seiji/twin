@@ -127,6 +127,29 @@ interface Draft {
   truncated: boolean;
 }
 
+/**
+ * 種類の変更（ファイル → シンボリックリンクなど）は、git が「削除」と「追加」の 2 つの diff に分けて出す。
+ * 同じパスが 2 回出ると、画面の一覧の key とグループの突き合わせが壊れるので、1 つの変更にまとめる。
+ * 別に key を足す案もあったが、利用側のすべてが「パスは 1 つ」を前提にしているので、パーサーで揃える方が小さい
+ */
+const mergeTypeChange = (prev: DiffFile, next: DiffFile): DiffFile => ({
+  oldPath: prev.path,
+  newPath: prev.path,
+  path: prev.path,
+  status: 'modified',
+  binary: prev.binary || next.binary,
+  added: prev.added + next.added,
+  removed: prev.removed + next.removed,
+  hunks: [...prev.hunks, ...next.hunks],
+  truncated: prev.truncated || next.truncated,
+});
+
+const isTypeChangePair = (a: DiffFile | undefined, b: DiffFile): boolean =>
+  a !== undefined &&
+  a.path === b.path &&
+  ((a.status === 'deleted' && b.status === 'added') ||
+    (a.status === 'added' && b.status === 'deleted'));
+
 const finish = (d: Draft): DiffFile => {
   const oldPath = d.status === 'added' ? null : d.oldPath;
   const newPath = d.status === 'deleted' ? null : d.newPath;
@@ -166,7 +189,13 @@ export function parseUnifiedDiff(
   let lastLine: DiffLine | undefined;
 
   const close = () => {
-    if (cur) files.push(finish(cur));
+    if (cur) {
+      const done = finish(cur);
+      const prev = files.at(-1);
+      if (isTypeChangePair(prev, done))
+        files[files.length - 1] = mergeTypeChange(prev!, done);
+      else files.push(done);
+    }
     cur = undefined;
     hunk = undefined;
     lastLine = undefined;
