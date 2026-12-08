@@ -270,7 +270,7 @@ export function createReplyFlow(
 
   function startCountdown(
     target: ReplyTarget,
-    reply: Extract<ReplyInterpretation, { kind: 'answer' }>,
+    reply: Extract<ReplyInterpretation, { kind: 'answer' | 'direction' }>,
   ) {
     say(reply.understood);
     const h: Held = {
@@ -309,6 +309,7 @@ export function createReplyFlow(
         host.reload(target);
         return { restore: true };
       case 'answer':
+      case 'direction':
         // まとめた相談の答えは、1 件ずつの確認（checkSend）を通すボタンだけで送る
         if (target.bundle) {
           say(BUNDLE_LINE);
@@ -354,7 +355,8 @@ export function createReplyFlow(
     }
     // 振り分けを待っているあいだに、相談が変わっていたら、その答えは使わない
     if (!host.isCurrent(target.key)) {
-      if (r.kind === 'answer') await discard(target, r.interpretationId);
+      if (r.kind === 'answer' || r.kind === 'direction')
+        await discard(target, r.interpretationId);
       retract(owner);
       say(UNDERNEATH_LINE);
       host.reload(target);

@@ -45,6 +45,7 @@ export type ReplyRule =
 const WRITE = '方針を書いて指示する';
 const INSTRUCT = '方針を指示する（返信に書く）';
 const FIX = '直してほしい点を書く';
+const WRITE_POLICY = '方針を書く';
 const CLOSE = 'マージしないで終える';
 
 /** ガードが止めた操作の許可の確認（escalation-fallbacks.ts の blockedEscalation） */
@@ -94,7 +95,7 @@ export const REPLY_POLICY = {
     text: [
       '分身に片付けさせる（もう一度）',
       '自分で片付けてから続ける',
-      '方針を書く',
+      WRITE_POLICY,
       '確かめたので、もう一度実行する',
       FIX,
     ],
@@ -143,9 +144,73 @@ export function textChoosable(
   reason: string | undefined,
   optionText: string,
 ): boolean {
+  if (GATED_LABELS.includes(optionText)) return false;
+  if (WRITE_LABELS.includes(optionText)) return true;
   if (reason === undefined || !Object.hasOwn(REPLY_POLICY, reason))
     return false;
-  if (GATED_LABELS.includes(optionText)) return false;
   const rule: ReplyRule = REPLY_POLICY[reason as keyof typeof REPLY_POLICY];
   return rule.options === 'agent' || rule.text.includes(optionText);
+}
+
+/**
+ * 書くだけの選択肢（選ぶと、書いた文を持って続けるだけ。何も実行しない）の、プログラムが知っている文面。
+ * 記録が無い確認（別の Mac、古い確認）でも、この文面そのものなら文で選べる。ボタンで選べない（書く欄が要る）ので、
+ * 文で選べないと、どこからも選べなくなるため。文面が少しでも違えば、役割が分からないので選べない
+ */
+export const WRITE_LABELS: readonly string[] = [
+  WRITE,
+  INSTRUCT,
+  WRITE_POLICY,
+  FIX,
+];
+
+/** 書いて答える選択肢か（入力が要る、「方針を書いて指示する」の形、「…を書く」）。確定のボタンではなく、文で答える */
+export const isWriteOption = (o: {
+  text: string;
+  needsInput: boolean;
+}): boolean => o.needsInput || /方針.*指示/.test(o.text) || /書く/.test(o.text);
+
+/**
+ * 確定のボタンを付ける選択肢か。言葉で選べないもの（実行を伴う、記録が無い、文面が表に無い）に付ける。
+ * 書いて答える選択肢には付けない（文で答える）。core が文では選べないと返した選択肢と、文面が書き換わった確認では、全部に付ける
+ */
+export function needsButton(
+  o: { number: number; text: string; needsInput: boolean },
+  reason: string | undefined,
+  forced: { all: boolean; options: ReadonlySet<number> },
+): boolean {
+  if (isWriteOption(o)) return false;
+  return (
+    o.text === PERMIT_OPTION_TEXT ||
+    !textChoosable(reason, o.text) ||
+    forced.all ||
+    forced.options.has(o.number)
+  );
+}
+
+/** 選択肢を選ばず、打った文を渡すときの行き先 */
+export type DirectionRoute =
+  /** 方針として、そのまま渡す */
+  | { kind: 'direction' }
+  /** この番号の「書く」選択肢に、入力として渡す */
+  | { kind: 'option'; number: number }
+  /** 渡せない（文が読まれない、または読まれ方が違う）。固定の聞き返しにする */
+  | { kind: 'unclear' };
+
+/**
+ * 選択肢のどれも選ばない文の行き先を、相談の reason から決める。
+ * 着地の確認（merge、merge_blocked）は、返答の 1 行目が選択肢でなければ「直す」に倒れ、書いた文は修正の依頼として使われるので、
+ * 同じ形になる「直してほしい点を書く」に渡す。merge_head は、選択肢でない返答は文を読まずに再レビューに倒れるので、文を渡せない。
+ * それ以外は、分身が返答の全文を読むだけで、選択肢を読む仕組みが無い（PR の作り直しの合図と許可は、別の形の返答だけを読む）
+ */
+export function directionRoute(
+  reason: string | undefined,
+  options: { number: number; text: string; needsInput: boolean }[],
+): DirectionRoute {
+  if (reason === 'merge' || reason === 'merge_blocked') {
+    const fix = options.find((o) => o.text === FIX && o.needsInput);
+    return fix ? { kind: 'option', number: fix.number } : { kind: 'unclear' };
+  }
+  if (reason === 'merge_head') return { kind: 'unclear' };
+  return { kind: 'direction' };
 }

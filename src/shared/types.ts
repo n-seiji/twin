@@ -322,6 +322,8 @@ export interface CoreRpc {
     consultationId: number,
     text: string,
     auth: AuthCredentials,
+    /** true なら、モデルを呼ばず、選択肢を選ばない方針として渡す返答にする */
+    direction?: boolean,
   ): Promise<ReplyInterpretation>;
   /**
    * 打った文で選んだ返答を送る（interpretReply の answer の interpretationId）。打った文の返答は、answerTicket ではなくこちらで送る。
@@ -438,11 +440,12 @@ export interface TwinApi {
   runLog(id: string): Promise<RunEvent[]>;
   /** 「分身に聞く」。会話のこれまでのやり取りを添えて送る。答えは文字として返るだけで、何も実行しない */
   askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
-  /** 本人が打った 1 文の振り分け。読むだけで、何も送らない（仕様書 11.3 章） */
+  /** 本人が打った 1 文の振り分け。読むだけで、何も送らない（仕様書 11.3 章）。direction が true なら、モデルを呼ばず、選択肢を選ばない方針として渡す返答にする */
   interpretReply(
     id: string,
     consultationId: number,
     text: string,
+    direction?: boolean,
   ): Promise<ReplyInterpretation>;
   /** 打った文で選んだ返答を送る。interpretReply の answer の interpretationId だけを渡す */
   sendTypedReply(id: string, interpretationId: string): Promise<RunState>;

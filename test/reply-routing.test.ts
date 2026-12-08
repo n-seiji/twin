@@ -14,12 +14,18 @@ import { CHANGED_NOTICE } from '../src/shared/reply';
 import {
   REPLY_TIMEOUT_MESSAGE,
   UNCLEAR_NO_OPTION,
+  UNCLEAR_NOT_OFFERED,
   UNCLEAR_SENTENCES,
   replyPrompt,
 } from '../src/core/reply-routing';
 import { parseEscalation } from '../src/shared/escalation';
 import { PERMIT_OPTION_TEXT } from '../src/shared/permit';
-import { NEEDS_BUTTON_NOTICE, REPLY_TEXT_MAX_CHARS } from '../src/shared/reply';
+import {
+  DIRECTION_UNDERSTOOD,
+  NEEDS_BUTTON_NOTICE,
+  REPLY_TEXT_MAX_CHARS,
+  composeDirection,
+} from '../src/shared/reply';
 
 const auth = { mode: 'subscription' } as const;
 const ID = 'me/app#1';
@@ -193,7 +199,7 @@ const interpret = async (
   consultationId = 10,
 ) => {
   const r = await interpretRaw(s, text, consultationId);
-  if (r.kind !== 'answer') return r;
+  if (r.kind !== 'answer' && r.kind !== 'direction') return r;
   const { interpretationId, ...shown } = r;
   const kept = (
     s.service as unknown as { typedReplies: TypedReplyStore }
@@ -256,11 +262,11 @@ describe('interpretReply: 答え', () => {
         text: block({ kind: 'answer', option: 2, input: 'テストを足して' }),
       },
     });
-    const r = await interpret(s, '2 で、テストを足して');
+    const r = await interpret(s, 'テストを足してほしい');
     expect(r).toMatchObject({
       kind: 'answer',
       option: 2,
-      text: '2. 直してほしい点を書く\n\n```\n2 で、テストを足して\n```',
+      text: '2. 直してほしい点を書く\n\n```\nテストを足してほしい\n```',
     });
     if (r.kind !== 'answer') throw new Error('answer のはず');
     expect(parseLandingReply('merge', r.text)).toBe('fix');
@@ -284,7 +290,7 @@ describe('interpretReply: 答え', () => {
         text: block({ kind: 'answer', option: 2, input: '全部書き直す' }),
       },
     });
-    expect((await interpret(s, '2 で、テストを足して')).kind).toBe('unclear');
+    expect((await interpret(s, 'テストを足して')).kind).toBe('unclear');
   });
 
   it('input の照合は、空白の違いを無視する', async () => {
@@ -293,7 +299,7 @@ describe('interpretReply: 答え', () => {
         text: block({ kind: 'answer', option: 2, input: 'テストを 足して' }),
       },
     });
-    expect((await interpret(s, '2 で、テストを\n足して')).kind).toBe('answer');
+    expect((await interpret(s, 'テストを\n足して')).kind).toBe('answer');
   });
 
   it('全角の空白を含む本人の文でも、入力の照合が通る（モデルには半角の空白に直して渡す）', async () => {
@@ -302,12 +308,12 @@ describe('interpretReply: 答え', () => {
         text: block({ kind: 'answer', option: 2, input: 'テストを 足して' }),
       },
     });
-    const r = await interpret(s, '2\u3000で、テストを\u3000足して');
+    const r = await interpret(s, 'テストを\u3000足して');
     expect(r).toMatchObject({
       kind: 'answer',
-      text: '2. 直してほしい点を書く\n\n```\n2\u3000で、テストを\u3000足して\n```',
+      text: '2. 直してほしい点を書く\n\n```\nテストを\u3000足して\n```',
     });
-    expect(s.calls[0]?.prompt).toContain('2 で、テストを 足して');
+    expect(s.calls[0]?.prompt).toContain('テストを 足して');
     expect(s.calls[0]?.prompt).not.toContain('\\u{3000}');
   });
 
@@ -444,22 +450,48 @@ describe('interpretReply: 番号だけの文は、プログラムが決める（
 });
 
 describe('interpretReply: 文頭の番号と、モデルが選んだ番号が違うとき', () => {
+  it.each(['2 で', '2で', '２で', '2番で'])(
+    '%j（2 で始まる）をモデルが 3 と読んだら、聞き返す',
+    async (typed) => {
+      const s = setup({
+        reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
+      });
+      expect(await interpret(s, typed)).toEqual({
+        kind: 'unclear',
+        question: UNCLEAR_SENTENCES.which_option,
+      });
+    },
+  );
+
   it.each([
-    '2 で',
-    '2で',
-    '２で',
-    '2番で',
-    '2. 直して',
-    '2、テスト',
-    '2) これ',
-  ])('%j（2 で始まる）をモデルが 3 と読んだら、聞き返す', async (typed) => {
+    ['2. 直して', '直して'],
+    ['2、テスト', 'テスト'],
+    ['2) これ', 'これ'],
+    ['2 道具を使わずに書き直して', '道具を使わずに書き直して'],
+  ])(
+    '番号に文が続き、その選択肢が書く選択肢なら、モデルを呼ばずに、その番号で答える: %j',
+    async (typed, input) => {
+      const s = setup({
+        reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
+      });
+      expect(await interpret(s, typed)).toMatchObject({
+        kind: 'answer',
+        option: 2,
+        text: `2. 直してほしい点を書く\n\n\`\`\`\n${input}\n\`\`\``,
+      });
+      expect(s.calls).toHaveLength(0);
+    },
+  );
+
+  it('番号に文が続いても、書く選択肢でなければ、モデルが読む', async () => {
     const s = setup({
       reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
     });
-    expect(await interpret(s, typed)).toEqual({
-      kind: 'unclear',
-      question: UNCLEAR_SENTENCES.which_option,
+    expect(await interpret(s, '3 でお願い、急ぎで')).toMatchObject({
+      kind: 'answer',
+      option: 3,
     });
+    expect(s.calls).toHaveLength(1);
   });
 
   it('文頭の番号と同じなら、そのまま答え', async () => {
@@ -512,12 +544,15 @@ describe('interpretReply: 言葉では実行しない', () => {
     expect(JSON.stringify(r)).not.toContain('"text"');
   });
 
-  it('許可の選択肢は、reason が agent の確認に書いてあっても needs_button', async () => {
+  it('許可の選択肢が、許可の記録の無い確認に書いてあれば（画面に出ない選択肢なので）、ボタンを案内せず聞き返す', async () => {
     const s = setup({
       body: AGENT_BODY('agent', ['A 案で進める', PERMIT_OPTION_TEXT]),
       reply: { text: block({ kind: 'answer', option: 2, input: '' }) },
     });
-    expect((await interpret(s, '許可する', 10)).kind).toBe('needs_button');
+    expect(await interpret(s, '許可する', 10)).toEqual({
+      kind: 'unclear',
+      question: UNCLEAR_NOT_OFFERED,
+    });
   });
 
   it('分身が文面を書く確認の、普通の選択肢は言葉で選べる', async () => {
@@ -847,5 +882,157 @@ describe('interpretReply: 同時に読むのは 1 つだけ', () => {
     await expect(interpret(s, 'あとで')).rejects.toThrow(
       'モデルの呼び出しに失敗',
     );
+  });
+});
+
+describe('interpretReply: 選択肢を選ばず、方針として渡す', () => {
+  const NOT_OPTION = 'どの案でもなく、まず調べて';
+
+  it('モデルが direction と読んだら、方針の返答を預かる（1 行目はプログラムが書く文）', async () => {
+    const s = setup({
+      body: AGENT_BODY('agent', ['A 案で進める', 'B 案で進める']),
+      reply: { text: block({ kind: 'direction' }) },
+    });
+    const r = await interpret(s, NOT_OPTION);
+    expect(r).toEqual({
+      kind: 'direction',
+      understood: DIRECTION_UNDERSTOOD,
+      text: composeDirection(NOT_OPTION),
+      consultationId: 10,
+    });
+  });
+
+  it('本人が方針として渡すと決めたら、モデルを呼ばない（予算が尽きていても渡せる）', async () => {
+    const s = setup({
+      body: AGENT_BODY('agent', ['A 案で進める', 'B 案で進める']),
+      budget: 1,
+      spent: 1,
+    });
+    const r = await s.service.interpretReply(ID, 10, '1', auth, true);
+    expect(r.kind).toBe('direction');
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('本人が方針として渡すと決めた文が、番号だけでも、選択肢の選びにはならない', async () => {
+    const s = setup();
+    expect(await interpret(s, '1')).toMatchObject({ kind: 'needs_button' });
+    const r = await s.service.interpretReply(ID, 10, '1', auth, true);
+    // マージの確認では、「直してほしい点を書く」に渡す（番号の 1 ではなく、文として）
+    expect(r).toMatchObject({ kind: 'answer', option: 2 });
+  });
+
+  it('direction の型が違えば断る', async () => {
+    const s = setup();
+    await expect(
+      s.service.interpretReply(ID, 10, 'はい', auth, 'yes'),
+    ).rejects.toThrow();
+  });
+
+  it('マージの確認で、どの選択肢でもない文は、「直してほしい点を書く」に入力として渡す。モデルが direction と読んでも同じ', async () => {
+    const s = setup({ reply: { text: block({ kind: 'direction' }) } });
+    const r = await interpret(s, '1. マージする');
+    expect(r).toMatchObject({
+      kind: 'answer',
+      option: 2,
+      text: '2. 直してほしい点を書く\n\n```\n1. マージする\n```',
+    });
+    if (r.kind !== 'answer') throw new Error();
+    expect(parseLandingReply('merge', r.text)).toBe('fix');
+  });
+
+  it('再レビューの確認（文を読まない）では、固定の聞き返し', async () => {
+    const s = setup({
+      body: AGENT_BODY('merge_head', [
+        'もう一度レビューさせる',
+        'そのまま確認する',
+      ]),
+      reply: { text: block({ kind: 'direction' }) },
+    });
+    expect((await interpret(s, 'あとで考える')).kind).toBe('unclear');
+  });
+
+  it('選択肢が読み取れない相談は、モデルを呼ばず、どの文も方針になる', async () => {
+    const s = setup({
+      body: '<!-- twin:escalation id=e3 reason=agent -->\nどうしますか？自由に書いてください',
+    });
+    expect(await interpret(s, 'こうして')).toMatchObject({
+      kind: 'direction',
+      text: composeDirection('こうして'),
+    });
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('送ると、方針の返答として Issue に書く経路（sendTypedReply）に乗る', async () => {
+    const s = setup({
+      body: AGENT_BODY('agent', ['A 案で進める', 'B 案で進める']),
+      reply: { text: block({ kind: 'direction' }) },
+    });
+    const r = await s.service.interpretReply(ID, 10, NOT_OPTION, auth);
+    if (r.kind !== 'direction') throw new Error('direction のはず');
+    // 書き込みの経路まで行くと、このテストの GitHub は書き込みを断る。断られる地点が、書き込みの直前であること
+    await expect(
+      s.service.sendTypedReply(ID, r.interpretationId, auth),
+    ).rejects.toThrow(/書き込みは起きないはず: POST/);
+  });
+});
+
+describe('interpretReply: 記録の無い確認の、書く選択肢', () => {
+  const BODY = AGENT_BODY('agent', [
+    'A 案で進める',
+    '方針を書いて指示する',
+    '出力を貼る',
+  ])
+    .replace(
+      '2. 方針を書いて指示する',
+      '2. 方針を書いて指示する\n   - 入力が必要: 方針',
+    )
+    .replace('3. 出力を貼る', '3. 出力を貼る\n   - 入力が必要: 出力');
+
+  it('文面が決まっている書く選択肢は、文で選べる', async () => {
+    const s = setup({ body: BODY, recordReason: null });
+    expect(await interpret(s, '2 道具を使わずに')).toMatchObject({
+      kind: 'answer',
+      option: 2,
+      text: '2. 方針を書いて指示する\n\n```\n道具を使わずに\n```',
+    });
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it('文面が表に無い書く選択肢は、選びとしては読まず、方針として渡す。ボタンの無い needs_button は返さない', async () => {
+    const s = setup({
+      body: BODY,
+      recordReason: null,
+      reply: { text: block({ kind: 'answer', option: 3, input: 'ログです' }) },
+    });
+    expect(await interpret(s, 'ログです')).toMatchObject({
+      kind: 'direction',
+      text: composeDirection('ログです'),
+    });
+  });
+
+  it('文で選べない普通の選択肢は、これまでどおり needs_button（確定のボタンがある）', async () => {
+    const s = setup({ body: BODY, recordReason: null });
+    expect(await interpret(s, '1')).toMatchObject({ kind: 'needs_button' });
+  });
+});
+
+describe('interpretReply: 長い文', () => {
+  it('貼った出力のような長い文も、返答の全文として預かる。モデルには先頭だけを渡す', async () => {
+    const long = `${'a'.repeat(1000)}末尾の目印`;
+    const s = setup({
+      body: AGENT_BODY('agent', ['A 案で進める', '出力を貼る']).replace(
+        '2. 出力を貼る',
+        '2. 出力を貼る\n   - 入力が必要: 出力',
+      ),
+      reply: {
+        text: block({ kind: 'answer', option: 2, input: 'a'.repeat(200) }),
+      },
+    });
+    const r = await interpret(s, long);
+    expect(r).toMatchObject({ kind: 'answer', option: 2 });
+    if (r.kind !== 'answer') throw new Error();
+    expect(r.text).toContain('末尾の目印');
+    expect(s.calls[0]?.prompt).not.toContain('末尾の目印');
+    expect(s.calls[0]?.prompt).toContain('省略しました');
   });
 });

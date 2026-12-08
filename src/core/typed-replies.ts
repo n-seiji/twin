@@ -18,6 +18,8 @@ export type TypedReplyErrorCode =
   | 'stale'
   /** いまの記録では、その選択肢は言葉で選べない */
   | 'button_only'
+  /** 選択肢を選ばずに方針だけを渡す返答が、いまの記録では渡せない */
+  | 'no_direction'
   /** 確認の文面が、出したときから変わっている */
   | 'changed';
 
@@ -28,6 +30,8 @@ const MESSAGES: Record<TypedReplyErrorCode, string> = {
     '確認がすでに変わっています。画面を開き直して、いまの確認に答えてください',
   button_only:
     'この選択肢は、言葉では選べなくなっています。画面のボタンで答えてください',
+  no_direction:
+    'この相談には、選択肢を選ばずに方針だけを渡すことはできなくなっています。選択肢に沿って答えてください',
   changed:
     '確認の文面が、分身が出したときから変わっています。画面を開き直して、ボタンで答えてください',
 };
@@ -42,7 +46,8 @@ export class TypedReplyError extends Error {
 export interface TypedReply {
   ticket: string;
   consultationId: number;
-  option: number;
+  /** 選んだ選択肢の番号。選択肢を選ばずに方針として渡す返答では無い */
+  option?: number;
   /** answerTicket に渡す、プログラムが組んだ返答 */
   text: string;
 }
@@ -76,7 +81,7 @@ export class TypedReplyStore {
     return {
       ticket: e.ticket,
       consultationId: e.consultationId,
-      option: e.option,
+      ...(e.option !== undefined ? { option: e.option } : {}),
       text: e.text,
     };
   }

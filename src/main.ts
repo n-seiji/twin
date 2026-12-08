@@ -293,8 +293,21 @@ ipcMain.handle('twin:askTwin', async (_e, question: string, history: unknown) =>
 // 型と大きさの検証は core（境界）。ここでは認証情報を付けるだけ。cancelTypedReply はモデルを呼ばないので付けない
 ipcMain.handle(
   'twin:interpretReply',
-  async (_e, id: string, consultationId: number, text: string) =>
-    rpc('interpretReply', id, consultationId, text, await getAuthCredentials()),
+  async (
+    _e,
+    id: string,
+    consultationId: number,
+    text: string,
+    direction?: boolean,
+  ) =>
+    rpc(
+      'interpretReply',
+      id,
+      consultationId,
+      text,
+      await getAuthCredentials(),
+      direction,
+    ),
 );
 ipcMain.handle(
   'twin:sendTypedReply',

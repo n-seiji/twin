@@ -1,13 +1,13 @@
-import { CHAT_QUESTION_MAX_CHARS } from './chat';
-
 /**
  * 本人が打った 1 文を、「いまの相談への答え」「分身への質問」「手順の変更の依頼」のどれかに振り分ける（core の interpretReply）の型と、
  * 境界の検証、答えの文の組み立て。Node にも DOM にも依存しない（core と renderer の両方が使う）。
  * 振り分けは本人に見せて、取り消せる間を置いてから実行する。ここでは何も送らない
  */
 
-/** 打てる文字数。「分身に聞く」の質問と同じ */
-export const REPLY_TEXT_MAX_CHARS = CHAT_QUESTION_MAX_CHARS;
+/** 打てる文字数。出力を貼る返答があるので、「分身に聞く」の質問より長い（質問として送るときは、そちらの上限で断られる） */
+export const REPLY_TEXT_MAX_CHARS = 20000;
+/** モデルに渡す文の長さの上限。これより後ろは渡さず、切ったと書き添える（返答に送るのは、切らない全文） */
+export const REPLY_CLASSIFIER_MAX_CHARS = 1000;
 
 /** 言葉では実行しない選択肢を選んだときに添える、プログラムの文 */
 export const NEEDS_BUTTON_NOTICE =
@@ -41,6 +41,11 @@ export type ReplyInterpretation =
       understood: string;
       notice: string;
     }
+  /**
+   * 選択肢は選ばず、この文を方針として分身に渡す。answer と同じに、core が預かった返答の id で送る。
+   * 返答の 1 行目はプログラムが書く文で、選択肢の選びとして読まれない（composeDirection）
+   */
+  | { kind: 'direction'; interpretationId: string; understood: string }
   /** この相談をあとにしたい */
   | { kind: 'later'; understood: string }
   /** 分身への質問。本人の文を、そのまま「分身に聞く」に送る */
@@ -73,6 +78,8 @@ export interface ReplyRequest {
   ticket: string;
   consultationId: number;
   text: string;
+  /** 本人が「この文をそのまま方針として渡す」を選んだ。モデルは呼ばず、選択肢は選ばない */
+  direction: boolean;
 }
 
 /** RPC の境界で、型と大きさを確かめる。チケットの形式と repo は、service が他の RPC と同じに確かめる */
@@ -80,11 +87,14 @@ export function parseReplyRequest(
   ticket: unknown,
   consultationId: unknown,
   text: unknown,
+  direction: unknown = false,
 ): ReplyRequest {
   if (typeof ticket !== 'string' || !ticket)
     throw new Error('チケットの指定が違います');
   if (!Number.isSafeInteger(consultationId) || (consultationId as number) <= 0)
     throw new Error('確認の指定が違います（コメントの id は正の整数です）');
+  if (typeof direction !== 'boolean')
+    throw new Error('方針として渡すかの指定が違います');
   if (typeof text !== 'string' || !text.trim())
     throw new Error('返答を入力してください');
   const length = [...text].length;
@@ -96,6 +106,7 @@ export function parseReplyRequest(
     ticket,
     consultationId: consultationId as number,
     text: text.trim(),
+    direction,
   };
 }
 
@@ -107,6 +118,22 @@ export function fenced(text: string): string {
   );
   const fence = '`'.repeat(Math.max(3, longest + 1));
   return `${fence}\n${text}\n${fence}`;
+}
+
+/** 方針として渡す返答の 1 行目。プログラムが書く。番号でも選択肢の文でもないので、どの読み手も選択肢の選びとは読まない */
+export const DIRECTION_HEAD = '選択肢は選ばず、この文を方針として渡します';
+
+/** 受け取った内容の 1 文（方針として渡すとき） */
+export const DIRECTION_UNDERSTOOD =
+  '選択肢は選ばず、この文を方針として分身に渡します';
+
+/**
+ * 選択肢を選ばず、打った文を方針として渡す返答。1 行目は DIRECTION_HEAD、空行、そのあとに打った文そのまま。
+ * 着地の返答の読み（1 行目だけを見る）、PR の作り直しの合図（先頭の番号）、許可（返答の全文が一致）の
+ * どれも、打った文が何であっても、これを選択肢の選びとは読めない
+ */
+export function composeDirection(typed: string): string {
+  return `${DIRECTION_HEAD}\n\n${typed.trim()}`;
 }
 
 const toHalfWidthDigits = (text: string): string =>
@@ -125,6 +152,32 @@ const NUMBER_LEAD = /^(\d{1,3})\s*(?:番|[.．。)）、,，]|で)/;
 export function numberOnly(typed: string): number | undefined {
   const m = NUMBER_ONLY.exec(toHalfWidthDigits(typed.trim()));
   return m ? Number(m[1]) : undefined;
+}
+
+/** 数字と空白だけで文が続くとき、数字が数や量（3 時間後、5 件）なら、番号ではない */
+const QUANTITY_AFTER =
+  /^(?:時|分|秒|日|週|月|年|回|件|個|つ|人|本|行|枚|%|％|円|ドル)/;
+
+/** 「3 道具を使わずに書き直して」のように、番号で始まって文が続く入力の、番号と、番号のあとの文 */
+export function numberWithText(
+  typed: string,
+): { number: number; text: string } | undefined {
+  const text = typed.trim();
+  // 全角の数字を半角にしても文字数は変わらないので、同じ位置で切れる
+  const half = toHalfWidthDigits(text);
+  const m = NUMBER_LEAD.exec(half) ?? /^(\d{1,3})\s+/.exec(half);
+  if (!m) return undefined;
+  const rest = text
+    .slice(m[0].length)
+    .replace(/^[\s、,，]+/, '')
+    .trim();
+  if (
+    !rest ||
+    /^(?:で|です)[。.!！]*$/.test(rest) ||
+    (!NUMBER_LEAD.test(half) && QUANTITY_AFTER.test(rest))
+  )
+    return undefined;
+  return { number: Number(m[1]), text: rest };
 }
 
 export function leadingNumber(typed: string): number | undefined {

@@ -678,8 +678,9 @@ export class TwinService implements CoreRpc {
     consultationId: unknown,
     text: unknown,
     auth: AuthCredentials,
+    direction?: unknown,
   ): Promise<ReplyInterpretation> {
-    const req = parseReplyRequest(id, consultationId, text);
+    const req = parseReplyRequest(id, consultationId, text, direction);
     const ref = this.ref(req.ticket);
     this.assertRepo(ref.repo);
     return interpretReply(

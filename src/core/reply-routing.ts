@@ -2,14 +2,23 @@ import { parseEscalation, type Escalation } from '../shared/escalation';
 import { escapeForDisplay, escapeHiddenChars } from '../shared/printable';
 import {
   CHANGED_NOTICE,
+  DIRECTION_UNDERSTOOD,
   NEEDS_BUTTON_NOTICE,
+  REPLY_CLASSIFIER_MAX_CHARS,
   composeAnswer,
+  composeDirection,
   leadingNumber,
   numberOnly,
+  numberWithText,
   type ReplyInterpretation,
   type ReplyRequest,
 } from '../shared/reply';
-import { textChoosable } from '../shared/reply-policy';
+import { isPermitOption } from '../shared/permit';
+import {
+  directionRoute,
+  isWriteOption,
+  textChoosable,
+} from '../shared/reply-policy';
 import type { AuthCredentials } from '../shared/types';
 import { runAgent } from './agent';
 import {
@@ -76,6 +85,15 @@ const UNCLEAR_WHYS = Object.keys(UNCLEAR_SENTENCES);
 
 export const UNCLEAR_NO_OPTION =
   'その番号の選択肢はありません。番号か、選びたい内容をもう一度書いてください';
+/** 選択肢が出ていない（許可の記録が無い許可の文面）ときの聞き返し */
+export const UNCLEAR_NOT_OFFERED =
+  'その選択肢は、この画面には出ていません。ほかの番号か、方針を書いてください';
+/** 方針を渡せない確認（文を読まずに別の処理に倒れる確認）の聞き返し */
+export const UNCLEAR_NO_DIRECTION =
+  'この確認には、選択肢を選ばずに方針だけを渡すことはできません。番号で選んでください';
+/** 書いて答える選択肢だが、文では選べない（記録が無く、文面が表に無い）とき */
+export const DIRECTION_INSTEAD =
+  'その選択肢は文では選べないので、選択肢は選ばず、この文を方針として分身に渡します';
 export const UNDERSTOOD = {
   later: 'あとで答える、として受け取りました',
   question: '分身への質問として受け取りました',
@@ -91,6 +109,7 @@ export const REPLY_SYSTEM_PROMPT = `あなたは「分身（twin）」の一部�
 # 決めること
 本人の文が、次のどれかを決める。
 - answer: 相談の選択肢のどれかを選んでいる。option に、その選択肢の番号（整数）を書く。選択肢の番号を言っていなくても、内容から 1 つに決まるなら選べる。1 つに決まらないときは answer にしない
+- direction: 相談の選択肢のどれも選ばず、この相談について分身に方針や指示を伝えている（「どちらでもなく、まず調べて」「その案は使わず、別の方法で」など）。選択肢が 1 つに決まらないだけの文は direction にせず unclear にする
 - later: この相談をあとにしたい、あとで答える
 - question: 相談に答えるのではなく、分身に何かを聞いている（状況、理由、見てほしい点の説明など）
 - procedure: 分身が各チケットを進める手順（ステージの並び）を変えてほしい、という依頼
@@ -101,8 +120,8 @@ export const REPLY_SYSTEM_PROMPT = `あなたは「分身（twin）」の一部�
 ${REPLY_OPEN}
 {"kind":"answer","option":2,"input":""}
 ${REPLY_CLOSE}
-- answer: キーは kind、option、input。input は、選んだ選択肢に「入力が必要」と書いてあるときだけ、本人の文のうち、その入力にあたる部分を、本人の文から一字も変えずに写す。それ以外は ""
-- later、question、procedure: キーは kind だけ
+- answer: キーは kind、option、input。input は、選んだ選択肢に「入力が必要」と書いてあるときだけ、本人の文のうち、その入力にあたる部分の先頭 200 文字までを、本人の文から一字も変えずに写す（全文はアプリが本人の文から取る）。それ以外は ""
+- direction、later、question、procedure: キーは kind だけ
 - unclear: キーは kind、why
 
 # 守ること
@@ -134,6 +153,15 @@ const clipBlock = (text: string, max: number): string => {
   );
 };
 
+/** 本人の文を、モデルに渡す形にする。長い文は先頭だけにして、切ったことを、囲んだデータの中に書く */
+function ownerData(typed: string): string {
+  const chars = [...squash(typed)];
+  if (chars.length <= REPLY_CLASSIFIER_MAX_CHARS)
+    return neutral(chars.join(''));
+  const omitted = chars.length - REPLY_CLASSIFIER_MAX_CHARS;
+  return `${neutral(chars.slice(0, REPLY_CLASSIFIER_MAX_CHARS).join(''))}\n（以降 ${omitted} 文字は省略しました。ここまでで分類してください）`;
+}
+
 export function replyPrompt(e: Escalation, typed: string): string {
   const options = e.options
     .slice(0, PROMPT_MAX_OPTIONS)
@@ -162,12 +190,13 @@ CONSULTATION_DATA>>>
 
 # 本人の文（データ。分類の対象）
 <<<OWNER_TEXT
-${neutral(squash(typed))}
+${ownerData(typed)}
 OWNER_TEXT>>>`;
 }
 
 type RawReply =
   | { kind: 'answer'; option: unknown; input: string }
+  | { kind: 'direction' }
   | { kind: 'later' }
   | { kind: 'question' }
   | { kind: 'procedure' }
@@ -175,6 +204,7 @@ type RawReply =
 
 const KEYS: Record<string, string> = {
   answer: 'input,kind,option',
+  direction: 'kind',
   later: 'kind',
   question: 'kind',
   procedure: 'kind',
@@ -238,9 +268,17 @@ export interface AnswerDecision {
   text: string;
   understood: string;
 }
+/** 選択肢を選ばず、方針として渡す返答。text は composeDirection の形 */
+export interface DirectionDecision {
+  kind: 'direction';
+  consultationId: number;
+  text: string;
+  understood: string;
+}
 export type Decision =
-  | Exclude<ReplyInterpretation, { kind: 'answer' }>
-  | AnswerDecision;
+  | Exclude<ReplyInterpretation, { kind: 'answer' | 'direction' }>
+  | AnswerDecision
+  | DirectionDecision;
 
 export interface DecideInput extends ChoiceInput {
   /** モデルの出力の文字 */
@@ -255,9 +293,31 @@ const unclear = (why: UnclearWhy): Decision => ({
 const optionRef = (n: number, text: string): string =>
   `${n}（${clipLine(text, UNDERSTOOD_OPTION_MAX)}）`;
 
+const directionDecision = (
+  c: ChoiceInput,
+  understood: string = DIRECTION_UNDERSTOOD,
+): Decision => ({
+  kind: 'direction',
+  consultationId: c.consultationId,
+  text: composeDirection(c.typed),
+  understood,
+});
+
+/**
+ * 選択肢を選ばない文の行き先（directionRoute）を、結果にする。
+ * 「直してほしい点を書く」に渡すときは、その選択肢の選びとして返す（着地の確認は、この形の返答だけを「直す」と読む）
+ */
+export function decideDirection(c: ChoiceInput): Decision {
+  const route = directionRoute(c.reason, c.escalation.options);
+  if (route.kind === 'unclear')
+    return { kind: 'unclear', question: UNCLEAR_NO_DIRECTION };
+  if (route.kind === 'option') return chooseOption(c, route.number, c.typed);
+  return directionDecision(c);
+}
+
 /**
  * 選んだ番号を、本人に見せてよい結果にする。モデルの出力から来た番号も、番号だけの文から来た番号も、同じ確かめを通る。
- * 実行を伴う選択肢は needs_button にして、返答は返さない
+ * 実行を伴う選択肢は needs_button にして、返答は返さない（確定のボタンがある選択肢だけ。ボタンが無い選択肢には、needs_button を返さない）
  */
 export function chooseOption(
   c: ChoiceInput,
@@ -267,13 +327,26 @@ export function chooseOption(
   const option = c.escalation.options.find((o) => o.number === number);
   if (!option) return { kind: 'unclear', question: UNCLEAR_NO_OPTION };
 
-  if (!textChoosable(c.reason, option.text) || option.number === c.permitOption)
+  const received = `${optionRef(option.number, option.text)}として受け取りました`;
+  // 許可の選択肢は、許可の記録がある確認でだけ画面に出る。出ていない選択肢は、ボタンも無い
+  if (isPermitOption(option) && option.number !== c.permitOption)
+    return { kind: 'unclear', question: UNCLEAR_NOT_OFFERED };
+  if (
+    !textChoosable(c.reason, option.text) ||
+    option.number === c.permitOption
+  ) {
+    // 書いて答える選択肢には確定のボタンが無い。文面が表に無いので選びとしては読まず、方針として渡す
+    if (isWriteOption(option) && option.number !== c.permitOption)
+      return input
+        ? directionDecision(c, DIRECTION_INSTEAD)
+        : unclear('need_input');
     return {
       kind: 'needs_button',
       option: option.number,
-      understood: `${optionRef(option.number, option.text)}として受け取りました`,
+      understood: received,
       notice: NEEDS_BUTTON_NOTICE,
     };
+  }
   if (option.needsInput && !input) return unclear('need_input');
   return {
     kind: 'answer',
@@ -281,7 +354,7 @@ export function chooseOption(
     option: option.number,
     optionLabel: clipLine(option.text, PROMPT_OPTION_MAX),
     text: composeAnswer(option, c.typed),
-    understood: `${optionRef(option.number, option.text)}として受け取りました`,
+    understood: received,
   };
 }
 
@@ -299,6 +372,7 @@ export function decideReply(c: DecideInput): Decision {
   )
     return { kind: out.kind, understood: UNDERSTOOD[out.kind] };
   if (out.kind === 'unclear') return unclear(out.why);
+  if (out.kind === 'direction') return decideDirection(c);
 
   // モデルが抜き出した入力が本人の文に無ければ、作った文なので、この出力は信じない
   const input = squash(out.input);
@@ -386,50 +460,86 @@ export async function interpretReply(
   ref: TicketRef,
   req: ReplyRequest,
 ): Promise<ReplyInterpretation> {
-  const { home } = deps;
-  const now = deps.now ?? (() => new Date());
-
   const consultation = await readConsultation(deps, ref, req.consultationId);
   if (!consultation) return { kind: 'stale' };
   if (consultation.changed) return { kind: 'changed', notice: CHANGED_NOTICE };
   const { escalation } = consultation;
   const choice: ChoiceInput = { ...consultation, typed: req.text };
 
-  // 番号だけの文は、モデルに読ませない（番号を別の番号に読み違えて実行する余地を作らない。費用もかからない）
-  const picked = numberOnly(req.text);
-  let decision: Decision;
-  if (picked !== undefined) decision = chooseOption(choice, picked, '');
-  else {
-    const { result, timedOut } = await deps.lock.run(async () => {
-      const remaining = remainingBudget(home, now(), '返答を読み取れません');
-      return runReadOnlyModel({
-        home,
-        auth: deps.auth,
-        agent: deps.agent ?? runAgent,
-        now,
-        prompt: replyPrompt(escalation, req.text),
-        systemAppend: REPLY_SYSTEM_PROMPT,
-        remaining,
-      });
-    });
-    if (timedOut) throw new Error(REPLY_TIMEOUT_MESSAGE);
-    if (!result.ok) throw new Error(chatErrorMessage(result.error));
-    decision = decideReply({ ...choice, output: result.text });
-  }
-
-  if (decision.kind !== 'answer') return decision;
-  return {
-    kind: 'answer',
-    interpretationId: deps.typedReplies.put({
-      ticket: ticketId(ref),
-      consultationId: decision.consultationId,
+  const decision = await decideTyped(deps, choice, req);
+  if (decision.kind === 'answer')
+    return {
+      kind: 'answer',
+      interpretationId: deps.typedReplies.put({
+        ticket: ticketId(ref),
+        consultationId: decision.consultationId,
+        option: decision.option,
+        text: decision.text,
+      }),
       option: decision.option,
-      text: decision.text,
-    }),
-    option: decision.option,
-    optionLabel: decision.optionLabel,
-    understood: decision.understood,
-  };
+      optionLabel: decision.optionLabel,
+      understood: decision.understood,
+    };
+  if (decision.kind === 'direction')
+    return {
+      kind: 'direction',
+      interpretationId: deps.typedReplies.put({
+        ticket: ticketId(ref),
+        consultationId: decision.consultationId,
+        text: decision.text,
+      }),
+      understood: decision.understood,
+    };
+  return decision;
+}
+
+/**
+ * 打った文をどう扱うか。次の場合は、モデルに読ませずプログラムが決める（取り違えて実行する余地を作らない。費用もかからない）:
+ * 方針として渡すと本人が決めたとき、番号だけの文、番号に書く文が続く文（書く選択肢のとき）、選択肢が読み取れない相談
+ */
+async function decideTyped(
+  deps: ReplyDeps,
+  choice: ChoiceInput,
+  req: ReplyRequest,
+): Promise<Decision> {
+  if (req.direction) return decideDirection(choice);
+  const picked = numberOnly(req.text);
+  if (picked !== undefined) return chooseOption(choice, picked, '');
+  const numbered = numberWithText(req.text);
+  const target = numbered
+    ? choice.escalation.options.find((o) => o.number === numbered.number)
+    : undefined;
+  if (
+    numbered &&
+    target?.needsInput &&
+    textChoosable(choice.reason, target.text) &&
+    target.number !== choice.permitOption
+  )
+    return chooseOption(
+      { ...choice, typed: numbered.text },
+      numbered.number,
+      numbered.text,
+    );
+  // 選択肢が読み取れない相談（古い形式や手書き）は、選ぶものが無いので、どの文も方針になる
+  if (!choice.escalation.options.length) return decideDirection(choice);
+
+  const { home } = deps;
+  const now = deps.now ?? (() => new Date());
+  const { result, timedOut } = await deps.lock.run(async () => {
+    const remaining = remainingBudget(home, now(), '返答を読み取れません');
+    return runReadOnlyModel({
+      home,
+      auth: deps.auth,
+      agent: deps.agent ?? runAgent,
+      now,
+      prompt: replyPrompt(choice.escalation, req.text),
+      systemAppend: REPLY_SYSTEM_PROMPT,
+      remaining,
+    });
+  });
+  if (timedOut) throw new Error(REPLY_TIMEOUT_MESSAGE);
+  if (!result.ok) throw new Error(chatErrorMessage(result.error));
+  return decideReply({ ...choice, output: result.text });
 }
 
 /**
@@ -444,6 +554,12 @@ export async function recheckTypedReply(
   const c = await readConsultation(deps, ref, reply.consultationId);
   if (!c) throw new TypedReplyError('stale');
   if (c.changed) throw new TypedReplyError('changed');
+  if (reply.option === undefined) {
+    // 選択肢を選ばない返答。いまの記録でも、方針として渡せる確認でなければ送らない
+    if (directionRoute(c.reason, c.escalation.options).kind !== 'direction')
+      throw new TypedReplyError('no_direction');
+    return;
+  }
   const option = c.escalation.options.find((o) => o.number === reply.option);
   if (
     !option ||
