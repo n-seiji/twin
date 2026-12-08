@@ -93,6 +93,12 @@ describe('レビュアーへの指示とスキーマ', () => {
         .review_groups,
     ).toBeDefined();
     expect(reviewSchema('review').required).not.toContain('review_groups');
+    // 形の検証は parseReviewGroups だけ。スキーマが厳しいと、壊れた要素でレビューのステージごと失敗する
+    const items = (reviewSchema('review').properties as Record<string, any>)
+      .review_groups.items;
+    expect(items.properties.files).toBeDefined();
+    expect(items).not.toHaveProperty('required');
+    expect(items).not.toHaveProperty('additionalProperties');
     expect(
       (reviewSchema('selection').properties as Record<string, unknown>)
         .review_groups,

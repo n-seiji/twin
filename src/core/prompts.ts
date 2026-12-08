@@ -788,15 +788,17 @@ export const REVIEW_SCHEMA = {
   },
 } as const;
 
-/** ⑤ レビューだけが書く、変更のまとまり。形と長さは review-groups.ts の parseReviewGroups が境界で直すので、スキーマは必須にしない */
+/**
+ * ⑤ レビューだけが書く、変更のまとまり。形と長さは review-groups.ts の parseReviewGroups が境界で直すので、
+ * 要素のスキーマでは形を説明するだけにして、required や additionalProperties: false で縛らない
+ * （縛ると、壊れた 1 要素で SDK の構造化出力の再試行が尽きて、レビューのステージごと失敗する）
+ */
 const REVIEW_GROUPS_SCHEMA = {
   type: 'array',
   description:
     '変更を意味のあるまとまりに分ける。変更ファイルは、どれもちょうど 1 つのまとまりに入れる。title は 40 文字まで、summary は 1〜2 文（200 文字まで）の、声に出して読める短い日本語',
   items: {
     type: 'object',
-    additionalProperties: false,
-    required: ['title', 'summary', 'files'],
     properties: {
       title: { type: 'string' },
       summary: { type: 'string', description: 'なぜ一緒に変わったか' },
