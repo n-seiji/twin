@@ -23,14 +23,15 @@ export type ReplyInterpretation =
   /** 見ていた確認が、いまの確認ではない（答え済み、別の確認が出た、返答待ちでなくなった）。モデルは呼んでいない */
   | { kind: 'stale' }
   /**
-   * 選択肢への答え。text は answerTicket にそのまま渡せる返答（本人が打った文を含む。モデルの文は含まない）で、
-   * 渡すときは consultationId も一緒に渡す。understood は、プログラムが選んだ選択肢から作った 1 文
+   * 選択肢への答え。送る返答の文は、画面には返さない（画面が書き換えられるものを、送る文にしないため）。
+   * 返すのは、core が預かった返答の id（interpretationId）で、本人が確かめたあとに sendTypedReply(id, interpretationId) で送る。
+   * 送らないなら cancelTypedReply。id は推測できず、10 分で切れ、1 回だけ使える。option と optionLabel と understood は、本人に見せるための値
    */
   | {
       kind: 'answer';
-      consultationId: number;
+      interpretationId: string;
       option: number;
-      text: string;
+      optionLabel: string;
       understood: string;
     }
   /** 選択肢は分かったが、実行を伴うので言葉では選ばせない。返答は返さない。ボタンで確定してもらう */
@@ -48,6 +49,25 @@ export type ReplyInterpretation =
   | { kind: 'procedure'; understood: string }
   /** 決められなかった。question は分身の聞き返しとして見せる、プログラムが決めた文（モデルの文は使わない。core/reply-routing.ts の UNCLEAR_SENTENCES） */
   | { kind: 'unclear'; question: string };
+
+/** sendTypedReply と cancelTypedReply の境界の検証 */
+export function parseTypedReplyRequest(
+  ticket: unknown,
+  interpretationId: unknown,
+): { ticket: string; interpretationId: string } {
+  if (typeof ticket !== 'string' || !ticket)
+    throw new Error('チケットの指定が違います');
+  if (
+    typeof interpretationId !== 'string' ||
+    !interpretationId ||
+    interpretationId.length > INTERPRETATION_ID_MAX_CHARS
+  )
+    throw new Error('返答の指定が違います');
+  return { ticket, interpretationId };
+}
+
+/** 預かった返答の id（UUID）の文字数の上限 */
+const INTERPRETATION_ID_MAX_CHARS = 64;
 
 export interface ReplyRequest {
   ticket: string;

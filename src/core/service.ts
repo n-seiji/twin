@@ -20,17 +20,23 @@ import {
   belongsToTicket,
   branchName,
   parseTicketId,
+  ticketId,
   type TicketRef,
   NOT_OWNER_ISSUE,
 } from './domain';
 import type { ChatMessage } from '../shared/chat';
-import { parseReplyRequest, type ReplyInterpretation } from '../shared/reply';
+import {
+  parseReplyRequest,
+  parseTypedReplyRequest,
+  type ReplyInterpretation,
+} from '../shared/reply';
 import { escalationAsk, parseEscalation } from '../shared/escalation';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
 import { loadChat } from './chat-store';
 import { ModelLock } from './readonly-model';
-import { interpretReply } from './reply-routing';
+import { interpretReply, recheckTypedReply } from './reply-routing';
+import { TypedReplyStore } from './typed-replies';
 import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
@@ -83,6 +89,8 @@ export class TwinService implements CoreRpc {
   private viewerLogin?: string;
   /** 読むだけのモデル呼び出し（分身に聞く、返答の振り分け）を、同時に 1 つにする */
   private readonly modelLock = new ModelLock();
+  /** 打った文の振り分けが決めた、送れる返答（画面には id だけを返す） */
+  private readonly typedReplies = new TypedReplyStore();
   /** 手順の変更の適用ややめるを、1 つずつ順に動かすための列（同じカードの読み書きが重ならないように） */
   private routeQueue: Promise<unknown> = Promise.resolve();
   private readonly agent?: typeof runAgent;
@@ -494,10 +502,7 @@ export class TwinService implements CoreRpc {
   ): Promise<RunState> {
     const answer = text.trim();
     if (!answer) throw new Error('返答を入力してください');
-    if (this.current)
-      throw new Error(
-        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
-      );
+    this.assertIdle();
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     // 投稿の待ち中に別の実行が始まると、コメントだけ書かれて実行が断られ、再送で二重になる。先に枠を取る
@@ -610,6 +615,13 @@ export class TwinService implements CoreRpc {
     return this.launch(ref, id, auth, abort);
   }
 
+  private assertIdle(): void {
+    if (this.current)
+      throw new Error(
+        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
+      );
+  }
+
   /** 実行の記録（画面とログ）に、1 行足す。許可の作成と失効など、実行の外で起きることに使う。秘密は伏せる */
   private logInfo(ticket: string, text: string): void {
     const event: RunEvent = {
@@ -677,10 +689,53 @@ export class TwinService implements CoreRpc {
         auth,
         agent: this.agent,
         lock: this.modelLock,
+        typedReplies: this.typedReplies,
       },
       ref,
       req,
     );
+  }
+
+  /**
+   * 打った文で選んだ返答を送る。本人が interpretReply の結果（受け取った内容）を確かめたあとに呼ぶ。
+   * 打った文の返答は、画面が文を渡す answerTicket ではなく、必ずこちらから送る（画面が書き換えられない文だけを送る）。
+   * 送る文は、interpretReply が core に預けたもの。預かった id は、推測できず、10 分で切れ、1 回しか使えない。
+   * 送る前に、確認がまだ同じ返答待ちで、その選択肢が言葉で選べることを、読み直して確かめる（許可の番号は付けない）。
+   * ボタンで選ぶ答えは、これまでどおり answerTicket
+   */
+  async sendTypedReply(
+    id: unknown,
+    interpretationId: unknown,
+    auth: AuthCredentials,
+  ): Promise<RunState> {
+    const req = parseTypedReplyRequest(id, interpretationId);
+    const ref = this.ref(req.ticket);
+    this.assertRepo(ref.repo);
+    // 実行中は、預かった返答を使い切らずに断る（実行が終われば、同じ返答をまた送れる）
+    this.assertIdle();
+    const reply = this.typedReplies.take(req.interpretationId, ticketId(ref));
+    await recheckTypedReply(
+      { tracker: this.tracker, home: this.home },
+      ref,
+      reply,
+    );
+    return this.answerTicket(
+      req.ticket,
+      reply.text,
+      auth,
+      reply.consultationId,
+    );
+  }
+
+  /** 打った文で選んだ返答の取り消し。預かった返答を捨てる（無い id でも失敗にしない） */
+  async cancelTypedReply(
+    id: unknown,
+    interpretationId: unknown,
+  ): Promise<void> {
+    const req = parseTypedReplyRequest(id, interpretationId);
+    const ref = this.ref(req.ticket);
+    this.assertRepo(ref.repo);
+    this.typedReplies.discard(req.interpretationId, ticketId(ref));
   }
 
   /**

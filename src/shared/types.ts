@@ -314,7 +314,7 @@ export interface CoreRpc {
     auth: AuthCredentials,
   ): Promise<ChatMessage>;
   /**
-   * 本人が打った 1 文の振り分け。読むだけ（道具を渡さない）。返す answer の text と consultationId は、そのまま answerTicket に渡せる。
+   * 本人が打った 1 文の振り分け。読むだけ（道具を渡さない）。answer のときは、送る文ではなく、core が預かった返答の id（interpretationId）を返す。
    * 型と大きさは core の境界で検証する
    */
   interpretReply(
@@ -323,6 +323,17 @@ export interface CoreRpc {
     text: string,
     auth: AuthCredentials,
   ): Promise<ReplyInterpretation>;
+  /**
+   * 打った文で選んだ返答を送る（interpretReply の answer の interpretationId）。打った文の返答は、answerTicket ではなくこちらで送る。
+   * 預かった返答は 1 回だけ、10 分以内に使える。確認が変わっていたり、選択肢が言葉で選べなくなっていたりすれば断る
+   */
+  sendTypedReply(
+    id: string,
+    interpretationId: string,
+    auth: AuthCredentials,
+  ): Promise<RunState>;
+  /** 預かった返答を捨てる。無い id でも失敗にしない */
+  cancelTypedReply(id: string, interpretationId: string): Promise<void>;
   /** 保存してある会話（新しい 100 件） */
   chatHistory(): Promise<ChatMessage[]>;
   /** カードの「この手順に変える」。カードの id だけを受け取り、書く内容は保存したカードから決める */

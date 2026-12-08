@@ -8,6 +8,7 @@ import { parseLandingReply } from '../src/core/landing';
 import { TwinService } from '../src/core/service';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
+import type { TypedReplyStore } from '../src/core/typed-replies';
 import { MODEL_BUSY_MESSAGE, ModelBusyError } from '../src/core/readonly-model';
 import { CHANGED_NOTICE } from '../src/shared/reply';
 import {
@@ -176,11 +177,29 @@ function setup(
   return { service, home, calls, writes };
 }
 
-const interpret = (
+const interpretRaw = (
   s: ReturnType<typeof setup>,
   text: string,
   consultationId = 10,
 ) => s.service.interpretReply(ID, consultationId, text, auth);
+
+/**
+ * 答えのときは、core が預かった返答の文（画面には返らない）を取り出して、text と consultationId に展開する。
+ * 画面に返る形そのものは、interpretRaw と「画面には、送る文を返さない」のテストで確かめる
+ */
+const interpret = async (
+  s: ReturnType<typeof setup>,
+  text: string,
+  consultationId = 10,
+) => {
+  const r = await interpretRaw(s, text, consultationId);
+  if (r.kind !== 'answer') return r;
+  const { interpretationId, ...shown } = r;
+  const kept = (
+    s.service as unknown as { typedReplies: TypedReplyStore }
+  ).typedReplies.take(interpretationId, ID);
+  return { ...shown, text: kept.text, consultationId: kept.consultationId };
+};
 
 describe('interpretReply: 答え', () => {
   it('選択肢を選ぶ文は、answerTicket にそのまま渡せる返答と、受け取った内容の 1 文を返す', async () => {
@@ -192,6 +211,7 @@ describe('interpretReply: 答え', () => {
       kind: 'answer',
       consultationId: 10,
       option: 3,
+      optionLabel: 'マージしないで終える',
       text: '3. マージしないで終える\nマージはせず、終わりにして',
       understood: '3（マージしないで終える）として受け取りました',
     });
@@ -202,6 +222,21 @@ describe('interpretReply: 答え', () => {
     )!;
     expect(r.text.startsWith(`${opt.number}. ${opt.text}\n`)).toBe(true);
     expect(parseLandingReply('merge', r.text)).toBe('close');
+  });
+
+  it('画面には、送る文を返さない。預かった返答の id と、見せるための値だけを返す', async () => {
+    const s = setup({
+      reply: { text: block({ kind: 'answer', option: 3, input: '' }) },
+    });
+    const r = await interpretRaw(s, 'マージはせず、終わりにして');
+    expect(r).toEqual({
+      kind: 'answer',
+      interpretationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      option: 3,
+      optionLabel: 'マージしないで終える',
+      understood: '3（マージしないで終える）として受け取りました',
+    });
+    expect(JSON.stringify(r)).not.toContain('終わりにして');
   });
 
   it('番号だけの文には、補足を付けない', async () => {

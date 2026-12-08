@@ -12,6 +12,11 @@ import {
 import { textChoosable } from '../shared/reply-policy';
 import type { AuthCredentials } from '../shared/types';
 import { runAgent } from './agent';
+import {
+  TypedReplyError,
+  type TypedReply,
+  type TypedReplyStore,
+} from './typed-replies';
 import { chatErrorMessage } from './chat';
 import { trustedConsultation, trustedDenial } from './grants';
 import type { TwinHome } from './home';
@@ -21,7 +26,7 @@ import {
   type ModelLock,
 } from './readonly-model';
 import { redact } from './redact';
-import type { TicketRef } from './domain';
+import { ticketId, type TicketRef } from './domain';
 import type { Tracker } from './tracker';
 
 /**
@@ -224,12 +229,25 @@ export interface ChoiceInput {
   typed: string;
 }
 
+/** 送れる返答を持つ答え。画面には返さず、core が預かる（typed-replies.ts） */
+export interface AnswerDecision {
+  kind: 'answer';
+  consultationId: number;
+  option: number;
+  optionLabel: string;
+  text: string;
+  understood: string;
+}
+export type Decision =
+  | Exclude<ReplyInterpretation, { kind: 'answer' }>
+  | AnswerDecision;
+
 export interface DecideInput extends ChoiceInput {
   /** モデルの出力の文字 */
   output: string | undefined;
 }
 
-const unclear = (why: UnclearWhy): ReplyInterpretation => ({
+const unclear = (why: UnclearWhy): Decision => ({
   kind: 'unclear',
   question: UNCLEAR_SENTENCES[why],
 });
@@ -245,7 +263,7 @@ export function chooseOption(
   c: ChoiceInput,
   number: number,
   input: string,
-): ReplyInterpretation {
+): Decision {
   const option = c.escalation.options.find((o) => o.number === number);
   if (!option) return { kind: 'unclear', question: UNCLEAR_NO_OPTION };
 
@@ -261,6 +279,7 @@ export function chooseOption(
     kind: 'answer',
     consultationId: c.consultationId,
     option: option.number,
+    optionLabel: clipLine(option.text, PROMPT_OPTION_MAX),
     text: composeAnswer(option, c.typed),
     understood: `${optionRef(option.number, option.text)}として受け取りました`,
   };
@@ -270,7 +289,7 @@ export function chooseOption(
  * モデルの出力を、本人に見せてよい結果にする（純粋な関数。例外にしない）。
  * 読めない出力、相談に無い番号、本人の文に無い入力は、すべて unclear
  */
-export function decideReply(c: DecideInput): ReplyInterpretation {
+export function decideReply(c: DecideInput): Decision {
   const out = parseReplyOutput(c.output);
   if (!out) return unclear('not_understood');
   if (
@@ -302,16 +321,27 @@ export interface ReplyDeps {
   now?: () => Date;
   /** 「分身に聞く」と共有する、読むだけのモデル呼び出しの鍵 */
   lock: ModelLock;
+  /** 送れる返答の預かり場所（sendTypedReply が取り出す） */
+  typedReplies: TypedReplyStore;
 }
 
-export async function interpretReply(
-  deps: ReplyDeps,
+/** 本人が見ていた確認が、いまの確認（本人の返答待ち）なら、その確認と、core の記録から決めたこと */
+async function readConsultation(
+  deps: Pick<ReplyDeps, 'tracker' | 'home'>,
   ref: TicketRef,
-  req: ReplyRequest,
-): Promise<ReplyInterpretation> {
+  consultationId: number,
+): Promise<
+  | {
+      escalation: Escalation;
+      /** 選択肢の文面が、core が出したときから変わっている */
+      changed: boolean;
+      reason: string | undefined;
+      permitOption: number | undefined;
+      consultationId: number;
+    }
+  | undefined
+> {
   const { tracker, home } = deps;
-  const now = deps.now ?? (() => new Date());
-
   let read;
   try {
     read = await Promise.all([
@@ -326,50 +356,99 @@ export async function interpretReply(
   }
   const [ticket, comments, owner] = read;
 
-  // 読み直して、見ていた確認がいまの確認でなければ、モデルは呼ばない（古い画面の文を、新しい確認への答えにしない）
+  // 読み直して、見ていた確認がいまの確認でなければ、古い画面の文を、新しい確認への答えにしない
   const current =
     ticket.needsHuman && ticket.state === 'open'
       ? comments.findLast(
           (c) => c.author === owner && c.marker?.kind === 'escalation',
         )
       : undefined;
-  if (!current || current.id !== req.consultationId) return { kind: 'stale' };
+  if (!current || current.id !== consultationId) return undefined;
 
   const escalation = parseEscalation(current.body);
   // 印の reason は誰でも書ける。core が確認を出したときの記録（印と同じ reason の分）だけを信じる
   const recorded = trustedConsultation(home, ticket.id, current, owner);
-  // 出したあとにコメントの選択肢が書き換えられていたら、表の判定が当てにならないので、文では何も選ばない
-  if (
-    recorded?.labels &&
-    recorded.labels.join('\n') !==
-      escalation.options.map((o) => o.text).join('\n')
-  )
-    return { kind: 'changed', notice: CHANGED_NOTICE };
-  const choice: ChoiceInput = {
+  return {
     escalation,
+    // 出したあとにコメントの選択肢が書き換えられていたら、表の判定が当てにならない
+    changed:
+      !!recorded?.labels &&
+      recorded.labels.join('\n') !==
+        escalation.options.map((o) => o.text).join('\n'),
     reason: recorded?.reason,
     permitOption: trustedDenial(home, ticket.id, current, owner)?.permitOption,
     consultationId: current.id,
-    typed: req.text,
   };
+}
+
+export async function interpretReply(
+  deps: ReplyDeps,
+  ref: TicketRef,
+  req: ReplyRequest,
+): Promise<ReplyInterpretation> {
+  const { home } = deps;
+  const now = deps.now ?? (() => new Date());
+
+  const consultation = await readConsultation(deps, ref, req.consultationId);
+  if (!consultation) return { kind: 'stale' };
+  if (consultation.changed) return { kind: 'changed', notice: CHANGED_NOTICE };
+  const { escalation } = consultation;
+  const choice: ChoiceInput = { ...consultation, typed: req.text };
+
   // 番号だけの文は、モデルに読ませない（番号を別の番号に読み違えて実行する余地を作らない。費用もかからない）
   const picked = numberOnly(req.text);
-  if (picked !== undefined) return chooseOption(choice, picked, '');
-
-  const { result, timedOut } = await deps.lock.run(async () => {
-    const remaining = remainingBudget(home, now(), '返答を読み取れません');
-    return runReadOnlyModel({
-      home,
-      auth: deps.auth,
-      agent: deps.agent ?? runAgent,
-      now,
-      prompt: replyPrompt(escalation, req.text),
-      systemAppend: REPLY_SYSTEM_PROMPT,
-      remaining,
+  let decision: Decision;
+  if (picked !== undefined) decision = chooseOption(choice, picked, '');
+  else {
+    const { result, timedOut } = await deps.lock.run(async () => {
+      const remaining = remainingBudget(home, now(), '返答を読み取れません');
+      return runReadOnlyModel({
+        home,
+        auth: deps.auth,
+        agent: deps.agent ?? runAgent,
+        now,
+        prompt: replyPrompt(escalation, req.text),
+        systemAppend: REPLY_SYSTEM_PROMPT,
+        remaining,
+      });
     });
-  });
-  if (timedOut) throw new Error(REPLY_TIMEOUT_MESSAGE);
-  if (!result.ok) throw new Error(chatErrorMessage(result.error));
+    if (timedOut) throw new Error(REPLY_TIMEOUT_MESSAGE);
+    if (!result.ok) throw new Error(chatErrorMessage(result.error));
+    decision = decideReply({ ...choice, output: result.text });
+  }
 
-  return decideReply({ ...choice, output: result.text });
+  if (decision.kind !== 'answer') return decision;
+  return {
+    kind: 'answer',
+    interpretationId: deps.typedReplies.put({
+      ticket: ticketId(ref),
+      consultationId: decision.consultationId,
+      option: decision.option,
+      text: decision.text,
+    }),
+    option: decision.option,
+    optionLabel: decision.optionLabel,
+    understood: decision.understood,
+  };
+}
+
+/**
+ * 送る直前の確かめ。振り分けたときから、確認が変わっていないこと（同じ確認が、まだ返答待ち）と、
+ * その選択肢が、いまの core の記録でも言葉で選べることを、読み直して確かめる。違えば TypedReplyError
+ */
+export async function recheckTypedReply(
+  deps: Pick<ReplyDeps, 'tracker' | 'home'>,
+  ref: TicketRef,
+  reply: TypedReply,
+): Promise<void> {
+  const c = await readConsultation(deps, ref, reply.consultationId);
+  if (!c) throw new TypedReplyError('stale');
+  if (c.changed) throw new TypedReplyError('changed');
+  const option = c.escalation.options.find((o) => o.number === reply.option);
+  if (
+    !option ||
+    !textChoosable(c.reason, option.text) ||
+    option.number === c.permitOption
+  )
+    throw new TypedReplyError('button_only');
 }

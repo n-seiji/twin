@@ -130,33 +130,6 @@ describe('振り分けと answerTicket', () => {
     expect(r).toMatchObject({ kind: 'needs_button', option: 1 });
   });
 
-  it('「この操作なしで続ける」を選ぶ文は、返ってきた返答のまま answerTicket が書き、選んだ番号を記録する', async () => {
-    const { g, comment } = await raise();
-    const service = serviceFor(
-      g,
-      classifier(block({ kind: 'answer', option: 2, input: '' })),
-      scriptedAgent([advance('続き')]).agent,
-    );
-    const r = await service.interpretReply(
-      ID,
-      comment.id,
-      'それはやめて',
-      auth,
-    );
-    if (r.kind !== 'answer') throw new Error(`answer のはず: ${r.kind}`);
-    expect(r.text).toBe('2. この操作なしで続ける\nそれはやめて');
-    await service.answerTicket(ID, r.text, auth, r.consultationId);
-    await vi.waitFor(() => expect(states.at(-1)?.lastStatus).toBeDefined());
-    expect(g.comments.some((c) => c.body === r.text)).toBe(true);
-    expect(
-      home
-        .readJsonl<{ option?: number; consultationCommentId?: number }>(
-          'state/answers.jsonl',
-        )
-        .some((a) => a.option === 2 && a.consultationCommentId === comment.id),
-    ).toBe(true);
-  });
-
   it('答えたあとに同じ確認で振り分けると stale（モデルは呼ばない）', async () => {
     const { g, comment } = await raise();
     let called = 0;
@@ -173,5 +146,162 @@ describe('振り分けと answerTicket', () => {
     const r = await service.interpretReply(ID, comment.id, 'はい', auth);
     expect(r).toEqual({ kind: 'stale' });
     expect(called).toBe(0);
+  });
+});
+
+describe('sendTypedReply', () => {
+  const answerFor = async (
+    service: TwinService,
+    commentId: number,
+    typed = 'それはやめて',
+  ) => {
+    const r = await service.interpretReply(ID, commentId, typed, auth);
+    if (r.kind !== 'answer') throw new Error(`answer のはず: ${r.kind}`);
+    return r;
+  };
+  const pick2 = classifier(block({ kind: 'answer', option: 2, input: '' }));
+
+  it('預かった返答の id だけで送れる。書かれる文は、interpretReply が決めたものだけ', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(
+      g,
+      pick2,
+      scriptedAgent([advance('続き')]).agent,
+    );
+    const r = await answerFor(service, comment.id);
+    expect(JSON.stringify(r)).not.toContain('それはやめて');
+    await service.sendTypedReply(ID, r.interpretationId, auth);
+    await vi.waitFor(() => expect(states.at(-1)?.lastStatus).toBeDefined());
+    expect(
+      g.comments.some(
+        (c) => c.body === '2. この操作なしで続ける\nそれはやめて',
+      ),
+    ).toBe(true);
+    expect(
+      home
+        .readJsonl<{ option?: number; consultationCommentId?: number }>(
+          'state/answers.jsonl',
+        )
+        .some((a) => a.option === 2 && a.consultationCommentId === comment.id),
+    ).toBe(true);
+  });
+
+  it('使った id は、もう使えない（二重に送らない）', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(
+      g,
+      pick2,
+      scriptedAgent([advance('続き')]).agent,
+    );
+    const r = await answerFor(service, comment.id);
+    await service.sendTypedReply(ID, r.interpretationId, auth);
+    await vi.waitFor(() => expect(states.at(-1)?.lastStatus).toBeDefined());
+    await expect(
+      service.sendTypedReply(ID, r.interpretationId, auth),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('知らない id、別のチケットの id、型が違う値は断る。何も書かない', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, pick2);
+    const r = await answerFor(service, comment.id);
+    const before = g.comments.length;
+    await expect(
+      service.sendTypedReply(ID, 'nope', auth),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(
+      service.sendTypedReply('me/app#2', r.interpretationId, auth),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(service.sendTypedReply(ID, 5 as never, auth)).rejects.toThrow(
+      '返答の指定',
+    );
+    expect(g.comments).toHaveLength(before);
+  });
+
+  it('10 分を過ぎた id は使えない', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { g, comment } = await raise();
+      const service = serviceFor(g, pick2);
+      const r = await answerFor(service, comment.id);
+      vi.setSystemTime(Date.now() + 10 * 60 * 1000 + 1);
+      await expect(
+        service.sendTypedReply(ID, r.interpretationId, auth),
+      ).rejects.toMatchObject({ code: 'unavailable' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancelTypedReply で捨てたら、送れない。無い id の取り消しは失敗にしない', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, pick2);
+    const r = await answerFor(service, comment.id);
+    await service.cancelTypedReply(ID, r.interpretationId);
+    await service.cancelTypedReply(ID, r.interpretationId);
+    await expect(
+      service.sendTypedReply(ID, r.interpretationId, auth),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('同じチケットでもう一度振り分けると、前の id は使えない', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, pick2);
+    const first = await answerFor(service, comment.id);
+    await answerFor(service, comment.id);
+    await expect(
+      service.sendTypedReply(ID, first.interpretationId, auth),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('振り分けたあとに返答待ちでなくなったら、送らない', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, pick2);
+    const r = await answerFor(service, comment.id);
+    g.issue.labels = g.issue.labels.filter(
+      (l) => l.name !== 'twin:needs-human',
+    );
+    const before = g.comments.length;
+    await expect(
+      service.sendTypedReply(ID, r.interpretationId, auth),
+    ).rejects.toMatchObject({ code: 'stale' });
+    expect(g.comments).toHaveLength(before);
+  });
+
+  it('振り分けたあとに、core の記録が無くなって言葉で選べなくなったら、送らない（ボタンだけ）', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, pick2);
+    const r = await answerFor(service, comment.id);
+    fs.rmSync(home.file('state/consultations.jsonl'));
+    const before = g.comments.length;
+    await expect(
+      service.sendTypedReply(ID, r.interpretationId, auth),
+    ).rejects.toMatchObject({ code: 'button_only' });
+    expect(g.comments).toHaveLength(before);
+  });
+
+  it('振り分けたあとに、確認の文面が書き換えられたら、送らない', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, pick2);
+    const r = await answerFor(service, comment.id);
+    const target = g.comments.find((c) => c.id === comment.id)!;
+    target.body = target.body.replace(
+      '2. この操作なしで続ける',
+      '2. 何でもやる',
+    );
+    await expect(
+      service.sendTypedReply(ID, r.interpretationId, auth),
+    ).rejects.toMatchObject({ code: 'changed' });
+  });
+
+  it('許可の選択肢は、振り分けでも送るときでも言葉では選べない（許可の記録があっても）', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(
+      g,
+      classifier(block({ kind: 'answer', option: 1, input: '' })),
+    );
+    expect(
+      await service.interpretReply(ID, comment.id, '許可して', auth),
+    ).toMatchObject({ kind: 'needs_button' });
   });
 });
