@@ -1,6 +1,6 @@
 import { askGroupOf, type AskGroup } from '../shared/ask-group';
 import type { PullRequest, Ticket } from '../shared/types';
-import { stationName } from './home';
+import { stationNoun } from './home';
 
 /**
  * チケットの面の頭に出す「いまの状況」の文。本体が知っている事実（駅、動いているか、PR、本人に聞いていること）から、
@@ -16,6 +16,8 @@ export interface StatusInput {
   pullRequests: PullRequest[];
   /** いまの相談の印の reason。無い、または相談がまだ読めていないときは undefined */
   askReason: string | undefined;
+  /** 本人の答えを渡したが、まだ実行が始まっていない（面は相談を隠している） */
+  answered: boolean;
 }
 
 const NOTHING_TO_ASK = 'あなたに聞くことは今はありません。';
@@ -33,26 +35,34 @@ const CHECKS: Record<PullRequest['checks'], string | undefined> = {
   none: undefined,
 };
 
-/** 作業中の PR（下書き・レビュー待ち）を優先し、無ければ最後の 1 つ */
+/**
+ * 言う PR は 1 つ: 開いている（下書きを含む）もの、無ければマージ済み、無ければ閉じたもの。
+ * 開いている PR を「レビュー待ち」とは言わない（本人にマージを聞いている間や、分身がまだ実装している間も開いている）
+ */
 function pullRequestSentence(prs: PullRequest[]): string {
   const pr =
-    prs.find((p) => p.state === 'draft' || p.state === 'open') ?? prs.at(-1);
+    prs.find((p) => p.state === 'draft' || p.state === 'open') ??
+    prs.findLast((p) => p.state === 'merged') ??
+    prs.findLast((p) => p.state === 'closed');
   if (!pr) return '';
   const n = `PR #${pr.number}`;
   if (pr.state === 'merged') return `${n} はマージ済みです。`;
   if (pr.state === 'closed') return `${n} は閉じています。`;
-  const phrase = pr.state === 'draft' ? '下書き' : 'レビュー待ち';
   const checks = CHECKS[pr.checks];
-  return checks ? `${n} は${phrase}で、${checks}。` : `${n} は${phrase}です。`;
+  if (pr.state === 'draft')
+    return checks ? `${n} は下書きで、${checks}。` : `${n} は下書きです。`;
+  return checks ? `${n} は開いていて、${checks}。` : `${n} は開いています。`;
 }
 
 function positionSentence(i: StatusInput): string {
   const t = i.ticket;
-  const station = `いまは${stationName(t.stage, t.kind)}の駅`;
+  const station = `いまは${stationNoun(t.stage, t.kind)}の駅`;
   if (i.running)
     return t.kind
       ? `${station}で、分身が進めています。`
       : 'いま分身が、種類を振り分けています。';
+  if (i.answered)
+    return `${station}で、返事を受け取りました。分身が続きを始めます。`;
   if (t.needsHuman) return `${station}で、あなたの返事を待っています。`;
   if (i.ciWaiting) return `${station}で、CI の結果を待っています。`;
   if (!t.kind) return 'まだ振り分け前で、分身は動いていません。';
@@ -66,6 +76,7 @@ export function ticketStatus(i: StatusInput): string {
   if (t.state === 'closed') return `この Issue は閉じています。${pr}`;
   if (t.stage === 'done') return `完了しています。${pr}`;
   const waiting = t.needsHuman && !i.running;
+  if (waiting && i.answered) return `${positionSentence(i)}${pr}`;
   const ask = waiting
     ? i.askReason
       ? ASK[askGroupOf(i.askReason)]

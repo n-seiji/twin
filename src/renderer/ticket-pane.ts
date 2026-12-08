@@ -329,15 +329,12 @@ function paneHead(
   args: PaneArgs,
   runControl: HTMLElement | undefined,
   runNote: HTMLElement,
+  /** 本人の答えを渡した後で、まだ実行が始まっていない（相談は隠している） */
+  answered: boolean,
 ): HTMLElement {
   const { detail, row, running } = args;
   const t = detail.ticket;
-  const journey = summarizeJourney(
-    t,
-    detail.comments,
-    detail.pullRequests,
-    args.ciWaiting,
-  );
+  const journey = summarizeJourney(t, detail.comments, detail.pullRequests);
   return el(
     'header',
     { class: 'pane-head' },
@@ -369,6 +366,7 @@ function paneHead(
         ciWaiting: args.ciWaiting,
         pullRequests: detail.pullRequests,
         askReason: currentEscalation(detail.comments)?.marker?.attrs.reason,
+        answered,
       }),
     ),
     journey.length
@@ -416,11 +414,11 @@ export function ticketPane(args: PaneArgs): Pane {
   const t = detail.ticket;
   const escalation = currentEscalation(detail.comments);
   // 実行中は、Issue のラベルがまだ残っていても答えさせない。答えを渡した相談は、読み直すまでのあいだも出さない
-  const answering =
-    t.state === 'open' &&
-    t.needsHuman &&
-    !running &&
-    !(escalation && args.answered(ticketKey(t, escalation)));
+  const waitingForOwner = t.state === 'open' && t.needsHuman && !running;
+  const answered = Boolean(
+    escalation && args.answered(ticketKey(t, escalation)),
+  );
+  const answering = waitingForOwner && !answered;
 
   const runNote = el('span', { class: 'muted' }, args.runNote);
   const runButton =
@@ -479,7 +477,12 @@ export function ticketPane(args: PaneArgs): Pane {
     root: el(
       'div',
       { class: 'pane-ticket' },
-      paneHead(args, running ? stopButton : runButton, runNote),
+      paneHead(
+        args,
+        running ? stopButton : runButton,
+        runNote,
+        waitingForOwner && answered,
+      ),
       body,
       consult?.foot,
     ),

@@ -14,15 +14,21 @@ export const STAGES: { id: Stage; label: string }[] = (
 export const stageLabel = (s: Stage): string =>
   STAGES.find((x) => x.id === s)?.label ?? s;
 
-/** 調査は変更せず調べて報告するだけなので、何をする段階かを動詞で言う */
-const INVESTIGATION_LABEL: Partial<Record<Stage, string>> = {
-  problem: '調べる',
-  report: '報告する',
+/** 調査は変更せず調べて報告するだけなので、何をする段階かを、見出しでは動詞、文の中では名詞で言う（名前はここで 1 度だけ決める） */
+const INVESTIGATION_STATION: Partial<
+  Record<Stage, { verb: string; noun: string }>
+> = {
+  problem: { verb: '調べる', noun: '調査' },
+  report: { verb: '報告する', noun: '報告' },
 };
 
-/** 駅の名前。調査は変更せず調べて報告するだけなので、動詞で言う（id は変えない） */
+/** 駅の名前（見出しや一覧用。id は変えない） */
 export const stationName = (s: Stage, kind?: TicketKind): string =>
-  (kind === 'investigation' && INVESTIGATION_LABEL[s]) || stageLabel(s);
+  (kind === 'investigation' && INVESTIGATION_STATION[s]?.verb) || stageLabel(s);
+
+/** 「いまは<駅>の駅で」のように文に入れるときの駅の名前 */
+export const stationNoun = (s: Stage, kind?: TicketKind): string =>
+  (kind === 'investigation' && INVESTIGATION_STATION[s]?.noun) || stageLabel(s);
 
 const STAGE_ID = new RegExp(
   `(?<![A-Za-z_])(${STAGES.map((s) => s.id).join('|')})(?![A-Za-z_])`,

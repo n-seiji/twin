@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { stationName } from '../src/renderer/home';
 import { ticketStatus, type StatusInput } from '../src/renderer/ticket-status';
 import type { PullRequest, Ticket } from '../src/shared/types';
 
@@ -40,6 +41,7 @@ const status = (over: Partial<StatusInput> = {}) =>
     ciWaiting: false,
     pullRequests: [],
     askReason: undefined,
+    answered: false,
     ...over,
   });
 
@@ -66,7 +68,15 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
         ticket: ticket({ kind: 'investigation', stage: 'problem' }),
         running: true,
       }),
-    ).toContain('いまは調べるの駅で');
+    ).toContain('いまは調査の駅で');
+    expect(
+      status({
+        ticket: ticket({ kind: 'investigation', stage: 'report' }),
+        running: true,
+      }),
+    ).toContain('いまは報告の駅で');
+    // 画面の見出しは動詞のまま（文の中だけ名詞にする）
+    expect(stationName('problem', 'investigation')).toBe('調べる');
   });
 
   it('途中で止まっている / CI を待っている', () => {
@@ -78,7 +88,7 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
     );
   });
 
-  it('PR は、下書き・レビュー待ち（CI つき）・マージ済み・閉じた、を言う。作業中の PR を先に言う', () => {
+  it('PR は、下書き・開いている（CI つき）・マージ済み・閉じた、を言う。開いている PR を「レビュー待ち」とは言わない。作業中の PR を先に言う', () => {
     expect(
       status({ pullRequests: [pr({ state: 'draft' })], running: true }),
     ).toContain('PR #30 は下書きです。');
@@ -87,7 +97,7 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
         pullRequests: [pr({ checks: 'passing' })],
         running: true,
       }),
-    ).toContain('PR #30 はレビュー待ちで、CI は通っています。');
+    ).toContain('PR #30 は開いていて、CI は通っています。');
     expect(
       status({ pullRequests: [pr({ checks: 'failing' })], running: true }),
     ).toContain('CI は失敗しています。');
@@ -99,17 +109,32 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
         pullRequests: [pr({ number: 1, state: 'closed' }), pr({ number: 2 })],
         running: true,
       }),
-    ).toContain('PR #2 はレビュー待ちです。');
+    ).toContain('PR #2 は開いています。');
     expect(
       status({ pullRequests: [pr({ state: 'closed' })], running: true }),
     ).toContain('PR #30 は閉じています。');
+  });
+
+  it('PR が複数あるときは、開いている・下書き、マージ済み、閉じた、の順で選ぶ', () => {
+    const merged = pr({ number: 1, state: 'merged' });
+    const closed = pr({ number: 2, state: 'closed' });
+    const done = ticket({ stage: 'done' });
+    expect(status({ ticket: done, pullRequests: [merged, closed] })).toBe(
+      '完了しています。PR #1 はマージ済みです。',
+    );
+    expect(status({ ticket: done, pullRequests: [closed, merged] })).toBe(
+      '完了しています。PR #1 はマージ済みです。',
+    );
+    expect(
+      status({ pullRequests: [merged, pr({ number: 3 })], running: true }),
+    ).toContain('PR #3 は開いています。');
   });
 
   it('本人の返答待ち: 聞いている種類（マージ / 許可 / 判断）を言う', () => {
     const t = ticket({ stage: 'review', needsHuman: true });
     const prs = [pr({ checks: 'passing' })];
     expect(status({ ticket: t, pullRequests: prs, askReason: 'merge' })).toBe(
-      'いまはレビューの駅で、あなたの返事を待っています。PR #30 はレビュー待ちで、CI は通っています。あなたに聞いているのは、マージしてよいかです。',
+      'いまはレビューの駅で、あなたの返事を待っています。PR #30 は開いていて、CI は通っています。あなたに聞いているのは、マージしてよいかです。',
     );
     expect(status({ ticket: t, askReason: 'deploy' })).toBe(
       'いまはレビューの駅で、あなたの返事を待っています。あなたに聞いているのは、操作を許可してよいかです。',
@@ -122,6 +147,20 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
   it('返答待ちでも、相談がまだ読めていなければ種類は言わない（聞くことが無いとも言わない）', () => {
     expect(status({ ticket: ticket({ needsHuman: true }) })).toBe(
       'いまは実装の駅で、あなたの返事を待っています。',
+    );
+  });
+
+  it('答えを渡した後（実行が始まる前）は、返事を待っているとも聞いているとも言わない', () => {
+    const t = ticket({ stage: 'review', needsHuman: true });
+    expect(
+      status({
+        ticket: t,
+        askReason: 'merge',
+        answered: true,
+        pullRequests: [pr({ checks: 'passing' })],
+      }),
+    ).toBe(
+      'いまはレビューの駅で、返事を受け取りました。分身が続きを始めます。PR #30 は開いていて、CI は通っています。',
     );
   });
 
