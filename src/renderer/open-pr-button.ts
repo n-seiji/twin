@@ -58,8 +58,13 @@ export function openPrButton(
     latest.get(ticketId)?.();
     void window.twin
       .openPullRequestAndContinue(ticketId)
-      // 成功したら、実行が始まって相談が変わるまで、作っている最中のまま残す（画面が描き直されても、もう一度押せない）
-      .then(() => after?.())
+      .then(() => {
+        // 残すと、あとで同じチケットに出る別の申し出が、「作っています…」のまま押せなくなる。
+        // 実行が始まれば、申し出は一覧の読み直しで消え、core も実行中の二重の開始を断る
+        progress.delete(ticketId);
+        after?.();
+        latest.get(ticketId)?.();
+      })
       .catch((e: unknown) => {
         progress.set(ticketId, { running: false, error: errorText(e) });
         latest.get(ticketId)?.();
