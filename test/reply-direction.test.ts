@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { chosenOption } from '../src/core/chosen-option';
 import { parseLandingReply } from '../src/core/landing';
 import { prRetryRequested } from '../src/core/pull-request';
 import {
@@ -115,8 +116,23 @@ describe('composeDirection: 選択肢を選ぶ返答として読まれない', (
           createdAt: '2026-12-07T00:20:00Z',
         },
       ] as unknown as TicketComment[];
-    expect(prRetryRequested(asks('pr_failed'), 'me')).toBe(false);
-    expect(prRetryRequested(asks('pr_closed'), 'me')).toBe(false);
+    const retry = (reason: string) => {
+      const comments = asks(reason);
+      return prRetryRequested(comments, 'me', (r) =>
+        chosenOption({
+          ticket: 't',
+          owner: 'me',
+          comments,
+          consultations: [
+            { ticket: 't', commentId: 2, reason, labels: ['もう一度試す'] },
+          ],
+          answers: [],
+          reason: r,
+        }),
+      );
+    };
+    expect(retry('pr_failed')).toBe(false);
+    expect(retry('pr_closed')).toBe(false);
   });
 });
 

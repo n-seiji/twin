@@ -486,3 +486,25 @@ export function fakeSandboxSpawn() {
   };
   return { spawn, calls };
 }
+
+/**
+ * 本人がアプリで選んだ答え。Issue に返信を書き、分身の本体が残す答えの記録（選んだ番号つき）も残す。
+ * アプリを通さない確認用で、アプリの経路そのもの（TwinService.answerTicket）は test/reply-option-service.test.ts で通す
+ */
+export function appAnswer(
+  home: { appendJsonl(file: string, record: unknown): void },
+  g: { comments: { id: number; body: string }[]; reply(text: string): unknown },
+  option: number,
+  text: string,
+): void {
+  const consultation = g.comments.findLast((c) =>
+    c.body.startsWith('<!-- twin:escalation'),
+  );
+  g.reply(text);
+  home.appendJsonl('state/answers.jsonl', {
+    ticket: 'me/app#1',
+    commentId: g.comments.length,
+    consultationCommentId: consultation?.id,
+    option,
+  });
+}

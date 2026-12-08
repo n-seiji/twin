@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { PR_REOPENED_LABEL, PR_RETRY_LABEL } from '../shared/reply-policy';
 import type { Ticket, TicketComment, TicketKind } from '../shared/types';
 import type { AgentToken, MintOptions } from './agent-identity';
+import type { ChosenOption } from './chosen-option';
 import { FOOTER, type Escalation } from './prompts';
 import {
   PR_BODY_MAX,
@@ -400,23 +401,26 @@ export function prClosedEscalation(pr: {
 /**
  * 「PR を作れなかった」確認に本人が「もう一度試す」と答えた、または「閉じた PR がある」確認に「再オープンした」と答えたか。
  * 答えたときだけ、実装のやり直し（エージェントの実行）をせず、PR を確かめる手順だけをやり直す。
+ * 再試行は決まりを緩める効果なので、アプリが記録した答え（recorded）だけを認める。Issue に直接書いた返信は、分身も本人の名前で書ける。
  * 実装の成果は、確認より前のステージのコメントが advance で終わっていること
  */
 export function prRetryRequested(
   comments: TicketComment[],
   owner: string,
+  chosenFor: (reason: string) => ChosenOption | undefined,
 ): boolean {
   const at = comments.findLastIndex(
     (c) => c.author === owner && c.marker?.kind === 'escalation',
   );
   const ask = comments[at];
+  const reason = ask?.marker?.attrs.reason;
   const answer =
-    ask?.marker?.attrs.reason === PR_FAILED_REASON
+    reason === PR_FAILED_REASON
       ? PR_RETRY_LABEL
-      : ask?.marker?.attrs.reason === PR_CLOSED_REASON
+      : reason === PR_CLOSED_REASON
         ? PR_REOPENED_LABEL
         : undefined;
-  if (!ask || !answer) return false;
+  if (!reason || !answer) return false;
   const stage = comments
     .slice(0, at)
     .findLast((c) => c.author === owner && c.marker?.kind === 'stage');
@@ -425,15 +429,8 @@ export function prRetryRequested(
     stage.marker.attrs.outcome !== 'advance'
   )
     return false;
-  const replies = comments
-    .slice(at + 1)
-    .filter((c) => !c.byTwin && c.author === owner);
-  return (
-    replies.length > 0 &&
-    replies.every((r) =>
-      new RegExp(`^\\d+\\.\\s*${answer}`).test(r.body.trim()),
-    )
-  );
+  const chosen = chosenFor(reason);
+  return chosen?.recorded === true && chosen.label === answer;
 }
 
 /** 画面に出すときの、ボタンの意味。answer: 相談への答えが「PR を作る」こと。replaces: 相談には答えず、PR を作って先へ進める */

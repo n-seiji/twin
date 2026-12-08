@@ -1,3 +1,4 @@
+import { chosenOption } from '../src/core/chosen-option';
 import { describe, expect, it } from 'vitest';
 import type { Ticket, TicketComment } from '../src/shared/types';
 import {
@@ -189,6 +190,28 @@ describe('plainGitHubError と確認の文', () => {
 });
 
 describe('prRetryRequested', () => {
+  const chooseFrom = (
+    comments: TicketComment[],
+    reason: string,
+    recorded: boolean,
+  ) =>
+    chosenOption({
+      ticket: 't',
+      owner: 'me',
+      comments,
+      reason,
+      consultations: [
+        {
+          ticket: 't',
+          commentId: 2,
+          reason: 'pr_failed',
+          labels: ['もう一度試す', '方針を書いて指示する'],
+        },
+      ],
+      answers: recorded
+        ? [{ ticket: 't', consultationCommentId: 2, commentId: 3, option: 1 }]
+        : [],
+    });
   const c = (id: number, body: string, byTwin = false): TicketComment =>
     ({
       id,
@@ -221,20 +244,34 @@ describe('prRetryRequested', () => {
     true,
   );
 
-  it('実装が advance で終わったあとの pr_failed に「もう一度試す」と答えたときだけ true', () => {
-    expect(
-      prRetryRequested([stage('advance'), ask, c(3, '1. もう一度試す')], 'me'),
-    ).toBe(true);
-    expect(
-      prRetryRequested(
-        [stage('advance'), ask, c(3, '2. 方針を書いて指示する\nx')],
-        'me',
-      ),
-    ).toBe(false);
-    expect(prRetryRequested([stage('advance'), ask], 'me')).toBe(false);
-    expect(
-      prRetryRequested([stage('escalate'), ask, c(3, '1. もう一度試す')], 'me'),
-    ).toBe(false);
+  const chosen =
+    (comments: TicketComment[], recorded: boolean) => (reason: string) =>
+      chooseFrom(comments, reason, recorded);
+
+  it('実装が advance で終わったあとの pr_failed に、アプリで「もう一度試す」と答えたときだけ true', () => {
+    const a = [stage('advance'), ask, c(3, '1. もう一度試す')];
+    expect(prRetryRequested(a, 'me', chosen(a, true))).toBe(true);
+    const other = [stage('advance'), ask, c(3, '2. 方針を書いて指示する\nx')];
+    expect(prRetryRequested(other, 'me', chosen(other, true))).toBe(false);
+    const none = [stage('advance'), ask];
+    expect(prRetryRequested(none, 'me', chosen(none, true))).toBe(false);
+    const esc = [stage('escalate'), ask, c(3, '1. もう一度試す')];
+    expect(prRetryRequested(esc, 'me', chosen(esc, true))).toBe(false);
+  });
+
+  it('Issue に直接書いた「1. もう一度試す」（アプリの記録が無い）では true にならない', () => {
+    const a = [stage('advance'), ask, c(3, '1. もう一度試す')];
+    expect(prRetryRequested(a, 'me', chosen(a, false))).toBe(false);
+  });
+
+  it('答えたあとに本人が補足を書いても、アプリで答えたことは消えない', () => {
+    const a = [
+      stage('advance'),
+      ask,
+      c(3, '1. もう一度試す'),
+      c(4, 'お願いします'),
+    ];
+    expect(prRetryRequested(a, 'me', chosen(a, true))).toBe(true);
   });
 });
 

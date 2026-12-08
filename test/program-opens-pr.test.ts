@@ -10,6 +10,7 @@ import { Tracker, type GhApi } from '../src/core/tracker';
 import {
   BRANCH,
   advance,
+  appAnswer,
   approve,
   fakeExec,
   fakeGitHub,
@@ -359,6 +360,20 @@ describe('PR を作れなかったとき', () => {
     expect(g.issue.labels.map((l) => l.name)).toContain('twin:needs-human');
   });
 
+  it('Issue に直接書いた「1. もう一度試す」（アプリの記録が無い）では、PR を作り直さず、リードを動かす', async () => {
+    const g = fakeGitHub();
+    g.state.branchAhead = 1;
+    g.state.createErrors = fail(2);
+    await runWith(g.gh, scriptedAgent(script()).agent);
+    g.state.createErrors = undefined;
+
+    g.reply('1. もう一度試す');
+    const second = scriptedAgent([advance('直した')]);
+    await runWith(g.gh, second.agent);
+    expect(second.calls[0]!.prompt).toContain('今のステージ: ④ 実装');
+    expect(g.created).toHaveLength(0);
+  });
+
   it('「もう一度試す」と答えたら、エージェントを呼ばずに PR を作り直して、続きから進む', async () => {
     const g = fakeGitHub();
     g.state.branchAhead = 1;
@@ -367,7 +382,7 @@ describe('PR を作れなかったとき', () => {
     await runWith(g.gh, first.agent);
     expect(g.created).toHaveLength(0);
 
-    g.reply('1. もう一度試す');
+    appAnswer(home, g, 1, '1. もう一度試す');
     const second = scriptedAgent([
       advance('テスト OK'),
       approve,
@@ -387,7 +402,7 @@ describe('PR を作れなかったとき', () => {
     g.state.branchAhead = 1;
     g.state.createErrors = fail(2);
     await runWith(g.gh, scriptedAgent(script()).agent);
-    g.reply('2. 方針を書いて指示する\nテストを足してから');
+    appAnswer(home, g, 2, '2. 方針を書いて指示する\nテストを足してから');
     const second = scriptedAgent([
       advance('実装を直した'),
       advance('テスト OK'),
@@ -627,7 +642,7 @@ describe('閉じた PR、マージ済みの PR がある作業ブランチ', () 
   it('「PR を再オープンした」と答えたら、実装をやり直さず、レビューに進む（新しい PR は作らない）', async () => {
     const { g, pull } = await askedAboutClosedPull();
     pull.state = 'open';
-    g.reply('1. PR を再オープンした');
+    appAnswer(home, g, 1, '1. PR を再オープンした');
     const second = scriptedAgent([
       advance('テスト OK'),
       approve,
@@ -640,8 +655,20 @@ describe('閉じた PR、マージ済みの PR がある作業ブランチ', () 
 
   it('再オープンしていないのに「再オープンした」と答えたら、また聞く（実装は動かさない）', async () => {
     const { g } = await askedAboutClosedPull();
-    g.reply('1. PR を再オープンした');
+    appAnswer(home, g, 1, '1. PR を再オープンした');
     const second = scriptedAgent([]);
+    expect(await runWith(g.gh, second.agent)).toBe('escalated');
+    expect(second.calls).toHaveLength(0);
+    expect(g.created).toHaveLength(0);
+    expect(
+      g.comments.filter((c) => c.body.includes('reason=pr_closed')),
+    ).toHaveLength(2);
+  });
+
+  it('Issue に直接書いた「方針を書いて指示する」（アプリの記録が無い）では、閉じた PR を聞かずに通さず、実装も動かさない', async () => {
+    const { g } = await askedAboutClosedPull();
+    g.reply('2. 方針を書いて指示する\nテストを足してから');
+    const second = scriptedAgent([advance('直した')]);
     expect(await runWith(g.gh, second.agent)).toBe('escalated');
     expect(second.calls).toHaveLength(0);
     expect(g.created).toHaveLength(0);
@@ -652,7 +679,7 @@ describe('閉じた PR、マージ済みの PR がある作業ブランチ', () 
 
   it('「方針を書いて指示する」と答えたら、実装をやり直し（方針は実装に渡る）、そのあとでまた聞く。新しい PR は作らない', async () => {
     const { g } = await askedAboutClosedPull();
-    g.reply('2. 方針を書いて指示する\nテストを足してから');
+    appAnswer(home, g, 2, '2. 方針を書いて指示する\nテストを足してから');
     const second = scriptedAgent([advance('直した')]);
     expect(await runWith(g.gh, second.agent)).toBe('escalated');
     expect(second.calls).toHaveLength(1);

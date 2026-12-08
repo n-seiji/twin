@@ -10,6 +10,7 @@ import type { RunEvent } from '../src/shared/types';
 import {
   BASE_SHA,
   advance,
+  appAnswer,
   approve,
   fakeExec,
   fakeGitHub,
@@ -98,7 +99,7 @@ describe('I1: レビューを飛ばせない', () => {
     ];
     g.reply(impl);
     expect(await run(g.gh, scriptedAgent([]).agent)).toBe('escalated');
-    g.reply('2. 変更を捨てて調査として報告する');
+    appAnswer(home, g, 2, '2. 変更を捨てて調査として報告する');
     const { agent, calls } = scriptedAgent([advance('報告')]);
     expect(await run(g.gh, agent)).toBe('done');
     expect(calls).toHaveLength(1);

@@ -558,13 +558,18 @@ async function runTicketOnce(
       answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
     });
   /**
+   * 本人がアプリで、この選択肢を選んだ記録があるか。実行を進める・確認を飛ばす・再試行する・数え直すなど、決まりを緩める効果に使う。
+   * Issue に直接書いた返信は、本人の名前で分身も書けるので、緩める効果には使わない
+   */
+  const recordedChoice = (reason: string, label: string) => {
+    const c = chosenFor(reason);
+    return c?.recorded === true && c.label === label;
+  };
+  /**
    * 調査を機能に広げてよいか。広げるとコミット、push、PR が許されるので、アプリで「機能として進める」を選んだ記録がある場合だけ。
    * Issue に直接書いた返信は、本人の名前で分身も書けるので使わない
    */
-  const widenChosen = () => {
-    const c = chosenFor('investigation_widen');
-    return c?.label === WIDEN_LABEL && c.recorded;
-  };
+  const widenChosen = () => recordedChoice('investigation_widen', WIDEN_LABEL);
   let notes: string[] = [];
   /** 許可は要らない、または本人が答えた依頼を伝えて、同じステージをやり直したステージ（1 回の実行で 1 回まで） */
   const rerunForRequests = new Set<Stage>();
@@ -1027,7 +1032,7 @@ async function runTicketOnce(
               c.marker?.kind === 'stage' &&
               c.marker.attrs.stage === 'implementation',
           )) &&
-        chosenFor('review_gap')?.label !== REVIEW_GAP_REPORT_LABEL
+        !recordedChoice('review_gap', REVIEW_GAP_REPORT_LABEL)
       )
         return escalate('review_gap', reviewGapEscalation(ticket.kind));
       const to = nextStage(stage, route);
@@ -1087,12 +1092,12 @@ async function runTicketOnce(
       const directedPastClosed =
         stage === 'implementation' &&
         lastReason === 'pr_closed' &&
-        chosenFor('pr_closed')?.label === WRITE_LABEL;
+        recordedChoice('pr_closed', WRITE_LABEL);
       // 「PR を作れなかった」に「もう一度試す」以外で答えたときは、リードが方針を受け取って動くまで PR を作らない（作るのは、実装のあと）
       const retryNotChosen =
         stage === 'implementation' &&
         lastReason === 'pr_failed' &&
-        !prRetryRequested(comments, owner);
+        !prRetryRequested(comments, owner, chosenFor);
       const asked = retryNotChosen
         ? undefined
         : await ensurePr(undefined, directedPastClosed);
@@ -1132,7 +1137,8 @@ async function runTicketOnce(
     const resumed = landingReply
       ? { approved: true }
       : (resumableStage(comments, stage, owner) ??
-        (stage === 'implementation' && prRetryRequested(comments, owner)
+        (stage === 'implementation' &&
+        prRetryRequested(comments, owner, chosenFor)
           ? { approved: false }
           : undefined));
     let pullProposal: PullProposal | undefined;
@@ -1530,7 +1536,8 @@ async function runTicketOnce(
       // 指摘の回数は、「レビューが承認しない」の確認に、本人が選択肢を選んで答えたあとの分だけを数える。
       // どんな返信でも数え直すと、選んでいない返信や関係ないコメントで、上限が何度でも使える。
       // 人に回したレビュー（escalate）は、その相談が人の判断なので数えない
-      const reset = chosenFor('disagreement')?.reply;
+      const chosen = chosenFor('disagreement');
+      const reset = chosen?.recorded ? chosen.reply : undefined;
       const resetAt = reset ? comments.findIndex((c) => c.id === reset.id) : -1;
       const pastRounds = comments.filter(
         (c, idx) =>

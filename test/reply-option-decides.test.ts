@@ -53,6 +53,15 @@ describe('investigation_widen: 「機能として進める」を選んだとき�
     expect(asks(g, 'investigation_widen')).toBe(1);
   });
 
+  it('Issue に直接書いた「2. 報告だけで終える」も、報告に進む（広げない側なので、アプリの記録は要らない）', async () => {
+    const g = await asked();
+    g.reply('2. 報告だけで終える');
+    const { agent, calls } = scriptedAgent([advance('報告')]);
+    expect(await env.run(g.gh, agent)).toBe('done');
+    expect(widened(g)).toBe(false);
+    expect(calls[0]!.prompt).toContain('今のステージ: ⑥ 結果共有');
+  });
+
   it('文で「広げないで」と書いても、広げない。選択肢ではないので、もう一度聞く', async () => {
     const g = await asked();
     g.reply('機能として進めないで。報告だけでいい');
@@ -109,6 +118,10 @@ describe('review_gap: 「変更を捨てて調査として報告する」を選�
     [
       '「種類を元に戻してレビューする」（種類を戻していない）',
       '1. 種類を元に戻してレビューする',
+    ],
+    [
+      'Issue に直接書いた「変更を捨てて調査として報告する」（アプリの記録が無い。分身も本人の名前で書ける）',
+      '2. 変更を捨てて調査として報告する',
     ],
   ])('%s の返信では、飛ばさずに、もう一度聞く', async (_, text) => {
     const g = await asked();
@@ -168,6 +181,18 @@ describe('disagreement: 指摘の回数は、選択肢を選んだ返信のあ�
     expect(asks(g, 'disagreement')).toBe(2);
   });
 
+  it('Issue に直接書いた「1. 実装役の案で進める」では数え直さない（分身が毎回書いて、上限を外せないように）', async () => {
+    const g = await asked();
+    g.reply('1. 実装役の案で進める');
+    const { agent, calls } = scriptedAgent([
+      advance('5', { decision }),
+      approve,
+    ]);
+    expect(await env.run(g.gh, agent)).toBe('escalated');
+    expect(calls).toHaveLength(1);
+    expect(asks(g, 'disagreement')).toBe(2);
+  });
+
   it('「実装役の案で進める」を選ぶと、数え直してレビューを続ける', async () => {
     const g = await asked();
     env.answerOption(g, 1, '1. 実装役の案で進める');
@@ -181,7 +206,7 @@ describe('disagreement: 指摘の回数は、選択肢を選んだ返信のあ�
     expect(asks(g, 'disagreement')).toBe(1);
   });
 
-  it('方針を指示する（返信に書く）を選んで書いた方針は、数え直したうえで分身に渡る', async () => {
+  it('方針を指示する（返信に書く）を選んで書いた方針は、数え直したうえで分身に渡り、レビュアーが動く', async () => {
     const g = await asked();
     env.answerOption(
       g,
@@ -189,10 +214,14 @@ describe('disagreement: 指摘の回数は、選択肢を選んだ返信のあ�
       '3. 方針を指示する（返信に書く）\n別の案を先に調べて',
     );
     const { agent, calls } = scriptedAgent([
-      () => ({ ok: false, error: 'stop' }),
+      advance('5', { decision }),
+      approve,
+      advance('実装'),
     ]);
-    expect(await env.run(g.gh, agent)).toBe('failed');
+    await env.run(g.gh, agent);
     expect(calls[0]!.prompt).toContain('別の案を先に調べて');
+    // 数え直したので、上限の確認を出さずにレビュアーが動く
+    expect(calls[1]!.guard.readOnly).toBe(true);
     expect(asks(g, 'disagreement')).toBe(1);
   });
 });
