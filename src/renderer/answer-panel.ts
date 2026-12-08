@@ -37,6 +37,9 @@ const pastes = new Map<string, string>();
 // 選んだ選択肢の番号。確認のコメントごとに持ち、新しい確認に前の選択を持ち越さない
 const choices = new Map<string, { commentId: number; number: number }>();
 
+/** 核が文面の無い確認に付ける、何も言わない問い。選択肢の上に置いても、見れば分かることを言い直すだけなので出さない */
+const GENERIC_QUESTION = 'どうしますか？';
+
 const section = (label: string, ...children: (Node | string | null)[]) =>
   el(
     'section',
@@ -138,7 +141,6 @@ export function explanationBlock(
   return el(
     'section',
     { class: 'answer-section answer-explain' },
-    el('h4', { class: 'answer-label' }, '分身の説明'),
     ...items.map((x) =>
       el(
         'div',
@@ -453,7 +455,7 @@ export function answerPanel(
     'div',
     { class: 'answer-panel' },
     // 見出しは聞かれていること。見出し（headline）は、その短い言い直しなので、質問があるときは出さない
-    parsed?.question
+    parsed?.question && parsed.question !== GENERIC_QUESTION
       ? el('h3', { class: 'answer-title' }, parsed.question)
       : parsed?.headline
         ? el('p', { class: 'answer-headline' }, parsed.headline)

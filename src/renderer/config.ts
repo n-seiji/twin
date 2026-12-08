@@ -85,7 +85,7 @@ export function mountConfig(
     el(
       'p',
       { class: 'muted' },
-      'ここに書いた GitHub のリポジトリ（owner/repo）の Issue だけを扱います。分身は作業用のコピーをこの Mac に作って進めるので、元のリポジトリの作業中のファイルには触りません',
+      'owner/repo の Issue だけを扱います。作業用のコピーをこの Mac に作って進めるので、元のリポジトリの作業中のファイルには触りません',
     ),
     el('label', { class: 'field' }, el('span', {}, '任せ方'), autonomy),
     autonomyCaveat,
@@ -113,7 +113,7 @@ export function mountConfig(
     el(
       'p',
       { class: 'muted' },
-      '1 回の実行の上限は、分身が 1 回の実行にかけてよい費用です。超えたら止まります。1 か月の上限は、その月に使える合計で、達すると新しい実行を始めません。',
+      '1 回の上限を超えると、その実行は止まります。1 か月の上限に達すると、新しい実行を始めません',
     ),
     el('label', { class: 'field' }, el('span', {}, 'モデル'), model),
     agentApp.node,
