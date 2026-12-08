@@ -10,9 +10,7 @@ import {
   type RunState,
   type Ticket,
   type TicketAsk,
-  type TicketComment,
   type TicketDetail,
-  type TicketSummary,
   type TicketKind,
   type TwinConfig,
 } from '../shared/types';
@@ -57,9 +55,7 @@ import {
   permitOfferFor,
   recordedOperationsFor,
   readGrants,
-  trustedConsultation,
   trustedDenial,
-  DENIALS_FILE,
   type DenialRecord,
 } from './grants';
 import { mintAgentToken } from './agent-identity';
@@ -69,15 +65,17 @@ import {
   plainGitHubError,
   pullCreators,
   recoverOffer,
-  type RecoverAsk,
   recoveredReply,
 } from './pull-request';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { redact } from './redact';
 import { applyProposal, cancelProposal } from './route-apply';
 import { readRunLog } from './run-log';
-import { latestReviewGroups, type StoredReviewGroups } from './review-groups';
-import { TICKET_SUMMARIES_FILE, latestTicketSummary } from './ticket-summary';
+import {
+  recoverAsk,
+  storedReviewGroups,
+  storedTicketSummary,
+} from './ticket-stored';
 import { computeTicketDiff } from './ticket-diff';
 import { Tracker, ghCli } from './tracker';
 import { execTool, Workspaces } from './workspace';
@@ -200,7 +198,7 @@ export class TwinService implements CoreRpc {
     const recover = recoverOffer(
       ticket,
       owner,
-      this.recoverAsk(id, current, owner),
+      recoverAsk(this.home, id, current, owner),
     );
     const canOpenPullRequest =
       'offer' in recover &&
@@ -216,7 +214,9 @@ export class TwinService implements CoreRpc {
         .catch(() => false))
         ? recover.offer
         : undefined;
-    const summary = this.storedTicketSummary(id);
+    const summary = storedTicketSummary(this.home, id, (t, x) =>
+      this.logInfo(t, x),
+    );
     return {
       ticket,
       comments,
@@ -226,41 +226,6 @@ export class TwinService implements CoreRpc {
       ...(operations ? { operations } : {}),
       ...(canOpenPullRequest ? { canOpenPullRequest } : {}),
       ...(summary ? { summary } : {}),
-    };
-  }
-
-  /** 要約は表示の補助なので、読めなくてもチケットは返す。読めなかったことは記録に残す */
-  private storedTicketSummary(id: string): TicketSummary | undefined {
-    try {
-      return latestTicketSummary(
-        this.home.readJsonl<unknown>(TICKET_SUMMARIES_FILE),
-        id,
-      );
-    } catch (error) {
-      this.logInfo(
-        id,
-        `ticket-summaries.jsonl を読めませんでした: ${String(error)}`,
-      );
-      return undefined;
-    }
-  }
-
-  /** いまの確認について、コアの記録から分かること（文面は読まない）。recoverOffer に渡す */
-  private recoverAsk(
-    id: string,
-    comment: TicketComment | undefined,
-    owner: string,
-  ): RecoverAsk {
-    const record = trustedConsultation(this.home, id, comment, owner);
-    return {
-      reason: record?.reason,
-      hasPermitRecord:
-        !!comment &&
-        (this.home
-          .readJsonl<{ ticket: string; commentId: number }>(DENIALS_FILE)
-          .some((r) => r.ticket === id && r.commentId === comment.id) ||
-          !!record?.requested?.length),
-      kinds: record?.kinds,
     };
   }
 
@@ -311,7 +276,7 @@ export class TwinService implements CoreRpc {
     const recover = recoverOffer(
       ticket,
       owner,
-      this.recoverAsk(id, asked, owner),
+      recoverAsk(this.home, id, asked, owner),
     );
     if ('blocker' in recover)
       throw new Error(`PR を作って続けられません: ${recover.blocker}`);
@@ -419,24 +384,8 @@ export class TwinService implements CoreRpc {
       repo: ref.repo,
       branch: branchName(ref, defaults.branch_prefix),
       baseBranch: defaults.base_branch,
-      stored: this.storedReviewGroups(id),
+      stored: storedReviewGroups(this.home, id, (t, x) => this.logInfo(t, x)),
     });
-  }
-
-  /** グループは表示の補助なので、読めなくても差分は返す。読めなかったことは記録に残す */
-  private storedReviewGroups(id: string): StoredReviewGroups {
-    try {
-      return latestReviewGroups(
-        this.home.readJsonl<unknown>('state/review-groups.jsonl'),
-        id,
-      );
-    } catch (error) {
-      this.logInfo(
-        id,
-        `review-groups.jsonl を読めませんでした: ${String(error)}`,
-      );
-      return { groups: [] };
-    }
   }
 
   async createTicket(
