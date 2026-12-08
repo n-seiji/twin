@@ -225,7 +225,13 @@ export function parseUnifiedDiff(
       d.truncated = true;
       truncated = true;
     }
-    const line: DiffLine = { kind, oldLine, newLine, text: stored };
+    const line: DiffLine = {
+      kind,
+      oldLine,
+      newLine,
+      text: stored,
+      ...(clipped ? { clipped: true } : {}),
+    };
     hunk!.lines.push(line);
     lastLine = line;
     d.storedLines++;

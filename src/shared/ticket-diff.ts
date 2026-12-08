@@ -13,8 +13,10 @@ export interface DiffLine {
   oldLine: number | null;
   /** 変更後の行番号。削除された行は null */
   newLine: number | null;
-  /** 先頭の 1 文字（+ - 空白）を除いた行の中身。長すぎる行は切り詰めてある（ファイルの truncated が true） */
+  /** 先頭の 1 文字（+ - 空白）を除いた行の中身。長すぎる行は切り詰めてある（その行の clipped と、ファイルの truncated が true） */
   text: string;
+  /** この行は長すぎて、後ろを切り詰めてある（切った位置より後ろは、ここには無い） */
+  clipped?: boolean;
   /** この行の末尾に改行が無い（`\ No newline at end of file`） */
   noNewlineAtEnd?: boolean;
 }

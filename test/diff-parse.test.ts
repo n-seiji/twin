@@ -387,6 +387,23 @@ describe('parseUnifiedDiff', () => {
     expect(r.files[0]!.truncated).toBe(true);
   });
 
+  it('切り詰めた行には、その行に clipped の印を付ける（切っていない行には付けない）', () => {
+    const r = parseUnifiedDiff(
+      diff(
+        'diff --git a/m b/m',
+        '--- a/m',
+        '+++ b/m',
+        '@@ -0,0 +1,2 @@',
+        `+${'x'.repeat(50)}`,
+        '+short',
+      ),
+      { maxLineChars: 10 },
+    );
+    const [long, short] = r.files[0]!.hunks[0]!.lines;
+    expect(long).toMatchObject({ clipped: true });
+    expect(short).not.toHaveProperty('clipped');
+  });
+
   it('mode だけの変更は、hunk なしの modified', () => {
     const r = parseUnifiedDiff(
       diff('diff --git a/s.sh b/s.sh', 'old mode 100644', 'new mode 100755'),
