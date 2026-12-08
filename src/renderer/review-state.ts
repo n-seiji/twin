@@ -77,14 +77,9 @@ export function placeFromText(
 
 /**
  * まとまりの分け方の見分け（題とファイルの並び。要約は含めない）。レビューの前は「そのほか」だけ、あとは本来のまとまり、と
- * 同じコミットでも分け方が変わるので、番号で覚えた見た印は、これが同じときだけ使う。短い文字列にするため、ハッシュにする
+ * 同じコミットでも分け方が変わるので、番号で覚えた見た印は、これが同じときだけ使う。
+ * ハッシュにすると、分身が書いた題とファイルで衝突を作れて、見た印を別の分け方に持ち越せる。短くなくてよいので、JSON のまま比べる
+ * （区切り文字で連ねると、題やパスの中の区切りと見分けがつかない）
  */
-export function groupsKey(groups: readonly ReviewGroup[]): string {
-  let h = 5381;
-  for (const ch of groups
-    .map((g) => `${g.title}\n${g.files.join('\n')}`)
-    .join('\0')) {
-    h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
-  }
-  return `${groups.length}:${h.toString(36)}`;
-}
+export const groupsKey = (groups: readonly ReviewGroup[]): string =>
+  JSON.stringify(groups.map((g) => [g.title, g.files]));

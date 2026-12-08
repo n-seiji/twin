@@ -155,4 +155,17 @@ describe('まとまりの分け方の見分け', () => {
     expect(groupsKey([a])).not.toBe(groupsKey([{ ...a, files: ['x.ts'] }]));
     expect(groupsKey([a])).not.toBe(groupsKey([a, a]));
   });
+  it('題とパスの区切りに使われがちな文字を、題やパスに入れても取り違えない', () => {
+    const one: ReviewGroup = { title: 'A\nb', summary: '', files: ['c'] };
+    const two: ReviewGroup = { title: 'A', summary: '', files: ['b', 'c'] };
+    expect(groupsKey([one])).not.toBe(groupsKey([two]));
+    const x: ReviewGroup = { title: 'A', summary: '', files: ['b'] };
+    const y: ReviewGroup = { title: 'B', summary: '', files: ['c'] };
+    expect(groupsKey([x, y])).not.toBe(
+      groupsKey([{ title: 'A', summary: '', files: ['b', '\0B\nc'] }]),
+    );
+  });
+  it('同じ分け方を、そのまま比べられる（衝突しうるハッシュにしない）', () => {
+    expect(JSON.parse(groupsKey([a]))).toEqual([['A', ['x.ts', 'y.ts']]]);
+  });
 });
