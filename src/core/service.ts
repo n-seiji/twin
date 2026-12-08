@@ -24,10 +24,12 @@ import {
   NOT_OWNER_ISSUE,
 } from './domain';
 import type { ChatMessage } from '../shared/chat';
+import { parseReplyRequest, type ReplyInterpretation } from '../shared/reply';
 import { escalationAsk, parseEscalation } from '../shared/escalation';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
 import { loadChat } from './chat-store';
+import { interpretReply } from './reply-routing';
 import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
@@ -654,6 +656,32 @@ export class TwinService implements CoreRpc {
     } finally {
       this.asking = false;
     }
+  }
+
+  /**
+   * 本人が打った 1 文の振り分け（答え・あとで・質問・手順の変更・分からない）。読むだけで、何も送らず、実行も承認もマージもしない。
+   * 送るのは、本人が内容を確かめたあとの answerTicket（返された text と consultationId をそのまま渡せる）。
+   * 型と大きさは、ここ（RPC の境界）で確かめる
+   */
+  async interpretReply(
+    id: unknown,
+    consultationId: unknown,
+    text: unknown,
+    auth: AuthCredentials,
+  ): Promise<ReplyInterpretation> {
+    const req = parseReplyRequest(id, consultationId, text);
+    const ref = this.ref(req.ticket);
+    this.assertRepo(ref.repo);
+    return interpretReply(
+      {
+        tracker: this.tracker,
+        home: this.home,
+        auth,
+        agent: this.agent,
+      },
+      ref,
+      req,
+    );
   }
 
   /**

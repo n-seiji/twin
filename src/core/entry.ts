@@ -134,6 +134,7 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         'runLog',
         'ticketDiff',
         'askTwin',
+        'interpretReply',
         'chatHistory',
         'applyRouteProposal',
         'cancelRouteProposal',

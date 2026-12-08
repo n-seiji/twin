@@ -3,6 +3,7 @@
 import type { ChatMessage, ChatTurn } from './chat';
 import type { RecordedOperation } from './operations';
 import type { PermitOffer } from './permit';
+import type { ReplyInterpretation } from './reply';
 import type { ChatProposal } from './route-change';
 import type { TicketDiffResult } from './ticket-diff';
 
@@ -312,6 +313,16 @@ export interface CoreRpc {
     history: ChatTurn[],
     auth: AuthCredentials,
   ): Promise<ChatMessage>;
+  /**
+   * 本人が打った 1 文の振り分け。読むだけ（道具を渡さない）。返す answer の text と consultationId は、そのまま answerTicket に渡せる。
+   * 型と大きさは core の境界で検証する
+   */
+  interpretReply(
+    id: string,
+    consultationId: number,
+    text: string,
+    auth: AuthCredentials,
+  ): Promise<ReplyInterpretation>;
   /** 保存してある会話（新しい 100 件） */
   chatHistory(): Promise<ChatMessage[]>;
   /** カードの「この手順に変える」。カードの id だけを受け取り、書く内容は保存したカードから決める */
