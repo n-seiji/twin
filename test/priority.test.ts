@@ -1,0 +1,172 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { TwinHome } from '../src/core/home';
+import {
+  TICKET_PRIORITY_FILE,
+  attachPriorities,
+  recordOwnerPriority,
+  recordTwinPriority,
+  storedPriorities,
+} from '../src/core/ticket-priority';
+import {
+  EMPTY_MEMORY,
+  buildQueue,
+  deferConsultation,
+} from '../src/renderer/consultation-queue';
+import { byPriority, priorityRank, quadrantOf } from '../src/shared/priority';
+import type { Ticket } from '../src/shared/types';
+
+const home = () => {
+  const h = new TwinHome(fs.mkdtempSync(path.join(os.tmpdir(), 'twin-pri-')));
+  h.ensure();
+  return h;
+};
+const p = (urgent: boolean, important: boolean) => ({
+  urgent,
+  important,
+  reason: 'r',
+  by: 'twin' as const,
+  at: '2026-01-01T00:00:00Z',
+});
+
+describe('並べ方（純粋な関数）', () => {
+  it('急ぎ・大事 → 大事 → 急ぎ → どちらでもない → 未設定', () => {
+    const items = [
+      { id: 'unset' },
+      { id: 'neither', priority: p(false, false) },
+      { id: 'urgent', priority: p(true, false) },
+      { id: 'important', priority: p(false, true) },
+      { id: 'both', priority: p(true, true) },
+    ];
+    expect(items.toSorted(byPriority).map((i) => i.id)).toEqual([
+      'both',
+      'important',
+      'urgent',
+      'neither',
+      'unset',
+    ]);
+  });
+
+  it('同じ順位は元の順のまま', () => {
+    const items = ['a', 'b', 'c'].map((id) => ({
+      id,
+      priority: p(true, true),
+    }));
+    expect(items.toSorted(byPriority).map((i) => i.id)).toEqual([
+      'a',
+      'b',
+      'c',
+    ]);
+  });
+
+  it('象限と順位', () => {
+    expect(quadrantOf(p(true, false))).toBe('urgent');
+    expect(priorityRank(undefined)).toBeGreaterThan(
+      priorityRank(p(false, false)),
+    );
+  });
+});
+
+describe('state/ticket-priority.jsonl', () => {
+  it('チケットごとに最新の 1 行が勝つ。壊れた行は捨てる', () => {
+    const h = home();
+    recordTwinPriority(h, 'me/app#1', {
+      urgent: true,
+      important: true,
+      reason: '期限あり',
+    });
+    h.appendJsonl(TICKET_PRIORITY_FILE, { ticket: 'me/app#1', urgent: 'yes' });
+    h.appendJsonl(TICKET_PRIORITY_FILE, 'garbage');
+    expect(storedPriorities(h)['me/app#1']).toMatchObject({
+      urgent: true,
+      important: true,
+      reason: '期限あり',
+      by: 'twin',
+    });
+  });
+
+  it('本人が付けたら、そのあとの分身の判断は書き込まれない', () => {
+    const h = home();
+    recordOwnerPriority(h, 'me/app#1', { urgent: false, important: true });
+    const written = recordTwinPriority(h, 'me/app#1', {
+      urgent: true,
+      important: false,
+      reason: 'x',
+    });
+    expect(written).toBe(false);
+    expect(storedPriorities(h)['me/app#1']).toMatchObject({
+      urgent: false,
+      important: true,
+      by: 'owner',
+    });
+  });
+
+  it('本人は分身の判断も、自分の前の判断も上書きできる', () => {
+    const h = home();
+    recordTwinPriority(h, 'me/app#1', {
+      urgent: true,
+      important: true,
+      reason: 'r',
+    });
+    recordOwnerPriority(h, 'me/app#1', { urgent: false, important: false });
+    recordOwnerPriority(h, 'me/app#1', { urgent: true, important: false });
+    expect(storedPriorities(h)['me/app#1']).toMatchObject({
+      urgent: true,
+      important: false,
+      by: 'owner',
+    });
+  });
+
+  it('チケットに付ける', () => {
+    const h = home();
+    recordOwnerPriority(h, 'me/app#1', { urgent: true, important: true });
+    const out = attachPriorities(h, [
+      { id: 'me/app#1' },
+      { id: 'me/app#2' },
+    ] as Ticket[]);
+    expect(out[0]?.priority?.by).toBe('owner');
+    expect(out[1]?.priority).toBeUndefined();
+  });
+});
+
+describe('ホームの相談の並び', () => {
+  const entry = (n: number, priority?: ReturnType<typeof p>) => ({
+    ticket: {
+      id: `me/app#${n}`,
+      number: n,
+      kind: 'feature',
+      updatedAt: `2026-01-0${n}T00:00:00Z`,
+      priority,
+    } as Ticket,
+    ask: { reason: 'agent' },
+  });
+
+  it('優先度の高い相談が先。同じなら、これまでの並び（待たせた時間）のまま', () => {
+    const q = buildQueue(
+      [
+        entry(1),
+        entry(2, p(false, false)),
+        entry(3, p(true, true)),
+        entry(4, p(true, true)),
+      ],
+      EMPTY_MEMORY,
+    );
+    expect(q.map((c) => c.id)).toEqual([
+      'me/app#3',
+      'me/app#4',
+      'me/app#2',
+      'me/app#1',
+    ]);
+  });
+
+  it('あとでにしたものは、優先度にかかわらず後ろ', () => {
+    const e = [entry(1, p(true, true)), entry(2)];
+    const q = buildQueue(
+      e,
+      deferConsultation(EMPTY_MEMORY, { tickets: [e[0]!.ticket] }),
+    );
+    expect(q[0]?.id).toBe('me/app#2');
+  });
+});

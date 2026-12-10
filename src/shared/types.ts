@@ -3,6 +3,7 @@
 import type { ChatMessage, ChatTurn } from './chat';
 import type { RecordedOperation } from './operations';
 import type { PermitOffer } from './permit';
+import type { TicketPriority } from './priority';
 import type { ReplyInterpretation } from './reply';
 import type { DefinitionsState } from './definitions';
 import type { RepoRoutes } from './repo-routes';
@@ -166,6 +167,8 @@ export interface Ticket {
   route: Stage[];
   needsHuman: boolean;
   updatedAt: string;
+  /** 急ぎ・大事（アプリの記録から）。まだ付いていなければ未設定 */
+  priority?: TicketPriority;
 }
 
 export interface TicketComment {
@@ -351,6 +354,10 @@ export interface CoreRpc {
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
+  setTicketPriority(
+    id: string,
+    priority: { urgent: boolean; important: boolean },
+  ): Promise<TicketPriority>;
   runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
   answerTicket(
     id: string,
@@ -472,6 +479,11 @@ export interface TwinApi {
   adoptTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
+  /** 急ぎ・大事を本人の判断として変える。分身は、あとから書き換えない */
+  setTicketPriority(
+    id: string,
+    priority: { urgent: boolean; important: boolean },
+  ): Promise<TicketPriority>;
   runTicket(id: string): Promise<RunState>;
   answerTicket(
     id: string,

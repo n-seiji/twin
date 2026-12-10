@@ -3,6 +3,7 @@ import {
   isBundlableReason,
   type AskGroup,
 } from '../shared/ask-group';
+import { byPriority, priorityRank } from '../shared/priority';
 import type { Ticket } from '../shared/types';
 
 // 本人の判断待ちのチケットを、1 つずつ来る相談の列にする。DOM にも通信にも依存しない純粋な関数。
@@ -146,20 +147,24 @@ interface Draft {
   /** あとでにした順の番号。にしていなければ -1 */
   deferredAt: number;
   since: number;
+  /** まとめたチケットのうち、いちばん高い優先度の順位（小さいほど先） */
+  rank: number;
 }
 
 /**
  * 並べ方。a が b より前なら負。上から順に決める:
  * 1. あとでにしていないものが先（あとでにしたものは、にした順に後ろ）
- * 2. 止まった・許可が要るものが、マージの確認より先（答えるまで何も進まないので）
- * 3. 一度に進むチケットが多い方が先（1 回の返事で動くものが多い方が、本人の手間が少ない）
- * 4. 待たせている時間が長い（更新が古い）方が先
+ * 2. 優先度が高い（急ぎ・大事 → 大事 → 急ぎ → どちらでもない → 未設定。まとめた相談は、中でいちばん高いもの）
+ * 3. 止まった・許可が要るものが、マージの確認より先（答えるまで何も進まないので）
+ * 4. 一度に進むチケットが多い方が先（1 回の返事で動くものが多い方が、本人の手間が少ない）
+ * 5. 待たせている時間が長い（更新が古い）方が先
  * 同点は呼び出し側の順のまま（Array.prototype.sort は安定）
  */
 function comesBefore(a: Draft, b: Draft): number {
   if (a.deferredAt < 0 !== b.deferredAt < 0) return a.deferredAt < 0 ? -1 : 1;
   if (a.deferredAt >= 0) return a.deferredAt - b.deferredAt;
   return (
+    a.rank - b.rank ||
     askClass(a.group) - askClass(b.group) ||
     b.tickets.length - a.tickets.length ||
     (a.since < b.since ? -1 : a.since > b.since ? 1 : 0)
@@ -212,6 +217,7 @@ export function buildQueue(
     if (existing) {
       existing.tickets.push(e.ticket);
       existing.since = Math.min(existing.since, since);
+      existing.rank = Math.min(existing.rank, priorityRank(e.ticket.priority));
       existing.deferredAt = Math.min(existing.deferredAt, deferIdx);
       continue;
     }
@@ -221,6 +227,7 @@ export function buildQueue(
       options: e.ask?.options,
       deferredAt: deferIdx,
       since,
+      rank: priorityRank(e.ticket.priority),
     };
     drafts.push(draft);
     if (slot !== undefined) byKey.set(slot, draft);
@@ -231,7 +238,8 @@ export function buildQueue(
       .map((t) => t.id)
       .sort()
       .join(' '),
-    tickets: d.tickets,
+    // まとめて答えるときの順（1 件ずつ実行されるので、先に答えたものが先に動く）も、優先度の高い順
+    tickets: d.tickets.toSorted(byPriority),
     group: d.group,
     options: d.options,
     why: whyBefore(d, drafts, i),

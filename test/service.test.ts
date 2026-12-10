@@ -346,6 +346,61 @@ describe('TwinService.setTicketKind', () => {
   });
 });
 
+describe('TwinService.setTicketPriority', () => {
+  const withTickets = () => {
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-pri-')),
+    );
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const tracker = {
+      listTickets: async () => [
+        { id: 'me/app#1', repo: 'me/app', kind: 'bug' },
+      ],
+      getTicket: async () => ({ id: 'me/app#1', repo: 'me/app' }),
+      getComments: async () => [],
+      listPullRequests: async () => ({ pullRequests: [], errors: [] }),
+      viewer: async () => 'me',
+      listBranchFiles: async () => [],
+    } as unknown as Tracker;
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      { tracker, workspaces: {} as Workspaces },
+    );
+    return service;
+  };
+
+  it('本人の変更を記録して、一覧のチケットに付く', async () => {
+    const service = withTickets();
+    const set = await service.setTicketPriority('me/app#1', {
+      urgent: true,
+      important: false,
+    });
+    expect(set).toMatchObject({ urgent: true, important: false, by: 'owner' });
+    expect((await service.listTickets())[0]?.priority).toMatchObject({
+      urgent: true,
+      by: 'owner',
+    });
+  });
+
+  it('真偽値でないもの、設定に無い repo は断る', async () => {
+    const service = withTickets();
+    await expect(
+      service.setTicketPriority('me/app#1', {
+        urgent: 'x',
+        important: true,
+      } as never),
+    ).rejects.toThrow('急ぎと大事');
+    await expect(
+      service.setTicketPriority('other/repo#1', {
+        urgent: true,
+        important: true,
+      }),
+    ).rejects.toThrow('設定の repos にありません');
+  });
+});
+
 describe('TwinService.adoptTicket', () => {
   const adoptWith = (author: string) => {
     const adopted: unknown[] = [];

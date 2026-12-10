@@ -36,6 +36,8 @@ import { askTwin } from './chat';
 import { DefinitionsStore } from './definitions';
 import { readRepoRoutes } from './chat-routes';
 import { TicketRoutes } from './ticket-routes';
+import type { TicketPriority } from '../shared/priority';
+import { attachPriorities, recordOwnerPriority } from './ticket-priority';
 import type { RepoRoutes } from '../shared/repo-routes';
 import { loadChat } from './chat-store';
 import { ModelLock } from './readonly-model';
@@ -172,9 +174,12 @@ export class TwinService implements CoreRpc {
 
   async listTickets(): Promise<Ticket[]> {
     const { repos, defaults } = this.home.loadConfig();
-    return this.ticketRoutes.apply(
-      await this.tracker.listTickets(repos),
-      defaults.base_branch,
+    return attachPriorities(
+      this.home,
+      await this.ticketRoutes.apply(
+        await this.tracker.listTickets(repos),
+        defaults.base_branch,
+      ),
     );
   }
 
@@ -185,7 +190,8 @@ export class TwinService implements CoreRpc {
     const [ticket, comments, prs, owner] = await Promise.all([
       this.tracker
         .getTicket(ref)
-        .then((t) => this.ticketRoutes.applyOne(t, defaults.base_branch)),
+        .then((t) => this.ticketRoutes.applyOne(t, defaults.base_branch))
+        .then((t) => attachPriorities(this.home, [t])[0] as Ticket),
       this.tracker.getComments(ref),
       this.tracker.listPullRequests(
         repos,
@@ -441,6 +447,18 @@ export class TwinService implements CoreRpc {
     return stale && set.needsHuman
       ? this.tracker.setNeedsHuman(set, false)
       : set;
+  }
+
+  /**
+   * 優先度（急ぎ・大事）を本人の判断として記録する。アプリの記録だけを書き、GitHub には触れない。
+   * 本人が付けたものは、分身が後から書き換えない
+   */
+  async setTicketPriority(
+    id: string,
+    priority: { urgent: boolean; important: boolean },
+  ): Promise<TicketPriority> {
+    this.assertRepo(this.ref(id).repo);
+    return recordOwnerPriority(this.home, id, priority);
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {

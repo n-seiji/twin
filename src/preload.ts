@@ -65,6 +65,8 @@ const api: TwinApi = {
   adoptTicket: (id) => ipcRenderer.invoke('twin:adoptTicket', id),
   setTicketKind: (id, kind) =>
     ipcRenderer.invoke('twin:setTicketKind', id, kind),
+  setTicketPriority: (id, priority) =>
+    ipcRenderer.invoke('twin:setTicketPriority', id, priority),
   runTicket: (id) => ipcRenderer.invoke('twin:runTicket', id),
   answerTicket: (id, text, consultationId, permitOption) =>
     ipcRenderer.invoke(

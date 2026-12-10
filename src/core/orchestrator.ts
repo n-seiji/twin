@@ -102,6 +102,7 @@ import { chosenOption, isOwnerReply } from './chosen-option';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import { sanitizeLine, sanitizeProse } from './public-text';
 import { parseReviewGroups, saveReviewGroups } from './review-groups';
+import { recordTwinPriority } from './ticket-priority';
 import { parseTicketSummary, saveTicketSummary } from './ticket-summary';
 import { ghCli, type GhApi, type Tracker } from './tracker';
 import {
@@ -361,7 +362,7 @@ async function runTicketOnce(
 ): Promise<RunStatus> {
   const { workspaces, home, signal } = deps;
   const agent = deps.agent ?? runAgent;
-  const { kinds } = deps.definitions ?? DEFAULT_DEFINITIONS;
+  const { kinds, priority } = deps.definitions ?? DEFAULT_DEFINITIONS;
   // 種類はこの実行の開始時の定義で読む。途中で definitions.yaml が書き換わっても、ラベルから読む種類が途中で変わらないように
   const tracker = deps.tracker.withKinds(kinds);
   const exec = deps.exec ?? execTool;
@@ -771,7 +772,7 @@ async function runTicketOnce(
       }
       log('stage', '種類を振り分けます');
       const triage = await runAgentAs({
-        prompt: triagePrompt({ ticket, comments, kinds, routes }),
+        prompt: triagePrompt({ ticket, comments, kinds, routes, priority }),
         cwd: workspace,
         twinHome: home.dir,
         git: gitAccess,
@@ -807,6 +808,14 @@ async function runTicketOnce(
         triageComment(triage.output, skippedStages(route), ref.repo, kinds),
       );
       ticket = await tracker.setKind(ticket, triage.output.kind);
+      const { urgent, important } = triage.output;
+      if (typeof urgent === 'boolean' && typeof important === 'boolean')
+        recordTwinPriority(home, id, {
+          urgent,
+          important,
+          reason: triage.output.priority_reason ?? '',
+        });
+      else log('info', '優先度の判断が返らなかったので、未設定のままにします');
       if (!staleKind || !route.includes(ticket.stage))
         ticket = await tracker.setStage(ticket, route[0] as Stage);
       comments = await getComments();

@@ -1,9 +1,11 @@
 import {
+  DEFAULT_DEFINITIONS,
   DEFAULT_KINDS,
   findKind,
   kindName,
   reportsOnly,
   type KindDef,
+  type Priority,
 } from '../shared/definitions';
 import {
   HEADLINE_MAX,
@@ -519,6 +521,13 @@ export interface TriageOutput {
   reason: string;
   goal: string;
   smallest_change: string;
+  /**
+   * 優先度の判断（definitions.yaml の基準で）。アプリの記録にだけ残し、GitHub には書かない。
+   * 種類の振り分けを止めないよう、欠けていても壊れていても答えとしては成り立つ（記録するときに形を確かめる）
+   */
+  urgent?: boolean;
+  important?: boolean;
+  priority_reason?: string;
 }
 
 /** 答える種類は、定義にある id のどれか */
@@ -526,7 +535,15 @@ export const triageSchema = (kinds: readonly KindDef[]) =>
   ({
     type: 'object',
     additionalProperties: false,
-    required: ['kind', 'reason', 'goal', 'smallest_change'],
+    required: [
+      'kind',
+      'reason',
+      'goal',
+      'smallest_change',
+      'urgent',
+      'important',
+      'priority_reason',
+    ],
     properties: {
       kind: { type: 'string', enum: kinds.map((k) => k.id) },
       reason: { type: 'string', description: 'この種類にした理由を 1〜2 文で' },
@@ -535,6 +552,12 @@ export const triageSchema = (kinds: readonly KindDef[]) =>
         type: 'string',
         description:
           'goal を満たす最小の変更。やらないこと（スコープ外）も明記する。変更を作らない種類なら、調べる範囲と、変更しないこと',
+      },
+      urgent: { type: 'boolean', description: '急ぎの基準に当てはまるか' },
+      important: { type: 'boolean', description: '大事の基準に当てはまるか' },
+      priority_reason: {
+        type: 'string',
+        description: '急ぎ・大事をそう判断した理由を 1 行で',
       },
     },
   }) as const;
@@ -546,9 +569,12 @@ export function triagePrompt(i: {
   kinds?: readonly KindDef[];
   /** repo の手順（WORKFLOW.md の上書きを含む）。省くと、種類の既定の手順 */
   routes?: Routes;
+  /** 急ぎ・大事の基準（definitions.yaml）。省くと既定 */
+  priority?: Priority;
 }): string {
   const kinds = i.kinds ?? DEFAULT_KINDS;
   const routes = i.routes ?? routesOf(kinds);
+  const priority = i.priority ?? DEFAULT_DEFINITIONS.priority;
   const options = kinds
     .map((k) => {
       const stages = (routes[k.id] ?? k.route)
@@ -578,7 +604,13 @@ ${options}
 ${fallback ? `迷ったら ${fallback.id}（${fallback.name}）にする。` : ''}
 
 goal に「本人が望む状態」を 1 文で、smallest_change に「それを満たす最小の変更」と「やらないこと」を書く（コードを変えない種類なら、調べる範囲と変更しないこと）。頼まれた大きさに合わせる（1 行の依頼なら 1 行の変更）。
-reason に、その種類にした理由を書く。`;
+reason に、その種類にした理由を書く。
+
+## 優先度
+本人の基準に当てはめて、urgent（急ぎ）と important（大事）をそれぞれ true か false で答える。急ぎと大事は別の軸で、片方だけ true もありうる。種類の選び方には影響させない。
+- 急ぎ: ${priority.urgent}
+- 大事: ${priority.important}
+priority_reason に、そう判断した理由を 1 行で書く。基準に当てはまる根拠が Issue から読み取れなければ、false にする。`;
 }
 
 /** 答えの形を確かめる。kind が定義に無い id なら、振り分けは成り立たない（未判定のまま、警告して止める） */
