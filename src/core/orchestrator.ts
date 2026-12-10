@@ -809,13 +809,22 @@ async function runTicketOnce(
       );
       ticket = await tracker.setKind(ticket, triage.output.kind);
       const { urgent, important } = triage.output;
-      if (typeof urgent === 'boolean' && typeof important === 'boolean')
-        recordTwinPriority(home, id, {
-          urgent,
-          important,
-          reason: triage.output.priority_reason ?? '',
-        });
-      else log('info', '優先度の判断が返らなかったので、未設定のままにします');
+      if (typeof urgent === 'boolean' && typeof important === 'boolean') {
+        // 優先度は付け足しの記録。書けなくても、種類とステージは進める
+        try {
+          recordTwinPriority(home, id, {
+            urgent,
+            important,
+            reason: triage.output.priority_reason ?? '',
+          });
+        } catch (e) {
+          log(
+            'info',
+            `優先度を記録できませんでした（未設定のまま進めます）: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      } else
+        log('info', '優先度の判断が返らなかったので、未設定のままにします');
       if (!staleKind || !route.includes(ticket.stage))
         ticket = await tracker.setStage(ticket, route[0] as Stage);
       comments = await getComments();

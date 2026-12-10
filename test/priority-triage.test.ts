@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { hasStageLabel } from '../src/core/domain';
 import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
 import {
@@ -11,6 +12,7 @@ import {
 } from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import {
+  TICKET_PRIORITY_FILE,
   recordOwnerPriority,
   storedPriorities,
 } from '../src/core/ticket-priority';
@@ -148,5 +150,34 @@ describe('振り分けが優先度を記録する', () => {
     await run(g.gh, scriptedAgent([{ ...base, urgent: 'yes' }, stop]).agent);
     expect(g.issue.labels.map((l) => l.name)).toContain('twin:kind/docs');
     expect(storedPriorities(home)['me/app#1']).toBeUndefined();
+  });
+
+  it('優先度を書けなくても、種類は振り分けて先へ進み、警告を残す', async () => {
+    const g = untriaged();
+    const append = home.appendJsonl.bind(home);
+    vi.spyOn(home, 'appendJsonl').mockImplementation((file, row) => {
+      if (file === TICKET_PRIORITY_FILE) throw new Error('disk full');
+      return append(file, row);
+    });
+    const events: string[] = [];
+    await runTicket(
+      { repo: 'me/app', number: 1 },
+      {
+        tracker: new Tracker(g.gh),
+        workspaces,
+        home,
+        auth: { mode: 'subscription' },
+        signal: new AbortController().signal,
+        emit: (e) => events.push(e.text),
+        agent: scriptedAgent([
+          { ...base, urgent: true, important: true, priority_reason: 'r' },
+          stop,
+        ]).agent,
+        exec: fakeExec().exec,
+      },
+    );
+    expect(g.issue.labels.map((l) => l.name)).toContain('twin:kind/docs');
+    expect(hasStageLabel(g.issue.labels.map((l) => l.name))).toBe(true);
+    expect(events.join('\n')).toContain('優先度を記録できませんでした');
   });
 });
