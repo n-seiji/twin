@@ -377,7 +377,13 @@ export class DefinitionsStore {
     let current: string;
     try {
       current = fs.readFileSync(file, 'utf8');
-    } catch {
+    } catch (error) {
+      // 無いときだけ既定から作る。ほかの失敗（権限、ディレクトリなど）で既定を書くと、手で書いたものを消しかねない
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw new Error(
+          `${DEFINITIONS_FILE} を読めないため、書き換えを取りやめました（${reasons(error)}）`,
+          { cause: error },
+        );
       current = defaultDefinitionsText();
     }
     const next = editDefinitionsText(current, parsed.definitions);

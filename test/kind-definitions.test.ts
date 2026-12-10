@@ -79,13 +79,14 @@ describe('種類のラベル（定義にあるものだけが種類）', () => {
     ).toEqual(['twin', 'twin:review', 'twin:kind/refactor']);
   });
 
-  it('作るラベルは定義の種類。説明に名前と定義が入る', () => {
+  it('作るラベルは定義の種類。説明に入るのは名前だけ（定義の文は出さない）', () => {
     const defs = labelDefs(kinds);
     expect(defs.map((d) => d.name)).toContain('twin:kind/refactor');
     expect(defs.map((d) => d.name)).not.toContain('twin:kind/bug');
-    expect(
-      defs.find((d) => d.name === 'twin:kind/research')?.description,
-    ).toContain('リサーチ');
+    // 定義の文は本人の私的な文なので、GitHub のラベルの説明には出さない（名前だけ）
+    expect(defs.find((d) => d.name === 'twin:kind/research')?.description).toBe(
+      '種類: リサーチ',
+    );
     expect(
       defs.every((d) => d.description.length <= 100),
       'GitHub のラベルの説明の上限',
@@ -100,6 +101,13 @@ describe('手順', () => {
     expect(routeFor('refactor', routes)).toEqual(refactor.route);
     expect(routeFor(undefined, routes)).toEqual(feature.route);
     expect(routeFor('bug', routes)).toEqual(feature.route);
+  });
+
+  it('定義に無い種類の id が、Object のプロパティ名（constructor）でも、定義の先頭の種類の手順になる', () => {
+    expect(routeFor('constructor', routesOf(kinds))).toEqual(feature.route);
+    expect(widenKind('constructor', 'review', routesOf(kinds), kinds)).toBe(
+      undefined,
+    );
   });
 
   it('戻り先が手順に無いとき、コードを変える種類のうち、含む最小の手順へ広げる', () => {

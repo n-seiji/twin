@@ -321,6 +321,26 @@ describe('DefinitionsStore', () => {
     expect(store.state().warning).toBeUndefined();
   });
 
+  it('ファイルが無ければ既定から作って書く', () => {
+    const { home, store } = setup();
+    fs.rmSync(home.file('definitions.yaml'));
+    const next = {
+      ...DEFAULT_DEFINITIONS,
+      priority: { urgent: 'a', important: 'b' },
+    };
+    expect(store.save(next).definitions).toEqual(next);
+  });
+
+  it('ファイルを読めない（無い以外の失敗）ときは、既定で上書きせず、理由で断る', () => {
+    const { home, store } = setup();
+    fs.rmSync(home.file('definitions.yaml'));
+    fs.mkdirSync(home.file('definitions.yaml')); // 読もうとすると EISDIR
+    expect(() => store.save(DEFAULT_DEFINITIONS)).toThrow(
+      /definitions\.yaml.*読めない/,
+    );
+    expect(fs.statSync(home.file('definitions.yaml')).isDirectory()).toBe(true);
+  });
+
   it('起動のときから壊れていれば既定の定義で動く', () => {
     const home = new TwinHome(homeDir());
     home.ensure();

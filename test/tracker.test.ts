@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_KINDS } from '../src/shared/definitions';
 import { Tracker, retryTransient, type GhApi } from '../src/core/tracker';
 
 const failing = (errors: string[]): { gh: GhApi; calls: () => number } => {
@@ -251,6 +252,29 @@ describe('Tracker.listTickets', () => {
       [2, 'closed', 'done'],
       [1, 'open', 'review'],
     ]);
+  });
+});
+
+describe('Tracker.listTickets: 種類の定義は 1 回だけ読む', () => {
+  it('Issue の数に関わらず、定義の読み出しは 1 回（ファイルを Issue ごとに読まない）', async () => {
+    const issues = [1, 2, 3].map((n) => ({
+      number: n,
+      title: `t${n}`,
+      body: '',
+      html_url: `https://github.com/me/app/issues/${n}`,
+      state: 'open',
+      updated_at: '2026-12-02T00:00:00Z',
+      labels: [{ name: 'twin' }],
+    }));
+    const gh: GhApi = async (_m, path) =>
+      path.includes('state=open') ? issues : [];
+    let reads = 0;
+    const tracker = new Tracker(gh, () => {
+      reads++;
+      return DEFAULT_KINDS;
+    });
+    await tracker.listTickets(['me/app', 'me/other']);
+    expect(reads).toBe(1);
   });
 });
 

@@ -389,6 +389,14 @@ describe('Issue に書く見出しは、画面と同じステージの呼び名'
   });
 });
 
+describe('種類を広げた 1 行', () => {
+  it('元の種類が分からないとき、空の「」ではなく、手順の元になった先頭の種類を名指す', () => {
+    const line = routeComment(undefined, 'bug', 'implementation');
+    expect(line).not.toContain('「」');
+    expect(line).toContain('「機能」から「バグ」に広げました');
+  });
+});
+
 describe('Issue に書く文の細部', () => {
   it('相談の最後は、アプリで答える案内にする', () => {
     const body = escalationComment('e-1', 'agent', {

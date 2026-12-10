@@ -111,10 +111,8 @@ export const labelDefs = (kinds: readonly KindDef[]): LabelDef[] => [
   ...kinds.map((k) => ({
     name: kindLabel(k.id),
     color: 'e4e669',
-    description: `種類: ${k.name}（${k.definition}）`.slice(
-      0,
-      LABEL_DESCRIPTION_MAX,
-    ),
+    // 定義の文は本人の私的な文（Issue を見られる人にも見える GitHub のラベルには出さない）。名前だけ
+    description: `種類: ${k.name}`.slice(0, LABEL_DESCRIPTION_MAX),
   })),
   { name: NEEDS_HUMAN_LABEL, color: 'd93f0b', description: '本人の判断待ち' },
   { name: WONTDO_LABEL, color: 'cccccc', description: 'やらないと結論した' },
@@ -159,6 +157,10 @@ export function labelsForKind(labels: string[], kind: TicketKind): string[] {
 export const firstKindId = (routes: Routes): string | undefined =>
   Object.keys(routes)[0];
 
+/** 手順の持ち物だけを読む（種類の id が constructor などでも、Object のプロパティを手順と取り違えない） */
+export const ownRoute = (routes: Routes, kind: string): Stage[] | undefined =>
+  Object.hasOwn(routes, kind) ? routes[kind] : undefined;
+
 /**
  * 種類が未判定、または手順に無い種類のチケットは、定義の先頭の種類（既定では機能）の手順で進める。
  * 導入前のチケットも、これまでの機能の手順で今までどおり進む
@@ -167,7 +169,7 @@ export const routeFor = (
   kind: TicketKind | undefined,
   routes: Routes = DEFAULT_ROUTES,
 ): Stage[] => {
-  const own = kind === undefined ? undefined : routes[kind];
+  const own = kind === undefined ? undefined : ownRoute(routes, kind);
   if (own) return own;
   const first = firstKindId(routes);
   return first ? (routes[first] as Stage[]) : [...STAGES];
@@ -199,10 +201,11 @@ export function widenKind(
 ): TicketKind | undefined {
   if (routeFor(kind, routes).includes(to)) return undefined;
   const candidates = kinds
-    .filter((k) => k.changes !== 'none' && routes[k.id]?.includes(to))
+    .filter((k) => k.changes !== 'none' && ownRoute(routes, k.id)?.includes(to))
     .sort(
       (a, b) =>
-        (routes[a.id] as Stage[]).length - (routes[b.id] as Stage[]).length,
+        (ownRoute(routes, a.id) as Stage[]).length -
+        (ownRoute(routes, b.id) as Stage[]).length,
     );
   return (reportsOnly(kinds, kind) ? candidates.at(-1) : candidates[0])?.id;
 }

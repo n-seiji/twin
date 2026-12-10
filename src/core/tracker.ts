@@ -294,6 +294,7 @@ export class Tracker {
     now: Date = new Date(),
   ): Promise<Ticket[]> {
     const since = new Date(now.getTime() - CLOSED_WINDOW_MS).toISOString();
+    const kinds = this.kinds(); // 定義のファイルを Issue ごとに読まない
     const lists = await Promise.all(
       repos.map(async (repo) => {
         const base = `repos/${repo}/issues?labels=${BASE_LABEL}&per_page=100`;
@@ -304,12 +305,12 @@ export class Tracker {
         return [
           ...open
             .filter((i) => !i.pull_request)
-            .map((i) => toTicket(repo, i, this.kinds())),
+            .map((i) => toTicket(repo, i, kinds)),
           ...closed
             .filter((i) => !i.pull_request)
             .map(
               (i): Ticket => ({
-                ...toTicket(repo, i, this.kinds()),
+                ...toTicket(repo, i, kinds),
                 stage: 'done',
               }),
             ),
@@ -691,7 +692,7 @@ export class Tracker {
   async ensureLabels(repo: string): Promise<void> {
     // 種類を足したあとも作り直せるよう、作り終えた種類の組を覚える
     const signature = this.kinds()
-      .map((k) => `${k.id}:${k.name}:${k.definition}`)
+      .map((k) => `${k.id}:${k.name}`)
       .join('\n');
     if (this.labelsReady.get(repo) === signature) return;
     const existing = new Set(

@@ -143,8 +143,9 @@ function parseRoutes(
   const ignored: IgnoredRoute[] = [];
   const given = (raw ?? {}) as Record<string, unknown>;
   for (const { id: kind, changes } of kinds) {
-    if (!Array.isArray(given[kind])) continue;
-    const route = withDone((given[kind] as unknown[]).map(String) as Stage[]);
+    const asked = Object.hasOwn(given, kind) ? given[kind] : undefined;
+    if (!Array.isArray(asked)) continue;
+    const route = withDone((asked as unknown[]).map(String) as Stage[]);
     try {
       validateRoute(route);
       if (changes === 'none' && route.includes('implementation'))

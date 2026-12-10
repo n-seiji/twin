@@ -2,7 +2,7 @@ import { DEFAULT_KINDS, findKind, type KindDef } from '../shared/definitions';
 import type { Stage, TicketKind } from '../shared/types';
 import type { RawProposal } from '../shared/route-change';
 import { routeEquals } from '../shared/route-change';
-import { validateRoute, withDone, type Routes } from './domain';
+import { ownRoute, validateRoute, withDone, type Routes } from './domain';
 
 /**
  * 「分身に聞く」が出した手順の変更の提案を、カードにしてよいか決める（純粋な関数）。
@@ -62,7 +62,7 @@ export function validateProposal(
     return { ok: false, reason: NEEDS_A_STAGE };
   if (def.changes === 'none' && after.includes('implementation'))
     return { ok: false, reason: reportOnlyNoImplementation(def.name) };
-  const before = routes[kind];
+  const before = ownRoute(routes, kind);
   if (!before)
     return {
       ok: false,

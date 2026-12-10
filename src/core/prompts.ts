@@ -1012,7 +1012,7 @@ export function routeComment(
   kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): string {
   return `${marker('route', { kind: to })}
-${STAGE_LABEL[stage]}が要るので、種類を「${kindName(kinds, from)}」から「${kindName(kinds, to)}」に広げました。${FOOTER}`;
+${STAGE_LABEL[stage]}が要るので、種類を「${from === undefined ? (kinds[0]?.name ?? '未判定') : kindName(kinds, from)}」から「${kindName(kinds, to)}」に広げました。${FOOTER}`;
 }
 
 export function decisionComment(
