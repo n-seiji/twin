@@ -167,6 +167,11 @@ export function parseDefinitions(raw: unknown): Parsed {
     seen.add(kind.id);
     kinds.push(kind);
   });
+  // 先頭の種類は、種類が決まっていないチケットの受け皿。報告だけの種類だと、そのチケットがコードを変えられなくなる
+  if (kinds[0]?.changes === 'none')
+    errors.push(
+      `kinds[0]（先頭）は changes: none にできません。先頭の種類は、種類が決まっていないチケットの手順になるので、コードを変える種類を先頭に置いてください`,
+    );
 
   const priority = { ...DEFAULT_DEFINITIONS.priority };
   if (raw.priority !== undefined && raw.priority !== null) {
@@ -190,7 +195,8 @@ const HEADER = `twin の種類の定義。分身は、チケットを振り分�
   definition: どういうチケットがこの種類か（分身が読む）
   icon: ${KIND_ICONS.join(' / ')}
   color: ${KIND_COLORS.join(' / ')}（省くと無彩色）
-  kinds の先頭: 種類が決まっていないチケットは、先頭の種類の手順で進める。分身が迷ったときの種類にもなる
+  kinds の先頭: 種類が決まっていないチケットは、先頭の種類の手順で進める。分身が迷ったときの種類にもなる。
+                そのため先頭は changes: none にできない（コードを変える種類を置く）
   route: 通るステージ。problem, solutions, selection, implementation, review, report, done の順に、省くだけ
          （repo の WORKFLOW.md の routes.<id> で上書きできる）
   changes: none は、コードを変えず報告だけで終える種類（コミット・push・PR を出さない）。省くと、コードを変える`;

@@ -244,6 +244,36 @@ priority:
   });
 });
 
+describe('先頭の種類（種類が決まっていないチケットの受け皿）', () => {
+  it('先頭が changes: none の定義は断る。コードを変える種類を先頭に置くよう案内する', () => {
+    const e = errors({
+      kinds: [
+        kind({ id: 'research', route: ['problem', 'report'], changes: 'none' }),
+        kind(),
+      ],
+    });
+    expect(e).toHaveLength(1);
+    expect(e[0]).toContain('kinds[0]');
+    expect(e[0]).toContain('先頭');
+    expect(e[0]).toContain('changes: none');
+  });
+
+  it('先頭でなければ changes: none を置ける', () => {
+    expect(
+      ok({
+        kinds: [
+          kind(),
+          kind({
+            id: 'research',
+            route: ['problem', 'report'],
+            changes: 'none',
+          }),
+        ],
+      }).kinds,
+    ).toHaveLength(2);
+  });
+});
+
 describe('DefinitionsStore', () => {
   const setup = () => {
     const home = new TwinHome(homeDir());

@@ -70,7 +70,7 @@ export const DEFAULT_DEFINITIONS: Definitions = {
       id: 'feature',
       name: '機能',
       definition:
-        '新しい機能や今の動きの変更など、ほかのどれにも当てはまらないもの。要件や進め方を詰めてから作る',
+        'ほかのどれでもないもの。迷ったらこれにする（全ステージを通る）',
       icon: 'sparkle',
       color: 'blue',
       route: [
@@ -88,7 +88,7 @@ export const DEFAULT_DEFINITIONS: Definitions = {
       id: 'bug',
       name: 'バグ',
       definition:
-        '動いていた、または動くはずのものが壊れていて、あるべき振る舞いがはっきりしている',
+        '動いていた、または動くはずのものが壊れていて、あるべき振る舞いがはっきりしている。解決策・選択を省く',
       icon: 'bug',
       color: 'red',
       route: ['problem', 'implementation', 'review', 'report', 'done'],
@@ -98,7 +98,7 @@ export const DEFAULT_DEFINITIONS: Definitions = {
       id: 'docs',
       name: '記載の修正',
       definition:
-        'README やドキュメントの誤り・不足を直す。コードの動きは変えない',
+        'README・文言・コメントなど、書いてあることの変更で、振る舞いは変わらない。課題・解決策・選択を省き、実装から始める',
       icon: 'doc',
       color: 'green',
       route: ['implementation', 'review', 'report', 'done'],
@@ -107,7 +107,8 @@ export const DEFAULT_DEFINITIONS: Definitions = {
     {
       id: 'investigation',
       name: '調査',
-      definition: '原因や選択肢を調べて報告する。変更は作らない',
+      definition:
+        '本人が調べる・比べる・説明することを求めていて、変更は求めていない。調べて報告するだけで、コードは変えない',
       icon: 'search',
       color: 'purple',
       route: ['problem', 'report', 'done'],
