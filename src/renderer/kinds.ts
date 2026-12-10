@@ -2,6 +2,7 @@ import {
   DEFAULT_DEFINITIONS,
   type DefinitionsState,
   type KindDef,
+  type Priority,
 } from '../shared/definitions';
 
 /**
@@ -13,6 +14,9 @@ import {
 let state: DefinitionsState = { definitions: DEFAULT_DEFINITIONS };
 
 export const currentKinds = (): readonly KindDef[] => state.definitions.kinds;
+
+/** priority の文（種類の編集が保存するとき、そのまま返す。画面は書き換えない） */
+export const currentPriority = (): Priority => state.definitions.priority;
 
 /** 定義が読めなかったときの警告（使っているのは前の定義か既定）。無ければ undefined */
 export const definitionsWarning = (): string | undefined => state.warning;

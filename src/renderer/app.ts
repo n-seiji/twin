@@ -1,6 +1,7 @@
 import './style.css';
 import { mountConfig } from './config';
 import { mountMcp } from './mcp';
+import { mountKindEditor } from './kind-editor';
 import { mountProcedure } from './procedure-view';
 import { mountTickets } from './tickets';
 import { readinessProblem } from './readiness';
@@ -67,6 +68,7 @@ app.innerHTML = `
   <div class="detail" id="detail"></div>
 
   <div class="settings" id="settings" hidden>
+  <section id="kinds"></section>
   <section id="procedure"></section>
   <section id="delegation"></section>
   <section id="stopped"></section>
@@ -197,6 +199,7 @@ markNav();
 
 mountTickets(document.getElementById('tools') as HTMLElement, detail);
 const slot = (id: string) => document.getElementById(id) as HTMLElement;
+mountKindEditor(slot('kinds'));
 mountProcedure(slot('procedure'), slot('stopped'));
 mountConfig(
   {

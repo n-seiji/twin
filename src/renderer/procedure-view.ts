@@ -1,5 +1,5 @@
 import { STAGE_LABEL, type Stage } from '../shared/types';
-import { currentKinds, definitionsWarning, loadDefinitions } from './kinds';
+import { currentKinds, loadDefinitions } from './kinds';
 import { NOT_ASKED_HERE, STOPPED_HEADING, STOPPED_NOTE } from './autonomy';
 import { clear, el, errorText } from './dom';
 import {
@@ -181,11 +181,9 @@ export function mountProcedure(
       .then(
         (loaded) => {
           if (mine !== seq) return;
-          const warning = definitionsWarning();
           clear(
             section,
             el('h2', {}, '手順'),
-            warning ? el('p', { class: 'rt-problem' }, warning) : null,
             ...procedureView(buildProcedure(loaded, currentKinds())),
           );
           clear(stopped, ...stoppedView(loaded));

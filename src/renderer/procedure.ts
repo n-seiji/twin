@@ -39,7 +39,8 @@ export interface Procedure {
   repos: RepoProcedure[];
 }
 
-function lineOf(
+/** 種類の手順を、駅の列に置いた 1 行にする（手順の画面と、種類の編集が同じ線を描く） */
+export function lineOf(
   kind: TicketKind,
   name: string,
   route: Stage[],
