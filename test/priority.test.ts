@@ -15,7 +15,13 @@ import {
   buildQueue,
   deferConsultation,
 } from '../src/renderer/consultation-queue';
-import { byPriority, priorityRank, quadrantOf } from '../src/shared/priority';
+import {
+  byPriority,
+  groupByQuadrant,
+  priorityRank,
+  quadrantLabel,
+  quadrantOf,
+} from '../src/shared/priority';
 import type { Ticket } from '../src/shared/types';
 
 const home = () => {
@@ -66,6 +72,33 @@ describe('並べ方（純粋な関数）', () => {
     expect(priorityRank(undefined)).toBeGreaterThan(
       priorityRank(p(false, false)),
     );
+  });
+});
+
+describe('4 象限への分け', () => {
+  it('象限ごとに分け、付いていないものは未設定。欄の中は渡された順', () => {
+    const t = (id: string, priority?: ReturnType<typeof p>) => ({
+      id,
+      priority,
+    });
+    const g = groupByQuadrant([
+      t('a', p(true, false)),
+      t('b'),
+      t('c', p(true, false)),
+      t('d', p(false, true)),
+      t('e', p(true, true)),
+      t('f', p(false, false)),
+    ]);
+    expect(g.urgent.map((x) => x.id)).toEqual(['a', 'c']);
+    expect(g.unset.map((x) => x.id)).toEqual(['b']);
+    expect(g.important.map((x) => x.id)).toEqual(['d']);
+    expect(g.both.map((x) => x.id)).toEqual(['e']);
+    expect(g.neither.map((x) => x.id)).toEqual(['f']);
+  });
+
+  it('呼び名', () => {
+    expect(quadrantLabel(p(true, true))).toBe('急ぎ・大事');
+    expect(quadrantLabel(undefined)).toBe('未設定');
   });
 });
 

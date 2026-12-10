@@ -7,6 +7,7 @@ import {
   type TicketKind,
 } from '../shared/types';
 import { kindMark } from './kind-mark';
+import { priorityLine } from './priority-view';
 import { askGroupOf } from '../shared/ask-group';
 import { commentBody, pullRequestSection } from './body-view';
 import {
@@ -363,6 +364,7 @@ function paneHead(
       ),
     ),
     el('h2', { class: 'ticket-title' }, t.title),
+    priorityLine(t, args.refresh),
     // 「ここまでの流れ」は、AI レビューの結果、PR の増減、待ち始めた時刻を持つので、段落とは別に残す
     summaryBlock(
       detail.summary,

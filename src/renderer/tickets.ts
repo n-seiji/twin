@@ -34,14 +34,17 @@ import { buildDiagram, rowFor, type DiagramContext } from './diagram';
 import { diagramMap, idlePane } from './diagram-view';
 import { paneResizeHandle } from './pane-resize';
 import { ticketPane, type Pane } from './ticket-pane';
+import { priorityMap } from './priority-view';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
 import { createReviewWiring } from './review-wiring';
 import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
+  loadMapMode,
   loadView,
   reviewFromHash,
+  saveMapMode,
   saveView,
   ticketFromHash,
   ticketHash,
@@ -558,15 +561,52 @@ export function mountTickets(
       }),
   });
 
+  let mapMode = loadMapMode();
+  const modeSwitch = () =>
+    el(
+      'div',
+      { class: 'map-mode', role: 'group', 'aria-label': '表示' },
+      ...(
+        [
+          ['route', '路線図'],
+          ['priority', '優先'],
+        ] as const
+      ).map(([id, label]) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'map-mode-btn',
+            'aria-pressed': String(mapMode === id),
+            onclick: () => {
+              if (mapMode === id) return;
+              mapMode = id;
+              saveMapMode(id);
+              drawMap();
+            },
+          },
+          label,
+        ),
+      ),
+    );
   const drawMap = () => {
+    // 優先度を変えたら、一覧を読み直して、並びと象限を揃える
     clear(
       mapBox,
-      diagramMap({
-        diagram: buildDiagram(tickets, diagramContext()),
-        selected,
-        liveLine: liveLineOf,
-        select,
-      }),
+      modeSwitch(),
+      mapMode === 'priority'
+        ? priorityMap({
+            tickets,
+            selected,
+            select,
+            onSaved: () => reloadAfter(),
+          })
+        : diagramMap({
+            diagram: buildDiagram(tickets, diagramContext()),
+            selected,
+            liveLine: liveLineOf,
+            select,
+          }),
     );
   };
 
