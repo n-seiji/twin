@@ -171,7 +171,7 @@ export interface OrchestratorDeps {
   emit: (event: RunEvent) => void;
   /** テスト用に差し替えられるエージェント */
   agent?: typeof runAgent;
-  /** git と gh を呼ぶ（調査の後の確認、レビューと着地の前の確認）。テスト用に差し替えられる */
+  /** git と gh を呼ぶ（報告だけの種類の後の確認、レビューと着地の前の確認）。テスト用に差し替えられる */
   exec?: Exec;
   /** テスト用に差し替えられる、分身用の GitHub App のトークンの発行 */
   mintAgentToken?: (
@@ -578,13 +578,13 @@ async function runTicketOnce(
     return c?.recorded === true && c.label === label;
   };
   /**
-   * 調査を機能に広げてよいか。広げるとコミット、push、PR が許されるので、アプリで「機能として進める」を選んだ記録がある場合だけ。
+   * 報告だけの種類（changes: none）をコードを変える種類に広げてよいか。広げるとコミット、push、PR が許されるので、アプリで「機能として進める」を選んだ記録がある場合だけ。
    * Issue に直接書いた返信は、本人の名前で分身も書けるので使わない
    */
   const widenChosen = () => {
     const c = chosenFor('investigation_widen');
     if (c?.recorded !== true || c.label !== WIDEN_LABEL) return false;
-    // 1 回の答えで広げるのは 1 回だけ。広げたあとに種類が調査へ戻されたら、答えは使い切っている
+    // 1 回の答えで広げるのは 1 回だけ。広げたあとに種類が報告だけの種類へ戻されたら、答えは使い切っている
     const at = comments.findIndex((x) => x.id === c.reply.id);
     return !comments.some(
       (x, i) => i > at && x.author === owner && x.marker?.kind === 'route',
@@ -621,7 +621,7 @@ async function runTicketOnce(
     log('info', '本人の返答を受け取りました。続きから進めます');
   }
   /**
-   * 調査の広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める。
+   * 報告だけの種類の、広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める。
    * 毎回の実行で記録から決める（返答待ちを解いたあとに落ちても、次の実行で結果共有に進めるように）。
    * 広げない側の効果なので、Issue に直接書いた返信でも認める
    */
@@ -1020,8 +1020,9 @@ async function runTicketOnce(
       log('error', `PR #${prNumber} のタイトルと本文を更新できませんでした`);
   };
 
-  /** 調査はコミットも push もしない決まり。ガードをすり抜けた分を、git で確かめて記録する */
+  /** 報告だけの種類（changes: none）はコミットも push もしない決まり。ガードをすり抜けた分を、git で確かめて記録する */
   const verifyNoDelivery = async (workBranch: string, baseBranch: string) => {
+    const kindLabelName = () => kindName(kinds, (ticket as Ticket).kind);
     try {
       const ahead = (
         await git.ticket(['rev-list', '--count', `origin/${baseBranch}..HEAD`])
@@ -1032,15 +1033,18 @@ async function runTicketOnce(
       if (ahead !== '0')
         log(
           'error',
-          `調査なのに、作業ブランチにコミットが ${ahead} 件あります。内容を確かめてください`,
+          `「${kindLabelName()}」は報告だけの種類なのに、作業ブランチにコミットが ${ahead} 件あります。内容を確かめてください`,
         );
       if (pushed)
         log(
           'error',
-          `調査なのに、作業ブランチ（${workBranch}）が push されています。内容を確かめてください`,
+          `「${kindLabelName()}」は報告だけの種類なのに、作業ブランチ（${workBranch}）が push されています。内容を確かめてください`,
         );
     } catch (error) {
-      log('error', `調査の後の確認ができませんでした: ${String(error)}`);
+      log(
+        'error',
+        `報告だけの種類の後の確認ができませんでした: ${String(error)}`,
+      );
     }
   };
 
@@ -1248,7 +1252,7 @@ async function runTicketOnce(
         git: gitAccess,
         auth: deps.auth,
         grants: grantSession.entries.length ? grantSession : undefined,
-        // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
+        // 報告だけの種類を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
         // 届ける操作（コミット、push、PR）だけを止める
         // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
         guard: leadGuard,

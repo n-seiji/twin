@@ -45,7 +45,7 @@ describe('autonomy の言い方', () => {
 
   it('Issue を作ったあとに何が起きるかを、任せ方に合わせて書く', () => {
     expect(afterCreateNote('supervised')).toBe(
-      '分身がすぐ着手し、PR を出し、マージの前にあなたに聞きます。調査なら、報告を Issue にコメントします。',
+      '分身がすぐ着手し、PR を出し、マージの前にあなたに聞きます。報告だけの種類なら、報告を Issue にコメントします。',
     );
     expect(afterCreateNote('assist')).toContain(
       'PR は出さず、マージもしません',

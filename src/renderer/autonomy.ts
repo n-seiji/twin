@@ -26,17 +26,17 @@ export const AUTONOMY_OPTIONS: {
   },
 ];
 
-const INVESTIGATION_NOTE = '調査なら、報告を Issue にコメントします。';
+const REPORT_ONLY_NOTE = '報告だけの種類なら、報告を Issue にコメントします。';
 
 /** 新しい課題の Issue を作ったあとに何が起きるか */
 export function afterCreateNote(autonomy: Autonomy): string {
   switch (autonomy) {
     case 'assist':
-      return `分身がすぐ着手し、ブランチの中の作業まで進めます。PR は出さず、マージもしません。${INVESTIGATION_NOTE}`;
+      return `分身がすぐ着手し、ブランチの中の作業まで進めます。PR は出さず、マージもしません。${REPORT_ONLY_NOTE}`;
     case 'supervised':
-      return `分身がすぐ着手し、PR を出し、マージの前にあなたに聞きます。${INVESTIGATION_NOTE}`;
+      return `分身がすぐ着手し、PR を出し、マージの前にあなたに聞きます。${REPORT_ONLY_NOTE}`;
     case 'dark':
-      return `分身がすぐ着手し、マージまで進めます。人が見るべきと判断したときだけ、あなたに聞きます。${INVESTIGATION_NOTE}`;
+      return `分身がすぐ着手し、マージまで進めます。人が見るべきと判断したときだけ、あなたに聞きます。${REPORT_ONLY_NOTE}`;
   }
 }
 

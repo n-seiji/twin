@@ -356,6 +356,33 @@ describe('実行（orchestrator）', () => {
     expect(calls.every((c) => c.guard.noDelivery === true)).toBe(true);
   });
 
+  it('報告だけの種類のブランチにコミットや push が見つかったら、その種類の名前で記録する（「調査」と決め打ちしない）', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/research' }];
+    const events: RunEvent[] = [];
+    const { agent } = scriptedAgent([advance('調べた'), advance('まとめ')]);
+    await runTicket(
+      { repo: 'me/app', number: 1 },
+      {
+        tracker: new Tracker(g.gh, () => kinds),
+        workspaces,
+        home,
+        auth: { mode: 'subscription' },
+        signal: new AbortController().signal,
+        emit: (e) => events.push(e),
+        agent,
+        exec: fakeExec({ ahead: 2, pushed: 'abc refs/heads/twin/app-1' }).exec,
+        definitions: custom,
+      },
+    );
+    const errors = events.filter((e) => e.kind === 'error').map((e) => e.text);
+    expect(errors.length).toBeGreaterThanOrEqual(2);
+    for (const text of errors) {
+      expect(text).toContain('リサーチ');
+      expect(text).not.toContain('調査');
+    }
+  });
+
   it('コードを変える種類は止めない（結果共有を除く）', async () => {
     const g = fakeGitHub();
     g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/refactor' }];

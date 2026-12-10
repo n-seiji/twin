@@ -32,9 +32,9 @@ export interface GuardContext {
   baseBranch: string;
   /** 読み取りだけを許す（reviewer 用） */
   readOnly?: boolean;
-  /** コミット・push・PR を出させない（調査と結果共有）。確かめるためのコマンドは動かせる */
+  /** コミット・push・PR を出させない（報告だけの種類と結果共有）。確かめるためのコマンドは動かせる */
   noDelivery?: boolean;
-  /** 断る理由の言い方。無ければ調査 */
+  /** 断る理由の言い方。無ければ報告だけの種類 */
   noDeliveryReason?: 'report_only_kind' | 'report';
   /** escalation.always。WORKFLOW.md で絞れる */
   escalateOn?: EscalationKind[];
