@@ -406,6 +406,39 @@ describe('実行（orchestrator）', () => {
     expect(await run(g.gh, scriptedAgent([]).agent)).toBe('waiting');
   });
 
+  it('実行の途中で定義が書き換わっても、この実行は開始時の定義で種類を読む（報告だけの種類が、途中でコードを変える扱いにならない）', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/research' }];
+    // チケットを読んだ直後に、本人が definitions.yaml から「リサーチ」を消した
+    let live: readonly KindDef[] = kinds;
+    let reads = 0;
+    const gh: GhApi = async (method, url, body) => {
+      const r = await g.gh(method, url, body);
+      if (method === 'GET' && url === 'repos/me/app/issues/1' && ++reads === 1)
+        live = [feature, refactor];
+      return r;
+    };
+    const { agent, calls } = scriptedAgent([
+      () => ({ ok: false, error: 'stop-here' }),
+    ]);
+    await runTicket(
+      { repo: 'me/app', number: 1 },
+      {
+        tracker: new Tracker(gh, () => live),
+        workspaces,
+        home,
+        auth: { mode: 'subscription' },
+        signal: new AbortController().signal,
+        emit: () => {},
+        agent,
+        exec: fakeExec().exec,
+        definitions: custom,
+      },
+    );
+    expect(calls[0]?.guard.readOnly).toBeUndefined();
+    expect(calls[0]?.guard.noDelivery).toBe(true);
+  });
+
   it('消えた種類のチケットに、本人が種類を選ぶと、返答待ちが解けて続けられる', async () => {
     const g = fakeGitHub();
     g.issue.labels = [

@@ -259,8 +259,10 @@ export interface BranchPull {
 }
 
 export class Tracker {
-  private readonly labelsReady = new Map<string, string>();
+  private labelsReady = new Map<string, string>();
   private viewerLogin?: Promise<string>;
+  /** withKinds の元。本人の名前は元の Tracker が 1 度だけ読む */
+  private parent?: Tracker;
   private secrets: string[] = [];
 
   /**
@@ -271,6 +273,17 @@ export class Tracker {
     private readonly gh: GhApi,
     private readonly kinds: () => readonly KindDef[] = () => DEFAULT_KINDS,
   ) {}
+
+  /**
+   * 種類の定義を kinds に固定した Tracker（gh、ラベルの用意済みの記録、本人の名前は共有する）。
+   * 1 回の実行が、途中で定義ファイルが書き換わっても、ラベルから同じ種類を読み続けるために使う
+   */
+  withKinds(kinds: readonly KindDef[]): Tracker {
+    const bound = new Tracker(this.gh, () => kinds);
+    bound.labelsReady = this.labelsReady;
+    bound.parent = this;
+    return bound;
+  }
 
   /**
    * `twin` ラベルの付いた open の Issue（PR は除く）に加えて、直近 14 日に更新された closed の Issue。
@@ -786,6 +799,7 @@ export class Tracker {
 
   /** gh でログインしているユーザー（本人の返信を見分けるのに使う） */
   viewer(): Promise<string> {
+    if (this.parent) return this.parent.viewer();
     this.viewerLogin ??= (
       this.gh('GET', 'user') as Promise<{ login: string }>
     ).then(

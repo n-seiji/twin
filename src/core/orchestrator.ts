@@ -359,9 +359,11 @@ async function runTicketOnce(
   ref: TicketRef,
   deps: OrchestratorDeps,
 ): Promise<RunStatus> {
-  const { tracker, workspaces, home, signal } = deps;
+  const { workspaces, home, signal } = deps;
   const agent = deps.agent ?? runAgent;
   const { kinds } = deps.definitions ?? DEFAULT_DEFINITIONS;
+  // 種類はこの実行の開始時の定義で読む。途中で definitions.yaml が書き換わっても、ラベルから読む種類が途中で変わらないように
+  const tracker = deps.tracker.withKinds(kinds);
   const exec = deps.exec ?? execTool;
   // エージェントが書いたコードを動かすコマンド。使えないときは失敗させ、サンドボックスの外では動かさない
   const sandboxed = (
