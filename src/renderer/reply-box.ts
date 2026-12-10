@@ -47,7 +47,12 @@ export function replyBox(
     rows: '1',
     'aria-label': label,
   });
-  const send = el('button', { type: 'submit', class: 'chat-send' }, '送る');
+  const send = el(
+    'button',
+    { type: 'submit', class: 'chat-send' },
+    '送る',
+    el('kbd', { 'aria-hidden': 'true' }, '↵'),
+  );
   const later = el('button', { type: 'button', class: 'link' }, 'あとで');
   const chips = el('div', { class: 'chat-examples', hidden: true });
   const form = el(

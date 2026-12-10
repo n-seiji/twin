@@ -8,6 +8,7 @@ import {
   type TicketDetail,
   type TicketKind,
 } from '../shared/types';
+import { kindMark } from './kind-mark';
 import { askGroupOf } from '../shared/ask-group';
 import { commentBody, pullRequestSection } from './body-view';
 import {
@@ -341,6 +342,7 @@ function paneHead(
     el(
       'div',
       { class: 'pane-meta' },
+      kindMark(t.kind),
       el('span', { class: 'pane-id' }, row.label),
       kindSelect(t, running, args.refresh),
       openLink('Issue', t.url),

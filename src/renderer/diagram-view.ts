@@ -2,6 +2,7 @@ import { STAGE_LABEL, type Stage, type Ticket } from '../shared/types';
 import type { Diagram, Mark, Row } from './diagram';
 import { agoLabel, repoName } from './home';
 import { el } from './dom';
+import { kindMark } from './kind-mark';
 
 /** ダイヤの左（全チケットの路線図）と、何も選んでいないときの右の面の描画。値は必ず textContent で入れる */
 
@@ -53,6 +54,7 @@ function rowButton(
       'aria-pressed': String(selected),
       onclick: () => select(t.id),
     },
+    kindMark(t.kind),
     el('span', { class: 'dg-id', title: t.id }, row.label),
     el(
       'span',
@@ -66,21 +68,25 @@ function rowButton(
       ),
       noteLine(row, liveLine),
     ),
-    ...row.cells.map((c) => {
-      const lines = c.mark
-        ? `${c.first ? '' : ' l'}${c.last ? '' : ' r'}${c.inkLeft ? ' il' : ''}${c.inkRight ? ' ir' : ''}`
-        : c.line
-          ? ` thru${c.inkLeft ? ' il' : ''}`
-          : '';
-      return el(
-        'span',
-        {
-          class: `dg-cell${lines}`,
-          title: STAGE_LABEL[c.stage],
-        },
-        c.mark ? markEl(c.mark, c.stage) : null,
-      );
-    }),
+    el(
+      'span',
+      { class: 'dg-track', 'aria-hidden': 'true' },
+      ...row.cells.map((c) => {
+        const lines = c.mark
+          ? `${c.first ? '' : ' l'}${c.last ? '' : ' r'}${c.inkLeft ? ' il' : ''}${c.inkRight ? ' ir' : ''}`
+          : c.line
+            ? ` thru${c.inkLeft ? ' il' : ''}`
+            : '';
+        return el(
+          'span',
+          {
+            class: `dg-cell${lines}`,
+            title: STAGE_LABEL[c.stage],
+          },
+          c.mark ? markEl(c.mark, c.stage) : null,
+        );
+      }),
+    ),
   );
 }
 
@@ -102,11 +108,14 @@ export function diagramMap(args: {
       'div',
       { class: 'dg-cols', 'aria-hidden': 'true' },
       el('span'),
-      el('span'),
-      ...diagram.stations.map((s) => el('span', {}, STAGE_LABEL[s])),
+      el(
+        'span',
+        { class: 'dg-stations' },
+        ...diagram.stations.map((s) => el('span', {}, STAGE_LABEL[s])),
+      ),
     ),
     ...diagram.groups.flatMap((g) => [
-      el('h3', { class: 'dg-kind' }, g.title),
+      el('h3', { class: 'dg-kind' }, kindMark(g.kind), g.title),
       ...g.rows.map((r) =>
         rowButton(r, r.ticket.id === selected, liveLine, select),
       ),

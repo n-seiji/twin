@@ -13,7 +13,7 @@ import type {
   LoginEvent,
 } from '../shared/types';
 
-// 画面の枠: 上の帯に、ホーム・ダイヤ・手順と任せ方の 3 つの行き先と道具、その下に選んだ画面。
+// 画面の枠: 左のサイドバーに、ホーム・ダイヤ・手順と任せ方の 3 つの行き先と道具、右に選んだ画面。
 
 const CHECKS: { id: CheckId; title: string }[] = [
   { id: 'tools', title: 'mise で入れたツールを見つけられるか' },
@@ -31,19 +31,34 @@ const STATUS_LABEL: Record<CheckResult['status'], string> = {
   skipped: '省略',
 };
 
+// サイドバーの印。線 1.4px の 16px。色は文字に従う
+const icon = (path: string) =>
+  `<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${path}</svg>`;
+const NAV_ICON = {
+  home: icon(
+    '<path d="M2.5 7 8 2.5 13.5 7v6a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5Z" stroke-linejoin="round"/><path d="M6.5 13.5v-4h3v4"/>',
+  ),
+  diagram: icon(
+    '<path d="M2 5h12M2 11h12"/><circle cx="5" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="10" cy="11" r="1.6" fill="currentColor" stroke="none"/>',
+  ),
+  trust: icon(
+    '<path d="M3 4h10M3 8h10M3 12h10"/><circle cx="6" cy="4" r="1.4" fill="var(--side)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--side)"/><circle cx="5" cy="12" r="1.4" fill="var(--side)"/>',
+  ),
+};
+
 const app = document.getElementById('app') as HTMLDivElement;
 app.innerHTML = `
   <div class="layout">
-  <header class="topbar">
+  <aside class="side">
     <span class="brand">twin</span>
     <nav class="nav" aria-label="画面">
-      <button type="button" id="homeButton" class="nav-item">ホーム<i id="waitingMark" class="mk judgement" role="img" aria-label="返事を待っている相談" hidden></i><b id="waitingCount" class="waiting-count" hidden></b></button>
-      <button type="button" id="diagramButton" class="nav-item">ダイヤ</button>
-      <button type="button" id="trustButton" class="nav-item">手順と任せ方</button>
+      <button type="button" id="homeButton" class="nav-item">${NAV_ICON.home}ホーム<b id="waitingCount" class="waiting-count" role="status" aria-label="返事を待っている相談" hidden></b></button>
+      <button type="button" id="diagramButton" class="nav-item">${NAV_ICON.diagram}ダイヤ</button>
+      <button type="button" id="trustButton" class="nav-item">${NAV_ICON.trust}手順と任せ方</button>
     </nav>
-    <div class="topbar-tools" id="tools"></div>
-    <span id="overview" class="muted"></span>
-  </header>
+    <div class="side-tools" id="tools"></div>
+    <span id="overview" class="budget"></span>
+  </aside>
   <main class="main" id="main">
   <div class="readiness" id="readiness" role="status" hidden>
     <span id="readinessText"></span>
@@ -155,12 +170,11 @@ window.addEventListener('twin:view', (event) => {
   view = (event as CustomEvent<{ view: 'home' | 'diagram' }>).detail.view;
   showSettings(false);
 });
-// 返事を待っている相談の数。「ホーム」の横に、朱の四角と数を出す（無いときは出さない）
-const waitingMark = document.getElementById('waitingMark') as HTMLElement;
+// 返事を待っている相談の数。「ホーム」の横に、朱の札で数を出す（無いときは出さない）
 const waitingCount = document.getElementById('waitingCount') as HTMLElement;
 window.addEventListener('twin:waiting', (event) => {
   const count = (event as CustomEvent<{ count: number }>).detail.count;
-  waitingMark.hidden = waitingCount.hidden = count === 0;
+  waitingCount.hidden = count === 0;
   waitingCount.textContent = String(count);
 });
 homeButton.addEventListener('click', () =>
