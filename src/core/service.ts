@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { findKind, type DefinitionsState } from '../shared/definitions';
+import {
+  findKind,
+  type Definitions,
+  type DefinitionsState,
+} from '../shared/definitions';
 import {
   type AuthCredentials,
   type CoreRpc,
@@ -170,6 +174,11 @@ export class TwinService implements CoreRpc {
   /** 種類の定義（definitions.yaml）。読めないときは、使っている定義と警告 */
   async definitions(): Promise<DefinitionsState> {
     return this.definitionsStore.state();
+  }
+
+  /** 種類の定義を検証して書く。誤りは理由つきで投げる（画面から来た値は、ここで初めて信じる） */
+  async saveDefinitions(definitions: Definitions): Promise<DefinitionsState> {
+    return this.definitionsStore.save(definitions);
   }
 
   async listTickets(): Promise<Ticket[]> {

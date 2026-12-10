@@ -5,7 +5,7 @@ import type { RecordedOperation } from './operations';
 import type { PermitOffer } from './permit';
 import type { TicketPriority } from './priority';
 import type { ReplyInterpretation } from './reply';
-import type { DefinitionsState } from './definitions';
+import type { Definitions, DefinitionsState } from './definitions';
 import type { RepoRoutes } from './repo-routes';
 import type { ChatProposal } from './route-change';
 import type { TicketDiffResult } from './ticket-diff';
@@ -308,6 +308,8 @@ export interface CoreRpc {
   repoRoutes(): Promise<RepoRoutes[]>;
   /** 種類の定義（definitions.yaml）。読めないときは使っている定義と警告 */
   definitions(): Promise<DefinitionsState>;
+  /** 種類の定義を検証して書く（コメントとキーの順は残る）。誤りは理由つきで投げる */
+  saveDefinitions(definitions: Definitions): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。Issue のコメントだけを読む */
@@ -449,6 +451,8 @@ export interface TwinApi {
   repoRoutes(): Promise<RepoRoutes[]>;
   /** 種類の定義（definitions.yaml）。読めないときは使っている定義と警告 */
   definitions(): Promise<DefinitionsState>;
+  /** 種類の定義を検証して書く（コメントとキーの順は残る）。誤りは理由つきで投げる */
+  saveDefinitions(definitions: Definitions): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。ホームの「あなたの番」用 */

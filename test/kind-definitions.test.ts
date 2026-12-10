@@ -560,4 +560,51 @@ describe('種類の定義の RPC', () => {
       '知らない種類',
     );
   });
+
+  it('画面から保存すると、ファイルに反映され、コメントと priority の文は変わらない', async () => {
+    const { home, service } = setup();
+    const file = home.file('definitions.yaml');
+    const before = fs.readFileSync(file, 'utf8');
+    const current = (await service.definitions()).definitions;
+    const state = await service.saveDefinitions({
+      ...current,
+      kinds: [
+        { ...current.kinds[0]!, name: '新機能', color: undefined },
+        ...current.kinds.slice(1),
+        refactor,
+      ],
+    });
+    expect(state.definitions.kinds.map((k) => k.name)).toEqual([
+      '新機能',
+      'バグ',
+      '記載の修正',
+      '調査',
+      '整理',
+    ]);
+    expect(state.definitions.kinds[0]?.color).toBeUndefined();
+    expect(state.definitions.priority).toEqual(current.priority);
+    const after = fs.readFileSync(file, 'utf8');
+    // 先頭のコメント（書式の説明）と priority の節は、そのまま残る
+    expect(after.split('kinds:')[0]).toBe(before.split('kinds:')[0]);
+    expect(after.slice(after.indexOf('priority:'))).toBe(
+      before.slice(before.indexOf('priority:')),
+    );
+    expect((await service.definitions()).definitions).toEqual(
+      state.definitions,
+    );
+  });
+
+  it('画面から来た誤った定義は、書かずに、どこが誤りかを理由に入れて断る', async () => {
+    const { home, service } = setup();
+    const file = home.file('definitions.yaml');
+    const before = fs.readFileSync(file, 'utf8');
+    const current = (await service.definitions()).definitions;
+    await expect(
+      service.saveDefinitions({
+        ...current,
+        kinds: [{ ...current.kinds[0]!, icon: 'rocket' as never }],
+      }),
+    ).rejects.toThrow(/kinds\[0\]\.icon/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
 });
