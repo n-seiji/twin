@@ -12,6 +12,7 @@ import {
 import { TwinHome } from '../src/core/home';
 import {
   DEFAULT_DEFINITIONS,
+  DEFINITIONS_CHANGED,
   type Definitions,
   type KindDef,
 } from '../src/shared/definitions';
@@ -283,7 +284,8 @@ describe('DefinitionsStore', () => {
 
   it('ふだんは読み込んだ定義を返す。警告は無い', () => {
     const { store } = setup();
-    expect(store.state()).toEqual({ definitions: DEFAULT_DEFINITIONS });
+    expect(store.state()).toMatchObject({ definitions: DEFAULT_DEFINITIONS });
+    expect(store.state().warning).toBeUndefined();
   });
 
   it('手で編集したファイルを、次に読むときに反映する', () => {
@@ -328,14 +330,14 @@ describe('DefinitionsStore', () => {
       ...DEFAULT_DEFINITIONS,
       priority: { urgent: 'a', important: 'b' },
     };
-    expect(store.save(next).definitions).toEqual(next);
+    expect(store.save(next, undefined).definitions).toEqual(next);
   });
 
   it('ファイルを読めない（無い以外の失敗）ときは、既定で上書きせず、理由で断る', () => {
     const { home, store } = setup();
     fs.rmSync(home.file('definitions.yaml'));
     fs.mkdirSync(home.file('definitions.yaml')); // 読もうとすると EISDIR
-    expect(() => store.save(DEFAULT_DEFINITIONS)).toThrow(
+    expect(() => store.save(DEFAULT_DEFINITIONS, undefined)).toThrow(
       /definitions\.yaml.*読めない/,
     );
     expect(fs.statSync(home.file('definitions.yaml')).isDirectory()).toBe(true);
@@ -362,25 +364,111 @@ describe('DefinitionsStore', () => {
     const { home, store } = setup();
     const d = structuredClone(DEFAULT_DEFINITIONS);
     d.kinds.push(kind());
-    const saved = store.save(d);
+    const saved = store.save(d, store.state().version);
     expect(saved.definitions.kinds.map((k) => k.id)).toContain('refactor');
     const text = fs.readFileSync(home.file('definitions.yaml'), 'utf8');
     expect(text).toContain('id: refactor');
     expect(text).toMatch(/^#/);
 
     const before = fs.readFileSync(home.file('definitions.yaml'), 'utf8');
-    expect(() => store.save({ ...d, kinds: [kind({ id: 'NG!' })] })).toThrow(
-      /id/,
-    );
+    expect(() =>
+      store.save({ ...d, kinds: [kind({ id: 'NG!' })] }, store.state().version),
+    ).toThrow(/id/);
     expect(fs.readFileSync(home.file('definitions.yaml'), 'utf8')).toBe(before);
   });
 
   it('壊れているファイルへの save は、上書きせずに投げる（手で書いたものを消さない）', () => {
     const { home, store } = setup();
     fs.writeFileSync(home.file('definitions.yaml'), 'kinds: [\n');
-    expect(() => store.save(DEFAULT_DEFINITIONS)).toThrow(/読め/);
+    expect(() =>
+      store.save(DEFAULT_DEFINITIONS, store.state().version),
+    ).toThrow(/読め/);
     expect(fs.readFileSync(home.file('definitions.yaml'), 'utf8')).toBe(
       'kinds: [\n',
     );
+  });
+
+  it('読んだあとにファイルが変わっていたら、書かずに断る（手で直した分を、古い下書きで消さない）', () => {
+    const { home, store } = setup();
+    const read = store.state().version;
+    expect(read).toBeDefined();
+    const edited = `${defaultDefinitionsText()}# 手で足した\n`;
+    fs.writeFileSync(home.file('definitions.yaml'), edited);
+    expect(() => store.save(DEFAULT_DEFINITIONS, read)).toThrow(
+      DEFINITIONS_CHANGED,
+    );
+    expect(fs.readFileSync(home.file('definitions.yaml'), 'utf8')).toBe(edited);
+    // 読み直した版なら通る
+    expect(() =>
+      store.save(DEFAULT_DEFINITIONS, store.state().version),
+    ).not.toThrow();
+  });
+
+  it('読んだときに無かったファイルが、あとから作られていても断る', () => {
+    const { home, store } = setup();
+    fs.rmSync(home.file('definitions.yaml'));
+    expect(store.state().version).toBeUndefined();
+    fs.writeFileSync(home.file('definitions.yaml'), defaultDefinitionsText());
+    expect(() => store.save(DEFAULT_DEFINITIONS, undefined)).toThrow(
+      DEFINITIONS_CHANGED,
+    );
+  });
+
+  describe('報告だけの種類が、コードを変える種類になる保存', () => {
+    const report = kind({
+      id: 'report',
+      route: ['problem', 'report', 'done'],
+      changes: 'none',
+    });
+    const withReport = (extra: KindDef[] = []): Definitions => ({
+      ...DEFAULT_DEFINITIONS,
+      kinds: [...DEFAULT_DEFINITIONS.kinds.slice(0, 3), report, ...extra],
+    });
+    const seeded = () => {
+      const { home, store } = setup();
+      store.save(withReport(), store.state().version);
+      return { home, store };
+    };
+
+    it('編集で changes: none から code にした id を返す', () => {
+      const { store } = seeded();
+      const next = withReport();
+      next.kinds[3] = {
+        ...report,
+        route: ['problem', 'implementation', 'review', 'report', 'done'],
+        changes: 'code',
+      };
+      expect(
+        store.save(next, store.state().version).becameCodeChanging,
+      ).toEqual(['report']);
+    });
+
+    it('消して同じ id で足し直しても返す', () => {
+      const { store } = seeded();
+      const next = withReport();
+      next.kinds.splice(3, 1);
+      next.kinds.push(
+        kind({
+          id: 'report',
+          route: ['problem', 'implementation', 'review', 'report', 'done'],
+        }),
+      );
+      expect(
+        store.save(next, store.state().version).becameCodeChanging,
+      ).toEqual(['report']);
+    });
+
+    it('消しただけ、報告だけのまま、もともとコードを変える種類は返さない', () => {
+      const { store } = seeded();
+      const removed = withReport();
+      removed.kinds.splice(3, 1);
+      expect(
+        store.save(removed, store.state().version).becameCodeChanging,
+      ).toEqual([]);
+      const added = withReport([kind({ id: 'brand-new' })]);
+      expect(
+        store.save(added, store.state().version).becameCodeChanging,
+      ).toEqual([]);
+    });
   });
 });

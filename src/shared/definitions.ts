@@ -62,7 +62,14 @@ export interface Definitions {
 export interface DefinitionsState {
   definitions: Definitions;
   warning?: string;
+  /** 読んだファイルの版（本文のハッシュ）。画面は保存のとき、これを返して「読んだあとに変わっていないか」を確かめさせる。ファイルが無い・読めないときは無い */
+  version?: string;
+  /** 保存の結果だけにある。報告だけから、コードを変えるものになった種類の id（進んでいるチケットのコミット・PR 禁止が外れる） */
+  becameCodeChanging?: string[];
 }
+
+/** 読んだあとにファイルが変わっていたときの、保存を断る文に必ず入れる言葉（画面が見分ける） */
+export const DEFINITIONS_CHANGED = 'ファイルが変わりました';
 
 export const DEFAULT_DEFINITIONS: Definitions = {
   kinds: [

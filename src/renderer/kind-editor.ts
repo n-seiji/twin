@@ -1,4 +1,5 @@
 import {
+  DEFINITIONS_CHANGED,
   KIND_COLORS,
   KIND_ICONS,
   KIND_ID,
@@ -11,8 +12,10 @@ import { clear, el, errorText, restoreFocus } from './dom';
 import {
   STAGE_ORDER,
   addKind,
+  becomingCodeChanging,
   canMoveKind,
   explainSaveError,
+  idProblem,
   moveKind,
   openTicketCount,
   removeKind,
@@ -27,6 +30,7 @@ import { kindMarkOf } from './kind-mark';
 import {
   currentKinds,
   currentPriority,
+  currentVersion,
   definitionsWarning,
   loadDefinitions,
   setDefinitions,
@@ -62,6 +66,9 @@ const COLOR_LABEL: Record<KindColor, string> = {
 const FIRST_NOTE =
   '先頭の種類は、種類が決まっていないチケットの受け皿です。そのため報告だけにはできません';
 
+const NOW_CODE_NOTE =
+  '次の実行から、このチケットでもコミットや PR を出せるようになります';
+
 const REMOVED_NOTE =
   'まだ進めていないチケットは振り分け直され、もう進んでいるものは止まって、種類を選び直すよう聞きます';
 
@@ -78,31 +85,74 @@ interface Removal {
 export function mountKindEditor(root: HTMLElement): void {
   /** 最後に保存した（または読んだ）種類。下書きとの差で、変更の有無を決める */
   let saved: readonly KindDef[] = currentKinds();
+  /** 下書きのもとにしたファイルの版。保存で core に返し、読んだあとに手で直されていたら断ってもらう */
+  let baseVersion = currentVersion();
   let draft: KindDef[] = [...saved];
   let removals: Removal[] = [];
   let errors: string[] = [];
   let status = '';
+  let notice = '';
+  let stale = false;
   let saving = false;
   const open = new Set<string>();
+  /** 報告だけからコードを変えるものにした、保存済みの種類の、開いているチケットの数 */
+  const codeCounts = new Map<string, Count>();
+  /** 使えない id を入力されたとき、その入力（下書きの id は変えないので、入力欄に残す分）。キーは下書きの id */
+  const rejectedIds = new Map<string, string>();
 
   const dirty = () => !sameKinds(draft, saved);
   const isSaved = (id: string) => saved.some((k) => k.id === id);
+  /** 新しい種類の id にできないもの: 保存してある種類と、消す予定の種類 */
+  const reservedIds = (): string[] => [
+    ...saved.map((k) => k.id),
+    ...removals.map((r) => r.item.kind.id),
+  ];
   const change = (next: KindDef[]) => {
     draft = next;
     status = '';
+    notice = '';
   };
 
-  function adopt(kinds: readonly KindDef[]): void {
+  function adopt(kinds: readonly KindDef[], version = baseVersion): void {
     saved = kinds;
+    baseVersion = version;
     draft = [...kinds];
     removals = [];
     errors = [];
+    codeCounts.clear();
+    rejectedIds.clear();
   }
 
   async function reload(): Promise<void> {
     await loadDefinitions();
-    // 書きかけの変更は、読み直しで失わない
-    if (!dirty() && !saving) adopt(currentKinds());
+    // 書きかけの変更は、読み直しで失わない（版も、下書きのもとにしたままにする）
+    if (!dirty() && !saving) adopt(currentKinds(), currentVersion());
+    render();
+  }
+
+  /** ファイルが変わっていたとき、下書きを捨てて、いまのファイルを読み直す */
+  async function discardAndReload(): Promise<void> {
+    await loadDefinitions();
+    adopt(currentKinds(), currentVersion());
+    stale = false;
+    status = '';
+    render();
+  }
+
+  /** 報告だけをコードを変えるものにしたとき、その種類の開いているチケットの数を調べる */
+  async function countOpen(id: string): Promise<void> {
+    const count: Count = { state: 'loading' };
+    codeCounts.set(id, count);
+    render();
+    let result: Count;
+    try {
+      const tickets = await window.twin.listTickets();
+      result = { state: 'known', open: openTicketCount(tickets, id) };
+    } catch (error) {
+      result = { state: 'failed', why: errorText(error) };
+    }
+    // 調べている間に切り替え直されていたら、古い答えは捨てる
+    if (codeCounts.get(id) === count) codeCounts.set(id, result);
     render();
   }
 
@@ -110,6 +160,8 @@ export function mountKindEditor(root: HTMLElement): void {
     const { rest, removed } = removeKind(draft, id);
     change(rest);
     open.delete(id);
+    rejectedIds.delete(id);
+    codeCounts.delete(id);
     // 保存前に足しただけの種類は、チケットが持っていないので、何も出さずに消す
     if (!isSaved(id)) return render();
     const removal: Removal = { item: removed, count: { state: 'loading' } };
@@ -133,20 +185,29 @@ export function mountKindEditor(root: HTMLElement): void {
   async function save(): Promise<void> {
     saving = true;
     errors = [];
+    notice = '';
     status = '保存しています…';
     render();
     try {
-      const next = await window.twin.saveDefinitions({
-        kinds: draft,
-        priority: currentPriority(),
-      });
+      const next = await window.twin.saveDefinitions(
+        { kinds: draft, priority: currentPriority() },
+        baseVersion,
+      );
       setDefinitions(next);
-      adopt(next.definitions.kinds);
+      adopt(next.definitions.kinds, next.version);
+      stale = false;
       status = '保存しました';
+      const names = (next.becameCodeChanging ?? []).map(
+        (id) => next.definitions.kinds.find((k) => k.id === id)?.name ?? id,
+      );
+      if (names.length)
+        notice = `報告だけだった ${names.map((n) => `「${n}」`).join('')} が、コードを変える種類になりました。この種類で進んでいるチケットも、次の実行からコミットや PR を出せるようになります`;
       // 手順の表とダイヤの一覧は、新しい定義で描き直す
       window.dispatchEvent(new CustomEvent('twin:config'));
     } catch (error) {
-      errors = explainSaveError(errorText(error), draft);
+      const message = errorText(error);
+      stale = message.includes(DEFINITIONS_CHANGED);
+      errors = stale ? [] : explainSaveError(message, draft);
       status = '';
     } finally {
       saving = false;
@@ -156,13 +217,19 @@ export function mountKindEditor(root: HTMLElement): void {
 
   // ---- 部品 ----
 
-  const field = (label: string, control: HTMLElement, hint?: string) =>
+  const field = (
+    label: string,
+    control: HTMLElement,
+    hint?: string | HTMLElement,
+  ) =>
     el(
       'div',
       { class: 'ke-field' },
       el('span', { class: 'ke-label' }, label),
       el('div', { class: 'ke-control' }, control),
-      hint ? el('p', { class: 'muted ke-hint' }, hint) : null,
+      typeof hint === 'string'
+        ? el('p', { class: 'muted ke-hint' }, hint)
+        : (hint ?? null),
     );
 
   function picks<T extends string>(
@@ -290,10 +357,7 @@ export function mountKindEditor(root: HTMLElement): void {
           title: text,
           'data-key': `${k.id}:move:${delta}`,
           disabled: !canMoveKind(draft, id, delta),
-          onclick: (e) => {
-            // summary の中のボタンなので、押しても開閉しない
-            e.preventDefault();
-            e.stopPropagation();
+          onclick: () => {
             change(moveKind(draft, id, delta));
             render();
           },
@@ -337,6 +401,10 @@ export function mountKindEditor(root: HTMLElement): void {
           const value = (e.target as HTMLSelectElement)
             .value as KindDef['changes'];
           change(updateKind(draft, id, { changes: value }));
+          // 保存してある報告だけの種類をコードを変えるものにするなら、進んでいるチケットへの影響を先に見せる
+          if (becomingCodeChanging(saved, draft).includes(id))
+            void countOpen(id);
+          else codeCounts.delete(id);
           render();
         },
       },
@@ -356,6 +424,22 @@ export function mountKindEditor(root: HTMLElement): void {
       ),
     );
 
+    const idHint = el('p', { class: 'muted ke-hint', 'aria-live': 'polite' });
+    const showIdHint = (problem: string | undefined, current: string) => {
+      idHint.classList.toggle('ke-bad', problem !== undefined);
+      idHint.textContent =
+        problem ??
+        (KIND_ID.test(current)
+          ? 'ラベル twin:kind/<id> に使います。半角の英小文字・数字・ハイフン'
+          : '半角の英小文字・数字・ハイフンで書きます');
+    };
+    const rejected = rejectedIds.get(k.id);
+    showIdHint(
+      rejected === undefined
+        ? undefined
+        : idProblem(draft, k.id, rejected, reservedIds()),
+      rejected ?? k.id,
+    );
     const idField = isSaved(k.id)
       ? field(
           'id',
@@ -374,22 +458,49 @@ export function mountKindEditor(root: HTMLElement): void {
           'id',
           el('input', {
             type: 'text',
-            value: k.id,
+            value: rejected ?? k.id,
             maxlength: '40',
             'aria-label': 'id',
+            'aria-invalid': String(rejected !== undefined),
             oninput: (e) => {
-              const value = (e.target as HTMLInputElement).value;
+              const input = e.target as HTMLInputElement;
+              const value = input.value;
+              const problem = idProblem(draft, id, value, reservedIds());
+              showIdHint(problem, value);
+              input.setAttribute('aria-invalid', String(problem !== undefined));
+              if (problem) {
+                // 下書きの id は変えない。保存は、使える id になるまで止める
+                rejectedIds.set(id, value);
+                return syncBar();
+              }
+              rejectedIds.delete(id);
               const wasOpen = open.delete(id);
-              change(setKindId(draft, id, value));
+              change(setKindId(draft, id, value, reservedIds()));
               id = value;
               if (wasOpen) open.add(id);
               syncBar();
             },
           }),
-          KIND_ID.test(k.id)
-            ? 'ラベル twin:kind/<id> に使います。半角の英小文字・数字・ハイフン'
-            : '半角の英小文字・数字・ハイフンで書きます',
+          idHint,
         );
+
+    const codeCount = codeCounts.get(k.id);
+    const codeNote =
+      becomingCodeChanging(saved, draft).includes(k.id) && codeCount
+        ? el(
+            'p',
+            { class: 'muted ke-hint', role: 'status' },
+            `${
+              codeCount.state === 'loading'
+                ? 'チケットの数を調べています…'
+                : codeCount.state === 'failed'
+                  ? `チケットの数を調べられませんでした（${codeCount.why}）`
+                  : codeCount.open === 0
+                    ? '開いているチケットはありません'
+                    : `開いているチケットが ${codeCount.open} 件、この種類です`
+            }。${NOW_CODE_NOTE}`,
+          )
+        : undefined;
 
     const details = el(
       'details',
@@ -407,12 +518,6 @@ export function mountKindEditor(root: HTMLElement): void {
         kindMarkOf(k),
         nameLabel,
         definitionLabel,
-        el(
-          'span',
-          { class: 'ke-moves' },
-          move(-1, '上へ', '↑'),
-          move(1, '下へ', '↓'),
-        ),
       ),
       el(
         'div',
@@ -461,7 +566,11 @@ export function mountKindEditor(root: HTMLElement): void {
             },
           ),
         ),
-        field('変更', changes, index === 0 ? FIRST_NOTE : undefined),
+        field(
+          '変更',
+          changes,
+          codeNote ?? (index === 0 ? FIRST_NOTE : undefined),
+        ),
         field('手順', routeEditor(k)),
         el(
           'div',
@@ -478,7 +587,18 @@ export function mountKindEditor(root: HTMLElement): void {
         ),
       ),
     );
-    return details;
+    // 並べ替えのボタンは summary の外に置く（summary の中のボタンは、読み上げと操作が混ざる）
+    return el(
+      'div',
+      { class: 'ke-item' },
+      details,
+      el(
+        'span',
+        { class: 'ke-moves' },
+        move(-1, '上へ', '↑'),
+        move(1, '下へ', '↓'),
+      ),
+    );
   }
 
   function removalNote(r: Removal): HTMLElement {
@@ -531,11 +651,13 @@ export function mountKindEditor(root: HTMLElement): void {
     '変更を戻す',
   );
   const statusText = el('span', { class: 'muted', role: 'status' });
+  const dirtyNote = el('span', { class: 'ke-dirty', role: 'status' });
 
   function syncBar(): void {
-    saveButton.disabled = saving || !dirty();
+    saveButton.disabled = saving || !dirty() || rejectedIds.size > 0;
     revertButton.disabled = saving || !dirty();
     statusText.textContent = status;
+    dirtyNote.textContent = dirty() ? '保存していない変更があります' : '';
   }
 
   function render(): void {
@@ -543,7 +665,7 @@ export function mountKindEditor(root: HTMLElement): void {
     const warning = definitionsWarning();
     clear(
       root,
-      el('h2', {}, '種類'),
+      el('div', { class: 'ke-head' }, el('h2', {}, '種類'), dirtyNote),
       el(
         'p',
         { class: 'muted ke-intro' },
@@ -556,6 +678,22 @@ export function mountKindEditor(root: HTMLElement): void {
             'ul',
             { class: 'ke-removals', 'aria-label': '消す種類' },
             ...removals.map(removalNote),
+          )
+        : null,
+      stale
+        ? el(
+            'div',
+            { class: 'ke-errors', role: 'alert' },
+            el('p', {}, 'ファイルが変わりました。読み直してから直してください'),
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'secondary small',
+                onclick: () => void discardAndReload(),
+              },
+              '読み直す',
+            ),
           )
         : null,
       errors.length
@@ -575,7 +713,7 @@ export function mountKindEditor(root: HTMLElement): void {
             class: 'secondary',
             disabled: saving,
             onclick: () => {
-              const next = addKind(draft);
+              const next = addKind(draft, reservedIds());
               change(next);
               open.add(next.at(-1)!.id);
               render();
@@ -587,6 +725,9 @@ export function mountKindEditor(root: HTMLElement): void {
         saveButton,
         statusText,
       ),
+      notice
+        ? el('p', { class: 'muted ke-hint', role: 'status' }, notice)
+        : null,
     );
     syncBar();
     // 描き直しで、触っていた欄の位置を失わない

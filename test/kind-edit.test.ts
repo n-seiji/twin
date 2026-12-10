@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_DEFINITIONS, type KindDef } from '../src/shared/definitions';
 import {
   addKind,
+  becomingCodeChanging,
   explainSaveError,
+  idProblem,
   moveKind,
   openTicketCount,
   removeKind,
@@ -108,10 +110,55 @@ describe('変更の有無', () => {
     expect(sameKinds(kinds, kinds.slice(0, 3))).toBe(false);
   });
 
-  it('保存前の種類の id だけ、付け替えられる', () => {
-    expect(ids(setKindId(addKind(kinds), 'new-kind', 'refactor')).at(-1)).toBe(
-      'refactor',
+  it('保存前の種類の id は、付け替えられる', () => {
+    expect(
+      ids(setKindId(addKind(kinds), 'new-kind', 'refactor', [])).at(-1),
+    ).toBe('refactor');
+  });
+
+  it('保存してある種類と、消す予定の種類の id は、新しい種類に使えない', () => {
+    const reserved = ['investigation'];
+    const draft = removeKind(kinds, 'investigation').rest;
+    // 足すときの id も避ける
+    expect(ids(addKind(draft, ['new-kind', 'new-kind-2'])).at(-1)).toBe(
+      'new-kind-3',
     );
+    const added = addKind(draft, reserved);
+    expect(
+      ids(setKindId(added, 'new-kind', 'investigation', reserved)),
+    ).toEqual(ids(added));
+    // 消していない保存済みの種類の id も同じ
+    expect(
+      ids(setKindId(added, 'new-kind', 'bug', ['bug', 'investigation'])),
+    ).toEqual(ids(added));
+    expect(idProblem(added, 'new-kind', 'investigation', reserved)).toMatch(
+      /使えません/,
+    );
+    expect(idProblem(added, 'new-kind', 'docs', [])).toMatch(/使えません/);
+    expect(idProblem(added, 'new-kind', 'fresh', reserved)).toBeUndefined();
+    // 自分の今の id に戻すのは問題ない
+    expect(idProblem(added, 'new-kind', 'new-kind', reserved)).toBeUndefined();
+  });
+});
+
+describe('報告だけからコードを変えるものへ', () => {
+  it('保存してある報告だけの種類を code にした id だけ返す', () => {
+    const draft = updateKind(
+      updateKind(kinds, 'investigation', { changes: 'code' }),
+      'bug',
+      { name: '不具合' },
+    );
+    expect(becomingCodeChanging(kinds, draft)).toEqual(['investigation']);
+    expect(becomingCodeChanging(kinds, kinds)).toEqual([]);
+    // 消して足し直しても（id が同じなら）同じ扱い
+    expect(
+      becomingCodeChanging(
+        kinds,
+        addKind(removeKind(kinds, 'investigation').rest).map((k) =>
+          k.id === 'new-kind' ? { ...k, id: 'investigation' } : k,
+        ),
+      ),
+    ).toEqual(['investigation']);
   });
 });
 

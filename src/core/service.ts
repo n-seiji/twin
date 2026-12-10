@@ -176,9 +176,12 @@ export class TwinService implements CoreRpc {
     return this.definitionsStore.state();
   }
 
-  /** 種類の定義を検証して書く。誤りは理由つきで投げる（画面から来た値は、ここで初めて信じる） */
-  async saveDefinitions(definitions: Definitions): Promise<DefinitionsState> {
-    return this.definitionsStore.save(definitions);
+  /** 種類の定義を検証して書く。誤りと、読んだあとのファイルの変更は理由つきで投げる（画面から来た値は、ここで初めて信じる） */
+  async saveDefinitions(
+    definitions: Definitions,
+    version: string | undefined,
+  ): Promise<DefinitionsState> {
+    return this.definitionsStore.save(definitions, version);
   }
 
   async listTickets(): Promise<Ticket[]> {

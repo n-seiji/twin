@@ -309,7 +309,10 @@ export interface CoreRpc {
   /** 種類の定義（definitions.yaml）。読めないときは使っている定義と警告 */
   definitions(): Promise<DefinitionsState>;
   /** 種類の定義を検証して書く（コメントとキーの順は残る）。誤りは理由つきで投げる */
-  saveDefinitions(definitions: Definitions): Promise<DefinitionsState>;
+  saveDefinitions(
+    definitions: Definitions,
+    version: string | undefined,
+  ): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。Issue のコメントだけを読む */
@@ -452,7 +455,10 @@ export interface TwinApi {
   /** 種類の定義（definitions.yaml）。読めないときは使っている定義と警告 */
   definitions(): Promise<DefinitionsState>;
   /** 種類の定義を検証して書く（コメントとキーの順は残る）。誤りは理由つきで投げる */
-  saveDefinitions(definitions: Definitions): Promise<DefinitionsState>;
+  saveDefinitions(
+    definitions: Definitions,
+    version: string | undefined,
+  ): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。ホームの「あなたの番」用 */

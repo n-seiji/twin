@@ -20,9 +20,15 @@ export const STAGE_ORDER: readonly Stage[] = [
 
 const NEW_ID = 'new-kind';
 
-/** 末尾に足す、コードを変える種類。id は既存と重ならない。定義は本人が書く（空のままだと保存で断られる） */
-export function addKind(kinds: readonly KindDef[]): KindDef[] {
-  const taken = new Set(kinds.map((k) => k.id));
+/**
+ * 末尾に足す、コードを変える種類。id は下書きにあるものとも、reserved（保存してある種類と、消す予定の種類）とも重ならない。
+ * 定義は本人が書く（空のままだと保存で断られる）
+ */
+export function addKind(
+  kinds: readonly KindDef[],
+  reserved: Iterable<string> = [],
+): KindDef[] {
+  const taken = new Set([...kinds.map((k) => k.id), ...reserved]);
   let id = NEW_ID;
   for (let n = 2; taken.has(id); n += 1) id = `${NEW_ID}-${n}`;
   return [
@@ -117,12 +123,48 @@ export function removeKind(
   };
 }
 
-/** まだ保存していない種類の id を付け替える（保存した種類の id はラベルに使われているので、画面から変えさせない） */
+/**
+ * 新しい種類の id にできない理由。無ければ undefined。
+ * 保存してある種類や消す予定の種類の id は、使えない。同じ id で足し直すと、報告だけだった種類が
+ * コードを変える種類として戻り、進んでいるチケットの「種類が消えた」扱いも、コミット・PR の禁止も効かなくなる
+ */
+export function idProblem(
+  kinds: readonly KindDef[],
+  id: string,
+  next: string,
+  reserved: Iterable<string>,
+): string | undefined {
+  if (next === id) return undefined;
+  if (new Set(reserved).has(next))
+    return `${next} は、保存してある種類（または消す種類）の id なので使えません`;
+  if (kinds.some((k) => k.id === next))
+    return `${next} は、ほかの種類が使っているので使えません`;
+  return undefined;
+}
+
+/** まだ保存していない種類の id を付け替える（保存した種類の id はラベルに使われているので、画面から変えさせない）。使えない id なら、そのままの一覧を返す */
 export const setKindId = (
   kinds: readonly KindDef[],
   id: string,
   next: string,
-): KindDef[] => kinds.map((k) => (k.id === id ? { ...k, id: next } : k));
+  reserved: Iterable<string>,
+): KindDef[] =>
+  idProblem(kinds, id, next, reserved)
+    ? [...kinds]
+    : kinds.map((k) => (k.id === id ? { ...k, id: next } : k));
+
+/** 保存してある報告だけの種類のうち、下書きでコードを変えるものになっている種類の id */
+export const becomingCodeChanging = (
+  saved: readonly KindDef[],
+  draft: readonly KindDef[],
+): string[] =>
+  saved
+    .filter(
+      (s) =>
+        s.changes === 'none' &&
+        draft.some((d) => d.id === s.id && d.changes === 'code'),
+    )
+    .map((s) => s.id);
 
 /** 2 つの一覧が同じ内容か（キーの順や、色の有無の持ち方によらない） */
 export const sameKinds = (

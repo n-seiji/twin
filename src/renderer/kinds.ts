@@ -18,6 +18,9 @@ export const currentKinds = (): readonly KindDef[] => state.definitions.kinds;
 /** priority の文（種類の編集が保存するとき、そのまま返す。画面は書き換えない） */
 export const currentPriority = (): Priority => state.definitions.priority;
 
+/** 読んだファイルの版。保存のとき core に返す（読んだあとに手で直されていないかの確認用） */
+export const currentVersion = (): string | undefined => state.version;
+
 /** 定義が読めなかったときの警告（使っているのは前の定義か既定）。無ければ undefined */
 export const definitionsWarning = (): string | undefined => state.warning;
 

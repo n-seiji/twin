@@ -1744,8 +1744,32 @@ p.rt-repo-name {
   border-top: 1px solid var(--line);
 }
 
-.ke-kind {
+.ke-item {
+  position: relative;
   border-bottom: 1px solid var(--line);
+}
+
+.ke-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.ke-dirty {
+  font-size: 12px;
+  color: var(--warn);
+}
+
+.ke-bad {
+  color: var(--fail);
+}
+
+div.ke-errors {
+  padding-left: 0;
+}
+
+div.ke-errors p {
+  margin: 0 0 6px;
 }
 
 .ke-sum {
@@ -1753,7 +1777,7 @@ p.rt-repo-name {
   align-items: center;
   gap: 10px;
   min-height: 40px;
-  padding: 0 4px;
+  padding: 0 64px 0 4px;
   border-radius: var(--radius);
   cursor: pointer;
   list-style: none;
@@ -1782,8 +1806,10 @@ p.rt-repo-name {
 }
 
 .ke-moves {
+  position: absolute;
+  top: 8px;
+  right: 4px;
   display: flex;
-  flex: none;
   gap: 4px;
 }
 

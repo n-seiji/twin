@@ -278,8 +278,10 @@ ipcMain.handle('twin:logout', () => requestLoginStatus('logout'));
 ipcMain.handle('twin:overview', () => rpc('overview'));
 ipcMain.handle('twin:repoRoutes', () => rpc('repoRoutes'));
 ipcMain.handle('twin:definitions', () => rpc('definitions'));
-ipcMain.handle('twin:saveDefinitions', (_e, definitions: Definitions) =>
-  rpc('saveDefinitions', definitions),
+ipcMain.handle(
+  'twin:saveDefinitions',
+  (_e, definitions: Definitions, version: string | undefined) =>
+    rpc('saveDefinitions', definitions, version),
 );
 ipcMain.handle('twin:saveConfig', (_e, config: TwinConfig) =>
   rpc('saveConfig', config),

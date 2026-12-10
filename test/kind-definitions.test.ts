@@ -40,6 +40,11 @@ import {
   scriptedAgent,
 } from './helpers';
 
+const seedDefinitions = (home: TwinHome, defs: Definitions) => {
+  const store = new DefinitionsStore(home);
+  store.save(defs, store.state().version);
+};
+
 /** 本人が定義した種類: 調査（既定と同じ印）の代わりに「リサーチ」、コードを変える「整理」、既定の機能 */
 const research: KindDef = {
   id: 'research',
@@ -482,7 +487,7 @@ describe('実行（orchestrator）', () => {
       { name: 'twin:problem' },
       { name: 'twin:needs-human' },
     ];
-    new DefinitionsStore(home).save(custom);
+    seedDefinitions(home, custom);
     const service = new TwinService(
       home,
       { onRunEvent: () => {}, onRunState: () => {} },
@@ -537,7 +542,7 @@ describe('種類の定義の RPC', () => {
       kinds: [refactor, research],
       priority: { urgent: '今日中', important: '大事' },
     };
-    new DefinitionsStore(home).save(next);
+    seedDefinitions(home, next);
     expect((await service.definitions()).definitions).toEqual(next);
   });
 
@@ -545,7 +550,7 @@ describe('種類の定義の RPC', () => {
     const { home } = setup();
     const before = fs.readFileSync(home.file('definitions.yaml'), 'utf8');
     expect(() =>
-      new DefinitionsStore(home).save({
+      seedDefinitions(home, {
         kinds: [{ ...refactor, icon: 'rocket' as never }],
         priority: DEFAULT_DEFINITIONS.priority,
       }),
@@ -555,7 +560,7 @@ describe('種類の定義の RPC', () => {
 
   it('種類を変える操作は、定義にある種類だけ受ける', async () => {
     const { home, service } = setup();
-    new DefinitionsStore(home).save(custom);
+    seedDefinitions(home, custom);
     await expect(service.setTicketKind('me/app#1', 'bug')).rejects.toThrow(
       '知らない種類',
     );
@@ -565,15 +570,19 @@ describe('種類の定義の RPC', () => {
     const { home, service } = setup();
     const file = home.file('definitions.yaml');
     const before = fs.readFileSync(file, 'utf8');
-    const current = (await service.definitions()).definitions;
-    const state = await service.saveDefinitions({
-      ...current,
-      kinds: [
-        { ...current.kinds[0]!, name: '新機能', color: undefined },
-        ...current.kinds.slice(1),
-        refactor,
-      ],
-    });
+    const read = await service.definitions();
+    const current = read.definitions;
+    const state = await service.saveDefinitions(
+      {
+        ...current,
+        kinds: [
+          { ...current.kinds[0]!, name: '新機能', color: undefined },
+          ...current.kinds.slice(1),
+          refactor,
+        ],
+      },
+      read.version,
+    );
     expect(state.definitions.kinds.map((k) => k.name)).toEqual([
       '新機能',
       'バグ',
@@ -598,13 +607,29 @@ describe('種類の定義の RPC', () => {
     const { home, service } = setup();
     const file = home.file('definitions.yaml');
     const before = fs.readFileSync(file, 'utf8');
-    const current = (await service.definitions()).definitions;
+    const read = await service.definitions();
+    const current = read.definitions;
     await expect(
-      service.saveDefinitions({
-        ...current,
-        kinds: [{ ...current.kinds[0]!, icon: 'rocket' as never }],
-      }),
+      service.saveDefinitions(
+        {
+          ...current,
+          kinds: [{ ...current.kinds[0]!, icon: 'rocket' as never }],
+        },
+        read.version,
+      ),
     ).rejects.toThrow(/kinds\[0\]\.icon/);
     expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('画面が読んだあとに手で直されたファイルは、画面からの保存で上書きしない', async () => {
+    const { home, service } = setup();
+    const file = home.file('definitions.yaml');
+    const read = await service.definitions();
+    const edited = `${fs.readFileSync(file, 'utf8')}# 手で足した\n`;
+    fs.writeFileSync(file, edited);
+    await expect(
+      service.saveDefinitions(read.definitions, read.version),
+    ).rejects.toThrow('変わりました');
+    expect(fs.readFileSync(file, 'utf8')).toBe(edited);
   });
 });

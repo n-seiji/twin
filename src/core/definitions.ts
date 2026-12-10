@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import YAML from 'yaml';
 import {
   DEFAULT_DEFINITIONS,
+  DEFINITIONS_CHANGED,
   KIND_COLORS,
   KIND_ICONS,
   KIND_ID,
@@ -320,6 +322,9 @@ export function editDefinitionsText(
 
 // ---- ストア ----
 
+const versionOf = (text: string): string =>
+  createHash('sha256').update(text).digest('hex');
+
 const reasons = (e: unknown): string =>
   e instanceof Error ? e.message : String(e);
 
@@ -343,7 +348,7 @@ export class DefinitionsStore {
     }
     if (source === this.lastText) return this.last;
     this.lastText = source;
-    this.last = this.interpret(source);
+    this.last = { ...this.interpret(source), version: versionOf(source) };
     return this.last;
   }
 
@@ -368,13 +373,18 @@ export class DefinitionsStore {
     };
   }
 
-  /** 検証して書く。不正なら書かずに理由で投げる。読めないファイルは、手で書いたものを消さないよう上書きしない */
-  save(defs: Definitions): DefinitionsState {
+  /**
+   * 検証して書く。不正なら書かずに理由で投げる。読めないファイルは、手で書いたものを消さないよう上書きしない。
+   * base は、画面が読んだときの版（state().version）。いまのファイルがそれと違えば、手で直した分を古い下書きで消さないよう断る。
+   * 返す becameCodeChanging は、報告だけだった種類がコードを変えるものになった id（消して同じ id で足し直した場合も含む）
+   */
+  save(defs: Definitions, base: string | undefined): DefinitionsState {
     const parsed = parseDefinitions(defs);
     if ('errors' in parsed)
       throw new Error(`定義に誤りがあります:\n- ${parsed.errors.join('\n- ')}`);
     const file = this.home.file(DEFINITIONS_FILE);
     let current: string;
+    let missing = false;
     try {
       current = fs.readFileSync(file, 'utf8');
     } catch (error) {
@@ -385,7 +395,13 @@ export class DefinitionsStore {
           { cause: error },
         );
       current = defaultDefinitionsText();
+      missing = true;
     }
+    if ((missing ? undefined : versionOf(current)) !== base)
+      throw new Error(
+        `${DEFINITIONS_FILE} は、読み込んだあとに変わりました。${DEFINITIONS_CHANGED}。読み直してから直してください`,
+      );
+    const before = this.state().definitions.kinds;
     const next = editDefinitionsText(current, parsed.definitions);
     if (next !== current) {
       const tmp = `${file}.tmp`;
@@ -393,6 +409,15 @@ export class DefinitionsStore {
       fs.renameSync(tmp, file);
     }
     this.lastText = undefined;
-    return this.state();
+    const becameCodeChanging = before
+      .filter(
+        (k) =>
+          k.changes === 'none' &&
+          parsed.definitions.kinds.some(
+            (n) => n.id === k.id && n.changes === 'code',
+          ),
+      )
+      .map((k) => k.id);
+    return { ...this.state(), becameCodeChanging };
   }
 }
