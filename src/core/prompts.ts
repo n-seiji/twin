@@ -1,8 +1,13 @@
 import {
+  DEFAULT_KINDS,
+  findKind,
+  kindName,
+  reportsOnly,
+  type KindDef,
+} from '../shared/definitions';
+import {
   HEADLINE_MAX,
-  KIND_NAME,
   STAGE_LABEL,
-  TICKET_KINDS,
   type Autonomy,
   type Stage,
   type Ticket,
@@ -11,7 +16,7 @@ import {
 } from '../shared/types';
 import { EXPLAIN_CAVEAT } from '../shared/escalation';
 import { escapeForDisplay } from '../shared/printable';
-import { marker } from './domain';
+import { marker, routesOf, firstKindId, type Routes } from './domain';
 import { isSameRepoUrl, sanitizeLine, sanitizeProse } from './public-text';
 
 /**
@@ -86,8 +91,8 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - コードは変更しない。ここで書くのは要約だけ（コミットと push は止められる）`,
 };
 
-/** 調査（investigation）の ① と ⑥。変更せず、確かめたことと未確認を分けて報告する */
-const INVESTIGATION_GUIDE: Partial<Record<Exclude<Stage, 'done'>, string>> = {
+/** 変更を作らない種類（changes: none）の ① と ⑥。変更せず、確かめたことと未確認を分けて報告する */
+const REPORT_ONLY_GUIDE: Partial<Record<Exclude<Stage, 'done'>, string>> = {
   problem: `依頼された内容を調べ、分かったことを報告するための調査。変更はしない。
 - コミット、push、PR は出さない（止められる）。リポジトリのコードを直すこともしない
 - 確かめるためなら、作業場所でコマンドを動かしてよい（依存の install、build、実行、再現用の一時ファイル）。生成物が作業場所に残るのは構わない
@@ -102,9 +107,8 @@ const INVESTIGATION_GUIDE: Partial<Record<Exclude<Stage, 'done'>, string>> = {
 - 次のタスク候補: 1 行ずつ。やるかどうかは本人が決める`,
 };
 
-const stageGuide = (stage: Exclude<Stage, 'done'>, kind?: TicketKind) =>
-  (kind === 'investigation' && INVESTIGATION_GUIDE[stage]) ||
-  STAGE_GUIDE[stage];
+const stageGuide = (stage: Exclude<Stage, 'done'>, reportOnly: boolean) =>
+  (reportOnly && REPORT_ONLY_GUIDE[stage]) || STAGE_GUIDE[stage];
 
 const PR_FORMAT = `pull_request.title は \`type: 説明\`（type は feat / fix / refactor / docs / test / chore / perf / ci）、120 文字まで。pull_request.body は次の見出しをこの順に使い、各節は 40 行まで、書くことが無い節は省く。4000 文字まで。
   - ## 理由
@@ -185,6 +189,8 @@ export interface StagePromptInput {
   /** ① か振り分けで決めたゴールと最小の変更 */
   scope?: Scope;
   kind?: TicketKind;
+  /** いま定義されている種類（definitions.yaml）。省くと既定 */
+  kinds?: readonly KindDef[];
   /** このチケットが通るステージ */
   route?: Stage[];
   /** 本人が許可した操作（この実行だけ、1 回だけ）。プログラムが書く節で、入力を全文のまま返す */
@@ -235,9 +241,13 @@ const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは
 - recommended（1 始まり）と recommended_reason: 勧める案と、その理由。勧める案が無いときは recommended を付けず、recommended_reason に勧めない理由を書く
 - look_at: 本人が開くとよいもの（PR など）の title と url。無ければ空の配列`;
 
-const kindSection = (kind?: TicketKind, route?: Stage[]) =>
+const kindSection = (
+  kind: TicketKind | undefined,
+  route: Stage[] | undefined,
+  kinds: readonly KindDef[],
+) =>
   kind
-    ? `## チケットの種類: ${KIND_NAME[kind]}${
+    ? `## チケットの種類: ${kindName(kinds, kind)}${
         route
           ? `（通るステージ: ${route
               .filter((s) => s !== 'done')
@@ -253,14 +263,14 @@ export function stagePrompt(i: StagePromptInput): string {
   return `# チケット ${i.ticket.id}: ${i.ticket.title}
 ${i.ticket.url}
 
-${kindSection(i.kind, i.route)}${scopeSection(i.scope)}## Issue の本文
+${kindSection(i.kind, i.route, i.kinds ?? DEFAULT_KINDS)}${scopeSection(i.scope)}## Issue の本文
 ${i.ticket.body.trim() || '（本文なし）'}
 
 ## これまでの経緯（Issue のコメント）
 ${formatComments(i.comments) || '（まだない）'}
 
 ## 今のステージ: ${STAGE_TITLE[i.stage]}
-${stageGuide(i.stage, i.kind).replace('{{PR}}', PR_RULE[i.autonomy])}
+${stageGuide(i.stage, reportsOnly(i.kinds ?? DEFAULT_KINDS, i.kind)).replace('{{PR}}', PR_RULE[i.autonomy])}
 
 ## 作業場所
 - ワークスペース: ${i.workspace}
@@ -511,26 +521,46 @@ export interface TriageOutput {
   smallest_change: string;
 }
 
-export const TRIAGE_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['kind', 'reason', 'goal', 'smallest_change'],
-  properties: {
-    kind: { type: 'string', enum: TICKET_KINDS },
-    reason: { type: 'string', description: 'この種類にした理由を 1〜2 文で' },
-    goal: { type: 'string', description: '本人が望む状態を 1 文で' },
-    smallest_change: {
-      type: 'string',
-      description:
-        'goal を満たす最小の変更。やらないこと（スコープ外）も明記する。調査なら調べる範囲と、変更しないこと',
+/** 答える種類は、定義にある id のどれか */
+export const triageSchema = (kinds: readonly KindDef[]) =>
+  ({
+    type: 'object',
+    additionalProperties: false,
+    required: ['kind', 'reason', 'goal', 'smallest_change'],
+    properties: {
+      kind: { type: 'string', enum: kinds.map((k) => k.id) },
+      reason: { type: 'string', description: 'この種類にした理由を 1〜2 文で' },
+      goal: { type: 'string', description: '本人が望む状態を 1 文で' },
+      smallest_change: {
+        type: 'string',
+        description:
+          'goal を満たす最小の変更。やらないこと（スコープ外）も明記する。変更を作らない種類なら、調べる範囲と、変更しないこと',
+      },
     },
-  },
-} as const;
+  }) as const;
 
 export function triagePrompt(i: {
   ticket: Ticket;
   comments: TicketComment[];
+  /** いま定義されている種類（definitions.yaml）。省くと既定 */
+  kinds?: readonly KindDef[];
+  /** repo の手順（WORKFLOW.md の上書きを含む）。省くと、種類の既定の手順 */
+  routes?: Routes;
 }): string {
+  const kinds = i.kinds ?? DEFAULT_KINDS;
+  const routes = i.routes ?? routesOf(kinds);
+  const options = kinds
+    .map((k) => {
+      const stages = (routes[k.id] ?? k.route)
+        .filter((s) => s !== 'done')
+        .map((s) => `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}`)
+        .join(' → ');
+      return `- ${k.id}（${k.name}）: ${k.definition}\n  通るステージ: ${stages}${
+        k.changes === 'none' ? '。コードは変えない（報告だけ）' : ''
+      }`;
+    })
+    .join('\n');
+  const fallback = findKind(kinds, firstKindId(routes));
   return `チケットを読み、どの種類かを決める。種類で、通るステージ（手順）が変わる。ファイルは書き換えられない。調べるのは、種類を決めるのに必要な分だけ（コードを軽く見る程度）。
 
 # チケット ${i.ticket.id}: ${i.ticket.title}
@@ -543,20 +573,24 @@ ${i.ticket.body.trim() || '（本文なし）'}
 ${formatComments(i.comments) || '（まだない）'}
 
 ## 種類の選び方
-- docs（記載の修正）: README・文言・コメントなど、書いてあることの変更で、振る舞いは変わらない。課題・解決策・選択を省き、実装から始める
-- bug: 動いていた、または動くはずのものが壊れていて、あるべき振る舞いがはっきりしている。解決策・選択を省く
-- investigation（調査）: 本人が調べる・比べる・説明することを求めていて、変更は求めていない。調べて報告するだけで、コードは変えない
-- feature: 上のどれでもないもの。迷ったらこれにする（全ステージを通る）
+kind には、次の id のどれか 1 つだけを答える。
+${options}
+${fallback ? `迷ったら ${fallback.id}（${fallback.name}）にする。` : ''}
 
-goal に「本人が望む状態」を 1 文で、smallest_change に「それを満たす最小の変更」と「やらないこと」を書く（調査なら、調べる範囲と変更しないこと）。頼まれた大きさに合わせる（1 行の依頼なら 1 行の変更）。
+goal に「本人が望む状態」を 1 文で、smallest_change に「それを満たす最小の変更」と「やらないこと」を書く（コードを変えない種類なら、調べる範囲と変更しないこと）。頼まれた大きさに合わせる（1 行の依頼なら 1 行の変更）。
 reason に、その種類にした理由を書く。`;
 }
 
-export function isTriageOutput(v: unknown): v is TriageOutput {
+/** 答えの形を確かめる。kind が定義に無い id なら、振り分けは成り立たない（未判定のまま、警告して止める） */
+export function isTriageOutput(
+  v: unknown,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
+): v is TriageOutput {
   const o = v as TriageOutput | undefined;
   return Boolean(
     o &&
-    TICKET_KINDS.includes(o.kind) &&
+    typeof o.kind === 'string' &&
+    findKind(kinds, o.kind) &&
     isText(o.reason) &&
     isText(o.goal) &&
     isText(o.smallest_change),
@@ -951,13 +985,14 @@ export function triageComment(
   out: TriageOutput,
   skipped: Stage[],
   repo?: string,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): string {
   const prose = (t: string) => sanitizeProse(t, { repo });
   const skips = skipped.length
     ? `\n${skipped.map((s) => STAGE_LABEL[s]).join('と')}は省きます。`
     : '';
   return `${marker('triage', { kind: out.kind })}
-### 振り分け: ${KIND_NAME[out.kind]}
+### 振り分け: ${kindName(kinds, out.kind)}
 
 ${GOAL_HEADING}
 ${prose(out.goal)}
@@ -974,9 +1009,10 @@ export function routeComment(
   from: TicketKind | undefined,
   to: TicketKind,
   stage: Stage,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): string {
   return `${marker('route', { kind: to })}
-${STAGE_LABEL[stage]}が要るので、種類を「${KIND_NAME[from ?? 'feature']}」から「${KIND_NAME[to]}」に広げました。${FOOTER}`;
+${STAGE_LABEL[stage]}が要るので、種類を「${kindName(kinds, from)}」から「${kindName(kinds, to)}」に広げました。${FOOTER}`;
 }
 
 export function decisionComment(

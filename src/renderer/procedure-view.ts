@@ -1,4 +1,5 @@
-import { KIND_NAME, STAGE_LABEL, type Stage } from '../shared/types';
+import { STAGE_LABEL, type Stage } from '../shared/types';
+import { currentKinds, definitionsWarning, loadDefinitions } from './kinds';
 import { NOT_ASKED_HERE, STOPPED_HEADING, STOPPED_NOTE } from './autonomy';
 import { clear, el, errorText } from './dom';
 import {
@@ -9,6 +10,7 @@ import {
   type RepoProcedure,
   type RepoStopped,
 } from './procedure';
+import type { KindDef } from '../shared/definitions';
 import type { RepoRoutes } from '../shared/repo-routes';
 
 /**
@@ -17,8 +19,16 @@ import type { RepoRoutes } from '../shared/repo-routes';
  * 中空の丸は「まだ着いていない駅」の印なので、ここでは使わない）。朱は「あなたの番」だけに使うので、ここには出さない
  */
 
-/** 手順の変更を頼む例。「分身に聞く」が提案にできる形（バグの手順に、無い駅を足す）にしてある */
-export const CHANGE_EXAMPLE = `${KIND_NAME.bug}の手順に${STAGE_LABEL.solutions}を足して`;
+/**
+ * 手順の変更を頼む例。「分身に聞く」が提案にできる形（ある種類の手順に、無い駅を足す）にしてある。
+ * 解決策を通らない種類のうち先頭のものを使う。どれも通るなら、先頭の種類
+ */
+export const changeExample = (kinds: readonly KindDef[]): string => {
+  const kind =
+    kinds.find((k) => k.changes !== 'none' && !k.route.includes('solutions')) ??
+    kinds[0];
+  return `${kind ? kind.name : '種類'}の手順に${STAGE_LABEL.solutions}を足して`;
+};
 
 const dot = (stage: Stage): HTMLElement =>
   el('i', {
@@ -75,7 +85,7 @@ function howToChange(): HTMLElement {
     el(
       'p',
       { class: 'muted' },
-      `変えるには、ホームで「${CHANGE_EXAMPLE}」のように頼みます。`,
+      `変えるには、ホームで「${changeExample(currentKinds())}」のように頼みます。`,
       el(
         'button',
         {
@@ -84,7 +94,7 @@ function howToChange(): HTMLElement {
           onclick: () =>
             window.dispatchEvent(
               new CustomEvent('twin:ask-home', {
-                detail: { text: CHANGE_EXAMPLE },
+                detail: { text: changeExample(currentKinds()) },
               }),
             ),
         },
@@ -165,28 +175,37 @@ export function mountProcedure(
   let seq = 0;
   const load = () => {
     const mine = ++seq;
-    void window.twin.repoRoutes().then(
-      (loaded) => {
-        if (mine !== seq) return;
-        clear(
-          section,
-          el('h2', {}, '手順'),
-          ...procedureView(buildProcedure(loaded)),
-        );
-        clear(stopped, ...stoppedView(loaded));
-      },
-      (error: unknown) => {
-        if (mine !== seq) return;
-        const problem = (text: string) =>
-          el('p', { class: 'rt-problem' }, `${text}: ${errorText(error)}`);
-        clear(section, el('h2', {}, '手順'), problem('手順を読めませんでした'));
-        clear(
-          stopped,
-          el('h2', {}, STOPPED_HEADING),
-          problem('止める操作を読めませんでした'),
-        );
-      },
-    );
+    // 種類の定義は先に読む（手順の行の名前と並びを決める）。読めなくても、前の定義で手順は出す
+    void loadDefinitions()
+      .then(() => window.twin.repoRoutes())
+      .then(
+        (loaded) => {
+          if (mine !== seq) return;
+          const warning = definitionsWarning();
+          clear(
+            section,
+            el('h2', {}, '手順'),
+            warning ? el('p', { class: 'rt-problem' }, warning) : null,
+            ...procedureView(buildProcedure(loaded, currentKinds())),
+          );
+          clear(stopped, ...stoppedView(loaded));
+        },
+        (error: unknown) => {
+          if (mine !== seq) return;
+          const problem = (text: string) =>
+            el('p', { class: 'rt-problem' }, `${text}: ${errorText(error)}`);
+          clear(
+            section,
+            el('h2', {}, '手順'),
+            problem('手順を読めませんでした'),
+          );
+          clear(
+            stopped,
+            el('h2', {}, STOPPED_HEADING),
+            problem('止める操作を読めませんでした'),
+          );
+        },
+      );
   };
   window.addEventListener('twin:settings', (e) => {
     if ((e as CustomEvent<{ on: boolean }>).detail.on) load();

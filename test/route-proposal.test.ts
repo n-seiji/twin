@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_ROUTES, ROUTE_RULES, validateRoute } from '../src/core/domain';
 import {
-  INVESTIGATION_NO_IMPLEMENTATION,
+  reportOnlyNoImplementation,
   NEEDS_A_STAGE,
   validateProposal,
 } from '../src/core/route-proposal';
@@ -123,8 +123,11 @@ describe('validateProposal', () => {
       repos,
       current,
     );
-    expect(r).toEqual({ ok: false, reason: INVESTIGATION_NO_IMPLEMENTATION });
-    expect(INVESTIGATION_NO_IMPLEMENTATION).toContain(
+    expect(r).toEqual({
+      ok: false,
+      reason: reportOnlyNoImplementation('調査'),
+    });
+    expect(reportOnlyNoImplementation('調査')).toContain(
       'コミット、push、PR を出さない',
     );
   });

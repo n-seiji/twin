@@ -1,3 +1,4 @@
+import type { KindDef } from '../shared/definitions';
 import { askGroupOf, type AskGroup } from '../shared/ask-group';
 import type { PullRequest, Ticket } from '../shared/types';
 import { stationNoun } from './home';
@@ -18,6 +19,8 @@ export interface StatusInput {
   askReason: string | undefined;
   /** 本人の答えを渡したが、まだ実行が始まっていない（面は相談を隠している） */
   answered: boolean;
+  /** いま定義されている種類。省くと既定 */
+  kinds?: readonly KindDef[];
 }
 
 const NOTHING_TO_ASK = 'あなたに聞くことは今はありません。';
@@ -56,7 +59,7 @@ function pullRequestSentence(prs: PullRequest[]): string {
 
 function positionSentence(i: StatusInput): string {
   const t = i.ticket;
-  const station = `いまは${stationNoun(t.stage, t.kind)}の駅`;
+  const station = `いまは${stationNoun(t.stage, t.kind, i.kinds)}の駅`;
   if (i.running)
     return t.kind
       ? `${station}で、分身が進めています。`

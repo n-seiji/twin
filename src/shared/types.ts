@@ -4,6 +4,7 @@ import type { ChatMessage, ChatTurn } from './chat';
 import type { RecordedOperation } from './operations';
 import type { PermitOffer } from './permit';
 import type { ReplyInterpretation } from './reply';
+import type { Definitions, DefinitionsState } from './definitions';
 import type { RepoRoutes } from './repo-routes';
 import type { ChatProposal } from './route-change';
 import type { TicketDiffResult } from './ticket-diff';
@@ -143,22 +144,8 @@ export interface TicketAsk {
   reason?: string;
 }
 
-/** チケットの種類。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
-export type TicketKind = 'feature' | 'bug' | 'docs' | 'investigation';
-
-export const TICKET_KINDS: TicketKind[] = [
-  'feature',
-  'bug',
-  'docs',
-  'investigation',
-];
-
-export const KIND_NAME: Record<TicketKind, string> = {
-  feature: '機能',
-  bug: 'バグ',
-  docs: '記載の修正',
-  investigation: '調査',
-};
+/** チケットの種類の id。種類は definitions.yaml で本人が定義する（shared/definitions.ts）。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
+export type TicketKind = string;
 
 export interface Ticket {
   /** owner/repo#number */
@@ -173,7 +160,7 @@ export interface Ticket {
   state: 'open' | 'closed';
   labels: string[];
   stage: Stage;
-  /** 種類のラベル（twin:kind/...）から。無ければ未判定 */
+  /** 種類のラベル（twin:kind/...）から。無い、または定義に無い種類のラベルなら未判定 */
   kind?: TicketKind;
   /** 通るステージ。一覧では、その repo の WORKFLOW.md の手順（読めなければ既定）。種類が無ければ機能の手順。done で終わる */
   route: Stage[];
@@ -316,6 +303,10 @@ export interface CoreRpc {
   saveConfig(config: TwinConfig): Promise<Overview>;
   /** 設定の repo それぞれの、種類ごとの手順（読むだけ） */
   repoRoutes(): Promise<RepoRoutes[]>;
+  /** 種類の定義（definitions.yaml）。読めないときは使っている定義と警告 */
+  definitions(): Promise<DefinitionsState>;
+  /** 種類の定義を検証して書く（コメントとキーの順は残る）。誤りは理由つきで投げる */
+  saveDefinitions(definitions: Definitions): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。Issue のコメントだけを読む */
@@ -451,6 +442,10 @@ export interface TwinApi {
   saveConfig(config: TwinConfig): Promise<Overview>;
   /** 設定の repo それぞれの、種類ごとの手順（「手順と任せ方」の画面用） */
   repoRoutes(): Promise<RepoRoutes[]>;
+  /** 種類の定義（definitions.yaml）。読めないときは使っている定義と警告 */
+  definitions(): Promise<DefinitionsState>;
+  /** 種類の定義を検証して書く。誤りは理由つきで投げる */
+  saveDefinitions(definitions: Definitions): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。ホームの「あなたの番」用 */

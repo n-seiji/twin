@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import { CHAT_TURN_MAX_CHARS, type ChatMessage } from '../shared/chat';
 import type { ChatProposal } from '../shared/route-change';
-import { STAGE_LABEL, TICKET_KINDS } from '../shared/types';
+import { KIND_ID } from '../shared/definitions';
+import { STAGE_LABEL } from '../shared/types';
 import type { TwinHome } from './home';
 import { redact } from './redact';
 
@@ -31,7 +32,8 @@ const isProposal = (p: unknown): p is ChatProposal => {
     typeof r.repo === 'string' &&
     typeof r.baseBranch === 'string' &&
     AUTONOMIES.includes(r.autonomy as never) &&
-    TICKET_KINDS.includes(r.kind as never) &&
+    typeof r.kind === 'string' &&
+    KIND_ID.test(r.kind) &&
     isStages(r.before) &&
     isStages(r.after) &&
     STATUSES.includes(r.status as string)

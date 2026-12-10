@@ -3,12 +3,8 @@ import { parseSelfContained } from './self-contained';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { MAX_TURNS_RERUN_LABEL } from '../shared/reply-policy';
 import { escapeHiddenChars } from '../shared/printable';
-import {
-  KIND_NAME,
-  STAGE_LABEL,
-  type Stage,
-  type TicketKind,
-} from '../shared/types';
+import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
+import { STAGE_LABEL, type Stage, type TicketKind } from '../shared/types';
 import { agentText, type BlockedItem } from './blocked-decision';
 import type { BlockedOperation } from './guard';
 import { operationLines, summarizeOperation } from './operation-summary';
@@ -394,10 +390,13 @@ export function reviewerEscalation(stage: Stage, findings: string): Escalation {
 }
 
 /** 実装のコメントがあるのに、手順にレビューが無い（種類を変えたあとなど）。レビューを飛ばして進めないために聞く */
-export function reviewGapEscalation(kind: TicketKind | undefined): Escalation {
+export function reviewGapEscalation(
+  kind: TicketKind | undefined,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
+): Escalation {
   return {
     headline: '手順にレビューが無い。どうするか',
-    background: `実装済みの変更があるのに、この種類の手順にはレビューがありません（今の種類: ${KIND_NAME[kind ?? 'feature']}）。このまま進めると、変更は AI レビューを通らないまま残ります。`,
+    background: `実装済みの変更があるのに、この種類の手順にはレビューがありません（今の種類: ${kind ? kindName(kinds, kind) : '未判定'}）。このまま進めると、変更は AI レビューを通らないまま残ります。`,
     question: 'どうしますか？',
     options: [
       {
@@ -418,21 +417,29 @@ export function reviewGapEscalation(kind: TicketKind | undefined): Escalation {
   };
 }
 
-/** 調査の結果、変更が要ると分かった。調査は変更を届けない決まりなので、種類を広げるかを本人に聞く */
-export function investigationWidenEscalation(to: Stage): Escalation {
+/**
+ * 報告だけの種類（changes: none）で、変更が要ると分かった。変更を届けない決まりなので、種類を広げるかを本人に聞く。
+ * 選択肢の文字（WIDEN_LABEL など）は、返答の判定（reply-policy）が文字で見るので固定。
+ * from は今の種類の名前、widenTo は広げる先の種類の名前
+ */
+export function investigationWidenEscalation(
+  to: Stage,
+  names: { from?: string; widenTo?: string } = {},
+): Escalation {
+  const from = names.from ?? '調査';
+  const widenTo = names.widenTo ?? '機能';
   return {
-    headline: '調査の結果、変更が必要。どうするか',
-    background: `調査の結果、変更が必要だと判断しました（${name(to)}が要ります）。調査のままでは、コミットも push も PR もできません。`,
+    headline: `${from}の結果、変更が必要。どうするか`,
+    background: `${from}の結果、変更が必要だと判断しました（${name(to)}が要ります）。「${from}」のままでは、コミットも push も PR もできません。`,
     question: 'どうしますか？',
     options: [
       {
         label: WIDEN_LABEL,
-        consequence:
-          '種類を「機能」に広げ、実装とレビューまで進めます。このあと PR を出せるようになります。',
+        consequence: `種類を「${widenTo}」に広げ、実装とレビューまで進めます。このあと PR を出せるようになります。`,
       },
       {
         label: REPORT_ONLY_LABEL,
-        consequence: '種類は調査のまま、分かったことの報告に進みます。',
+        consequence: `種類は「${from}」のまま、分かったことの報告に進みます。`,
       },
     ],
     recommended: 1,

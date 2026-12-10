@@ -1,7 +1,6 @@
 import { askGroupOf } from '../shared/ask-group';
+import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
 import {
-  KIND_NAME,
-  TICKET_KINDS,
   type Stage,
   type Ticket,
   type TicketAsk,
@@ -85,6 +84,8 @@ export interface DiagramContext {
   askOf: (t: Ticket) => TicketAsk | undefined;
   ciWaitingId: string | undefined;
   now: number;
+  /** いま定義されている種類。省くと既定 */
+  kinds?: readonly KindDef[];
 }
 
 function stateOf(t: Ticket, ctx: DiagramContext, ask?: TicketAsk): RowState {
@@ -121,7 +122,7 @@ function noteOf(
         note:
           t.id === ctx.ciWaitingId
             ? 'CI の結果待ち'
-            : `${stageNow(t)}で止まっています・${ago}`,
+            : `${stageNow(t, ctx.kinds)}で止まっています・${ago}`,
       };
   }
 }
@@ -195,13 +196,18 @@ export function buildDiagram(tickets: Ticket[], ctx: DiagramContext): Diagram {
     Number(isFinished(a)) - Number(isFinished(b)) ||
     a.repo.localeCompare(b.repo) ||
     a.number - b.number;
-  const kinds: (TicketKind | undefined)[] = [...TICKET_KINDS, undefined];
+  const kinds: (TicketKind | undefined)[] = [
+    ...(ctx.kinds ?? DEFAULT_KINDS).map((k) => k.id),
+    undefined,
+  ];
   return {
     stations,
     groups: kinds
       .map((kind) => ({
         kind,
-        title: kind ? KIND_NAME[kind] : UNTRIAGED_TITLE,
+        title: kind
+          ? kindName(ctx.kinds ?? DEFAULT_KINDS, kind)
+          : UNTRIAGED_TITLE,
         rows: tickets
           .filter((t) => t.kind === kind)
           .sort(rowOrder)

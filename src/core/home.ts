@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import type { TwinConfig } from '../shared/types';
+import { DEFINITIONS_FILE, defaultDefinitionsText } from './definitions';
 
 /**
  * TWIN_HOME（仕様書 5.1）。分身自身のデータの置き場所。
@@ -9,6 +10,7 @@ import type { TwinConfig } from '../shared/types';
  *
  *   config.yaml     全体設定
  *   profile.md      判断基準（コードのリポジトリには入れない）
+ *   definitions.yaml  チケットの種類の定義（分身が振り分けに読む）
  *   feedback.jsonl  回収したフィードバック
  *   chat.jsonl      「分身に聞く」の会話
  *   runs.jsonl      実行の記録（費用など）
@@ -57,6 +59,8 @@ export class TwinHome {
       this.saveConfig(DEFAULT_CONFIG);
     if (!fs.existsSync(this.file('profile.md')))
       fs.writeFileSync(this.file('profile.md'), PROFILE_TEMPLATE);
+    if (!fs.existsSync(this.file(DEFINITIONS_FILE)))
+      fs.writeFileSync(this.file(DEFINITIONS_FILE), defaultDefinitionsText());
   }
 
   loadConfig(): TwinConfig {

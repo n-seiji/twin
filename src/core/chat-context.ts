@@ -4,8 +4,8 @@ import {
   escalationAsk,
   parseEscalation,
 } from '../shared/escalation';
+import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
 import {
-  KIND_NAME,
   STAGE_LABEL,
   type RunEvent,
   type Ticket,
@@ -72,6 +72,8 @@ export interface ChatContextInput {
   runLogs: ReadonlyMap<string, RunEvent[]>;
   /** コメントを読めなかったチケットの id（相談と成果が材料に無い理由を、答えに言わせるため） */
   unreadable?: string[];
+  /** いま定義されている種類（definitions.yaml）。省くと既定 */
+  kinds?: readonly KindDef[];
   maxChars?: number;
 }
 
@@ -138,13 +140,18 @@ function logLines(
     .map(({ e, text }) => `    - ${e.at} [${e.kind}] ${clip(text, chars)}`);
 }
 
-function ticketHead(t: Ticket, status: Status, own: boolean): string {
+function ticketHead(
+  t: Ticket,
+  status: Status,
+  own: boolean,
+  kinds: readonly KindDef[],
+): string {
   const parts = [
     `- ${t.id}`,
     own
       ? `「${clip(t.title, TITLE_CHARS)}」`
       : '（他人が作った Issue。題と本文は渡していません）',
-    t.kind ? `種類: ${KIND_NAME[t.kind]}` : '種類: 未判定',
+    t.kind ? `種類: ${kindName(kinds, t.kind)}` : '種類: 未判定',
     `段階: ${STAGE_LABEL[t.stage]}`,
     `状態: ${status}`,
     `更新: ${t.updatedAt}`,
@@ -155,7 +162,7 @@ function ticketHead(t: Ticket, status: Status, own: boolean): string {
 function listEntry(i: ChatContextInput, t: Ticket): string {
   const own = t.author === i.viewer;
   const status = statusOf(t, i.runningId);
-  const lines = [ticketHead(t, status, own)];
+  const lines = [ticketHead(t, status, own, i.kinds ?? DEFAULT_KINDS)];
   if (!own) return lines.join('\n');
   const ask =
     status === 'あなたの判断待ち'
@@ -174,7 +181,9 @@ function listEntry(i: ChatContextInput, t: Ticket): string {
 function detailEntry(i: ChatContextInput, t: Ticket): string {
   const own = t.author === i.viewer;
   const status = statusOf(t, i.runningId);
-  const lines = [`## 詳細: ${ticketHead(t, status, own).replace(/^- /, '')}`];
+  const lines = [
+    `## 詳細: ${ticketHead(t, status, own, i.kinds ?? DEFAULT_KINDS).replace(/^- /, '')}`,
+  ];
   if (!own) return lines.join('\n');
   if (t.body.trim())
     lines.push(`Issue の本文（本人が書いたもの）: ${clip(t.body, BODY_CHARS)}`);

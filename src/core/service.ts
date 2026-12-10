@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
-  TICKET_KINDS,
+  findKind,
+  type Definitions,
+  type DefinitionsState,
+} from '../shared/definitions';
+import {
   type AuthCredentials,
   type CoreRpc,
   type McpAddRequest,
@@ -32,6 +36,7 @@ import {
 import { escalationAsk, parseEscalation } from '../shared/escalation';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
+import { DefinitionsStore } from './definitions';
 import { readRepoRoutes } from './chat-routes';
 import { TicketRoutes } from './ticket-routes';
 import type { RepoRoutes } from '../shared/repo-routes';
@@ -97,6 +102,7 @@ export class TwinService implements CoreRpc {
   /** 手順の変更の適用ややめるを、1 つずつ順に動かすための列（同じカードの読み書きが重ならないように） */
   private routeQueue: Promise<unknown> = Promise.resolve();
   private readonly ticketRoutes: TicketRoutes;
+  private readonly definitionsStore: DefinitionsStore;
   private readonly agent?: typeof runAgent;
   /** テスト用に差し替えられる、チケットの実行のエージェントと外部コマンド */
   private readonly runDeps: Partial<
@@ -128,8 +134,10 @@ export class TwinService implements CoreRpc {
     home.ensure();
     this.agent = deps?.agent;
     this.runDeps = deps?.run ?? {};
-    this.tracker = deps?.tracker ?? new Tracker(ghCli());
-    this.ticketRoutes = new TicketRoutes(this.tracker, home);
+    this.definitionsStore = new DefinitionsStore(home);
+    const kinds = () => this.definitionsStore.state().definitions.kinds;
+    this.tracker = deps?.tracker ?? new Tracker(ghCli(), kinds);
+    this.ticketRoutes = new TicketRoutes(this.tracker, home, undefined, kinds);
     this.workspaces = deps?.workspaces ?? new Workspaces();
   }
 
@@ -152,7 +160,22 @@ export class TwinService implements CoreRpc {
   /** 手順の画面用。「分身に聞く」の材料と同じ読み方。読めない repo があっても、ほかは読む */
   async repoRoutes(): Promise<RepoRoutes[]> {
     const { repos, defaults } = this.home.loadConfig();
-    return readRepoRoutes(this.tracker, repos, defaults.base_branch);
+    return readRepoRoutes(
+      this.tracker,
+      repos,
+      defaults.base_branch,
+      this.definitionsStore.state().definitions.kinds,
+    );
+  }
+
+  /** 種類の定義（definitions.yaml）。読めないときは、使っている定義と警告 */
+  async definitions(): Promise<DefinitionsState> {
+    return this.definitionsStore.state();
+  }
+
+  /** 種類の定義を検証して書く。誤りは理由つきで投げる（画面から来た値は、ここで初めて信じる） */
+  async saveDefinitions(definitions: Definitions): Promise<DefinitionsState> {
+    return this.definitionsStore.save(definitions);
   }
 
   async listTickets(): Promise<Ticket[]> {
@@ -411,7 +434,7 @@ export class TwinService implements CoreRpc {
 
   /** 種類を変える。実行中のチケットは、実行が種類のラベルを読み書きしているので触らない */
   async setTicketKind(id: string, kind: TicketKind): Promise<Ticket> {
-    if (!TICKET_KINDS.includes(kind))
+    if (!findKind(this.definitionsStore.state().definitions.kinds, kind))
       throw new Error(`知らない種類です: ${String(kind)}`);
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
@@ -447,6 +470,7 @@ export class TwinService implements CoreRpc {
       auth,
       signal: abort.signal,
       emit: (e) => this.hooks.onRunEvent(e),
+      definitions: this.definitionsStore.state().definitions,
       ...this.runDeps,
     })
       .catch((error: unknown) => {
@@ -646,6 +670,7 @@ export class TwinService implements CoreRpc {
           auth,
           runningId: this.current?.ticket,
           agent: this.agent,
+          kinds: this.definitionsStore.state().definitions.kinds,
         },
         question,
         history,
@@ -730,7 +755,14 @@ export class TwinService implements CoreRpc {
    */
   async applyRouteProposal(id: string): Promise<ChatProposal> {
     return this.serializeRoute(() =>
-      applyProposal({ tracker: this.tracker, home: this.home }, id),
+      applyProposal(
+        {
+          tracker: this.tracker,
+          home: this.home,
+          kinds: this.definitionsStore.state().definitions.kinds,
+        },
+        id,
+      ),
     );
   }
 

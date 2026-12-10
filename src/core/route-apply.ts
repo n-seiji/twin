@@ -1,9 +1,11 @@
+import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import {
   routeEquals,
   routeLine,
   type ChatProposal,
   type ProposalStatus,
 } from '../shared/route-change';
+import { routesOf } from './domain';
 import { findProposal, updateProposal } from './chat-store';
 import type { TwinHome } from './home';
 import { redact } from './redact';
@@ -76,10 +78,13 @@ export async function applyProposal(
   deps: {
     tracker: Pick<Tracker, 'getBranchSha' | 'getFileWithSha' | 'putFile'>;
     home: TwinHome;
+    /** いま定義されている種類（definitions.yaml）。省くと既定 */
+    kinds?: readonly KindDef[];
   },
   rawId: unknown,
 ): Promise<ChatProposal> {
   const { tracker, home } = deps;
+  const kinds = deps.kinds ?? DEFAULT_KINDS;
   const p = pendingProposal(home, rawId);
   const fail = (reason: string): never => {
     try {
@@ -117,20 +122,28 @@ export async function applyProposal(
   // いまのファイルで、もう一度確かめる（カードを出してから変わっているかもしれない）
   let current: Workflow;
   try {
-    current = file ? parseWorkflow(file.text, WORKFLOW_FILE) : DEFAULT_WORKFLOW;
+    current = file
+      ? parseWorkflow(file.text, WORKFLOW_FILE, kinds)
+      : { ...DEFAULT_WORKFLOW, routes: routesOf(kinds) };
   } catch (error) {
     return fail(
       `${WORKFLOW_FILE} を読み込めませんでした: ${redact(error instanceof Error ? error.message : String(error))}`,
     );
   }
-  if (!routeEquals(current.routes[p.kind], p.before))
+  const now = current.routes[p.kind];
+  if (!now)
     return fail(
-      `カードを出したあとに、手順が変わっていました（いまの手順: ${routeLine(current.routes[p.kind])}）。変更していません。もう一度頼んでください`,
+      `種類「${p.kind}」は、いまの定義（definitions.yaml）にありません。変更していません`,
+    );
+  if (!routeEquals(now, p.before))
+    return fail(
+      `カードを出したあとに、手順が変わっていました（いまの手順: ${routeLine(now)}）。変更していません。もう一度頼んでください`,
     );
   const check = validateProposal(
     { repo: p.repo, kind: p.kind, stages: p.after },
     config.repos,
     new Map([[p.repo, current.routes]]),
+    kinds,
   );
   if (!check.ok) return fail(`この変更はできません: ${check.reason}`);
 

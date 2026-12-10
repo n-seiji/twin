@@ -133,7 +133,8 @@
 | `docs`          | 記載の修正 | implementation → review → report → done                                   |
 | `investigation` | 調査       | problem → report → done                                                   |
 
-- 種類は Issue のラベル `twin:kind/<kind>` で持つ（6.1）。ラベルが無いチケットは「未判定」で、機能の route を通る
+- 上の表は、初回に作られる既定の定義。種類は固定ではなく、本人が `$TWIN_HOME/definitions.yaml` の `kinds` に定義する（`id`・`name`・`definition`・`icon`・`color`（任意）・`route`・`changes`（任意））。`definition` は、分身が振り分け（9.1 の triage）で読む文。`changes: none` の種類は、コードを変えず報告だけで終える（コミット・push・PR を出さず、PR の type は `chore`。以前の `investigation` の特別扱いは、この指定に置き換えた）。`route` は、repo の WORKFLOW.md の `routes.<id>` で上書きできる。ファイルは読み込みのたびに検証し、誤りがあれば、最後に読めた定義（無ければ既定）で動いて警告を画面に出す。アプリが書くときは、コメントとキーの順を残す。`priority`（`urgent`・`important` の条件の文）も同じファイルに持つ（使うのはこれから）
+- 種類は Issue のラベル `twin:kind/<kind>` で持つ（6.1）。ラベルが無いチケットは「未判定」で、定義の先頭の種類（既定では機能）の route を通る。定義に無い種類のラベルが付いたチケット（定義から消した種類）も「未判定」で、実行のときに振り分け直す
 - implementation を含む route は、必ず review を含まなければならない（MUST）。コードは、どの route でも独立した AI レビュアーを通る。この決まりを破る route の定義は拒否する。種類を変えるなどして、実装のコメント（`twin:stage` の implementation）があるのに今の route に review が無くなったときは、先へ進めず本人に聞く（理由 `review_gap`）。選択肢は「種類を元に戻してレビューする（推奨）」と「変更を捨てて調査として報告する」。レビューなしで次へ進むのは、アプリで「変更を捨てて調査として報告する」を選んだ記録があるときだけ（11.3 の「選んだ選択肢の読み方」。Issue に直接書いた返信は、本人の名前で分身も書けるので使わない）。「種類を元に戻してレビューする」は、本人が画面で種類を戻したあとに選ぶもので、戻していなければ手順にレビューが無いままなので、また聞く。選択肢ではない返信でも、飛ばさずにまた聞く
 - ③ 選択の AI レビュー（10 章）は、route に selection があるときだけ動く。⑤ のレビュアーは、review を通るすべての route で動く
 - 調査は、コミット・push・PR を出さず、リポジトリへ何も届けない（ガードで止める。git の全体の指定を前に置いた `git -C . commit` なども含む。`git remote add|set-url`、`gh pr` の書き込み、`gh repo create|fork`、pulls・git/refs・contents・merges への `gh api` の書き込みも止める）。確かめるためのコマンド（install、build、実行）は動かしてよく、作業用コピーにファイルを作ってもよい（実験のため、Write・Edit は止めない）。調査のあとは git で、作業ブランチにコミットが無く（`git rev-list --count origin/<base>..HEAD` が 0）、push もされていない（`git ls-remote --heads origin <branch>` が空）ことを確かめ、破られていれば error を記録する。⑥ では所見・根拠・未解決・次のタスク候補を書く
@@ -196,6 +197,7 @@ Symphony の Run Attempt に準じる。`ticket`、`stage`、`attempt`、`status
 $TWIN_HOME/
   config.yaml        全体設定（5.2）
   profile.md         判断基準（12 章）
+  definitions.yaml   チケットの種類の定義（4.2。初回に既定を作る）
   feedback.jsonl     回収したフィードバック
   chat.jsonl         「分身に聞く」の会話（15 章。1 行 1 件。400 件を超えたら新しい 200 件に書き直す）
   state/             実行中の状態（再起動時に消えてよい。approvals.jsonl、consultations.jsonl、answers.jsonl は 7.7 の記録で、消えるとマージ前に本人に聞く。denials.jsonl と grants.jsonl は 9.3.1 の記録で、30 日を過ぎたものは捨てる。消えると許可の選択肢が出なくなり、渡していない許可は使えなくなる。verified.jsonl は確認コマンドが通ったコミットで、消えると確認をやり直す。review-groups.jsonl は ⑤ のレビュアーが書いた変更のまとまり（10.1。チケットごとに最新の 1 行だけ）で、消えると「PR を見る」のグループが空になるだけ。ticket-summaries.jsonl は各ステージのリードが書いた「このチケットは何か」の文（10.4。チケットごとに最新の 1 行だけ）で、消えると面の頭の要約が出なくなるだけ）
@@ -287,19 +289,19 @@ Liquid 互換のテンプレートで、ticket / stage / attempt / profile を�
 
 GitHub Issue には open / closed しかないので、ステージはラベルで表す。
 
-| ラベル                | 意味                                                                  |
-| --------------------- | --------------------------------------------------------------------- |
-| `twin`                | 分身が扱うチケット。これが無い Issue は扱わない                       |
-| `twin:problem`        | ① 課題の深掘り中                                                      |
-| `twin:solutions`      | ② 解決策の検討中                                                      |
-| `twin:selection`      | ③ 選択（AI レビュー）中                                               |
-| `twin:implementation` | ④ 実装中                                                              |
-| `twin:review`         | ⑤ レビュー中                                                          |
-| `twin:report`         | ⑥ 結果共有中                                                          |
-| `twin:kind/<kind>`    | 種類（`feature` / `bug` / `docs` / `investigation`）。同時に 1 つだけ |
-| `twin:done`           | 完了。PR をマージした、または本人が「マージしないで終える」と答えた   |
-| `twin:needs-human`    | エスカレーション中。他のステージラベルと併用する                      |
-| `twin:wontdo`         | 「やらない」と結論した（本人の確認後）                                |
+| ラベル                | 意味                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------ |
+| `twin`                | 分身が扱うチケット。これが無い Issue は扱わない                                                        |
+| `twin:problem`        | ① 課題の深掘り中                                                                                       |
+| `twin:solutions`      | ② 解決策の検討中                                                                                       |
+| `twin:selection`      | ③ 選択（AI レビュー）中                                                                                |
+| `twin:implementation` | ④ 実装中                                                                                               |
+| `twin:review`         | ⑤ レビュー中                                                                                           |
+| `twin:report`         | ⑥ 結果共有中                                                                                           |
+| `twin:kind/<kind>`    | 種類（definitions.yaml の `id`。既定は `feature` / `bug` / `docs` / `investigation`）。同時に 1 つだけ |
+| `twin:done`           | 完了。PR をマージした、または本人が「マージしないで終える」と答えた                                    |
+| `twin:needs-human`    | エスカレーション中。他のステージラベルと併用する                                                       |
+| `twin:wontdo`         | 「やらない」と結論した（本人の確認後）                                                                 |
 
 - ステージラベルは同時に 1 つだけ付けなければならない（MUST）
 - 種類のラベルも同時に 1 つだけ。本人やアプリが付けてよく、付いていれば振り分け（7.2）は行わない。route は、これからだけ決める（一覧は種類のラベルだけで route を求められるので、コメントを読まない）
@@ -319,7 +321,7 @@ problem ← （どのステージからでも）本人が「課題がずれて�
 ```
 
 - 上の図は feature の route。ほかの種類は、route に無いステージを飛ばして同じ向きに進む（`nextStage(stage, route)`）。route に無いステージにいるとき（種類を変えたあとなど）は、順序で後ろの最初の route のステージへ移す
-- 戻り先（`back_to`、レビュアーの `reselect`・`revise`）が今の route に無いときは、種類を広げる。広げ先は、そのステージを含む最小の route の種類（`docs` → `bug` → `feature` の順で、最初に含むもの。調査は `feature`）。例: 記載の修正のレビュアーが `reselect` なら `feature`、課題に戻る必要が出たら `bug`。種類のラベルを入れ替え、広げたことを Issue に 1 行コメントする（印は `twin:route`）
+- 戻り先（`back_to`、レビュアーの `reselect`・`revise`）が今の route に無いときは、種類を広げる。広げ先は、そのステージを含む、コードを変える種類（`changes` が `none` でないもの）のうち、最小の route の種類（既定では `docs` → `bug` → `feature` の順。`changes: none` の種類からは、いちばん長い route）。例: 記載の修正のレビュアーが `reselect` なら `feature`、課題に戻る必要が出たら `bug`。種類のラベルを入れ替え、広げたことを Issue に 1 行コメントする（印は `twin:route`）
 - `back` に `back_to` が無く、既定の戻り先が今のステージと同じになるときは、同じステージを繰り返さない。route に problem が無ければ、problem を含む最小の種類へ広げて戻る（記載の修正 → バグ）。広げても戻れなければ本人に聞く（理由 `no_route`）
 - 戻り先を含む種類が（上書きした route に）1 つも無いときは、手順に無いステージへ置いて黙って先へ進めず、本人に聞く（理由 `no_route`）
 - 調査が、実装を含む種類へ広がる戻りを求めたときは、黙って広げず本人に聞く（理由 `investigation_widen`。「機能として進める（推奨）」と「報告だけで終える」）。広げてよいのは、アプリで「機能として進める」を選んだ記録があり、その答えのあとに種類を広げたことを示す `twin:route` のコメントがまだ無いときだけ（広げるとコミット、push、PR が許される。Issue に直接書いた返信は、本人の名前で分身も書けるので使わない。1 つの答えで広げるのは 1 回で、広げたあとに種類が調査へ戻されたら、次の戻りはまた聞く）。「報告だけで終える」を選んだときは、種類を調査のまま結果共有へ進み、同じ確認を出し直さない（結果共有のリードが実装に戻りたいと言っても、聞き直さず、報告を完了する。この答えは Issue に直接書いた返信でも読む。広げない側の効果なので）。選択肢ではない返信は、広げず、次の実行で戻りを求められたらまた聞く

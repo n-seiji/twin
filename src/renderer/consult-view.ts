@@ -8,7 +8,6 @@ import {
 } from '../shared/permit';
 import { needsButton } from '../shared/reply-policy';
 import {
-  KIND_NAME,
   type PullRequest,
   type RunState,
   type Ticket,
@@ -43,6 +42,8 @@ import {
 import { el, errorText } from './dom';
 import { answerText, consultTitle, type Escalation } from './escalation-view';
 import { repoName, stageNow } from './home';
+import { currentKinds } from './kinds';
+import { kindName } from '../shared/definitions';
 import { openPrButton } from './open-pr-button';
 import { reviewEntryLabel } from './review-entry';
 import type { Mark, ReplyFlow, ReplyTarget } from './reply-flow';
@@ -191,7 +192,7 @@ function ticketLine(
       'span',
       { class: 'row-side' },
       track(t, 'waiting'),
-      el('span', { class: 'row-stage' }, stageNow(t)),
+      el('span', { class: 'row-stage' }, stageNow(t, currentKinds())),
     ),
   );
 }
@@ -278,8 +279,8 @@ function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
       'span',
       { class: 'cv-tag' },
       ...refs,
-      first.kind ? ` ・ ${KIND_NAME[first.kind]}` : '',
-      sameStation ? ` ・ ${stageNow(first)}` : '',
+      first.kind ? ` ・ ${kindName(currentKinds(), first.kind)}` : '',
+      sameStation ? ` ・ ${stageNow(first, currentKinds())}` : '',
     ),
   );
 }
@@ -429,7 +430,7 @@ function prFacts(
     ? [linked, ...d.pullRequests.filter((p) => p !== linked)]
     : d.pullRequests;
   if (!prs.length) return null;
-  const review = reviewEntryLabel(t, prs);
+  const review = reviewEntryLabel(t, prs, currentKinds());
   return el(
     'div',
     { class: 'cv-prs' },

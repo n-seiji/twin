@@ -505,7 +505,7 @@ describe('judge は、decide の判定を変えず、許可の対象かどうか
     { ...ctx, autonomy: 'supervised' },
     { ...ctx, readOnly: true },
     { ...ctx, noDelivery: true, noDeliveryReason: 'report' },
-    { ...ctx, noDelivery: true, noDeliveryReason: 'investigation' },
+    { ...ctx, noDelivery: true, noDeliveryReason: 'report_only_kind' },
     { ...ctx, escalateOn: ['deploy'] },
   ];
 

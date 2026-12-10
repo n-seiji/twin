@@ -19,6 +19,7 @@ import {
   updateAuth,
 } from './main/secrets';
 import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
+import type { Definitions } from './shared/definitions';
 import {
   PREVIEW_TITLE,
   type AuthSettingsUpdate,
@@ -276,6 +277,10 @@ ipcMain.handle('twin:cancelLogin', () => sendToCore({ type: 'loginCancel' }));
 ipcMain.handle('twin:logout', () => requestLoginStatus('logout'));
 ipcMain.handle('twin:overview', () => rpc('overview'));
 ipcMain.handle('twin:repoRoutes', () => rpc('repoRoutes'));
+ipcMain.handle('twin:definitions', () => rpc('definitions'));
+ipcMain.handle('twin:saveDefinitions', (_e, definitions: Definitions) =>
+  rpc('saveDefinitions', definitions),
+);
 ipcMain.handle('twin:saveConfig', (_e, config: TwinConfig) =>
   rpc('saveConfig', config),
 );

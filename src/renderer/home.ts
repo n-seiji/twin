@@ -1,5 +1,11 @@
 import type { AskGroup } from '../shared/ask-group';
 import {
+  DEFAULT_KINDS,
+  kindName,
+  reportsOnly,
+  type KindDef,
+} from '../shared/definitions';
+import {
   STAGE_LABEL,
   type Stage,
   type Ticket,
@@ -14,21 +20,36 @@ export const STAGES: { id: Stage; label: string }[] = (
 export const stageLabel = (s: Stage): string =>
   STAGES.find((x) => x.id === s)?.label ?? s;
 
-/** 調査は変更せず調べて報告するだけなので、何をする段階かを、見出しでは動詞、文の中では名詞で言う（名前はここで 1 度だけ決める） */
-const INVESTIGATION_STATION: Partial<
-  Record<Stage, { verb: string; noun: string }>
+/**
+ * 変更を作らない種類（changes: none）は、調べて報告するだけなので、何をする段階かを、見出しでは動詞、文の中では名詞で言う。
+ * ① の名詞は、その種類の名前（「調査」など）。名前はここで 1 度だけ決める
+ */
+const REPORT_ONLY_STATION: Partial<
+  Record<Stage, { verb: string; noun?: string }>
 > = {
-  problem: { verb: '調べる', noun: '調査' },
+  problem: { verb: '調べる' },
   report: { verb: '報告する', noun: '報告' },
 };
 
 /** 駅の名前（見出しや一覧用。id は変えない） */
-export const stationName = (s: Stage, kind?: TicketKind): string =>
-  (kind === 'investigation' && INVESTIGATION_STATION[s]?.verb) || stageLabel(s);
+export const stationName = (
+  s: Stage,
+  kind?: TicketKind,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
+): string =>
+  (reportsOnly(kinds, kind) && REPORT_ONLY_STATION[s]?.verb) || stageLabel(s);
 
 /** 「いまは<駅>の駅で」のように文に入れるときの駅の名前 */
-export const stationNoun = (s: Stage, kind?: TicketKind): string =>
-  (kind === 'investigation' && INVESTIGATION_STATION[s]?.noun) || stageLabel(s);
+export const stationNoun = (
+  s: Stage,
+  kind?: TicketKind,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
+): string => {
+  if (!reportsOnly(kinds, kind)) return stageLabel(s);
+  const noun = REPORT_ONLY_STATION[s];
+  if (!noun) return stageLabel(s);
+  return noun.noun ?? kindName(kinds, kind);
+};
 
 const STAGE_ID = new RegExp(
   `(?<![A-Za-z_])(${STAGES.map((s) => s.id).join('|')})(?![A-Za-z_])`,
@@ -92,7 +113,10 @@ export function stageTrack(
 }
 
 /** いまの段階の名前 */
-export const stageNow = (t: Ticket): string => stationName(t.stage, t.kind);
+export const stageNow = (
+  t: Ticket,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
+): string => stationName(t.stage, t.kind, kinds);
 
 /** 「12 分前」のような言い方。時計のずれで未来になっても「たった今」 */
 export function agoLabel(iso: string, now: number = Date.now()): string {

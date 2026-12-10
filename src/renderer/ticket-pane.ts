@@ -1,6 +1,4 @@
 import {
-  KIND_NAME,
-  TICKET_KINDS,
   type RunEvent,
   type Stage,
   type Ticket,
@@ -27,6 +25,7 @@ import { currentMark, type Row } from './diagram';
 import { markEl } from './diagram-view';
 import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
 import { stationName } from './home';
+import { currentKinds } from './kinds';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
 import { stationRecords } from './record';
 import { recordView } from './record-view';
@@ -70,7 +69,7 @@ function kindSelect(
           });
       },
     },
-    ...TICKET_KINDS.map((k) => el('option', { value: k }, KIND_NAME[k])),
+    ...currentKinds().map((k) => el('option', { value: k.id }, k.name)),
   );
   select.value = t.kind;
   return select;
@@ -172,7 +171,7 @@ function stationLine(row: Row): HTMLElement {
               c.mark === 'passed' ? 'done' : c.mark === 'todo' ? '' : 'cur',
           },
           markEl(c.mark!, c.stage),
-          stationName(c.stage, kind),
+          stationName(c.stage, kind, currentKinds()),
         ),
       ),
   );
@@ -335,7 +334,12 @@ function paneHead(
 ): HTMLElement {
   const { detail, row, running } = args;
   const t = detail.ticket;
-  const journey = summarizeJourney(t, detail.comments, detail.pullRequests);
+  const journey = summarizeJourney(
+    t,
+    detail.comments,
+    detail.pullRequests,
+    currentKinds(),
+  );
   return el(
     'header',
     { class: 'pane-head' },
@@ -369,6 +373,7 @@ function paneHead(
         pullRequests: detail.pullRequests,
         askReason: currentEscalation(detail.comments)?.marker?.attrs.reason,
         answered,
+        kinds: currentKinds(),
       }),
     ),
     journey.length
@@ -440,6 +445,7 @@ export function ticketPane(args: PaneArgs): Pane {
   const record = recordView({
     ticketId: t.id,
     kind: t.kind,
+    kinds: currentKinds(),
     records: () => stationRecords(t, detail.comments, events()),
     markOf: (stage: Stage | undefined, current: boolean) =>
       row.cells.find((c) => c.stage === stage)?.mark ??
@@ -448,7 +454,7 @@ export function ticketPane(args: PaneArgs): Pane {
     started: args.started,
     openState: args.openState,
     action: (stage) => {
-      const label = reviewEntryLabel(t, detail.pullRequests);
+      const label = reviewEntryLabel(t, detail.pullRequests, currentKinds());
       return stage === 'review' && label
         ? el(
             'div',

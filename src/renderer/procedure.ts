@@ -1,12 +1,7 @@
 import type { RepoRoutes } from '../shared/repo-routes';
 import { STOPPED_OPERATIONS } from './autonomy';
-import {
-  KIND_NAME,
-  STAGE_LABEL,
-  TICKET_KINDS,
-  type Stage,
-  type TicketKind,
-} from '../shared/types';
+import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
+import { STAGE_LABEL, type Stage, type TicketKind } from '../shared/types';
 
 // 「手順と任せ方」の手順の部分。repo ごとに、種類ごとの手順を駅の列に並べる。DOM には触らない純粋な関数だけを置く。
 
@@ -46,6 +41,7 @@ export interface Procedure {
 
 function lineOf(
   kind: TicketKind,
+  name: string,
   route: Stage[],
   stations: Stage[],
 ): ProcedureLine {
@@ -53,7 +49,7 @@ function lineOf(
   const [firstAt, lastAt] = [Math.min(...at), Math.max(...at)];
   return {
     kind,
-    name: KIND_NAME[kind],
+    name,
     cells: stations.map((stage, i) => {
       const stops = route.includes(stage);
       return {
@@ -70,19 +66,25 @@ function lineOf(
 export const unreadable = (error: string | undefined): string =>
   `WORKFLOW.md を読めなかったので、手順を出せません${error ? `: ${error}` : ''}`;
 
-const ignoredLine = (ignored: NonNullable<RepoRoutes['ignoredRoutes']>) =>
+const ignoredLine = (
+  ignored: NonNullable<RepoRoutes['ignoredRoutes']>,
+  kinds: readonly KindDef[],
+) =>
   `WORKFLOW.md の${ignored
     .map(
       (i) =>
-        `「${KIND_NAME[i.kind]}」の手順は、決まりに合わないので使っていません（${i.reason}）`,
+        `「${kindName(kinds, i.kind)}」の手順は、決まりに合わないので使っていません（${i.reason}）`,
     )
     .join('。')}。そこは既定の手順で描いています`;
 
 /** 読んだ手順を、設定の repo の順（repoRoutes が返す順）に行にする。読めなかった repo は、行の代わりに理由を持つ */
-export function buildProcedure(loaded: readonly RepoRoutes[]): Procedure {
+export function buildProcedure(
+  loaded: readonly RepoRoutes[],
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
+): Procedure {
   const readable = loaded.flatMap((r) => (r.routes ? [r.routes] : []));
   const stations = ORDER.filter((s) =>
-    readable.some((routes) => TICKET_KINDS.some((k) => routes[k].includes(s))),
+    readable.some((routes) => kinds.some((k) => routes[k.id]?.includes(s))),
   );
   return {
     stations,
@@ -91,9 +93,12 @@ export function buildProcedure(loaded: readonly RepoRoutes[]): Procedure {
       if (!routes) return { repo, problem: unreadable(found.error) };
       return {
         repo,
-        lines: TICKET_KINDS.map((k) => lineOf(k, routes[k], stations)),
+        lines: kinds.flatMap((k) => {
+          const route = routes[k.id];
+          return route ? [lineOf(k.id, k.name, route, stations)] : [];
+        }),
         ...(ignoredRoutes?.length
-          ? { ignored: ignoredLine(ignoredRoutes) }
+          ? { ignored: ignoredLine(ignoredRoutes, kinds) }
           : {}),
       };
     }),

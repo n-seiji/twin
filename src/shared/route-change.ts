@@ -1,5 +1,5 @@
+import { DEFAULT_KINDS, kindName, type KindDef } from './definitions';
 import {
-  KIND_NAME,
   STAGE_LABEL,
   type Autonomy,
   type Stage,
@@ -123,8 +123,10 @@ export const routeEquals = (a: Stage[], b: Stage[]): boolean =>
 export const routeLine = (route: Stage[]): string =>
   route.map((s) => STAGE_LABEL[s]).join(' → ');
 
-export const proposalTitle = (p: Pick<ChatProposal, 'repo' | 'kind'>): string =>
-  `${p.repo} の「${KIND_NAME[p.kind]}」の手順`;
+export const proposalTitle = (
+  p: Pick<ChatProposal, 'repo' | 'kind'>,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
+): string => `${p.repo} の「${kindName(kinds, p.kind)}」の手順`;
 
 export interface RouteCell {
   stage: Stage;

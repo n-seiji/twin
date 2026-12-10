@@ -1,7 +1,8 @@
 import type { ChatMessage } from '../shared/chat';
 import type { RepoRoutes } from '../shared/repo-routes';
 import { routeLine } from '../shared/route-change';
-import { KIND_NAME, STAGE_LABEL, TICKET_KINDS } from '../shared/types';
+import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
+import { STAGE_LABEL } from '../shared/types';
 import { ROUTE_RULES, STAGES } from './domain';
 import { NEEDS_A_STAGE } from './route-proposal';
 import { redact } from './redact';
@@ -34,12 +35,15 @@ export async function readRepoRoutes(
   tracker: Pick<Tracker, 'getBranchSha' | 'getFile'>,
   repos: readonly string[],
   baseBranch: string,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): Promise<RepoRoutes[]> {
   return Promise.all(
     repos.map(async (repo): Promise<RepoRoutes> => {
       try {
         const workflow = await loadWorkflow(
           githubWorkflowReader(tracker, repo, baseBranch),
+          undefined,
+          kinds,
         );
         return {
           repo,
@@ -63,6 +67,7 @@ const stageName = (s: (typeof STAGES)[number]): string =>
 export function routesContext(
   repos: RepoRoutes[],
   messages: ChatMessage[],
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): string {
   const out = [
     '## 種類ごとの手順（GitHub のベースブランチの WORKFLOW.md を読んだもの）',
@@ -73,7 +78,12 @@ export function routesContext(
     `  ・${ROUTE_RULES.implementationNeedsReview}`,
     '  ・新しいステージは作れない',
     `  ・${NEEDS_A_STAGE}`,
-    '  ・調査（investigation）に実装（implementation）は入れられない（コミットも PR も出さない決まり）',
+    ...kinds
+      .filter((k) => k.changes === 'none')
+      .map(
+        (k) =>
+          `  ・${k.name}（${k.id}）に実装（implementation）は入れられない（変更を作らない種類で、コミットも PR も出さない決まり）`,
+      ),
   ];
   for (const r of repos) {
     if (!r.routes) {
@@ -84,9 +94,9 @@ export function routesContext(
       continue;
     }
     out.push(`- ${r.repo}`);
-    for (const kind of TICKET_KINDS)
+    for (const k of kinds)
       out.push(
-        `    ${KIND_NAME[kind]}(${kind}): ${(r.routes[kind] ?? []).map(stageName).join(' → ')}`,
+        `    ${k.name}(${k.id}): ${(r.routes[k.id] ?? []).map(stageName).join(' → ')}`,
       );
   }
   const applied = messages
@@ -99,7 +109,7 @@ export function routesContext(
     );
     for (const p of applied)
       out.push(
-        `- ${p.repo} の ${KIND_NAME[p.kind]}(${p.kind}): before=${routeLine(p.before)}（${p.before.join(',')}） → after=${p.after.join(',')}`,
+        `- ${p.repo} の ${kindName(kinds, p.kind)}(${p.kind}): before=${routeLine(p.before)}（${p.before.join(',')}） → after=${p.after.join(',')}`,
       );
   }
   return out.join('\n');

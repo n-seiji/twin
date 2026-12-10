@@ -1,5 +1,11 @@
 import {
-  KIND_NAME,
+  DEFAULT_KINDS,
+  findKind,
+  kindName,
+  reportsOnly,
+  type KindDef,
+} from '../shared/definitions';
+import {
   STAGE_LABEL,
   type PullRequest,
   type Stage,
@@ -50,12 +56,10 @@ export function commentAuthorLabel(c: TicketComment): string {
   return label ? `分身 · ${label}` : '分身';
 }
 
-const KIND_INTRO: Record<TicketKind, string> = {
-  feature: '機能として受けた',
-  bug: 'バグとして受けた',
-  docs: '記載の修正として受けた',
-  investigation: '調査として受けた（コードは変えず、報告だけする）',
-};
+const kindIntro = (kinds: readonly KindDef[], kind: TicketKind): string =>
+  `${kindName(kinds, kind)}として受けた${
+    reportsOnly(kinds, kind) ? '（コードは変えず、報告だけする）' : ''
+  }`;
 export const VERDICT_LABEL: Record<string, string> = {
   approve: '承認',
   revise: '要修正',
@@ -68,15 +72,16 @@ export function summarizeJourney(
   t: Ticket,
   comments: TicketComment[],
   pullRequests: PullRequest[],
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): string[] {
   const twin = comments.filter((c) => c.byTwin && c.marker);
   const markers = (kind: string) => twin.filter((c) => c.marker?.kind === kind);
   const lines: string[] = [];
 
-  if (t.kind) lines.push(KIND_INTRO[t.kind]);
+  if (t.kind) lines.push(kindIntro(kinds, t.kind));
   const widened = markers('route').at(-1)?.marker?.attrs.kind;
-  if (widened && widened in KIND_NAME)
-    lines.push(`種類を「${KIND_NAME[widened as TicketKind]}」に広げた`);
+  if (widened && findKind(kinds, widened))
+    lines.push(`種類を「${kindName(kinds, widened)}」に広げた`);
 
   if (pullRequests.length)
     lines.push(
@@ -93,8 +98,8 @@ export function summarizeJourney(
       c.marker?.attrs.stage === 'report' &&
       c.marker.attrs.outcome === 'advance',
   );
-  if (t.kind === 'investigation' && reported)
-    lines.push('調査の報告を Issue にコメントした');
+  if (reportsOnly(kinds, t.kind) && reported)
+    lines.push(`${kindName(kinds, t.kind)}の報告を Issue にコメントした`);
 
   const verdicts = markers('review')
     .map((c) => VERDICT_LABEL[c.marker?.attrs.verdict ?? ''])

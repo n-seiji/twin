@@ -34,6 +34,7 @@ import { buildDiagram, rowFor, type DiagramContext } from './diagram';
 import { diagramMap, idlePane } from './diagram-view';
 import { paneResizeHandle } from './pane-resize';
 import { ticketPane, type Pane } from './ticket-pane';
+import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
 import { createReviewWiring } from './review-wiring';
@@ -361,7 +362,11 @@ export function mountTickets(
     }
     if (!background) listStatus.textContent = '読み込み中…';
     try {
-      const fetched = await window.twin.listTickets();
+      // 種類の名前や数は定義が決める。一覧と同じときに読み直し、一覧を描く前に揃える
+      const [fetched] = await Promise.all([
+        window.twin.listTickets(),
+        loadDefinitions(),
+      ]);
       if (!listReq.isLatest(seq)) return;
       tickets = fetched;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
@@ -460,6 +465,7 @@ export function mountTickets(
     askOf,
     ciWaitingId: ciWaitingId(),
     now: Date.now(),
+    kinds: currentKinds(),
   });
 
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す

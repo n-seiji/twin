@@ -35,7 +35,7 @@ export interface GuardContext {
   /** コミット・push・PR を出させない（調査と結果共有）。確かめるためのコマンドは動かせる */
   noDelivery?: boolean;
   /** 断る理由の言い方。無ければ調査 */
-  noDeliveryReason?: 'investigation' | 'report';
+  noDeliveryReason?: 'report_only_kind' | 'report';
   /** escalation.always。WORKFLOW.md で絞れる */
   escalateOn?: EscalationKind[];
   /** TWIN_HOME（承認・確認・答えの記録）。読む道具にも読ませない */
@@ -130,8 +130,8 @@ const NO_DELIVERY_REASON: Record<
   NonNullable<GuardContext['noDeliveryReason']>,
   string
 > = {
-  investigation:
-    '調査のチケットではコミット、push、PR を出しません。分かったことは最後の出力に書いてください',
+  report_only_kind:
+    'このチケットの種類は変更を作らない（報告だけ）ので、コミット、push、PR を出しません。分かったことは最後の出力に書いてください',
   report:
     '結果共有のステージではコミット、push、PR を出しません。承認のあとにコードを変えないため、要約だけを最後の出力に書いてください',
 };
@@ -208,7 +208,7 @@ const RULES: Rule[] = [
   {
     kind: 'delivery',
     reason: (ctx) =>
-      NO_DELIVERY_REASON[ctx.noDeliveryReason ?? 'investigation'],
+      NO_DELIVERY_REASON[ctx.noDeliveryReason ?? 'report_only_kind'],
     test: (cmd, ctx) =>
       Boolean(ctx.noDelivery) && DELIVERY.test(normalize(cmd)),
   },

@@ -1,16 +1,20 @@
 import { parseEscalation } from '../shared/escalation';
 import { execFile } from 'node:child_process';
 import {
-  KIND_NAME,
+  DEFAULT_DEFINITIONS,
+  findKind,
+  kindName,
+  reportsOnly,
+  type Definitions,
+} from '../shared/definitions';
+import {
   STAGE_LABEL,
-  TICKET_KINDS,
   type AuthCredentials,
   type RunEvent,
   type RunStatus,
   type Stage,
   type Ticket,
   type TicketComment,
-  type TicketKind,
 } from '../shared/types';
 import {
   mintAgentToken,
@@ -26,8 +30,10 @@ import {
 import {
   branchName,
   hasStageLabel,
+  KIND_LABEL_PREFIX,
   nextStage,
   routeFor,
+  routesOf,
   skippedStages,
   ticketId,
   widenKind,
@@ -59,7 +65,7 @@ import {
   type SandboxSpawn,
 } from './sandboxed-command';
 import {
-  TRIAGE_SCHEMA,
+  triageSchema,
   decisionComment,
   escalationComment,
   isEscalation,
@@ -173,6 +179,8 @@ export interface OrchestratorDeps {
   ) => Promise<AgentToken>;
   /** テスト用に差し替えられる、分身用の GitHub App のトークンで GitHub を呼ぶ関数（既定は GH_TOKEN を渡した gh） */
   ghFor?: (token: string) => GhApi;
+  /** 種類の定義（definitions.yaml）。実行の途中で書き換えられても、この実行は開始時のものを使う。省くと既定 */
+  definitions?: Definitions;
   /** テスト用に差し替えられる、サンドボックス越しにコマンド（before_run と merge.verify）を起動する関数 */
   sandboxSpawn?: SandboxSpawn;
   /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
@@ -353,6 +361,7 @@ async function runTicketOnce(
 ): Promise<RunStatus> {
   const { tracker, workspaces, home, signal } = deps;
   const agent = deps.agent ?? runAgent;
+  const { kinds } = deps.definitions ?? DEFAULT_DEFINITIONS;
   const exec = deps.exec ?? execTool;
   // エージェントが書いたコードを動かすコマンド。使えないときは失敗させ、サンドボックスの外では動かさない
   const sandboxed = (
@@ -503,7 +512,7 @@ async function runTicketOnce(
   // マージのあとで落ちたとき（印を書く前、done にする前）に、記録を直す。Issue は PR のマージ（Closes #N）で閉じる
   if (
     (ticket.state === 'closed' || ticket.stage === 'report') &&
-    routeFor(ticket.kind).includes('implementation')
+    routeFor(ticket.kind, routesOf(kinds)).includes('implementation')
   ) {
     const recovered = await recordMergeIfMissed({
       ref,
@@ -615,7 +624,7 @@ async function runTicketOnce(
    * 広げない側の効果なので、Issue に直接書いた返信でも認める
    */
   const reportOnly = () =>
-    (ticket as Ticket).kind === 'investigation' &&
+    reportsOnly(kinds, (ticket as Ticket).kind) &&
     chosenFor('investigation_widen')?.label === REPORT_ONLY_LABEL;
 
   // ワークスペース（8 章）
@@ -639,6 +648,7 @@ async function runTicketOnce(
   const workflow: Workflow = await loadWorkflow(
     githubWorkflowReader(tracker, ref.repo, config.defaults.base_branch),
     `GitHub の ${config.defaults.base_branch}:WORKFLOW.md`,
+    kinds,
   );
   for (const w of workflow.warnings) log('info', w);
   const routes = workflow.routes;
@@ -714,26 +724,29 @@ async function runTicketOnce(
       e.text,
     );
 
-  // 種類もステージのコメントも無ければ、先に種類を決める（導入前のチケットは機能の手順で続ける）
+  // 種類もステージのコメントも無ければ、先に種類を決める（導入前のチケットは、いちばん長い手順で続ける）。
+  // 種類のラベルがあるのに定義に無い（定義から消した）チケットは、ステージのコメントがあっても振り分け直す
+  const staleKind =
+    !ticket.kind && ticket.labels.some((l) => l.startsWith(KIND_LABEL_PREFIX));
   if (
     !ticket.kind &&
-    !comments.some((c) => c.marker?.kind === 'stage') &&
+    (staleKind || !comments.some((c) => c.marker?.kind === 'stage')) &&
     !signal.aborted
   ) {
     // 前回、振り分けのコメントを書いたあとでラベルの書き込みに失敗していたら、AI をやり直さず印の種類を付け直す
     const marked = comments.findLast(
       (c) => c.author === owner && c.marker?.kind === 'triage',
     )?.marker?.attrs.kind;
-    if (TICKET_KINDS.includes(marked as TicketKind)) {
-      const kind = marked as TicketKind;
+    const markedKind = findKind(kinds, marked);
+    if (markedKind) {
+      const kind = markedKind.id;
       ticket = await tracker.setKind(ticket, kind);
-      ticket = await tracker.setStage(
-        ticket,
-        routeFor(kind, routes)[0] as Stage,
-      );
+      const markedRoute = routeFor(kind, routes);
+      if (!staleKind || !markedRoute.includes(ticket.stage))
+        ticket = await tracker.setStage(ticket, markedRoute[0] as Stage);
       log(
         'info',
-        `振り分けは済んでいるので、種類を「${KIND_NAME[kind]}」に付け直します`,
+        `振り分けは済んでいるので、種類を「${markedKind.name}」に付け直します`,
       );
     } else {
       const remaining = config.claude.monthly_budget_usd - monthSpend(home);
@@ -746,13 +759,13 @@ async function runTicketOnce(
       }
       log('stage', '種類を振り分けます');
       const triage = await runAgentAs({
-        prompt: triagePrompt({ ticket, comments }),
+        prompt: triagePrompt({ ticket, comments, kinds, routes }),
         cwd: workspace,
         twinHome: home.dir,
         git: gitAccess,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
-        schema: TRIAGE_SCHEMA as unknown as Record<string, unknown>,
+        schema: triageSchema(kinds) as unknown as Record<string, unknown>,
         maxTurns: TRIAGE_MAX_TURNS,
         model: config.claude.model,
         maxBudgetUsd: Math.min(TRIAGE_MAX_BUDGET_USD, remaining),
@@ -760,11 +773,18 @@ async function runTicketOnce(
         onEvent: onAgentEvent,
       });
       record(ticket.stage, 'triage', triage);
-      if (!triage.ok || !isTriageOutput(triage.output)) {
+      if (!triage.ok || !isTriageOutput(triage.output, kinds)) {
         if (signal.aborted) return 'canceled';
+        // 定義に無い種類を答えたときは、未判定のまま止める（ラベルを付けない。次の実行でまた振り分ける）
+        const unknownKind =
+          triage.ok &&
+          typeof (triage.output as { kind?: unknown } | undefined)?.kind ===
+            'string'
+            ? `定義に無い種類「${(triage.output as { kind: string }).kind}」が返りました（未判定のままにします。definitions.yaml の種類: ${kinds.map((k) => k.id).join('、')}）`
+            : undefined;
         log(
           'error',
-          `振り分けに失敗しました: ${triage.error ?? '出力の形が違います'}`,
+          `振り分けに失敗しました: ${unknownKind ?? triage.error ?? '出力の形が違います'}`,
         );
         return 'failed';
       }
@@ -772,14 +792,15 @@ async function runTicketOnce(
       // コメントを先に書く。ラベルのあとで落ちると、ゴールの読み戻し先が無いまま進んでしまう
       await tracker.comment(
         ref,
-        triageComment(triage.output, skippedStages(route), ref.repo),
+        triageComment(triage.output, skippedStages(route), ref.repo, kinds),
       );
       ticket = await tracker.setKind(ticket, triage.output.kind);
-      ticket = await tracker.setStage(ticket, route[0] as Stage);
+      if (!staleKind || !route.includes(ticket.stage))
+        ticket = await tracker.setStage(ticket, route[0] as Stage);
       comments = await getComments();
       log(
         'info',
-        `種類: ${KIND_NAME[triage.output.kind]}（${triage.output.reason}）`,
+        `種類: ${kindName(kinds, triage.output.kind)}（${triage.output.reason}）`,
       );
     }
   }
@@ -877,12 +898,12 @@ async function runTicketOnce(
     const current = ticket as Ticket;
     if (routeFor(current.kind, routes).includes(to))
       return tracker.setStage(current, to);
-    const widened = widenKind(current.kind, to, routes);
+    const widened = widenKind(current.kind, to, routes, kinds);
     if (!widened) return undefined;
-    await tracker.comment(ref, routeComment(current.kind, widened, to));
+    await tracker.comment(ref, routeComment(current.kind, widened, to, kinds));
     log(
       'stage',
-      `${STAGE_LABEL[to]}が要るので、種類を「${KIND_NAME[widened]}」に広げます`,
+      `${STAGE_LABEL[to]}が要るので、種類を「${kindName(kinds, widened)}」に広げます`,
     );
     return tracker.setStage(await tracker.setKind(current, widened), to);
   };
@@ -902,6 +923,7 @@ async function runTicketOnce(
       branch,
       baseBranch: config.defaults.base_branch,
       ticket: { number: t.number, title: t.title, kind: t.kind },
+      kinds,
       proposal,
       secrets,
       creators,
@@ -1046,11 +1068,11 @@ async function runTicketOnce(
           )) &&
         !recordedChoice('review_gap', REVIEW_GAP_REPORT_LABEL)
       )
-        return escalate('review_gap', reviewGapEscalation(ticket.kind));
+        return escalate('review_gap', reviewGapEscalation(ticket.kind, kinds));
       const to = nextStage(stage, route);
       log(
         'stage',
-        `${STAGE_LABEL[stage]}は「${KIND_NAME[ticket.kind ?? 'feature']}」の手順に無いので${STAGE_LABEL[to]}に進みます`,
+        `${STAGE_LABEL[stage]}は「${ticket.kind ? kindName(kinds, ticket.kind) : '未判定'}」の手順に無いので${STAGE_LABEL[to]}に進みます`,
       );
       ticket = await tracker.setStage(ticket, to);
       continue;
@@ -1179,14 +1201,13 @@ async function runTicketOnce(
       );
       // リードが動く文脈。先に許可を求められた操作も、同じ文脈で判定する
       const leadGuard =
-        ticket.kind === 'investigation' || stage === 'report'
+        reportsOnly(kinds, ticket.kind) || stage === 'report'
           ? {
               ...guardBase,
               noDelivery: true,
-              noDeliveryReason:
-                ticket.kind === 'investigation'
-                  ? ('investigation' as const)
-                  : ('report' as const),
+              noDeliveryReason: reportsOnly(kinds, ticket.kind)
+                ? ('report_only_kind' as const)
+                : ('report' as const),
             }
           : guardBase;
       const lead = await runAgentAs({
@@ -1228,7 +1249,7 @@ async function runTicketOnce(
       });
       const grantReport = grantSession.finish();
       record(stage, 'lead', lead);
-      if (ticket.kind === 'investigation')
+      if (reportsOnly(kinds, ticket.kind))
         await verifyNoDelivery(branch, config.defaults.base_branch);
       if (!lead.ok || !isStageOutput(lead.output)) {
         // 許可した操作を使ったあとで終わったときも、使ったことを Issue に残す（ステージのコメントは書けない）
@@ -1463,20 +1484,26 @@ async function runTicketOnce(
         if (to === stage) {
           if (
             route.includes('problem') ||
-            !widenKind(ticket.kind, 'problem', routes)
+            !widenKind(ticket.kind, 'problem', routes, kinds)
           )
             return escalate('no_route', noRouteEscalation(stage, stage));
           to = 'problem';
         }
-        // 調査は変更を届けない。実装を含む種類へ広げるのは、本人に聞いてから
+        // 変更を作らない種類（changes: none）は変更を届けない。実装を含む種類へ広げるのは、本人に聞いてから
         if (
-          ticket.kind === 'investigation' &&
+          reportsOnly(kinds, ticket.kind) &&
           !route.includes(to) &&
           !widenChosen()
         )
           return escalate(
             'investigation_widen',
-            investigationWidenEscalation(to),
+            investigationWidenEscalation(to, {
+              from: kindName(kinds, ticket.kind),
+              widenTo: kindName(
+                kinds,
+                widenKind(ticket.kind, to, routes, kinds),
+              ),
+            }),
           );
         log('stage', `${STAGE_LABEL[to]}に戻ります`);
         const moved = await goTo(to);

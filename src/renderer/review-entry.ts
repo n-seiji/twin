@@ -1,3 +1,8 @@
+import {
+  DEFAULT_KINDS,
+  reportsOnly,
+  type KindDef,
+} from '../shared/definitions';
 import type { PullRequest, Ticket } from '../shared/types';
 import { STAGES } from './home';
 
@@ -12,13 +17,14 @@ const order = (s: Ticket['stage']): number =>
 export function reviewEntryLabel(
   t: Ticket,
   prs: readonly PullRequest[],
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): string | undefined {
   const live = prs.find((p) => p.state === 'open' || p.state === 'draft');
   if (live) return `PR #${live.number} を見る`;
   if (prs.length) return undefined;
   const reached =
     t.state === 'open' &&
-    t.kind !== 'investigation' &&
+    !reportsOnly(kinds, t.kind) &&
     t.route.includes('review') &&
     t.stage !== 'done' &&
     order(t.stage) >= order('review');

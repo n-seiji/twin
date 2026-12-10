@@ -6,6 +6,7 @@ import {
   type ChatMessage,
   type ChatTurn,
 } from '../shared/chat';
+import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import {
   PROPOSAL_CLOSE,
   PROPOSAL_OPEN,
@@ -73,7 +74,7 @@ export const CHAT_SYSTEM_PROMPT = `あなたは「分身（twin）」。本人�
 ${PROPOSAL_OPEN}
 {"repo":"owner/repo","kind":"bug","stages":["problem","implementation","review","report","done"]}
 ${PROPOSAL_CLOSE}
-- repo と kind は、材料にあるものだけ。kind は英語の id（feature、bug、docs、investigation）。stages は、変更後の手順の全体を、ステージの id で、材料の順序のまま書く（変える部分だけにしない）
+- repo と kind は、材料にあるものだけ。kind は、材料の種類の英語の id。stages は、変更後の手順の全体を、ステージの id で、材料の順序のまま書く（変える部分だけにしない）
 - 材料の「手順の決まり」を守れない変更を頼まれたら、提案は付けず、決まりを理由に断る。新しいステージは作れない。手順を読めなかった repo は提案しない
 - 「さっきの変更を戻して」は、材料の「この会話で本人が承認して、手順を変えたもの」の before を提案する。材料に無ければ、戻す先が分からないと答える
 - 手順の変更では、WORKFLOW.md のほかの設定（確認の条件、マージの設定、フックなど）は変えられない。頼まれても提案しない`;
@@ -104,6 +105,8 @@ export interface ChatDeps {
   /** テスト用に差し替えられるエージェント */
   agent?: typeof runAgent;
   now?: () => Date;
+  /** いま定義されている種類（definitions.yaml）。省くと既定 */
+  kinds?: readonly KindDef[];
 }
 
 /** モデルの呼び出しの失敗を、本人に分かる言い方にする */
@@ -123,6 +126,7 @@ export async function askTwin(
 ): Promise<ChatMessage> {
   const { question, history } = parseChatRequest(rawQuestion, rawHistory);
   const { tracker, home } = deps;
+  const kinds = deps.kinds ?? DEFAULT_KINDS;
   const now = deps.now ?? (() => new Date());
   const askedAt = now().toISOString();
 
@@ -200,6 +204,7 @@ export async function askTwin(
     tracker,
     config.repos,
     config.defaults.base_branch,
+    kinds,
   );
 
   // 読めなかった理由は、ほかのエラーと同じ logs に残す（材料には短い 1 行だけ入る）
@@ -223,8 +228,9 @@ export async function askTwin(
     comments,
     runLogs,
     unreadable,
+    kinds,
   });
-  const fullContext = `${context}\n\n${routesContext(repoRoutes, loadChat(home, CHAT_MAX_STORED))}`;
+  const fullContext = `${context}\n\n${routesContext(repoRoutes, loadChat(home, CHAT_MAX_STORED), kinds)}`;
 
   const { result, timedOut } = await runReadOnlyModel({
     home,
@@ -255,6 +261,7 @@ export async function askTwin(
           r.routes ? [[r.repo, r.routes] as const] : [],
         ),
       ),
+      kinds,
     );
     if (check.ok)
       proposal = {

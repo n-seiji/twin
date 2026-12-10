@@ -211,7 +211,8 @@ src/
     tracker.ts        GitHub Issue の読み書き（gh api）
     workspace.ts      ghq の clone と hop の worktree
     workflow.ts       リポジトリごとの WORKFLOW.md
-    home.ts           TWIN_HOME（config.yaml、profile.md、記録）
+    home.ts           TWIN_HOME（config.yaml、profile.md、definitions.yaml、記録）
+    definitions.ts    definitions.yaml（種類の定義）の検証、コメントを残した書き込み、読み込み
     domain.ts         ステージ、ラベル、ID、コメントの印
     claude-auth.ts    サブスクリプションのログイン（同梱の `claude auth`）
     mcp.ts            MCP の追加・削除・ログイン（同梱の `claude mcp`）

@@ -11,6 +11,7 @@ import {
 import type { Consultation } from './consultation-queue';
 import { clear, el } from './dom';
 import { repoName, stageNow } from './home';
+import { currentKinds } from './kinds';
 import { replyBox, type ReplyScope } from './reply-box';
 import type { FlowChange, ReplyFlow, ReplyTarget } from './reply-flow';
 import { liveLine } from './run-view';
@@ -69,7 +70,11 @@ function workingRows(args: HomeArgs): HTMLElement {
                 { class: 'working-id' },
                 `${repoName(t.repo)}#${t.number}`,
               ),
-              el('span', { class: 'working-stage' }, stageNow(t)),
+              el(
+                'span',
+                { class: 'working-stage' },
+                stageNow(t, currentKinds()),
+              ),
               el(
                 'span',
                 { class: 'live-line', 'data-ticket': t.id },

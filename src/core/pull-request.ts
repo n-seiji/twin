@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PR_REOPENED_LABEL, PR_RETRY_LABEL } from '../shared/reply-policy';
+import { DEFAULT_KINDS, findKind, type KindDef } from '../shared/definitions';
 import type { Ticket, TicketComment, TicketKind } from '../shared/types';
 import type { AgentToken, MintOptions } from './agent-identity';
 import type { ChosenOption } from './chosen-option';
@@ -39,12 +40,17 @@ export function parsePullProposal(v: unknown): PullProposal | undefined {
   return { ...(title ? { title } : {}), ...(body ? { body } : {}) };
 }
 
-const TYPE_OF_KIND: Record<TicketKind, string> = {
+/** 既定の種類の id に対する PR の type。定義が増やした種類は feat（変更を作らない種類は chore） */
+const TYPE_OF_KIND: Record<string, string> = {
   feature: 'feat',
   bug: 'fix',
   docs: 'docs',
-  investigation: 'chore',
 };
+
+const prType = (kinds: readonly KindDef[], kind: TicketKind | undefined) =>
+  findKind(kinds, kind)?.changes === 'none'
+    ? 'chore'
+    : (TYPE_OF_KIND[kind ?? ''] ?? 'feat');
 
 /**
  * プログラムが書いた PR の印。本文の末尾の見えない 1 行で、タイトルと、この行より前の本文の SHA-256（先頭 16 文字）を持つ。
@@ -71,11 +77,13 @@ export function isUntouchedProgramPull(pr: {
 export function buildPullRequest(i: {
   repo: string;
   ticket: { number: number; title: string; kind?: TicketKind };
+  /** いま定義されている種類。省くと既定 */
+  kinds?: readonly KindDef[];
   proposal?: PullProposal;
   secrets?: string[];
 }): { title: string; body: string } {
   const o = { repo: i.repo, secrets: i.secrets };
-  const fallbackTitle = `${TYPE_OF_KIND[i.ticket.kind ?? 'feature']}: ${i.ticket.title}`;
+  const fallbackTitle = `${prType(i.kinds ?? DEFAULT_KINDS, i.ticket.kind)}: ${i.ticket.title}`;
   const title =
     sanitizeTitle(i.proposal?.title ?? '', { ...o, max: PR_TITLE_MAX }) ||
     sanitizeTitle(fallbackTitle, { ...o, max: PR_TITLE_MAX }) ||
@@ -180,6 +188,7 @@ export interface EnsureContext {
   branch: string;
   baseBranch: string;
   ticket: { number: number; title: string; kind?: TicketKind };
+  kinds?: readonly KindDef[];
   proposal?: PullProposal;
   secrets: string[];
   creators: PullCreators;
@@ -225,6 +234,7 @@ export async function ensurePullRequest(
       ...buildPullRequest({
         repo: c.repo,
         ticket: c.ticket,
+        kinds: c.kinds,
         proposal: c.proposal,
         secrets: c.secrets,
       }),
@@ -303,6 +313,7 @@ export async function refreshPullText(
     const next = buildPullRequest({
       repo: c.repo,
       ticket: c.ticket,
+      kinds: c.kinds,
       proposal: c.proposal,
       secrets: c.secrets,
     });

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
   PullRequest,
   Stage,
@@ -8,13 +9,14 @@ import type {
 } from '../shared/types';
 import {
   BASE_LABEL,
-  LABEL_DEFS,
+  labelDefs,
   NEEDS_HUMAN_LABEL,
   kindFromLabels,
   labelsForKind,
   labelsForStage,
   parseMarker,
   routeFor,
+  routesOf,
   stageFromLabels,
   ticketId,
   type TicketRef,
@@ -202,9 +204,13 @@ function combineChecks(
 const labelNames = (issue: RawIssue): string[] =>
   issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
 
-function toTicket(repo: string, issue: RawIssue): Ticket {
+function toTicket(
+  repo: string,
+  issue: RawIssue,
+  kinds: readonly KindDef[],
+): Ticket {
   const labels = labelNames(issue);
-  const kind = kindFromLabels(labels);
+  const kind = kindFromLabels(labels, kinds);
   return {
     id: ticketId({ repo, number: issue.number }),
     repo,
@@ -217,7 +223,7 @@ function toTicket(repo: string, issue: RawIssue): Ticket {
     labels,
     stage: stageFromLabels(labels),
     kind,
-    route: routeFor(kind),
+    route: routeFor(kind, routesOf(kinds)),
     // 閉じた Issue にラベルが残っていても、答える相手はもういない
     // 閉じた Issue にラベルが残っていても、答える相手はもういない
     needsHuman: issue.state !== 'closed' && labels.includes(NEEDS_HUMAN_LABEL),
@@ -253,11 +259,18 @@ export interface BranchPull {
 }
 
 export class Tracker {
-  private readonly labelsReady = new Set<string>();
+  private readonly labelsReady = new Map<string, string>();
   private viewerLogin?: Promise<string>;
   private secrets: string[] = [];
 
-  constructor(private readonly gh: GhApi) {}
+  /**
+   * kinds は、いま定義されている種類（definitions.yaml）。ラベルから種類を求めるときと、作るラベルに使う。
+   * 手で編集した定義がすぐ効くよう、関数で受ける
+   */
+  constructor(
+    private readonly gh: GhApi,
+    private readonly kinds: () => readonly KindDef[] = () => DEFAULT_KINDS,
+  ) {}
 
   /**
    * `twin` ラベルの付いた open の Issue（PR は除く）に加えて、直近 14 日に更新された closed の Issue。
@@ -276,10 +289,17 @@ export class Tracker {
           this.gh('GET', `${base}&state=closed&since=${since}`),
         ])) as [RawIssue[], RawIssue[]];
         return [
-          ...open.filter((i) => !i.pull_request).map((i) => toTicket(repo, i)),
+          ...open
+            .filter((i) => !i.pull_request)
+            .map((i) => toTicket(repo, i, this.kinds())),
           ...closed
             .filter((i) => !i.pull_request)
-            .map((i): Ticket => ({ ...toTicket(repo, i), stage: 'done' })),
+            .map(
+              (i): Ticket => ({
+                ...toTicket(repo, i, this.kinds()),
+                stage: 'done',
+              }),
+            ),
         ];
       }),
     );
@@ -636,6 +656,7 @@ export class Tracker {
         'GET',
         `repos/${ref.repo}/issues/${ref.number}`,
       )) as RawIssue,
+      this.kinds(),
     );
   }
 
@@ -655,7 +676,11 @@ export class Tracker {
 
   /** 分身が使うラベルが無ければ作る（6.1） */
   async ensureLabels(repo: string): Promise<void> {
-    if (this.labelsReady.has(repo)) return;
+    // 種類を足したあとも作り直せるよう、作り終えた種類の組を覚える
+    const signature = this.kinds()
+      .map((k) => `${k.id}:${k.name}:${k.definition}`)
+      .join('\n');
+    if (this.labelsReady.get(repo) === signature) return;
     const existing = new Set(
       (
         (await this.gh('GET', `repos/${repo}/labels?per_page=100`)) as {
@@ -663,11 +688,11 @@ export class Tracker {
         }[]
       ).map((l) => l.name),
     );
-    for (const def of LABEL_DEFS) {
+    for (const def of labelDefs(this.kinds())) {
       if (!existing.has(def.name))
         await this.gh('POST', `repos/${repo}/labels`, def);
     }
-    this.labelsReady.add(repo);
+    this.labelsReady.set(repo, signature);
   }
 
   async createTicket(
@@ -681,7 +706,7 @@ export class Tracker {
       body,
       labels: [BASE_LABEL],
     })) as RawIssue;
-    return toTicket(repo, issue);
+    return toTicket(repo, issue, this.kinds());
   }
 
   /** 既存の Issue を分身に任せる（`twin` ラベルを付ける） */
@@ -732,13 +757,13 @@ export class Tracker {
       `repos/${ticket.repo}/issues/${ticket.number}/labels`,
       { labels },
     );
-    const kind = kindFromLabels(labels);
+    const kind = kindFromLabels(labels, this.kinds());
     return {
       ...ticket,
       labels,
       stage: stageFromLabels(labels),
       kind,
-      route: routeFor(kind),
+      route: routeFor(kind, routesOf(this.kinds())),
       needsHuman: labels.includes(NEEDS_HUMAN_LABEL),
     };
   }

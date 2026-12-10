@@ -1,3 +1,4 @@
+import type { KindDef } from '../shared/definitions';
 import type {
   RunEvent,
   Stage,
@@ -104,6 +105,8 @@ const stageKey = (id: string, stage: Stage | undefined) =>
 export interface RecordArgs {
   ticketId: string;
   kind: TicketKind | undefined;
+  /** いま定義されている種類。省くと既定 */
+  kinds?: readonly KindDef[];
   /** 記録の元。実行の記録が増えるたびに作り直す */
   records: () => StationRecord[];
   /** 駅の印。いまの駅は、動いているか、あなたを待っているか、止まっているかで変わる */
@@ -162,7 +165,7 @@ export function recordView(args: RecordArgs): {
   const item = (r: StationRecord, last: boolean): HTMLElement => {
     const key = stageKey(ticketId, r.stage);
     const open = r.current || openState.get(key) === true;
-    const name = r.stage ? stationName(r.stage, kind) : 'その他';
+    const name = r.stage ? stationName(r.stage, kind, args.kinds) : 'その他';
     const head = r.current
       ? el('div', { class: 'rec-head' }, el('b', {}, name))
       : el(

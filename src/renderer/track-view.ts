@@ -1,5 +1,6 @@
 import type { Ticket } from '../shared/types';
 import { stageNow, stageTrack } from './home';
+import { currentKinds } from './kinds';
 import { el } from './dom';
 
 // 6 つの段階の点と線。ホームの行と、ホームの相談のカードが同じものを使う。
@@ -13,7 +14,7 @@ export function track(t: Ticket, status: RowStatus): HTMLElement {
     {
       class: 'track',
       role: 'img',
-      'aria-label': `${stageNow(t)}（${STATUS_TEXT[status]}）`,
+      'aria-label': `${stageNow(t, currentKinds())}（${STATUS_TEXT[status]}）`,
     },
     ...stageTrack(t, status).map((s) => el('i', { class: `node ${s.state}` })),
   );
