@@ -384,6 +384,19 @@ describe('TwinService.setTicketPriority', () => {
     });
   });
 
+  it('Issue の URL で渡されても、owner/repo#番号の形で記録する', async () => {
+    const service = withTickets();
+    await service.setTicketPriority('https://github.com/me/app/issues/1', {
+      urgent: true,
+      important: true,
+    });
+    expect((await service.listTickets())[0]?.priority).toMatchObject({
+      urgent: true,
+      important: true,
+      by: 'owner',
+    });
+  });
+
   it('真偽値でないもの、設定に無い repo は断る', async () => {
     const service = withTickets();
     await expect(

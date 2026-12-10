@@ -457,8 +457,10 @@ export class TwinService implements CoreRpc {
     id: string,
     priority: { urgent: boolean; important: boolean },
   ): Promise<TicketPriority> {
-    this.assertRepo(this.ref(id).repo);
-    return recordOwnerPriority(this.home, id, priority);
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    // 記録の鍵は owner/repo#番号。URL のまま書くと、一覧のチケットに付かない
+    return recordOwnerPriority(this.home, ticketId(ref), priority);
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
