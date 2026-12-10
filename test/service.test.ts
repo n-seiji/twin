@@ -338,7 +338,7 @@ describe('TwinService.setTicketKind', () => {
     const { tracker, log } = fakeTracker();
     const service = make({
       ...tracker,
-      getTicket: async () => ({ id: 'me/app#1' }),
+      getTicket: async () => ({ id: 'me/app#1', labels: [] }),
       setKind: tracker.setKind,
     } as unknown as Tracker);
     await service.setTicketKind('me/app#1', 'investigation');

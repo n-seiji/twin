@@ -21,6 +21,7 @@ import {
 import type { TicketDiffResult } from '../shared/ticket-diff';
 import {
   belongsToTicket,
+  KIND_LABEL_PREFIX,
   branchName,
   parseTicketId,
   ticketId,
@@ -440,7 +441,15 @@ export class TwinService implements CoreRpc {
     this.assertRepo(ref.repo);
     if (this.current?.ticket === id)
       throw new Error(`${id} は実行中なので、種類は変えられません`);
-    return this.tracker.setKind(await this.tracker.getTicket(ref), kind);
+    const ticket = await this.tracker.getTicket(ref);
+    const stale =
+      !ticket.kind &&
+      ticket.labels.some((l) => l.startsWith(KIND_LABEL_PREFIX));
+    const set = await this.tracker.setKind(ticket, kind);
+    // 定義から消えた種類で止めた（本人に種類を選んでもらう）チケットは、選んだら返答待ちを解く。返事のコメントは無いので、そのままでは待ち続ける
+    return stale && set.needsHuman
+      ? this.tracker.setNeedsHuman(set, false)
+      : set;
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {

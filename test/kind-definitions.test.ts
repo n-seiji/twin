@@ -10,6 +10,7 @@ import {
   routesOf,
   widenKind,
 } from '../src/core/domain';
+import { DefinitionsStore } from '../src/core/definitions';
 import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
 import {
@@ -357,16 +358,13 @@ describe('実行（orchestrator）', () => {
     expect(calls[0]?.guard.noDelivery).toBeUndefined();
   });
 
-  it('定義から消した種類のラベルが付いたチケットは、ステージのコメントがあっても振り分け直す（いまのステージが新しい手順にあれば、そこから）', async () => {
+  it('定義から消した種類のラベルが付いたチケットが、まだ何も進めていなければ、振り分け直す', async () => {
     const g = fakeGitHub();
     g.issue.labels = [
       { name: 'twin' },
       { name: 'twin:kind/bug' },
       { name: 'twin:implementation' },
     ];
-    g.reply(
-      '<!-- twin:stage stage=problem run=r1 outcome=advance -->\n### problem\n\n成果',
-    );
     const { agent, calls } = scriptedAgent([
       triaged('refactor'),
       () => ({ ok: false, error: 'stop-here' }),
@@ -379,6 +377,55 @@ describe('実行（orchestrator）', () => {
       'twin:kind/refactor',
     ]);
     expect(calls[1]?.prompt).toContain('今のステージ: ④ 実装');
+  });
+
+  it('定義から消した種類のラベルが付いたチケットが、もう進んでいれば（ステージのコメントがある）、振り分け直さず、本人に種類を選んでもらう', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [
+      { name: 'twin' },
+      { name: 'twin:kind/investigation' },
+      { name: 'twin:problem' },
+    ];
+    g.reply(
+      '<!-- twin:stage stage=problem run=r1 outcome=advance -->\n### problem\n\n成果',
+    );
+    const events: RunEvent[] = [];
+    const { agent, calls } = scriptedAgent([triaged('refactor')]);
+    expect(await run(g.gh, agent, events)).toBe('escalated');
+    expect(calls).toHaveLength(0);
+    expect(g.issue.labels.map((l) => l.name)).toEqual([
+      'twin',
+      'twin:kind/investigation',
+      'twin:problem',
+      'twin:needs-human',
+    ]);
+    const text = events.map((e) => e.text).join('\n');
+    expect(text).toContain('twin:kind/investigation');
+    expect(text).toContain('種類');
+    // 本人が返す前にもう一度走らせても、同じ理由で待つだけ
+    expect(await run(g.gh, scriptedAgent([]).agent)).toBe('waiting');
+  });
+
+  it('消えた種類のチケットに、本人が種類を選ぶと、返答待ちが解けて続けられる', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [
+      { name: 'twin' },
+      { name: 'twin:kind/investigation' },
+      { name: 'twin:problem' },
+      { name: 'twin:needs-human' },
+    ];
+    new DefinitionsStore(home).save(custom);
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      { tracker: new Tracker(g.gh, () => kinds) },
+    );
+    await service.setTicketKind('me/app#1', 'refactor');
+    expect(g.issue.labels.map((l) => l.name)).toEqual([
+      'twin',
+      'twin:problem',
+      'twin:kind/refactor',
+    ]);
   });
 });
 

@@ -724,15 +724,25 @@ async function runTicketOnce(
       e.text,
     );
 
-  // 種類もステージのコメントも無ければ、先に種類を決める（導入前のチケットは、いちばん長い手順で続ける）。
-  // 種類のラベルがあるのに定義に無い（定義から消した）チケットは、ステージのコメントがあっても振り分け直す
-  const staleKind =
-    !ticket.kind && ticket.labels.some((l) => l.startsWith(KIND_LABEL_PREFIX));
-  if (
-    !ticket.kind &&
-    (staleKind || !comments.some((c) => c.marker?.kind === 'stage')) &&
-    !signal.aborted
-  ) {
+  // 種類もステージのコメントも無ければ、先に種類を決める（導入前のチケットは、定義の先頭の種類の手順で続ける）。
+  // 種類のラベルがあるのに定義に無い（定義から消した）チケットも、まだ何も進めていなければ振り分け直す。
+  // もう進んでいる（ステージのコメントがある）なら、AI が別の種類に決めて、コードを変えない種類で進めたものにコードを変える手順を足したり、
+  // 実装やレビューを飛ばしたりしないよう、振り分けず、本人に種類を選んでもらう
+  const staleKindLabel = ticket.kind
+    ? undefined
+    : ticket.labels.find((l) => l.startsWith(KIND_LABEL_PREFIX));
+  const staleKind = staleKindLabel !== undefined;
+  const hasStageComment = comments.some((c) => c.marker?.kind === 'stage');
+  if (staleKind && hasStageComment && !signal.aborted) {
+    const already = ticket.needsHuman;
+    if (!already) ticket = await tracker.setNeedsHuman(ticket, true);
+    log(
+      already ? 'info' : 'escalated',
+      `種類のラベル（${staleKindLabel}）が definitions.yaml に無く、もう進めたチケットなので、振り分け直さずに止めます。definitions.yaml にその種類を戻すか、画面で種類を選び直してください`,
+    );
+    return already ? 'waiting' : 'escalated';
+  }
+  if (!ticket.kind && !hasStageComment && !signal.aborted) {
     // 前回、振り分けのコメントを書いたあとでラベルの書き込みに失敗していたら、AI をやり直さず印の種類を付け直す
     const marked = comments.findLast(
       (c) => c.author === owner && c.marker?.kind === 'triage',
