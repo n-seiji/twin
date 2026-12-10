@@ -43,6 +43,7 @@ import { el, errorText } from './dom';
 import { answerText, consultTitle, type Escalation } from './escalation-view';
 import { repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
+import { kindMark } from './kind-mark';
 import { kindName } from '../shared/definitions';
 import { openPrButton } from './open-pr-button';
 import { reviewEntryLabel } from './review-entry';
@@ -279,7 +280,9 @@ function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
       'span',
       { class: 'cv-tag' },
       ...refs,
-      first.kind ? ` ・ ${kindName(currentKinds(), first.kind)}` : '',
+      first.kind ? ' ・ ' : '',
+      first.kind ? kindMark(first.kind) : null,
+      first.kind ? kindName(currentKinds(), first.kind) : '',
       sameStation ? ` ・ ${stageNow(first, currentKinds())}` : '',
     ),
   );

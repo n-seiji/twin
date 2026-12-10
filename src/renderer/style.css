@@ -4,7 +4,7 @@
  * 明るい配色が既定で、prefers-color-scheme が dark のときだけ暗い配色にする（固定の切り替えは無い）。
  * 朱は「あなたの番」（件数の札、許可の印、いまの駅の点と名前）だけ。フォーカス、選択、リンクは中立の灰。
  * 字は 11 / 12 / 13 / 14 / 16 / 19 の 6 段、太さは 400 / 500 / 600。角は 5（鍵）/ 6（行・入力）/ 8（カード）の 3 種類。
- * 種類の色と絵は .ki と kind-mark.ts の 1 か所に閉じる。
+ * 種類の色と絵は .ki（色）と kind-mark.ts（絵）の 2 か所に閉じる。
  */
 :root {
   color-scheme: light;
@@ -22,8 +22,16 @@
   --turn: #b8351a;
   --turn-soft: rgb(184 53 26 / 0.12);
   --onk: #ffffff;
-  /* 種類の印の色。種類ごとに変えるときは、ここを .ki[data-kind] ごとの --kc に差し替える */
+  /* 路線の線の色（種類の色ではない。路線は種類によらず中立） */
   --kind: #77777f;
+  /* 種類の印の絵の色。地は同じ色を 12% だけ面に重ねる（どの面の上でも、絵は 4.5:1 以上）。赤は朱（あなたの番）と混ざらないよう、薔薇に寄せる */
+  --k-none: #585860;
+  --k-blue: #1f4fa3;
+  --k-green: #1e6338;
+  --k-red: #a3204a;
+  --k-orange: #8a4108;
+  --k-purple: #5f3da3;
+  --k-yellow: #6e5000;
   --ok: #2f7a52;
   --warn: #8a5a0b;
   --fail: #b3261e;
@@ -72,6 +80,13 @@
     --turn-soft: rgb(255 107 78 / 0.14);
     --onk: #161618;
     --kind: #9a9aa3;
+    --k-none: #b0b0b8;
+    --k-blue: #8db5f7;
+    --k-green: #5fcf8a;
+    --k-red: #ff94b2;
+    --k-orange: #f2a965;
+    --k-purple: #c0a8f4;
+    --k-yellow: #e2c25a;
     --ok: #3fcf8e;
     --warn: #e0b060;
     --fail: #ff8a80;
@@ -374,17 +389,41 @@ kbd {
   font: 500 11.5px/1 var(--font);
 }
 
-/* 種類の印: 角丸の小さな四角。色は --kc だけで決まる（種類ごとに変えるなら .ki[data-kind] で --kc を上書きする） */
+/* 種類の印: 角丸の小さな四角。絵の色は --ki-fg だけで決まり、地は同じ色を薄く重ねる。色の名前は definitions.yaml の color */
 .ki {
-  --kc: var(--kind);
+  --ki-fg: var(--k-none);
   display: inline-grid;
   place-items: center;
   flex: none;
   width: 18px;
   height: 18px;
   border-radius: 5px;
-  background: var(--kc);
-  color: var(--onk);
+  background: color-mix(in srgb, var(--ki-fg) 12%, transparent);
+  color: var(--ki-fg);
+}
+
+.ki[data-color='blue'] {
+  --ki-fg: var(--k-blue);
+}
+
+.ki[data-color='green'] {
+  --ki-fg: var(--k-green);
+}
+
+.ki[data-color='red'] {
+  --ki-fg: var(--k-red);
+}
+
+.ki[data-color='orange'] {
+  --ki-fg: var(--k-orange);
+}
+
+.ki[data-color='purple'] {
+  --ki-fg: var(--k-purple);
+}
+
+.ki[data-color='yellow'] {
+  --ki-fg: var(--k-yellow);
 }
 
 .ki svg {
@@ -1693,6 +1732,212 @@ p.rt-repo-name {
 
 .rt-foot .link {
   margin-left: 8px;
+}
+
+/* 種類の編集: 1 種類が 1 行（印・名前・定義の頭）。開くと入力が出る。線は 1px、角は 6px */
+.ke-intro {
+  max-width: 72ch;
+  margin: 0 0 8px;
+}
+
+.ke-list {
+  border-top: 1px solid var(--line);
+}
+
+.ke-kind {
+  border-bottom: 1px solid var(--line);
+}
+
+.ke-sum {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 4px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  list-style: none;
+}
+
+.ke-sum::-webkit-details-marker {
+  display: none;
+}
+
+.ke-sum:hover {
+  background: var(--hover);
+}
+
+.ke-name {
+  flex: none;
+  min-width: 6em;
+  font-weight: 500;
+}
+
+.ke-def {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ke-moves {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+.ke-move {
+  width: 24px;
+  padding: 0;
+}
+
+.ke-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+  padding: 8px 4px 16px 32px;
+}
+
+.ke-field {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 2px 12px;
+  align-items: start;
+}
+
+.ke-label {
+  padding-top: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.ke-hint {
+  grid-column: 2;
+  margin: 0;
+}
+
+.ke-id {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 32px;
+}
+
+.ke-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ke-pick {
+  display: inline-grid;
+  place-items: center;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.ke-pick:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ke-pick[aria-pressed='true'] {
+  border-color: var(--text-2);
+  background: var(--step);
+}
+
+.ke-route {
+  overflow-x: auto;
+}
+
+.ke-route .rt-row {
+  border-top: 0;
+}
+
+.ke-stop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+}
+
+.ke-stop:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ke-stop[aria-pressed='false']::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  margin: -1.5px 0 0 -1.5px;
+  border-radius: 50%;
+  background: var(--hair2);
+}
+
+.ke-stop:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.ke-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ke-removals {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ke-removed {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 4px;
+}
+
+.ke-removed > span:not(.ki) {
+  flex: 1;
+}
+
+.ke-errors {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  color: var(--fail);
+  overflow-wrap: anywhere;
+}
+
+.ke-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.ke-foot [role='status'] {
+  margin-left: 4px;
+}
+
+.cv-tag .ki {
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  vertical-align: -4px;
 }
 
 /* 設定の保存の帯。変更があるあいだ、画面の下に残る */
