@@ -477,6 +477,7 @@ describe('種類の定義の RPC', () => {
     const home = new TwinHome(
       fs.mkdtempSync(path.join(os.tmpdir(), 'twin-rpc-')),
     );
+    home.ensure();
     const g = fakeGitHub();
     const service = new TwinService(
       home,
@@ -503,31 +504,31 @@ describe('種類の定義の RPC', () => {
     });
   });
 
-  it('保存すると次に読んだときに反映され、priority の文も残る', async () => {
-    const { service } = setup();
+  it('ファイルに書かれた定義は、次に読んだときに反映される（priority の文も残る）', async () => {
+    const { home, service } = setup();
     const next: Definitions = {
       kinds: [refactor, research],
       priority: { urgent: '今日中', important: '大事' },
     };
-    await service.saveDefinitions(next);
+    new DefinitionsStore(home).save(next);
     expect((await service.definitions()).definitions).toEqual(next);
   });
 
-  it('誤った定義は書かずに理由で断る', async () => {
-    const { service, home } = setup();
+  it('誤った定義は書かずに理由で断る', () => {
+    const { home } = setup();
     const before = fs.readFileSync(home.file('definitions.yaml'), 'utf8');
-    await expect(
-      service.saveDefinitions({
+    expect(() =>
+      new DefinitionsStore(home).save({
         kinds: [{ ...refactor, icon: 'rocket' as never }],
         priority: DEFAULT_DEFINITIONS.priority,
       }),
-    ).rejects.toThrow(/icon/);
+    ).toThrow(/icon/);
     expect(fs.readFileSync(home.file('definitions.yaml'), 'utf8')).toBe(before);
   });
 
   it('種類を変える操作は、定義にある種類だけ受ける', async () => {
-    const { service } = setup();
-    await service.saveDefinitions(custom);
+    const { home, service } = setup();
+    new DefinitionsStore(home).save(custom);
     await expect(service.setTicketKind('me/app#1', 'bug')).rejects.toThrow(
       '知らない種類',
     );

@@ -130,7 +130,6 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         'saveConfig',
         'repoRoutes',
         'definitions',
-        'saveDefinitions',
         'listTickets',
         'getTicket',
         'ticketAsk',
