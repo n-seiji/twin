@@ -1,5 +1,6 @@
 import {
   QUADRANT_LABEL,
+  flipPriority,
   groupByQuadrant,
   type Quadrant,
   type TicketPriority,
@@ -24,53 +25,74 @@ export function priorityNote(p: TicketPriority | undefined): string {
 
 /**
  * 急ぎ・大事の切り替え 2 つ。押すと、もう一方はそのままで、押した方だけ反転して記録する。
- * 記録できたら onSaved（画面の読み直し）。失敗は、押したボタンの横ではなく alert で見せる
+ * 記録しているあいだは 2 つとも押せない（続けて押して、前の変更を戻さないように）。
+ * 記録できたら、返ってきた値で自分の状態を更新して onSaved に渡す（一覧は読み直さず、呼び出し側が持つ一覧に当てる）。
+ * 失敗は、押せるようにして、横に短く出す
  */
 export function priorityToggles(
   t: Pick<Ticket, 'id' | 'priority'>,
-  onSaved: () => void,
+  onSaved: (priority: TicketPriority) => void,
 ): HTMLElement {
-  const current = { urgent: false, important: false, ...t.priority };
-  const make = (key: 'urgent' | 'important', label: string) => {
-    const button = el(
-      'button',
-      {
-        type: 'button',
-        class: 'prio-toggle',
-        'aria-pressed': String(current[key]),
-        onclick: () => {
-          const next = { ...current, [key]: !current[key] };
-          button.disabled = true;
-          window.twin
-            .setTicketPriority(t.id, {
-              urgent: next.urgent,
-              important: next.important,
-            })
-            .then(onSaved, (e: unknown) => {
-              button.disabled = false;
-              window.alert(errorText(e));
-            });
-        },
-      },
-      label,
-    );
-    return button;
+  let current = {
+    urgent: t.priority?.urgent ?? false,
+    important: t.priority?.important ?? false,
   };
+  const buttons: Record<'urgent' | 'important', HTMLButtonElement> = {
+    urgent: el('button', { type: 'button', class: 'prio-toggle' }, '急ぎ'),
+    important: el('button', { type: 'button', class: 'prio-toggle' }, '大事'),
+  };
+  const error = el('span', { class: 'prio-error', role: 'alert' });
+  const show = (saving: boolean) => {
+    for (const key of ['urgent', 'important'] as const) {
+      buttons[key].setAttribute('aria-pressed', String(current[key]));
+      buttons[key].disabled = saving;
+    }
+  };
+  const press = (key: 'urgent' | 'important') => {
+    error.textContent = '';
+    show(true);
+    window.twin.setTicketPriority(t.id, flipPriority(current, key)).then(
+      (saved) => {
+        current = { urgent: saved.urgent, important: saved.important };
+        show(false);
+        onSaved(saved);
+      },
+      (e: unknown) => {
+        show(false);
+        error.textContent = `記録できませんでした: ${errorText(e)}`;
+      },
+    );
+  };
+  for (const key of ['urgent', 'important'] as const)
+    buttons[key].addEventListener('click', () => press(key));
+  show(false);
   return el(
     'span',
     { class: 'prio-toggles', role: 'group', 'aria-label': '優先度' },
-    make('urgent', '急ぎ'),
-    make('important', '大事'),
+    buttons.urgent,
+    buttons.important,
+    error,
   );
 }
 
 /** チケットの面の 1 行: 切り替えと、だれがなぜそう付けたか */
-export function priorityLine(t: Ticket, onSaved: () => void): HTMLElement {
+export function priorityLine(
+  t: Ticket,
+  onSaved: (priority: TicketPriority) => void,
+): HTMLElement {
+  const note = el(
+    'span',
+    { class: 'prio-note muted' },
+    priorityNote(t.priority),
+  );
   return el(
     'div',
     { class: 'prio-line' },
-    priorityToggles(t, onSaved),
-    el('span', { class: 'prio-note muted' }, priorityNote(t.priority)),
+    priorityToggles(t, (saved) => {
+      note.textContent = priorityNote(saved);
+      onSaved(saved);
+    }),
+    note,
   );
 }
 
@@ -85,7 +107,7 @@ function ticketRow(
   t: Ticket,
   selected: string | undefined,
   select: (id: string) => void,
-  onSaved: () => void,
+  onSaved: (priority: TicketPriority) => void,
 ): HTMLElement {
   return el(
     'li',
@@ -114,7 +136,7 @@ export function priorityMap(args: {
   tickets: Ticket[];
   selected: string | undefined;
   select: (id: string) => void;
-  onSaved: () => void;
+  onSaved: (id: string, priority: TicketPriority) => void;
 }): HTMLElement {
   const { tickets, selected, select, onSaved } = args;
   const open = tickets.filter((t) => t.state === 'open' && t.stage !== 'done');
@@ -124,7 +146,9 @@ export function priorityMap(args: {
       ? el(
           'ul',
           { class: 'prio-list' },
-          ...items.map((t) => ticketRow(t, selected, select, onSaved)),
+          ...items.map((t) =>
+            ticketRow(t, selected, select, (p) => onSaved(t.id, p)),
+          ),
         )
       : el('p', { class: 'prio-empty muted' }, 'ありません');
   return el(

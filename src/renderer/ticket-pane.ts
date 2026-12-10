@@ -6,6 +6,7 @@ import {
   type TicketDetail,
   type TicketKind,
 } from '../shared/types';
+import type { TicketPriority } from '../shared/priority';
 import { kindMark } from './kind-mark';
 import { priorityLine } from './priority-view';
 import { askGroupOf } from '../shared/ask-group';
@@ -203,6 +204,8 @@ export interface PaneArgs {
   stop: () => void;
   /** 種類を変えたあと、読み直す */
   refresh: () => void;
+  /** 優先度を記録したあと。一覧の持っている値に当てる（読み直さない） */
+  prioritySaved: (id: string, priority: TicketPriority) => void;
   /** 「PR を見る」画面を開く */
   openReview: () => void;
 }
@@ -364,7 +367,7 @@ function paneHead(
       ),
     ),
     el('h2', { class: 'ticket-title' }, t.title),
-    priorityLine(t, args.refresh),
+    priorityLine(t, (p) => args.prioritySaved(t.id, p)),
     // 「ここまでの流れ」は、AI レビューの結果、PR の増減、待ち始めた時刻を持つので、段落とは別に残す
     summaryBlock(
       detail.summary,

@@ -71,3 +71,21 @@ export function groupByQuadrant<T extends { priority?: TicketPriority }>(
 /** 「急ぎ・大事」のような、いまの象限の呼び名。未設定は「未設定」 */
 export const quadrantLabel = (p: TicketPriority | undefined): string =>
   p ? QUADRANT_LABEL[quadrantOf(p)] : '未設定';
+
+/** 押した方だけ反転した、次の急ぎ・大事。もう一方は、渡された値のまま */
+export const flipPriority = (
+  current: Pick<TicketPriority, 'urgent' | 'important'>,
+  key: 'urgent' | 'important',
+): Pick<TicketPriority, 'urgent' | 'important'> => ({
+  urgent: key === 'urgent' ? !current.urgent : current.urgent,
+  important: key === 'important' ? !current.important : current.important,
+});
+
+/** 一覧の該当チケットに、記録した優先度を当てた新しい配列（一覧を読み直さずに画面を揃える） */
+export const withPriority = <
+  T extends { id: string; priority?: TicketPriority },
+>(
+  tickets: readonly T[],
+  id: string,
+  priority: TicketPriority,
+): T[] => tickets.map((t) => (t.id === id ? { ...t, priority } : t));

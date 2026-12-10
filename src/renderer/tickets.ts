@@ -1,3 +1,4 @@
+import { withPriority, type TicketPriority } from '../shared/priority';
 import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
 import { mountHome } from './home-view';
 import { isWaiting } from './home';
@@ -589,8 +590,12 @@ export function mountTickets(
         ),
       ),
     );
+  const applyPriority = (id: string, priority: TicketPriority) => {
+    tickets = withPriority(tickets, id, priority);
+    drawList();
+  };
   const drawMap = () => {
-    // 優先度を変えたら、一覧を読み直して、並びと象限を揃える
+    // 優先度を変えたら、持っている一覧に当てて象限を揃える（GitHub からは読み直さない）
     clear(
       mapBox,
       modeSwitch(),
@@ -599,7 +604,7 @@ export function mountTickets(
             tickets,
             selected,
             select,
-            onSaved: () => reloadAfter(),
+            onSaved: applyPriority,
           })
         : diagramMap({
             diagram: buildDiagram(tickets, diagramContext()),
@@ -717,6 +722,7 @@ export function mountTickets(
         void renderList(true);
         void renderPane();
       },
+      prioritySaved: applyPriority,
     });
   };
 

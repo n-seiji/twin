@@ -2256,6 +2256,16 @@ button.chat-example {
   color: var(--ink);
 }
 
+.prio-error {
+  align-self: center;
+  color: var(--fail);
+  font-size: 11.5px;
+}
+
+.prio-error:empty {
+  display: none;
+}
+
 .prio-note {
   flex: 1 1 0;
   min-width: 120px;
