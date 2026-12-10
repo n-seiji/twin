@@ -203,3 +203,35 @@ describe('ホームの相談の並び', () => {
     expect(q[0]?.id).toBe('me/app#2');
   });
 });
+
+describe('ホームの相談が先に来た理由（優先度）', () => {
+  const entry = (n: number, priority?: ReturnType<typeof p>) => ({
+    ticket: {
+      id: `me/app#${n}`,
+      number: n,
+      kind: 'feature',
+      updatedAt: `2026-01-0${n}T00:00:00Z`,
+      priority,
+    } as Ticket,
+    ask: { reason: 'agent' },
+  });
+  const whys = (e: ReturnType<typeof entry>[]) =>
+    buildQueue(e, EMPTY_MEMORY).map((c) => c.why);
+
+  it('優先度が先頭に置いたときは、その優先度を言う', () => {
+    expect(whys([entry(1), entry(2, p(true, true))])[0]).toBe(
+      '急ぎで大事なものです',
+    );
+    expect(whys([entry(1), entry(2, p(false, true))])[0]).toBe(
+      '大事なものです',
+    );
+    expect(whys([entry(1), entry(2, p(true, false))])[0]).toBe(
+      '急ぎのものです',
+    );
+  });
+
+  it('優先度が同じなら、優先度は理由にしない', () => {
+    const w = whys([entry(1, p(true, true)), entry(2, p(true, true))]);
+    expect(w[0]).not.toContain('急ぎ');
+  });
+});

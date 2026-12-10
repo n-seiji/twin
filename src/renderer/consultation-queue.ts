@@ -140,6 +140,13 @@ const WHY = {
   bundle: (n: number) => `${n} 件まとめて答えられます`,
 } as const;
 
+/** 優先度が先頭に置いた理由。priorityRank の 0（急ぎ・大事）、1（大事）、2（急ぎ）の順 */
+const WHY_PRIORITY = [
+  '急ぎで大事なものです',
+  '大事なものです',
+  '急ぎのものです',
+] as const;
+
 interface Draft {
   tickets: Ticket[];
   group: AskGroup;
@@ -173,6 +180,7 @@ function comesBefore(a: Draft, b: Draft): number {
 
 /**
  * a がこの位置にいる理由。列ぜんたいで本当のものだけを言う。
+ * 優先度が、あとに続くどの相談（あとでにしていないもの）よりも高いときは、その優先度（急ぎ・大事に限る）。
  * 「N 件まとめて」は、あとに続くどの相談（あとでにしていないもの）よりも件数が多いとき、
  * 「いちばん長く待っています」は、ほかのどの相談（あとでにしていないもの）よりも待たせているとき。どちらでもなければ種類の理由
  */
@@ -185,6 +193,9 @@ function whyBefore(a: Draft, all: Draft[], index: number): string {
         ? WHY.permission
         : WHY.stuck;
   const later = all.slice(index + 1).filter((d) => d.deferredAt < 0);
+  // 優先度が決め手のとき（あとに続くどれよりも高い）は、種類の理由より先にそれを言う
+  const why = WHY_PRIORITY[a.rank];
+  if (why && later.length && later.every((d) => a.rank < d.rank)) return why;
   const sameClass = later.filter(
     (d) => askClass(d.group) === askClass(a.group),
   );
