@@ -15,7 +15,7 @@ const MARK_TEXT: Record<Mark, string> = {
   todo: 'まだ',
 };
 
-/** 駅の印。形で分ける: 丸は分身、四角はあなたの判断、二本線は関所 */
+/** 駅の印。形で分ける: 輪は分身、四角はあなたの判断、二本線は関所 */
 export const markEl = (mark: Mark, stage: Stage): HTMLElement =>
   el('i', {
     class: `mk ${mark}`,

@@ -1,7 +1,7 @@
 /*
  * twin の見た目
  * 方向: Raycast / Glaze の語彙。グラファイトの面を 4 段（--win, --side, --raised, --step/--step2）で重ね、奥行きは面の段と 1px の細線だけで出す。
- * 暗い配色が既定で、明るい配色は prefers-color-scheme が light のとき（data-theme で固定もできる）。
+ * 明るい配色が既定で、prefers-color-scheme が dark のときだけ暗い配色にする（固定の切り替えは無い）。
  * 朱は「あなたの番」（件数の札、許可の印、いまの駅の点と名前）だけ。フォーカス、選択、リンクは中立の灰。
  * 字は 11 / 12 / 13 / 14 / 16 / 19 の 6 段、太さは 400 / 500 / 600。角は 5（鍵）/ 6（行・入力）/ 8（カード）の 3 種類。
  * 種類の色と絵は .ki と kind-mark.ts の 1 か所に閉じる。
@@ -18,9 +18,9 @@
   --hair2: rgb(0 0 0 / 0.14);
   --ink: #1b1b1f;
   --sub: #63636b;
-  --faint: #74747c;
-  --turn: #d23f22;
-  --turn-soft: rgb(210 63 34 / 0.12);
+  --faint: #62626a;
+  --turn: #b8351a;
+  --turn-soft: rgb(184 53 26 / 0.12);
   --onk: #ffffff;
   /* 種類の印の色。種類ごとに変えるときは、ここを .ki[data-kind] ごとの --kc に差し替える */
   --kind: #77777f;
@@ -67,7 +67,7 @@
     --hair2: rgb(255 255 255 / 0.13);
     --ink: #ededf0;
     --sub: #a0a0a8;
-    --faint: #878790;
+    --faint: #9696a0;
     --turn: #ff6b4e;
     --turn-soft: rgb(255 107 78 / 0.14);
     --onk: #161618;
@@ -706,7 +706,7 @@ ol {
   padding: 18px 0 16px;
 }
 
-/* 広いウィンドウでも、読む幅は 760px の 1 列を中央に置く */
+/* 広いウィンドウでも、読む幅は 720px の 1 列を中央に置く */
 .conv-col {
   max-width: 720px;
   margin: 0 auto;
@@ -739,9 +739,6 @@ ol {
 .msg-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.msg-text {
   color: var(--sub);
 }
 
@@ -893,10 +890,11 @@ ol {
   overflow-wrap: anywhere;
 }
 
-/* 関所の枠。左右の二本線は、関所の印と同じ形。確定のボタンは、この枠の中に置く */
+/* 関所の枠（許可・マージの確認）。左の朱の細線で、ほかの灰の箱と見分ける。コマンドは折りたたまず全文を見せる。確定のボタンは、この枠の中に置く */
 .cv-gate {
   padding: 12px 14px;
   border: 1px solid var(--hair);
+  border-left: 2px solid var(--turn);
   border-radius: 8px;
   background: var(--step);
 }
@@ -913,9 +911,6 @@ ol {
 }
 
 .cv-gate-foot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
   justify-content: flex-end;
   margin-top: 8px;
   padding-top: 8px;
@@ -1859,7 +1854,8 @@ code {
 .chat-example,
 button.chat-example {
   height: auto;
-  padding: 1px 6px;
+  min-height: 24px;
+  padding: 3px 6px;
   border: 0;
   border-radius: 5px;
   background: none;
@@ -1909,6 +1905,7 @@ button.chat-example {
 
 .chat-ask:focus-within {
   border-color: var(--sub);
+  box-shadow: 0 0 0 2px var(--hair2);
 }
 
 .chat-send kbd {
@@ -2027,7 +2024,7 @@ button.chat-example {
   opacity: 0.85;
 }
 
-/* ---- 上の帯の「新しい課題を渡す」: 開くと、帯の下に欄が重なる ---- */
+/* ---- 「新しい課題を渡す」: 開くと、ボタンの下に欄が重なる ---- */
 .new {
   position: relative;
 }
@@ -2047,7 +2044,7 @@ button.chat-example {
   box-shadow: var(--shadow);
 }
 
-/* ---- 駅の印。点は小さく、細い線につなぐ。いまの駅だけ 8px。朱は「あなたの番」（判断と関所）だけ、止まっているものは小さな四角 ---- */
+/* ---- 駅の印。点は小さく、細い線につなぐ。形でも分ける: 輪は分身、朱の四角は判断、朱の二本線は関所、灰の小さな四角は止まっている。朱は「あなたの番」（判断と関所）だけ ---- */
 .mk {
   display: inline-block;
   flex: none;
@@ -2063,12 +2060,19 @@ button.chat-example {
 }
 
 .mk.working {
-  background: var(--ink);
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--ink);
 }
 
-.mk.judgement,
-.mk.gate {
+.mk.judgement {
+  border-radius: 1.5px;
   background: var(--turn);
+}
+
+.mk.gate {
+  border-radius: 0;
+  border-inline: 2px solid var(--turn);
+  background: transparent;
 }
 
 /* いまの駅にいるが、動いてもいないし、あなたを待ってもいない */
@@ -2294,7 +2298,8 @@ button.chat-example {
 }
 
 .dg-row.fin .dg-cell.il::before,
-.dg-row.fin .dg-cell.ir::after {
+.dg-row.fin .dg-cell.ir::after,
+.dg-row.fin .mk.passed {
   opacity: 0.6;
 }
 

@@ -52,7 +52,7 @@ app.innerHTML = `
   <aside class="side">
     <span class="brand">twin</span>
     <nav class="nav" aria-label="画面">
-      <button type="button" id="homeButton" class="nav-item">${NAV_ICON.home}ホーム<b id="waitingCount" class="waiting-count" role="status" aria-label="返事を待っている相談" hidden></b></button>
+      <button type="button" id="homeButton" class="nav-item">${NAV_ICON.home}ホーム<b id="waitingCount" class="waiting-count" aria-hidden="true" hidden></b></button>
       <button type="button" id="diagramButton" class="nav-item">${NAV_ICON.diagram}ダイヤ</button>
       <button type="button" id="trustButton" class="nav-item">${NAV_ICON.trust}手順と任せ方</button>
     </nav>
@@ -176,6 +176,10 @@ window.addEventListener('twin:waiting', (event) => {
   const count = (event as CustomEvent<{ count: number }>).detail.count;
   waitingCount.hidden = count === 0;
   waitingCount.textContent = String(count);
+  homeButton.setAttribute(
+    'aria-label',
+    count === 0 ? 'ホーム' : `ホーム、返事待ち ${count} 件`,
+  );
 });
 homeButton.addEventListener('click', () =>
   window.dispatchEvent(new CustomEvent('twin:go-home')),
