@@ -7,9 +7,11 @@ import { FuseV1Options, FuseVersion } from '@electron/fuses';
 const config: ForgeConfig = {
   packagerConfig: {
     asar: true,
+    // 最初のリリースのあとは変えない（変えると別のアプリとして扱われる）
+    appBundleId: 'io.github.n-seiji.twin',
   },
   rebuildConfig: {},
-  // Mac アプリとして配布する（署名・公証は配布時に追加する）
+  // Mac アプリとして配布する（署名と公証は Forge ではなく release の workflow が scripts/sign-app.sh で行う。docs/releasing.md）
   makers: [new MakerZIP({}, ['darwin'])],
   plugins: [
     new VitePlugin({

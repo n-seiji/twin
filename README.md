@@ -6,6 +6,7 @@ GitHub Issue を受け取り、課題の深掘り → 解決策の比較 → 実
 - 要件: [docs/requirements.md](docs/requirements.md)
 - 仕様: [docs/spec.md](docs/spec.md)（[Symphony SPEC](https://github.com/openai/symphony/blob/main/SPEC.md) に準拠して拡張）
 - 技術選定: [docs/tech-selection.md](docs/tech-selection.md)
+- リリース（署名・公証・承認ゲート）: [docs/releasing.md](docs/releasing.md)
 
 > 現在は **MVP を作っている**段階。チケット（Issue）を ① から完了まで進める本体はできた。フィードバックの回収とプレビューはこれから。
 
