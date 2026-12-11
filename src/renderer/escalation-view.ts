@@ -5,10 +5,10 @@ import {
   escalationHeadline,
   parseEscalation,
   type Escalation,
-} from "../shared/escalation";
-import { isPermitOption } from "../shared/permit";
-import { fenced } from "../shared/reply";
-import type { PullRequest } from "../shared/types";
+} from '../shared/escalation';
+import { isPermitOption } from '../shared/permit';
+import { fenced } from '../shared/reply';
+import type { PullRequest } from '../shared/types';
 
 export {
   isPermitOption,
@@ -22,7 +22,7 @@ export {
 /** 見てほしいものの表示名。PR の URL なら「#番号 タイトル」にして、何を開くかが分かるようにする */
 export function lookAtTitle(
   l: { title: string; url: string },
-  prs: Pick<PullRequest, "number" | "title" | "url">[],
+  prs: Pick<PullRequest, 'number' | 'title' | 'url'>[],
 ): string {
   const pr = prs.find((p) => p.url === l.url);
   return pr ? `#${pr.number} ${pr.title}` : l.title;
@@ -41,14 +41,14 @@ export function withoutRestated<T extends { title: string }>(
   const rest = background.slice(HUMAN_NEEDED_LEAD.length);
   const kept = items.filter((l) => !rest.startsWith(l.title));
   if (kept.length || !items.length) return kept;
-  return [{ ...items[0]!, title: "PR の変更" }];
+  return [{ ...items[0]!, title: 'PR の変更' }];
 }
 
 /** アプリから開けるのは https://github.com の URL だけ。他は文字として見せる */
 export function isOpenableUrl(url: string): boolean {
   try {
     const u = new URL(url);
-    return u.protocol === "https:" && u.hostname === "github.com";
+    return u.protocol === 'https:' && u.hostname === 'github.com';
   } catch {
     return false;
   }
@@ -56,7 +56,7 @@ export function isOpenableUrl(url: string): boolean {
 
 /** 1 件の説明の行（画面とまとめた相談の両方が使う） */
 export function explanationRows(
-  x: NonNullable<Escalation["explanations"]>[number],
+  x: NonNullable<Escalation['explanations']>[number],
 ): string[] {
   if (x.note) return [`分身の文: ${x.note}`];
   return [
@@ -67,23 +67,23 @@ export function explanationRows(
   ];
 }
 
-type Option = Escalation["options"][number];
+type Option = Escalation['options'][number];
 
 /** 送る返答。選んだ選択肢の行に、補足と、貼った文字（コードの囲み）を続ける。選んでいなければ、書いた方針だけ */
 export function answerText(
   selected: Option | undefined,
   extra: string,
-  pasted = "",
+  pasted = '',
 ): string {
   const note = extra.trim();
   if (!selected) return note;
   // 許可の返答は、選択肢の行だけ（補足も貼った文字も付けない。許可するのは見せた操作だけ）
   if (isPermitOption(selected)) return `${selected.number}. ${selected.text}`;
-  const input = selected.needsInput ? pasted.trim() : "";
+  const input = selected.needsInput ? pasted.trim() : '';
   const head = `${selected.number}. ${selected.text}`;
-  return [note ? `${head}\n${note}` : head, input ? fenced(input) : ""]
+  return [note ? `${head}\n${note}` : head, input ? fenced(input) : '']
     .filter(Boolean)
-    .join("\n\n");
+    .join('\n\n');
 }
 
 /** generic な問い（「どうしますか？」）。題にしても、何を聞かれているかが分からない */
@@ -98,6 +98,6 @@ export function consultTitle(
   headline: string | undefined,
   ticketTitle: string,
 ): string {
-  const q = question?.trim() ?? "";
-  return (q && !GENERIC_QUESTION.test(q) ? q : "") || headline || ticketTitle;
+  const q = question?.trim() ?? '';
+  return (q && !GENERIC_QUESTION.test(q) ? q : '') || headline || ticketTitle;
 }
