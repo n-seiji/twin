@@ -580,6 +580,7 @@ export function mountTickets(
             type: 'button',
             class: 'map-mode-btn',
             'aria-pressed': String(routeOrder === id),
+            'data-order': id,
             onclick: () => {
               if (routeOrder === id) return;
               routeOrder = id;
@@ -601,11 +602,14 @@ export function mountTickets(
     drawList();
   };
   const drawMap = () => {
-    // 見出しのボタンごと作り直すので、キーボードで畳んだあとのフォーカスは同じ組に戻す。
+    // ボタンごと作り直すので、キーボードで押したあとのフォーカスは同じボタン（組の見出し、並びの切り替え）に戻す。
     // マウスで押したあとは戻さない（プログラムからの focus() で、キーボード用の輪が出てしまう）
-    const focused = mapBox
-      .querySelector<HTMLElement>('.dg-kind-btn:focus-visible')
-      ?.getAttribute('data-group');
+    const focused = mapBox.querySelector<HTMLElement>(':focus-visible');
+    const again = focused?.hasAttribute('data-group')
+      ? `[data-group="${CSS.escape(focused.getAttribute('data-group') ?? '')}"]`
+      : focused?.hasAttribute('data-order')
+        ? `[data-order="${focused.getAttribute('data-order')}"]`
+        : undefined;
     clear(
       mapBox,
       orderSwitch(),
@@ -621,10 +625,7 @@ export function mountTickets(
         toggle: toggleGroup,
       }),
     );
-    if (focused)
-      [...mapBox.querySelectorAll<HTMLElement>('.dg-kind-btn')]
-        .find((b) => b.getAttribute('data-group') === focused)
-        ?.focus();
+    if (again) mapBox.querySelector<HTMLElement>(again)?.focus();
   };
 
   const renderDiagram = () => {
