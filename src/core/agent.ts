@@ -8,6 +8,7 @@ import {
   type SandboxSettings,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { AuthCredentials } from '../shared/types';
+import { claudeBinaryPath } from './claude-auth';
 import { buildAgentEnv } from './env';
 import {
   createDenialRecorder,
@@ -277,6 +278,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
       prompt: o.prompt,
       options: {
         abortController,
+        pathToClaudeCodeExecutable: claudeBinaryPath(),
         cwd: o.cwd,
         env: buildAgentEnv(o.auth, process.env, {
           ghToken: o.ghToken,

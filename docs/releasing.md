@@ -140,5 +140,6 @@ workflow も同じ確認を行い、公証済みとして受け入れられな�
 - 加入が切れても、公証済みのリリースは動き続ける。新しいものの署名と公証はできなくなる。
 - Developer ID の指定要件は Team ID と bundle identifier で決まり、コードのハッシュではない。bundle identifier は `io.github.n-seiji.twin`（`forge.config.mts` の `appBundleId`）で、最初のリリースのあとは変えない（変えると別のアプリとして扱われ、保存済みの設定や許可が引き継がれない）。
 - 第三者のコード（`pnpm install`、Forge）が動くのは、secret の無い読み取り専用の `build` ジョブだけ。署名の secret を持ち release を書き込む `sign` は、依存のコードを動かさない。
-- 未確認: 今の app は、Vite プラグインが `.vite` 以外をパッケージに入れないため、external の `@anthropic-ai/claude-agent-sdk`（同梱の claude 実行ファイルを含む）と `playwright-core` を含まない。この実行ファイルを含める場合は、`asar.unpack` で出して、`scripts/sign-app.sh` が署名することを確かめる。
-- 未確認: Bun で作られた `claude` 実行ファイルを app に含めるときは、`scripts/sign-app.sh` に、その実行ファイル専用の entitlements（JIT 系）を足す必要がある。今は含まれていないので足していない。
+- app には、core がバンドルせずに読む `@anthropic-ai/claude-agent-sdk` と `playwright-core` を、`forge.config.mts` の `packageAfterCopy` が node_modules ごと入れる。同梱の Claude Code（`claude-agent-sdk-darwin-arm64/claude`、約 390MB）は、asar の中からは起動できないので `app.asar.unpacked` に出す。
+- 同梱の Claude Code は Anthropic の Developer ID で署名済みで、JIT などの entitlements も Anthropic のものが付いている。`scripts/sign-app.sh` はこれを署名し直さず、Anthropic（Team Q6L2SF6YDW）の署名・hardened runtime・timestamp があることだけを確かめる。ファイルが無いとき、`app.asar.unpacked` に他の実行ファイルがあるときは失敗する（署名し直すと entitlements が外れて起動できなくなる）。
+- 未確認: 別の Team の Developer ID で署名された実行ファイルを含んだ app が、公証を通ること。最初のリリースで確かめる。

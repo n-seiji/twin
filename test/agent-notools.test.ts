@@ -138,6 +138,7 @@ describe('runAgent の noTools（道具を渡さずに答えさせる）', () =>
         'maxBudgetUsd',
         'maxTurns',
         'model',
+        'pathToClaudeCodeExecutable',
         'permissionMode',
         'sandbox',
         'settingSources',

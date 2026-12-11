@@ -3,14 +3,67 @@ import { MakerZIP } from '@electron-forge/maker-zip';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { FuseV1Options, FuseVersion } from '@electron/fuses';
+import fs from 'node:fs';
+import path from 'node:path';
+import { coreExternals } from './vite.core.config.mjs';
+
+/**
+ * Vite プラグインは .vite（バンドル済みのコード）しかアプリに入れない。
+ * core がバンドルせずに読むパッケージ（coreExternals）と、Agent SDK の実行ファイルが入ったプラットフォーム別の
+ * パッケージを、ここで node_modules ごと入れる。どれも dependencies を持たない（SDK は zod などを sdk.mjs に
+ * 取り込み済み）ので、依存はたどらない。持つようになったら、黙って欠けないようにここで止める。
+ */
+function copyRuntimeDeps(
+  buildPath: string,
+  platform: string,
+  arch: string,
+): void {
+  for (const name of [
+    ...coreExternals,
+    `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`,
+  ]) {
+    const from = path.join(import.meta.dirname, 'node_modules', name);
+    if (!fs.existsSync(from)) {
+      throw new Error(
+        `packageAfterCopy: ${name} が node_modules にありません（別の CPU 向けのビルドは未対応）`,
+      );
+    }
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(from, 'package.json'), 'utf8'),
+    ) as {
+      dependencies?: Record<string, string>;
+    };
+    if (Object.keys(pkg.dependencies ?? {}).length > 0) {
+      throw new Error(
+        `packageAfterCopy: ${name} に dependencies ができた。copyRuntimeDeps で依存も入れる`,
+      );
+    }
+    fs.cpSync(from, path.join(buildPath, 'node_modules', name), {
+      recursive: true,
+      dereference: true,
+    });
+  }
+}
 
 const config: ForgeConfig = {
   packagerConfig: {
-    asar: true,
+    // 同梱の Claude Code は実行ファイルなので asar の外に出す（asar の中からは起動できない）
+    asar: { unpack: '**/node_modules/@anthropic-ai/claude-agent-sdk-*/claude' },
     // 最初のリリースのあとは変えない（変えると別のアプリとして扱われる）
     appBundleId: 'io.github.n-seiji.twin',
   },
   rebuildConfig: {},
+  hooks: {
+    packageAfterCopy: async (
+      _config,
+      buildPath,
+      _electronVersion,
+      platform,
+      arch,
+    ) => {
+      copyRuntimeDeps(buildPath, platform, arch);
+    },
+  },
   // Mac アプリとして配布する（署名と公証は Forge ではなく release の workflow が scripts/sign-app.sh で行う。docs/releasing.md）
   makers: [new MakerZIP({}, ['darwin'])],
   plugins: [
