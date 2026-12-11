@@ -9,9 +9,9 @@ const WHO: Record<TicketPriority['by'], string> = {
   owner: 'あなたが設定',
 };
 
-/** 1 行の説明（だれが付けたか、理由）。付いていなければ、分身が振り分けるまで空の旨 */
+/** 1 行の説明（だれが付けたか、理由）。付いていなければ、まだ付いていない旨 */
 function priorityNote(p: TicketPriority | undefined): string {
-  if (!p) return '振り分けのあとに付きます。ここで付けることもできます';
+  if (!p) return 'まだ付いていません。ここで付けることもできます';
   return p.reason ? `${WHO[p.by]}: ${p.reason}` : WHO[p.by];
 }
 

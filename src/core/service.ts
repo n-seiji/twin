@@ -44,6 +44,7 @@ import type { TicketPriority } from '../shared/priority';
 import { attachPriorities, recordOwnerPriority } from './ticket-priority';
 import type { RepoRoutes } from '../shared/repo-routes';
 import { loadChat } from './chat-store';
+import { PriorityBackfill } from './priority-backfill';
 import { ModelLock } from './readonly-model';
 import { interpretReply, recheckTypedReply } from './reply-routing';
 import { TypedReplyStore } from './typed-replies';
@@ -102,6 +103,8 @@ export class TwinService implements CoreRpc {
   private readonly modelLock = new ModelLock();
   /** 打った文の振り分けが決めた、送れる返答（画面には id だけを返す） */
   private readonly typedReplies = new TypedReplyStore();
+  /** 優先度が未設定のチケットに、一覧の読み込みのあとで背景で付ける（4.8） */
+  private readonly priorityBackfill: PriorityBackfill;
   /** 手順の変更の適用ややめるを、1 つずつ順に動かすための列（同じカードの読み書きが重ならないように） */
   private routeQueue: Promise<unknown> = Promise.resolve();
   private readonly ticketRoutes: TicketRoutes;
@@ -142,6 +145,12 @@ export class TwinService implements CoreRpc {
     this.tracker = deps?.tracker ?? new Tracker(ghCli(), kinds);
     this.ticketRoutes = new TicketRoutes(this.tracker, home, undefined, kinds);
     this.workspaces = deps?.workspaces ?? new Workspaces();
+    this.priorityBackfill = new PriorityBackfill({
+      home,
+      agent: deps?.agent,
+      // 画面は実行の状態の通知で一覧を読み直す。優先度が付いたことも、同じ通知で知らせる
+      onRecorded: () => hooks.onRunState(this.state()),
+    });
   }
 
   async overview(): Promise<Overview> {
@@ -184,15 +193,23 @@ export class TwinService implements CoreRpc {
     return this.definitionsStore.save(definitions, version);
   }
 
-  async listTickets(): Promise<Ticket[]> {
+  /** auth を渡すと、優先度が未設定のチケットを背景で補完する（一覧は待たせず、失敗しても返す） */
+  async listTickets(auth?: AuthCredentials): Promise<Ticket[]> {
     const { repos, defaults } = this.home.loadConfig();
-    return attachPriorities(
+    const tickets = attachPriorities(
       this.home,
       await this.ticketRoutes.apply(
         await this.tracker.listTickets(repos),
         defaults.base_branch,
       ),
     );
+    if (auth)
+      void this.priorityBackfill.run(
+        tickets,
+        this.definitionsStore.state().definitions.priority,
+        auth,
+      );
+    return tickets;
   }
 
   async getTicket(id: string): Promise<TicketDetail> {

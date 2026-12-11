@@ -562,6 +562,13 @@ export const triageSchema = (kinds: readonly KindDef[]) =>
     },
   }) as const;
 
+/** 急ぎ・大事の判断の基準（definitions.yaml）と答え方。振り分けと、優先度の補完（priority-backfill.ts）で同じ文を使う */
+export const priorityCriteria = (priority: Priority): string =>
+  `本人の基準に当てはめて、urgent（急ぎ）と important（大事）をそれぞれ true か false で答える。急ぎと大事は別の軸で、片方だけ true もありうる。
+- 急ぎ: ${priority.urgent}
+- 大事: ${priority.important}
+priority_reason に、そう判断した理由を 1 行で書く。基準に当てはまる根拠が Issue から読み取れなければ、false にする。`;
+
 export function triagePrompt(i: {
   ticket: Ticket;
   comments: TicketComment[];
@@ -607,10 +614,8 @@ goal に「本人が望む状態」を 1 文で、smallest_change に「それ�
 reason に、その種類にした理由を書く。
 
 ## 優先度
-本人の基準に当てはめて、urgent（急ぎ）と important（大事）をそれぞれ true か false で答える。急ぎと大事は別の軸で、片方だけ true もありうる。種類の選び方には影響させない。
-- 急ぎ: ${priority.urgent}
-- 大事: ${priority.important}
-priority_reason に、そう判断した理由を 1 行で書く。基準に当てはまる根拠が Issue から読み取れなければ、false にする。`;
+${priorityCriteria(priority)}
+種類の選び方には影響させない。`;
 }
 
 /** 答えの形を確かめる。kind が定義に無い id なら、振り分けは成り立たない（未判定のまま、警告して止める） */

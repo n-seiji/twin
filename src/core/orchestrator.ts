@@ -197,8 +197,8 @@ export type RunRecord = {
   at: string;
 } & (
   | { stage: Stage; role: 'lead' | 'reviewer' | 'triage' }
-  /** 「分身に聞く」の質問。チケットの実行ではないので、段階が無い */
-  | { stage?: undefined; role: 'chat' }
+  /** 「分身に聞く」の質問と、優先度の補完（4.8）。チケットの実行ではないので、段階が無い */
+  | { stage?: undefined; role: 'chat' | 'priority' }
 );
 
 const MAX_STEPS = 14;

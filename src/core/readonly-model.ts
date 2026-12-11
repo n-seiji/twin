@@ -78,6 +78,10 @@ export interface ReadOnlyModelCall {
   systemAppend: string;
   /** 予算の残り（remainingBudget の値） */
   remaining: number;
+  /** この呼び出しの上限。省くと CHAT_MAX_BUDGET_USD。予算の残りが小さければ、残りまで */
+  maxBudgetUsd?: number;
+  /** runs.jsonl に残す呼び出しの種類。省くと chat */
+  role?: 'chat' | 'priority';
 }
 
 /**
@@ -122,7 +126,10 @@ export async function runReadOnlyModel(
       noTools: true,
       maxTurns: CHAT_MAX_TURNS,
       model: config.claude.model,
-      maxBudgetUsd: Math.min(CHAT_MAX_BUDGET_USD, c.remaining),
+      maxBudgetUsd: Math.min(
+        c.maxBudgetUsd ?? CHAT_MAX_BUDGET_USD,
+        c.remaining,
+      ),
       signal: abort.signal,
       onEvent: () => {},
     });
@@ -145,8 +152,8 @@ export async function runReadOnlyModel(
   }
 
   c.home.appendJsonl('runs.jsonl', {
-    ticket: 'chat',
-    role: 'chat',
+    ticket: c.role ?? 'chat',
+    role: c.role ?? 'chat',
     ok: result.ok,
     costUsd: result.costUsd,
     turns: result.turns,

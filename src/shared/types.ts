@@ -313,7 +313,8 @@ export interface CoreRpc {
     definitions: Definitions,
     version: string | undefined,
   ): Promise<DefinitionsState>;
-  listTickets(): Promise<Ticket[]>;
+  /** auth を渡すと、優先度が未設定のチケットを背景で補完する（4.8） */
+  listTickets(auth?: AuthCredentials): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
   /** いまの相談の要約（相談が無ければ見出しは空）。Issue のコメントだけを読む */
   ticketAsk(id: string): Promise<TicketAsk>;

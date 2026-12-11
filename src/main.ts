@@ -286,7 +286,17 @@ ipcMain.handle(
 ipcMain.handle('twin:saveConfig', (_e, config: TwinConfig) =>
   rpc('saveConfig', config),
 );
-ipcMain.handle('twin:listTickets', () => rpc('listTickets'));
+// 優先度が未設定のチケットを分身が付けるために、認証情報を付ける（4.8）
+// 認証情報を読めなくても一覧は返す（補完だけ、しない）
+ipcMain.handle('twin:listTickets', async () =>
+  rpc(
+    'listTickets',
+    await getAuthCredentials().catch((error: unknown) => {
+      console.error('listTickets: could not read credentials', error);
+      return undefined;
+    }),
+  ),
+);
 ipcMain.handle('twin:getTicket', (_e, id: string) =>
   rpc('getTicket', String(id)),
 );
