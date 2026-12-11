@@ -72,16 +72,19 @@ export function priorityLine(
   t: Ticket,
   onSaved: (priority: TicketPriority) => void,
 ): HTMLElement {
-  const note = el(
-    'span',
-    { class: 'prio-note muted' },
-    priorityNote(t.priority),
-  );
+  // 1 行に切って出すので、全文は title に持たせる
+  const note = el('span', { class: 'prio-note muted' });
+  const show = (p: TicketPriority | undefined) => {
+    const text = priorityNote(p);
+    note.textContent = text;
+    note.title = text;
+  };
+  show(t.priority);
   return el(
     'div',
     { class: 'prio-line' },
     priorityToggles(t, (saved) => {
-      note.textContent = priorityNote(saved);
+      show(saved);
       onSaved(saved);
     }),
     note,

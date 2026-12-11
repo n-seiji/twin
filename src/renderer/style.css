@@ -1261,6 +1261,7 @@ ol {
 }
 
 .journey-box h3,
+.pane-idle h3,
 .request h3,
 .prs h3 {
   font-size: 12px;
@@ -2468,9 +2469,13 @@ button.chat-example {
 }
 
 .prio-line .prio-note {
-  /* 幅いっぱいにして、ボタンの下の行に回す（長い理由が右に細く折り返さないように） */
+  /* 幅いっぱいにして、ボタンの下の行に回す。固定の頭を押し広げないよう 1 行で切る（全文は title） */
   flex: 1 1 100%;
+  min-width: 0;
   padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dg-cols,

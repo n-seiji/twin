@@ -226,6 +226,13 @@ export function idlePane(args: {
     'div',
     { class: 'pane-idle' },
     running ? idleRunning(running, liveLine, open, stop) : null,
-    recent.length ? idleRecent(recent, open) : null,
+    recent.length
+      ? el(
+          'section',
+          {},
+          el('h3', {}, '最近動いたもの'),
+          idleRecent(recent, open),
+        )
+      : null,
   );
 }
