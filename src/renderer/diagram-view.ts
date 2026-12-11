@@ -54,7 +54,6 @@ function rowButton(
       'aria-pressed': String(selected),
       onclick: () => select(t.id),
     },
-    kindMark(t.kind),
     el('span', { class: 'dg-id', title: t.id }, row.label),
     el(
       'span',
@@ -96,8 +95,10 @@ export function diagramMap(args: {
   selected: string | undefined;
   liveLine: (id: string) => string;
   select: (id: string) => void;
+  collapsed: ReadonlySet<string>;
+  toggle: (key: string) => void;
 }): HTMLElement {
-  const { diagram, selected, liveLine, select } = args;
+  const { diagram, selected, liveLine, select, collapsed, toggle } = args;
   return el(
     'div',
     {
@@ -114,12 +115,35 @@ export function diagramMap(args: {
         ...diagram.stations.map((s) => el('span', {}, STAGE_LABEL[s])),
       ),
     ),
-    ...diagram.groups.flatMap((g) => [
-      el('h3', { class: 'dg-kind' }, kindMark(g.kind), g.title),
-      ...g.rows.map((r) =>
-        rowButton(r, r.ticket.id === selected, liveLine, select),
-      ),
-    ]),
+    ...diagram.groups.flatMap((g) => {
+      const open = !collapsed.has(g.key);
+      return [
+        el(
+          'h3',
+          { class: 'dg-kind' },
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'dg-kind-btn',
+              'aria-expanded': String(open),
+              'data-group': g.key,
+              onclick: () => toggle(g.key),
+            },
+            el('i', { class: 'dg-chev', 'aria-hidden': 'true' }),
+            // 種類の印は、種類で分けた見出しにだけ付ける（行には付けない）
+            diagram.groupBy === 'kind' ? kindMark(g.kind) : null,
+            g.title,
+            el('span', { class: 'dg-count' }, String(g.rows.length)),
+          ),
+        ),
+        ...(open
+          ? g.rows.map((r) =>
+              rowButton(r, r.ticket.id === selected, liveLine, select),
+            )
+          : []),
+      ];
+    }),
   );
 }
 

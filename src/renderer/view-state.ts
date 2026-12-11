@@ -29,6 +29,51 @@ export function saveMapMode(m: MapMode): void {
   }
 }
 
+/** 路線図の組の軸。種類（既定）か、急ぎ × 大事 */
+export type RouteOrder = 'kind' | 'priority';
+export const ROUTE_ORDER_KEY = 'twin.route.order';
+
+export function loadRouteOrder(): RouteOrder {
+  try {
+    return localStorage.getItem(ROUTE_ORDER_KEY) === 'priority'
+      ? 'priority'
+      : 'kind';
+  } catch {
+    return 'kind';
+  }
+}
+export function saveRouteOrder(o: RouteOrder): void {
+  try {
+    localStorage.setItem(ROUTE_ORDER_KEY, o);
+  } catch {
+    // 覚えられなくても、画面は動く
+  }
+}
+
+export const ROUTE_COLLAPSED_KEY = 'twin.route.collapsed';
+
+export function loadRouteCollapsed(): Set<string> {
+  try {
+    const v: unknown = JSON.parse(
+      localStorage.getItem(ROUTE_COLLAPSED_KEY) ?? '[]',
+    );
+    return new Set(
+      Array.isArray(v)
+        ? v.filter((x): x is string => typeof x === 'string')
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+export function saveRouteCollapsed(keys: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(ROUTE_COLLAPSED_KEY, JSON.stringify([...keys]));
+  } catch {
+    // 覚えられなくても、画面は動く
+  }
+}
+
 /** 「PR を見る」画面を開いているときは、チケットの id のあとに &review を付ける（id の中の & は encode されるので、混ざらない） */
 export const ticketHash = (id: string | undefined, review = false): string =>
   id ? `#ticket=${encodeURIComponent(id)}${review ? '&review' : ''}` : '';

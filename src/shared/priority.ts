@@ -15,14 +15,14 @@ export interface TicketPriority {
 
 export type Quadrant = 'both' | 'important' | 'urgent' | 'neither';
 
-/** 並べる順（小さいほど先）。未設定は最後 */
-const RANK: Record<Quadrant | 'unset', number> = {
-  both: 0,
-  important: 1,
-  urgent: 2,
-  neither: 3,
-  unset: 4,
-};
+/** 並べる順。未設定は最後。優先度の画面と路線図が同じ順を使う */
+export const QUADRANT_ORDER: readonly (Quadrant | 'unset')[] = [
+  'both',
+  'important',
+  'urgent',
+  'neither',
+  'unset',
+];
 
 export const quadrantOf = (
   p: Pick<TicketPriority, 'urgent' | 'important'>,
@@ -35,16 +35,17 @@ export const quadrantOf = (
         ? 'urgent'
         : 'neither';
 
-export const QUADRANT_LABEL: Record<Quadrant, string> = {
+export const QUADRANT_LABEL: Record<Quadrant | 'unset', string> = {
   both: '急ぎ・大事',
   important: '大事',
   urgent: '急ぎ',
   neither: 'どちらでもない',
+  unset: '未設定',
 };
 
 export const priorityRank = (
   p: Pick<TicketPriority, 'urgent' | 'important'> | undefined,
-): number => RANK[p ? quadrantOf(p) : 'unset'];
+): number => QUADRANT_ORDER.indexOf(p ? quadrantOf(p) : 'unset');
 
 /** 急ぎ・大事 → 大事 → 急ぎ → どちらでもない → 未設定。並べ替えに使う比較（同じ順位は 0 で、安定な sort が元の順を保つ） */
 export const byPriority = (
@@ -70,7 +71,7 @@ export function groupByQuadrant<T extends { priority?: TicketPriority }>(
 
 /** 「急ぎ・大事」のような、いまの象限の呼び名。未設定は「未設定」 */
 export const quadrantLabel = (p: TicketPriority | undefined): string =>
-  p ? QUADRANT_LABEL[quadrantOf(p)] : '未設定';
+  QUADRANT_LABEL[p ? quadrantOf(p) : 'unset'];
 
 /** 押した方だけ反転した、次の急ぎ・大事。もう一方は、渡された値のまま */
 export const flipPriority = (

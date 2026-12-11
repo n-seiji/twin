@@ -35,9 +35,11 @@ const build = (
     running?: string;
     ask?: (t: Ticket) => TicketAsk | undefined;
     ci?: string;
+    groupBy?: 'kind' | 'priority';
   } = {},
 ): Diagram =>
   buildDiagram(tickets, {
+    groupBy: opts.groupBy,
     runningId: opts.running,
     askOf: opts.ask ?? (() => undefined),
     ciWaitingId: opts.ci,
@@ -322,5 +324,54 @@ describe('buildDiagram: 種類の型', () => {
       ),
     );
     expect(d.groups).toHaveLength(4);
+  });
+});
+
+const prio = (urgent: boolean, important: boolean) => ({
+  urgent,
+  important,
+  reason: '',
+  by: 'owner' as const,
+  at: '2026-12-01T00:00:00Z',
+});
+
+describe('buildDiagram: 組の key', () => {
+  it('種類の組は kind:<id> で、種類が無い組は kind:untriaged', () => {
+    const d = build([
+      t(1, 'problem', { kind: 'bug', route: DEFAULT_ROUTES.bug }),
+      t(2, 'problem', { kind: undefined }),
+    ]);
+    expect(d.groupBy).toBe('kind');
+    expect(d.groups.map((g) => g.key)).toEqual(['kind:bug', 'kind:untriaged']);
+  });
+});
+
+describe('buildDiagram: 優先度で組にする', () => {
+  const tickets = [
+    t(1, 'problem', { kind: 'bug', route: DEFAULT_ROUTES.bug }),
+    t(2, 'problem', { priority: prio(true, false) }),
+    t(3, 'problem', { priority: prio(true, true) }),
+    t(4, 'problem', { priority: prio(false, true) }),
+    t(5, 'problem', { priority: prio(false, false), kind: undefined }),
+    t(6, 'problem', { priority: prio(true, true), kind: 'docs' }),
+  ];
+
+  it('急ぎ・大事、大事、急ぎ、どちらでもない、未設定の順で、種類は見ない', () => {
+    const d = build(tickets, { groupBy: 'priority' });
+    expect(d.groupBy).toBe('priority');
+    expect(d.groups.map((g) => g.title)).toEqual([
+      '急ぎ・大事',
+      '大事',
+      '急ぎ',
+      'どちらでもない',
+      '未設定',
+    ]);
+    // 違う種類のチケットが同じ組に入り、組の中は終わっていない順・repo・番号の順
+    expect(d.groups[0]!.rows.map((r) => r.ticket.number)).toEqual([3, 6]);
+  });
+
+  it('空の組は出さない', () => {
+    const d = build([tickets[2]!], { groupBy: 'priority' });
+    expect(d.groups.map((g) => g.key)).toEqual(['prio:both']);
   });
 });

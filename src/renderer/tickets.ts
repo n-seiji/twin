@@ -43,9 +43,13 @@ import { createReviewWiring } from './review-wiring';
 import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
   loadMapMode,
+  loadRouteCollapsed,
+  loadRouteOrder,
   loadView,
   reviewFromHash,
   saveMapMode,
+  saveRouteCollapsed,
+  saveRouteOrder,
   saveView,
   ticketFromHash,
   ticketHash,
@@ -563,6 +567,40 @@ export function mountTickets(
   });
 
   let mapMode = loadMapMode();
+  let routeOrder = loadRouteOrder();
+  const collapsed = loadRouteCollapsed();
+  const orderSwitch = () =>
+    el(
+      'div',
+      { class: 'map-mode', role: 'group', 'aria-label': '並び' },
+      ...(
+        [
+          ['kind', '種類'],
+          ['priority', '優先度'],
+        ] as const
+      ).map(([id, label]) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'map-mode-btn',
+            'aria-pressed': String(routeOrder === id),
+            onclick: () => {
+              if (routeOrder === id) return;
+              routeOrder = id;
+              saveRouteOrder(id);
+              drawMap();
+            },
+          },
+          label,
+        ),
+      ),
+    );
+  const toggleGroup = (key: string) => {
+    if (!collapsed.delete(key)) collapsed.add(key);
+    saveRouteCollapsed(collapsed);
+    drawMap();
+  };
   const modeSwitch = () =>
     el(
       'div',
@@ -595,10 +633,15 @@ export function mountTickets(
     drawList();
   };
   const drawMap = () => {
+    // 見出しのボタンごと作り直すので、キーボードで畳んだあとのフォーカスは同じ組に戻す
+    const focused = mapBox
+      .querySelector<HTMLElement>('.dg-kind-btn:focus')
+      ?.getAttribute('data-group');
     // 優先度を変えたら、持っている一覧に当てて象限を揃える（GitHub からは読み直さない）
     clear(
       mapBox,
       modeSwitch(),
+      mapMode === 'route' ? orderSwitch() : null,
       mapMode === 'priority'
         ? priorityMap({
             tickets,
@@ -607,12 +650,21 @@ export function mountTickets(
             onSaved: applyPriority,
           })
         : diagramMap({
-            diagram: buildDiagram(tickets, diagramContext()),
+            diagram: buildDiagram(tickets, {
+              ...diagramContext(),
+              groupBy: routeOrder,
+            }),
             selected,
             liveLine: liveLineOf,
             select,
+            collapsed,
+            toggle: toggleGroup,
           }),
     );
+    if (focused)
+      [...mapBox.querySelectorAll<HTMLElement>('.dg-kind-btn')]
+        .find((b) => b.getAttribute('data-group') === focused)
+        ?.focus();
   };
 
   const renderDiagram = () => {

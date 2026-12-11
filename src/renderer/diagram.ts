@@ -1,6 +1,11 @@
 import { askGroupOf } from '../shared/ask-group';
 import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
 import {
+  QUADRANT_LABEL,
+  QUADRANT_ORDER,
+  groupByQuadrant,
+} from '../shared/priority';
+import {
   type Stage,
   type Ticket,
   type TicketAsk,
@@ -60,13 +65,20 @@ export interface Row {
   note: string;
 }
 
+/** 路線図の組の軸。priority のときは種類を見ない */
+export type GroupBy = 'kind' | 'priority';
+
 export interface Group {
+  /** 畳んだ状態の覚えに使う。軸をまたいでも衝突しない（kind:<id|untriaged> / prio:<象限|unset>） */
+  key: string;
+  /** 種類の組のときだけ。priority の組では常に undefined */
   kind: TicketKind | undefined;
   title: string;
   rows: Row[];
 }
 
 export interface Diagram {
+  groupBy: GroupBy;
   stations: Stage[];
   groups: Group[];
 }
@@ -86,6 +98,8 @@ export interface DiagramContext {
   now: number;
   /** いま定義されている種類。省くと既定 */
   kinds?: readonly KindDef[];
+  /** 組の軸。省くと種類 */
+  groupBy?: GroupBy;
 }
 
 function stateOf(t: Ticket, ctx: DiagramContext, ask?: TicketAsk): RowState {
@@ -196,22 +210,35 @@ export function buildDiagram(tickets: Ticket[], ctx: DiagramContext): Diagram {
     Number(isFinished(a)) - Number(isFinished(b)) ||
     a.repo.localeCompare(b.repo) ||
     a.number - b.number;
+  const sorted = (ts: Ticket[]): Row[] => ts.sort(rowOrder).map(rowOf);
+  if (ctx.groupBy === 'priority') {
+    const byQuadrant = groupByQuadrant(tickets);
+    return {
+      groupBy: 'priority',
+      stations,
+      groups: QUADRANT_ORDER.map((q) => ({
+        key: `prio:${q}`,
+        kind: undefined,
+        title: QUADRANT_LABEL[q],
+        rows: sorted(byQuadrant[q]),
+      })).filter((g) => g.rows.length),
+    };
+  }
   const kinds: (TicketKind | undefined)[] = [
     ...(ctx.kinds ?? DEFAULT_KINDS).map((k) => k.id),
     undefined,
   ];
   return {
+    groupBy: 'kind',
     stations,
     groups: kinds
       .map((kind) => ({
+        key: `kind:${kind ?? 'untriaged'}`,
         kind,
         title: kind
           ? kindName(ctx.kinds ?? DEFAULT_KINDS, kind)
           : UNTRIAGED_TITLE,
-        rows: tickets
-          .filter((t) => t.kind === kind)
-          .sort(rowOrder)
-          .map(rowOf),
+        rows: sorted(tickets.filter((t) => t.kind === kind)),
       }))
       .filter((g) => g.rows.length),
   };

@@ -496,6 +496,7 @@ button:hover:not(
     .danger,
     .nav-item,
     .dg-row,
+    .dg-kind-btn,
     .working-row,
     .rec-head,
     .idle-recent-row,
@@ -2619,7 +2620,47 @@ button.chat-example {
   color: var(--sub);
 }
 
-/* 行: 番号、題（1 行で省略）、題の下の 1 行、右に路線。選んだ行は面を 1 段明るく。種類の印は題の左 */
+.dg-kind-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.dg-kind-btn:focus-visible {
+  outline-offset: -2px;
+}
+
+.dg-chev {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 0 1px;
+  border-right: 1.5px solid var(--faint);
+  border-bottom: 1.5px solid var(--faint);
+  transform: rotate(45deg);
+  transition: transform var(--fast);
+}
+
+.dg-kind-btn[aria-expanded='false'] .dg-chev {
+  transform: rotate(-45deg);
+}
+
+.dg-count {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--faint);
+}
+
+/* 行: 番号、題（1 行で省略）、題の下の 1 行、右に路線。選んだ行は面を 1 段明るく */
 .dg-row {
   --rb: var(--win);
   width: 100%;
@@ -2633,12 +2674,12 @@ button.chat-example {
   font-weight: 400;
   text-align: left;
   white-space: normal;
-  grid-template-columns: 18px 56px minmax(0, 1fr) var(--track-w, 272px);
+  grid-template-columns: 56px minmax(0, 1fr) var(--track-w, 272px);
   gap: 10px 10px;
 }
 
 .dg-row .dg-track {
-  grid-column: 4;
+  grid-column: 3;
 }
 
 .dg-row:hover {
@@ -2787,7 +2828,7 @@ button.chat-example {
   }
 
   .dg-row {
-    grid-template-columns: 18px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: 4px 10px;
   }
 
@@ -2796,7 +2837,7 @@ button.chat-example {
   }
 
   .dg-title {
-    grid-column: 2;
+    grid-column: 1;
   }
 
   .dg-id-inline {
@@ -2804,7 +2845,7 @@ button.chat-example {
   }
 
   .dg-row .dg-track {
-    grid-column: 2;
+    grid-column: 1;
     margin: 2px 8px 2px 0;
     max-width: 240px;
   }

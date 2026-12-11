@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  loadRouteCollapsed,
+  loadRouteOrder,
   normalizeView,
+  saveRouteCollapsed,
+  saveRouteOrder,
   reviewFromHash,
   ticketFromHash,
   ticketHash,
@@ -48,5 +52,34 @@ describe('「PR を見る」画面の URL ハッシュ', () => {
     expect(reviewFromHash('#ticket=a%2Fb%231&other')).toBe(false);
     expect(ticketFromHash('#ticket=a%2Fb%231&other')).toBeUndefined();
     expect(reviewFromHash('#ticket=%E0%A4%A&review')).toBe(false);
+  });
+});
+
+describe('路線図の並びと畳んだ組の覚え方', () => {
+  const stub = (store: Record<string, string>) =>
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => {
+        store[k] = v;
+      },
+    });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('何も覚えていなければ、種類の並びで、畳んだ組は無い', () => {
+    stub({});
+    expect(loadRouteOrder()).toBe('kind');
+    expect(loadRouteCollapsed().size).toBe(0);
+  });
+  it('保存した値を読み戻せる', () => {
+    stub({});
+    saveRouteOrder('priority');
+    saveRouteCollapsed(new Set(['kind:bug', 'prio:both']));
+    expect(loadRouteOrder()).toBe('priority');
+    expect([...loadRouteCollapsed()]).toEqual(['kind:bug', 'prio:both']);
+  });
+  it('壊れた値は既定に戻す', () => {
+    stub({ 'twin.route.order': 'x', 'twin.route.collapsed': '{oops' });
+    expect(loadRouteOrder()).toBe('kind');
+    expect(loadRouteCollapsed().size).toBe(0);
   });
 });
