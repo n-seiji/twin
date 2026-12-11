@@ -1239,8 +1239,12 @@ ol {
 }
 
 /* ---- ここまでの流れ ---- */
+.journey-box {
+  margin-bottom: 24px;
+}
+
 .journey {
-  margin: 4px 0 0;
+  margin: 0;
   padding-left: 16px;
   list-style: disc;
   font-size: 12px;
@@ -1256,6 +1260,7 @@ ol {
   margin-bottom: 24px;
 }
 
+.journey-box h3,
 .request h3,
 .prs h3 {
   font-size: 12px;

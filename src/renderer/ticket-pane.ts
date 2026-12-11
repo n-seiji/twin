@@ -338,12 +338,6 @@ function paneHead(
 ): HTMLElement {
   const { detail, row, running } = args;
   const t = detail.ticket;
-  const journey = summarizeJourney(
-    t,
-    detail.comments,
-    detail.pullRequests,
-    currentKinds(),
-  );
   return el(
     'header',
     { class: 'pane-head' },
@@ -368,7 +362,6 @@ function paneHead(
     ),
     el('h2', { class: 'ticket-title' }, t.title),
     priorityLine(t, (p) => args.prioritySaved(t.id, p)),
-    // 「ここまでの流れ」は、AI レビューの結果、PR の増減、待ち始めた時刻を持つので、段落とは別に残す
     summaryBlock(
       detail.summary,
       ticketStatus({
@@ -381,9 +374,6 @@ function paneHead(
         kinds: currentKinds(),
       }),
     ),
-    journey.length
-      ? el('ul', { class: 'journey' }, ...journey.map((l) => el('li', {}, l)))
-      : null,
     stationLine(row),
     el('div', { class: 'row run-row' }, runControl, runNote),
   );
@@ -397,10 +387,29 @@ function paneBody(
 ): HTMLElement {
   const { detail, openState } = args;
   const t = detail.ticket;
+  const journey = summarizeJourney(
+    t,
+    detail.comments,
+    detail.pullRequests,
+    currentKinds(),
+  );
   return el(
     'div',
     { class: 'pane-body' },
     consult ?? null,
+    // 固定の頭には置かない。3〜6 行あり、狭い面では相談を読める高さを削る
+    journey.length
+      ? el(
+          'section',
+          { class: 'journey-box' },
+          el('h3', {}, 'ここまでの流れ'),
+          el(
+            'ul',
+            { class: 'journey' },
+            ...journey.map((l) => el('li', {}, l)),
+          ),
+        )
+      : null,
     requestSection(t.body, openState, `${t.id}:request`),
     record,
     // マージの相談に答えるときは、PR は相談の中に出している
