@@ -8,27 +8,6 @@ export const VIEW_KEY = 'twin.view';
 export const normalizeView = (raw: string | null): ViewId =>
   raw === 'diagram' || raw === 'board' ? 'diagram' : 'home';
 
-/** ダイヤの左に出すもの。路線図（既定）か、急ぎ × 大事の 4 象限 */
-export type MapMode = 'route' | 'priority';
-export const MAP_MODE_KEY = 'twin.map';
-
-export function loadMapMode(): MapMode {
-  try {
-    return localStorage.getItem(MAP_MODE_KEY) === 'priority'
-      ? 'priority'
-      : 'route';
-  } catch {
-    return 'route';
-  }
-}
-export function saveMapMode(m: MapMode): void {
-  try {
-    localStorage.setItem(MAP_MODE_KEY, m);
-  } catch {
-    // 覚えられなくても、画面は動く
-  }
-}
-
 /** 路線図の組の軸。種類（既定）か、急ぎ × 大事 */
 export type RouteOrder = 'kind' | 'priority';
 export const ROUTE_ORDER_KEY = 'twin.route.order';

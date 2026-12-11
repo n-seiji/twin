@@ -2389,7 +2389,7 @@ button.chat-example {
   min-height: 0;
 }
 
-/* ---- 優先度（急ぎ × 大事）。表示の切り替えと 4 象限。朱は「あなたの番」だけなので使わない ---- */
+/* ---- 優先度（急ぎ × 大事）。並びの切り替えと、チケットの面の切り替え。朱は「あなたの番」だけなので使わない ---- */
 .map-mode {
   display: inline-flex;
   gap: 2px;
@@ -2415,103 +2415,6 @@ button.chat-example {
   background: var(--raised);
   color: var(--ink);
   box-shadow: 0 0 0 1px var(--hair);
-}
-
-.prio {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 4px 10px 0;
-}
-
-.prio-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.prio-cell {
-  min-width: 0;
-  padding: 10px;
-  border: 1px solid var(--hair);
-  border-radius: 10px;
-}
-
-.prio-cell h3 {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.prio-count {
-  font-size: 11.5px;
-  font-weight: 400;
-  color: var(--faint);
-}
-
-.prio-hint {
-  margin: 0 0 6px;
-  font-size: 11.5px;
-}
-
-.prio-empty {
-  margin: 0;
-  font-size: 12px;
-}
-
-.prio-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.prio-item {
-  padding-left: 6px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-}
-
-.prio-open {
-  display: flex;
-  flex: 1 1 100%;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  height: auto;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 400;
-  text-align: left;
-}
-
-.prio-open:hover,
-.prio-open.sel {
-  background: var(--step);
-}
-
-.prio-id {
-  flex: none;
-  font-size: 12px;
-  color: var(--faint);
-}
-
-.prio-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .prio-toggles {
@@ -2562,12 +2465,6 @@ button.chat-example {
 .prio-line .prio-note {
   flex: 1 1 200px;
   padding: 0;
-}
-
-@container diagram (max-width: 560px) {
-  .prio-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .dg-cols,
@@ -2624,9 +2521,11 @@ button.chat-example {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  /* 輪が矢印にかからないよう左右に余白を足し、同じ分だけ外へ出して、行との字の位置は変えない */
+  width: calc(100% + 12px);
   height: 100%;
-  padding: 0;
+  margin-inline: -6px;
+  padding: 0 6px;
   border: 0;
   border-radius: 6px;
   background: transparent;

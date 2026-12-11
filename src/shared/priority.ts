@@ -53,7 +53,7 @@ export const byPriority = (
   b: { priority?: TicketPriority },
 ): number => priorityRank(a.priority) - priorityRank(b.priority);
 
-/** 優先度の画面の 4 象限と、まだ付いていないもの。各欄の中は、渡された順のまま */
+/** 路線図を優先度で組に分けるときの 4 象限と、まだ付いていないもの。各組の中は、渡された順のまま */
 export function groupByQuadrant<T extends { priority?: TicketPriority }>(
   tickets: readonly T[],
 ): Record<Quadrant | 'unset', T[]> {

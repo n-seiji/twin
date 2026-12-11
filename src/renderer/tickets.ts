@@ -35,19 +35,16 @@ import { buildDiagram, rowFor, type DiagramContext } from './diagram';
 import { diagramMap, idlePane } from './diagram-view';
 import { paneResizeHandle } from './pane-resize';
 import { ticketPane, type Pane } from './ticket-pane';
-import { priorityMap } from './priority-view';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
 import { createReviewWiring } from './review-wiring';
 import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
-  loadMapMode,
   loadRouteCollapsed,
   loadRouteOrder,
   loadView,
   reviewFromHash,
-  saveMapMode,
   saveRouteCollapsed,
   saveRouteOrder,
   saveView,
@@ -566,7 +563,6 @@ export function mountTickets(
       }),
   });
 
-  let mapMode = loadMapMode();
   let routeOrder = loadRouteOrder();
   const collapsed = loadRouteCollapsed();
   const orderSwitch = () =>
@@ -601,65 +597,30 @@ export function mountTickets(
     saveRouteCollapsed(collapsed);
     drawMap();
   };
-  const modeSwitch = () =>
-    el(
-      'div',
-      { class: 'map-mode', role: 'group', 'aria-label': '表示' },
-      ...(
-        [
-          ['route', '路線図'],
-          ['priority', '優先'],
-        ] as const
-      ).map(([id, label]) =>
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'map-mode-btn',
-            'aria-pressed': String(mapMode === id),
-            onclick: () => {
-              if (mapMode === id) return;
-              mapMode = id;
-              saveMapMode(id);
-              drawMap();
-            },
-          },
-          label,
-        ),
-      ),
-    );
   const applyPriority = (id: string, priority: TicketPriority) => {
     tickets = withPriority(tickets, id, priority);
     drawList();
   };
   const drawMap = () => {
-    // 見出しのボタンごと作り直すので、キーボードで畳んだあとのフォーカスは同じ組に戻す
+    // 見出しのボタンごと作り直すので、キーボードで畳んだあとのフォーカスは同じ組に戻す。
+    // マウスで押したあとは戻さない（プログラムからの focus() で、キーボード用の輪が出てしまう）
     const focused = mapBox
-      .querySelector<HTMLElement>('.dg-kind-btn:focus')
+      .querySelector<HTMLElement>('.dg-kind-btn:focus-visible')
       ?.getAttribute('data-group');
-    // 優先度を変えたら、持っている一覧に当てて象限を揃える（GitHub からは読み直さない）
     clear(
       mapBox,
-      modeSwitch(),
-      mapMode === 'route' ? orderSwitch() : null,
-      mapMode === 'priority'
-        ? priorityMap({
-            tickets,
-            selected,
-            select,
-            onSaved: applyPriority,
-          })
-        : diagramMap({
-            diagram: buildDiagram(tickets, {
-              ...diagramContext(),
-              groupBy: routeOrder,
-            }),
-            selected,
-            liveLine: liveLineOf,
-            select,
-            collapsed,
-            toggle: toggleGroup,
-          }),
+      orderSwitch(),
+      diagramMap({
+        diagram: buildDiagram(tickets, {
+          ...diagramContext(),
+          groupBy: routeOrder,
+        }),
+        selected,
+        liveLine: liveLineOf,
+        select,
+        collapsed,
+        toggle: toggleGroup,
+      }),
     );
     if (focused)
       [...mapBox.querySelectorAll<HTMLElement>('.dg-kind-btn')]
