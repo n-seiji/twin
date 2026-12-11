@@ -69,7 +69,7 @@ export interface Row {
 export type GroupBy = 'kind' | 'priority';
 
 export interface Group {
-  /** 畳んだ状態の覚えに使う。軸をまたいでも衝突しない（kind:<id|untriaged> / prio:<象限|unset>） */
+  /** 畳んだ状態の覚えに使う。軸をまたいでも衝突しない（kind:<id|untriaged> / prio:<象限|unset|finished>） */
   key: string;
   /** 種類の組のときだけ。priority の組では常に undefined */
   kind: TicketKind | undefined;
@@ -85,6 +85,7 @@ export interface Diagram {
 
 export const WAITING_LEAD = 'あなたの返事待ち';
 export const UNTRIAGED_TITLE = '振り分け前';
+const FINISHED_TITLE = '終わったもの';
 
 const order = (s: Stage): number => STAGES.findIndex((x) => x.id === s);
 
@@ -212,16 +213,25 @@ export function buildDiagram(tickets: Ticket[], ctx: DiagramContext): Diagram {
     a.number - b.number;
   const sorted = (ts: Ticket[]): Row[] => ts.sort(rowOrder).map(rowOf);
   if (ctx.groupBy === 'priority') {
-    const byQuadrant = groupByQuadrant(tickets);
+    // 終わったものを象限や「未設定」に混ぜると、どれから手を付けるかが読めなくなる。別の組に分ける
+    const byQuadrant = groupByQuadrant(tickets.filter((t) => !isFinished(t)));
     return {
       groupBy: 'priority',
       stations,
-      groups: QUADRANT_ORDER.map((q) => ({
-        key: `prio:${q}`,
-        kind: undefined,
-        title: QUADRANT_LABEL[q],
-        rows: sorted(byQuadrant[q]),
-      })).filter((g) => g.rows.length),
+      groups: [
+        ...QUADRANT_ORDER.map((q) => ({
+          key: `prio:${q}`,
+          kind: undefined,
+          title: QUADRANT_LABEL[q],
+          rows: sorted(byQuadrant[q]),
+        })),
+        {
+          key: 'prio:finished',
+          kind: undefined,
+          title: FINISHED_TITLE,
+          rows: sorted(tickets.filter(isFinished)),
+        },
+      ].filter((g) => g.rows.length),
     };
   }
   const kinds: (TicketKind | undefined)[] = [

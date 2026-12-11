@@ -3,6 +3,7 @@ import {
   humanReviewFloor,
   landingAnswer,
   matchesGlob,
+  mergeConsult,
   parseLandingReply,
 } from '../src/core/landing';
 import type { TicketComment } from '../src/shared/types';
@@ -238,5 +239,56 @@ describe('landingAnswer は最後の返答だけを読む', () => {
     );
     expect(r?.text).toBe('やっぱりマージしないでください。3 で');
     expect(parseLandingReply('merge', r?.text ?? '')).toBe('fix');
+  });
+});
+
+describe('mergeConsult: 背景と見てほしいもので同じ理由を繰り返さない', () => {
+  const run = (over: {
+    reviewerNeeds: boolean;
+    floorReasons: string[];
+    soft: string[];
+  }) => {
+    const r = mergeConsult({
+      repo: 'me/app',
+      pr: { number: 7 },
+      approved: 'abc',
+      review: undefined,
+      sure: false,
+      verify: undefined,
+      ...over,
+    });
+    if (r.kind !== 'consult') throw new Error('consult ではない');
+    return r.escalation;
+  };
+
+  it('背景に書いた先頭の理由は、見てほしいものに入れない', () => {
+    const e = run({
+      reviewerNeeds: false,
+      floorReasons: ['変更が 201 行あります'],
+      soft: ['CI が未確認です'],
+    });
+    expect(e.background).toContain('変更が 201 行あります');
+    expect(e.look_at.map((l) => l.title)).toEqual(['CI が未確認です']);
+  });
+
+  it('背景の理由しか無いときは、PR を開く入口だけ残す', () => {
+    const e = run({
+      reviewerNeeds: false,
+      floorReasons: ['変更が 201 行あります'],
+      soft: [],
+    });
+    expect(e.look_at.map((l) => l.title)).toEqual(['PR #7 の変更']);
+  });
+
+  it('背景がレビュアーの理由なら、決まりと soft の理由は全部見てほしいものに出す', () => {
+    const e = run({
+      reviewerNeeds: true,
+      floorReasons: ['変更が 201 行あります'],
+      soft: ['CI が未確認です'],
+    });
+    expect(e.look_at.map((l) => l.title)).toEqual([
+      '変更が 201 行あります',
+      'CI が未確認です',
+    ]);
   });
 });

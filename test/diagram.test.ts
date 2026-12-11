@@ -370,6 +370,20 @@ describe('buildDiagram: 優先度で組にする', () => {
     expect(d.groups[0]!.rows.map((r) => r.ticket.number)).toEqual([3, 6]);
   });
 
+  it('終わったものは、優先度があっても最後の「終わったもの」にまとめる', () => {
+    const d = build(
+      [
+        t(1, 'problem'),
+        t(2, 'done', { priority: prio(true, true) }),
+        t(3, 'problem', { state: 'closed', priority: prio(false, true) }),
+      ],
+      { groupBy: 'priority' },
+    );
+    expect(d.groups.map((g) => g.key)).toEqual(['prio:unset', 'prio:finished']);
+    expect(d.groups[1]!.title).toBe('終わったもの');
+    expect(d.groups[1]!.rows.map((r) => r.ticket.number)).toEqual([2, 3]);
+  });
+
   it('空の組は出さない', () => {
     const d = build([tickets[2]!], { groupBy: 'priority' });
     expect(d.groups.map((g) => g.key)).toEqual(['prio:both']);

@@ -40,7 +40,12 @@ import {
   type ConsultDetail,
 } from './consultation-send';
 import { el, errorText } from './dom';
-import { answerText, consultTitle, type Escalation } from './escalation-view';
+import {
+  answerText,
+  consultTitle,
+  withoutRestated,
+  type Escalation,
+} from './escalation-view';
 import { repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
 import { kindMark } from './kind-mark';
@@ -560,7 +565,12 @@ function backgroundSection(
   const background = common(details, (e) => e.background);
   const reason = common(details, (e) => e.recommendedReason);
   const rec = options.find((o) => o.recommended);
-  const lookAt = c.tickets.length === 1 && d ? d.parsed.lookAt : [];
+  const lookAt =
+    c.tickets.length === 1 && d
+      ? requested
+        ? d.parsed.lookAt
+        : withoutRestated(d.parsed.lookAt, background)
+      : [];
   const rows = [
     d ? explanationRows(d, c.tickets.length > 1) : null,
     background && !requested ? el('p', { class: 'cv-text' }, background) : null,

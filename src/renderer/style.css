@@ -2463,7 +2463,8 @@ button.chat-example {
 }
 
 .prio-line .prio-note {
-  flex: 1 1 200px;
+  /* 幅いっぱいにして、ボタンの下の行に回す（長い理由が右に細く折り返さないように） */
+  flex: 1 1 100%;
   padding: 0;
 }
 
