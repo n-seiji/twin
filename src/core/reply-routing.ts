@@ -460,7 +460,6 @@ export async function interpretReply(
   const consultation = await readConsultation(deps, ref, req.consultationId);
   if (!consultation) return { kind: 'stale' };
   if (consultation.changed) return { kind: 'changed', notice: CHANGED_NOTICE };
-  const { escalation } = consultation;
   const choice: ChoiceInput = { ...consultation, typed: req.text };
 
   const decision = await decideTyped(deps, choice, req);

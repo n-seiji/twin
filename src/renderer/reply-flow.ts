@@ -7,7 +7,6 @@ import {
   type ConversationLog,
   type Entry,
   type FlowChange,
-  type Mark,
   type Place,
   type ReplyTarget,
 } from './conversation-log';

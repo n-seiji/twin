@@ -3,7 +3,6 @@ import { recommendWords } from '../shared/escalation';
 import {
   PERMIT_SUBMIT_LABEL,
   isPermitOption,
-  permitKey,
   permitSignature,
 } from '../shared/permit';
 import { needsButton } from '../shared/reply-policy';
@@ -41,7 +40,6 @@ import {
 } from './consultation-send';
 import { el, errorText } from './dom';
 import {
-  answerText,
   consultTitle,
   withoutRestated,
   type Escalation,
