@@ -104,3 +104,13 @@ export function stationRecords(
       ]
     : stations;
 }
+
+/**
+ * 駅の記録を開いて描くか。本人に聞いているあいだ、いまの駅では何も動いておらず、相談が大事なことを持つので、畳んで始める。
+ * 本人が開いたら、その選び（openState の true）を覚える
+ */
+export const stationOpen = (
+  current: boolean,
+  asking: boolean,
+  remembered: boolean | undefined,
+): boolean => (current && !asking) || remembered === true;

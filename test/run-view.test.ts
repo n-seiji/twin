@@ -121,12 +121,16 @@ describe('parseCommentBody', () => {
     ]);
   });
 
-  it('# から #### までを見出しにする', () => {
-    expect(parseCommentBody('# a\n#### 背景\n##### x')).toEqual([
+  it('# から ###### までを見出しにする', () => {
+    expect(
+      parseCommentBody('# a\n#### 背景\n##### x\n###### y\n####### z'),
+    ).toEqual([
       [
         { kind: 'heading', spans: plain('a') },
         { kind: 'heading', spans: plain('背景') },
-        { kind: 'text', spans: plain('##### x') },
+        { kind: 'heading', spans: plain('x') },
+        { kind: 'heading', spans: plain('y') },
+        { kind: 'text', spans: plain('####### z') },
       ],
     ]);
   });

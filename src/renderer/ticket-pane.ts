@@ -400,6 +400,7 @@ function paneBody(
   return el(
     'div',
     { class: 'pane-body' },
+    consult ?? null,
     requestSection(t.body, openState, `${t.id}:request`),
     record,
     // マージの相談に答えるときは、PR は相談の中に出している
@@ -417,7 +418,6 @@ function paneBody(
           el('ol', { class: 'comments' }, ...detail.comments.map(commentItem)),
         )
       : null,
-    consult ?? null,
   );
 }
 
@@ -447,6 +447,7 @@ export function ticketPane(args: PaneArgs): Pane {
     '中止',
   );
 
+  const consult = consultSection(args, answering);
   const record = recordView({
     ticketId: t.id,
     kind: t.kind,
@@ -456,6 +457,8 @@ export function ticketPane(args: PaneArgs): Pane {
       row.cells.find((c) => c.stage === stage)?.mark ??
       (current ? currentMark(row.state) : 'passed'),
     running: () => running,
+    // 相談を出していないのに畳むと、開いているものが 1 つも無くなる
+    asking: Boolean(consult),
     started: args.started,
     openState: args.openState,
     action: (stage) => {
@@ -477,7 +480,6 @@ export function ticketPane(args: PaneArgs): Pane {
         : null;
     },
   });
-  const consult = consultSection(args, answering);
   const group = askGroupOf(escalation?.marker?.attrs.reason);
   const body = paneBody(
     args,

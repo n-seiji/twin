@@ -3003,8 +3003,11 @@ button.rec-head:hover {
   margin-top: 8px;
 }
 
+/* 本文の先頭に置く、本人が答える一塊。あとに続く資料とは余白と細い線で分ける */
 .pane-consult {
-  margin-top: 16px;
+  margin-bottom: 24px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line);
 }
 
 /* 何も選んでいないとき */

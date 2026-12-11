@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stationRecords } from '../src/renderer/record';
+import { stationOpen, stationRecords } from '../src/renderer/record';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import type {
   RunEvent,
@@ -155,5 +155,23 @@ describe('stationRecords', () => {
     expect(r.at(-1)!.events.map((e) => e.text)).toEqual(['x']);
     expect(r.map((x) => x.stage)).toContain('review');
     expect(r.find((x) => x.stage === 'review')!.current).toBe(false);
+  });
+});
+
+describe('stationOpen（駅の記録を開いて描くか）', () => {
+  it('いまの駅は、本人に聞いていないあいだは常に開いている', () => {
+    expect(stationOpen(true, false, undefined)).toBe(true);
+    expect(stationOpen(true, false, false)).toBe(true);
+  });
+
+  it('本人に聞いているあいだ、いまの駅は畳んで始まり、開いた選びは覚える', () => {
+    expect(stationOpen(true, true, undefined)).toBe(false);
+    expect(stationOpen(true, true, false)).toBe(false);
+    expect(stationOpen(true, true, true)).toBe(true);
+  });
+
+  it('通った駅は、本人が開いたときだけ開く', () => {
+    expect(stationOpen(false, true, undefined)).toBe(false);
+    expect(stationOpen(false, false, true)).toBe(true);
   });
 });

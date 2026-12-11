@@ -555,11 +555,10 @@ export function mountTickets(
       syncHash();
       flow.recheck();
     },
-    // 相談の面（チケットの面の、相談の頭）へ戻る
+    // 相談の面（本文の先頭に置いている相談の頭）へ戻る
     toConsult: () =>
       requestAnimationFrame(() => {
-        if (pane?.consult)
-          pane.body.scrollTop = pane.consult.node.offsetTop - 8;
+        if (pane?.consult) pane.body.scrollTop = 0;
       }),
   });
 
@@ -768,6 +767,7 @@ export function mountTickets(
     const active = paneBox.contains(document.activeElement)
       ? (document.activeElement as HTMLElement)
       : undefined;
+    const hadConsult = Boolean(pane?.consult);
     const next = buildPane(id, detail);
     pane = next;
     clear(paneBox, next.root);
@@ -775,11 +775,12 @@ export function mountTickets(
     restoreFocus(paneBox, active);
     flow.recheck();
     const { body, consult } = next;
-    // 開いたときは、相談があればその頭、無ければ記録の最後まで送る。Issue の本文を畳むかの測り直し（次のフレーム）のあとで合わせる
+    // 開いたときは、相談があれば先頭（相談が本文の最初にある）、無ければ記録の最後まで送る。Issue の本文を畳むかの測り直し（次のフレーム）のあとで合わせる。
+    // 描き直しでも、相談が出たか消えたときは同じに送る（先頭に相談が入ると、見ていた位置のままでは相談が画面の上に外れる。消えたあとは、続きの記録の最後に付いていく）
     requestAnimationFrame(() => {
-      if (!reopened) body.scrollTop = keep;
-      else if (consult) body.scrollTop = consult.node.offsetTop - 8;
-      else body.scrollTop = body.scrollHeight;
+      if (reopened || hadConsult !== Boolean(consult))
+        body.scrollTop = consult ? 0 : body.scrollHeight;
+      else body.scrollTop = keep;
     });
   };
 

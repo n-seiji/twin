@@ -16,7 +16,7 @@ import {
   stripMarkers,
   currentActivity,
 } from './run-view';
-import type { StationRecord } from './record';
+import { stationOpen, type StationRecord } from './record';
 
 /** 駅ごとの記録の描画（ダイヤの右の面）。分身の文章は必ず textContent で入れる（commentBody も同じ） */
 
@@ -112,6 +112,8 @@ export interface RecordArgs {
   /** 駅の印。いまの駅は、動いているか、あなたを待っているか、止まっているかで変わる */
   markOf: (stage: Stage | undefined, current: boolean) => Mark;
   running: () => boolean;
+  /** 本人に聞いている最中か（いまの駅を畳んで始める） */
+  asking: boolean;
   /** 分身がもう動いたチケットか（空のときの案内の出し分け） */
   started: boolean;
   /** 開閉の記憶（描き直しても、本人が開いた駅や畳んだ記録を保つ） */
@@ -153,7 +155,7 @@ function stationBody(
 
 /**
  * 駅の記録。通った駅は「駅名＋成果の 1 行」に畳み、押すと考えたこと・したこと（分身のコメントと実行の記録）が開く。
- * いまの駅は最初から開いている。作り直すときは redraw を呼ぶ
+ * いまの駅は最初から開いている（本人に聞いているあいだを除く）。作り直すときは redraw を呼ぶ
  */
 export function recordView(args: RecordArgs): {
   root: HTMLElement;
@@ -164,9 +166,10 @@ export function recordView(args: RecordArgs): {
 
   const item = (r: StationRecord, last: boolean): HTMLElement => {
     const key = stageKey(ticketId, r.stage);
-    const open = r.current || openState.get(key) === true;
+    const open = stationOpen(r.current, args.asking, openState.get(key));
+    const fixedOpen = r.current && !args.asking;
     const name = r.stage ? stationName(r.stage, kind, args.kinds) : 'その他';
-    const head = r.current
+    const head = fixedOpen
       ? el('div', { class: 'rec-head' }, el('b', {}, name))
       : el(
           'button',
