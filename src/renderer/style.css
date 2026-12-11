@@ -781,6 +781,10 @@ ol {
   color: var(--sub);
 }
 
+.msg-text.md {
+  white-space: normal;
+}
+
 .msg.user .msg-text {
   color: var(--ink);
   font-weight: 500;
@@ -999,10 +1003,11 @@ ol {
   color: var(--muted);
 }
 
-/* 入力欄の下の、静かな「あとで」 */
-.reply-box .chat-form > .link {
-  align-self: flex-start;
+/* 入力の枠の中、送るボタンの隣の、静かな「あとで」（枠の外に 1 つだけ浮かせない） */
+.chat-ask > .link {
+  flex: none;
   font-size: 12px;
+  color: var(--muted);
 }
 
 /* ダイヤの右の面の下の入力欄 */
@@ -2664,11 +2669,19 @@ button.chat-example {
   line-height: 1.45;
 }
 
-.dg-name,
 .dg-note {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 題は 2 行まで。「README の「開発」に…」のように書き出しが同じ題が、1 行だと同じ所で切れて見分けられない */
+.dg-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .dg-note {

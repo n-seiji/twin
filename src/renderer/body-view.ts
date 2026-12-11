@@ -5,14 +5,22 @@ import { firstLines, parseCommentBody, type Span } from './run-view';
 
 /** コメントや PR の説明の表示。値は必ず textContent で入れる */
 
-const span = (s: Span): Node =>
-  s.kind === 'bold'
-    ? el('strong', {}, s.text)
-    : s.kind === 'code'
-      ? el('code', {}, s.text)
-      : document.createTextNode(s.text);
+/** 文字を Node にする。既定は textNode 1 つ。チャットは、この中でチケットの参照をボタンにする */
+export type TextNodes = (text: string) => Node[];
 
-export function commentBody(text: string): HTMLElement {
+const plainText: TextNodes = (t) => [document.createTextNode(t)];
+
+export function commentBody(
+  text: string,
+  nodes: TextNodes = plainText,
+): HTMLElement {
+  // コードの中は、参照があっても文字のまま
+  const span = (s: Span): Node[] =>
+    s.kind === 'bold'
+      ? [el('strong', {}, ...nodes(s.text))]
+      : s.kind === 'code'
+        ? [el('code', {}, s.text)]
+        : nodes(s.text);
   return el(
     'div',
     { class: 'body' },
@@ -22,15 +30,15 @@ export function commentBody(text: string): HTMLElement {
         { class: 'para' },
         ...blocks.map((b) =>
           b.kind === 'heading'
-            ? el('div', { class: 'c-heading' }, ...b.spans.map(span))
+            ? el('div', { class: 'c-heading' }, ...b.spans.flatMap(span))
             : b.kind === 'item'
               ? el(
                   'div',
                   { class: 'c-item' },
                   el('span', { class: 'c-marker' }, b.marker ?? '•'),
-                  el('span', {}, ...b.spans.map(span)),
+                  el('span', {}, ...b.spans.flatMap(span)),
                 )
-              : el('p', {}, ...b.spans.map(span)),
+              : el('p', {}, ...b.spans.flatMap(span)),
         ),
       ),
     ),

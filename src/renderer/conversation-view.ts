@@ -1,6 +1,7 @@
 import { splitTicketRefs } from '../shared/chat';
 import type { ChatProposal } from '../shared/route-change';
 import type { Ticket } from '../shared/types';
+import { commentBody } from './body-view';
 import { clampText } from './clamp-text';
 import { el, errorText } from './dom';
 import { proposalCard } from './proposal-card';
@@ -88,22 +89,26 @@ function userBody(e: ChatEntry): HTMLElement {
 function messageBody(e: ChatEntry, deps: ConversationDeps): HTMLElement {
   const m = e.message;
   if (m.role !== 'assistant') return userBody(e);
-  const body = el('div', { class: 'msg-text' });
-  for (const s of splitTicketRefs(m.text, deps.tickets()))
-    body.append(
-      'ref' in s
-        ? el(
-            'button',
-            {
-              type: 'button',
-              class: 'chat-ref',
-              onclick: () => deps.open(s.id),
-            },
-            s.ref,
-          )
-        : document.createTextNode(s.text),
-    );
-  return body;
+  // プロンプトは記法を禁じているが、守られなかったときに記号のまま見せない（コメントの表示と同じ分け方）
+  return el(
+    'div',
+    { class: 'msg-text md' },
+    commentBody(m.text, (text) =>
+      splitTicketRefs(text, deps.tickets()).map((s) =>
+        'ref' in s
+          ? el(
+              'button',
+              {
+                type: 'button',
+                class: 'chat-ref',
+                onclick: () => deps.open(s.id),
+              },
+              s.ref,
+            )
+          : document.createTextNode(s.text),
+      ),
+    ),
+  );
 }
 
 /** 聞き返しが続いたときと、振り分けが使えないときの、1 つだけの道。押せるのは、その相談が出ていて、何も動いていないとき */

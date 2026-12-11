@@ -59,8 +59,7 @@ export function replyBox(
     'form',
     { class: 'chat-form' },
     chips,
-    el('div', { class: 'chat-ask' }, input, send),
-    later,
+    el('div', { class: 'chat-ask' }, input, later, send),
   );
   // 受け取った内容と、数える行と「取り消す」は、この入力の真上に出す（スクロールする会話の中には入れない）
   const slot = statusSlot(flow, place);
