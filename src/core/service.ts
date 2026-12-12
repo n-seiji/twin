@@ -42,6 +42,12 @@ import { DefinitionsStore } from './definitions';
 import { readRepoRoutes } from './chat-routes';
 import { TicketRoutes } from './ticket-routes';
 import type { TicketPriority } from '../shared/priority';
+import {
+  attachAnswered,
+  recordStarted,
+  recordStopped,
+  startedForAnswer,
+} from './ticket-answered';
 import { attachPriorities, recordOwnerPriority } from './ticket-priority';
 import type { RepoRoutes } from '../shared/repo-routes';
 import { loadChat } from './chat-store';
@@ -102,6 +108,8 @@ interface RunEntry {
   abort: AbortController;
   phase: 'preparing' | 'queued' | 'running';
   start?: () => void;
+  /** この実行が答えている相談のコメント id（返答の投稿から始めたもの。止めた記録に残す） */
+  consultation?: number;
 }
 
 /**
@@ -114,6 +122,8 @@ export class TwinService implements CoreRpc {
   /** チケットごとの実行。並びは順番待ちの順（先に始められるようになったものが先） */
   private readonly runs = new Map<string, RunEntry>();
   private last: RunState['last'] = {};
+  /** アプリを開いてから、自動で始め直した「チケット@相談」。同じ相談を、死に続ける実行のために毎回始め直さない */
+  private readonly restarted = new Set<string>();
   /** 同じ repo の共有クローンへの git 操作と、マージを、チケットをまたいで 1 つずつにする */
   private readonly locks = new KeyedLock();
   private viewerLogin?: string;
@@ -214,11 +224,14 @@ export class TwinService implements CoreRpc {
   /** auth を渡すと、優先度が未設定のチケットを背景で補完する（一覧は待たせず、失敗しても返す） */
   async listTickets(auth?: AuthCredentials): Promise<Ticket[]> {
     const { repos, defaults } = this.home.loadConfig();
-    const tickets = attachPriorities(
+    const tickets = attachAnswered(
       this.home,
-      await this.ticketRoutes.apply(
-        await this.tracker.listTickets(repos),
-        defaults.base_branch,
+      attachPriorities(
+        this.home,
+        await this.ticketRoutes.apply(
+          await this.tracker.listTickets(repos),
+          defaults.base_branch,
+        ),
       ),
     );
     if (auth)
@@ -227,7 +240,53 @@ export class TwinService implements CoreRpc {
         this.definitionsStore.state().definitions.priority,
         auth,
       );
+    if (auth) this.restartLostRuns(tickets, auth);
     return tickets;
+  }
+
+  /**
+   * 本人がアプリで答えたのに、実行が始まらなかった・失われた（アプリを閉じた、順番待ちのまま終わった、実行が答えを読む前に死んだ）チケットを、
+   * 本人の手を借りずに、通常の始め方（空きが無ければ順番待ち）で始める。
+   * 始める条件は、返答の投稿のあとに新しいコードが書いた started（その相談の id つき）が最後の印であること（startedForAnswer）。
+   * 印が無い答え（更新前のもの、印のファイルを失ったもの）は、止めたものかもしれないので始めない。手で始めた実行も始め直さない。
+   * 閉じたチケットと完了の駅のチケット（画面に出ない）、このアプリを開いてからもう 1 回始め直した相談（死に続ける実行を 60 秒ごとに始めない）も始めない。
+   * 一覧を返すことを優先し、失敗は記録に残すだけで投げない
+   */
+  private restartLostRuns(tickets: Ticket[], auth: AuthCredentials): void {
+    for (const t of tickets) {
+      const consultation = t.answeredConsultation;
+      if (
+        consultation === undefined ||
+        t.state === 'closed' ||
+        t.stage === 'done'
+      )
+        continue;
+      const mark = `${t.id}@${consultation}`;
+      if (this.restarted.has(mark)) continue;
+      try {
+        const ref = this.ref(t.id);
+        this.assertRepo(ref.repo);
+        const key = ticketId(ref);
+        if (
+          this.runs.has(key) ||
+          !startedForAnswer(this.home, key, consultation)
+        )
+          continue;
+        this.restarted.add(mark);
+        const entry = this.reserve(key);
+        entry.consultation = consultation;
+        this.launch(ref, key, entry, auth);
+        this.logInfo(
+          key,
+          '本人の返答が実行に渡っていないので、自動で続きを始めます',
+        );
+      } catch (error) {
+        this.logInfo(
+          t.id,
+          `本人の返答のあとの実行を始め直せません: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
   }
 
   async getTicket(id: string): Promise<TicketDetail> {
@@ -238,7 +297,13 @@ export class TwinService implements CoreRpc {
       this.tracker
         .getTicket(ref)
         .then((t) => this.ticketRoutes.applyOne(t, defaults.base_branch))
-        .then((t) => attachPriorities(this.home, [t])[0] as Ticket),
+        .then(
+          (t) =>
+            attachAnswered(
+              this.home,
+              attachPriorities(this.home, [t]),
+            )[0] as Ticket,
+        ),
       this.tracker.getComments(ref),
       this.tracker.listPullRequests(
         repos,
@@ -523,7 +588,10 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     const key = ticketId(ref);
-    return this.launch(ref, key, this.reserve(key), auth);
+    const entry = this.reserve(key);
+    // 手で始めたものは、相談の id を持たせない。自動の始め直しの証拠にしない（startedForAnswer）
+    recordStarted(this.home, key);
+    return this.launch(ref, key, entry, auth);
   }
 
   /** このチケットの枠を取る。同じチケットがもう動いている、または順番を待っているなら断る */
@@ -752,6 +820,7 @@ export class TwinService implements CoreRpc {
               answer.startsWith(`${o.number}. ${o.text}\n`),
           )?.number
         : undefined;
+      entry.consultation = escalation?.id;
       const consultation = escalation
         ? {
             consultationCommentId: escalation.id,
@@ -774,6 +843,8 @@ export class TwinService implements CoreRpc {
         pendingId,
         ...consultation,
       } satisfies AnswerRecord);
+      // 投稿まで済んでから書く。送れなかった答えが、前の止めた記録を取り消さないように
+      recordStarted(this.home, id, escalation?.id);
     } catch (error) {
       if (grantId)
         expireGrants(this.home, id, 'answer_failed', (t) =>
@@ -948,6 +1019,8 @@ export class TwinService implements CoreRpc {
     const key = ticketId(ref);
     const entry = this.runs.get(key);
     if (!entry) return this.state();
+    // 本人が止めたことを残す。アプリを開き直したときの自動の始め直しが、止めたものを動かさないように
+    recordStopped(this.home, key, entry.consultation);
     entry.abort.abort();
     // 準備の途中（返答の投稿、PR の作成）は、その処理が止められたことに気づいて枠を返す。
     // ここで外すと、処理が続いているうちに同じチケットの枠が取り直され、二重に動く

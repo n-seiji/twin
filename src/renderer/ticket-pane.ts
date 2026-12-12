@@ -26,10 +26,12 @@ import { entryViews, type ConversationDeps } from './conversation-view';
 import { currentMark, type Row } from './diagram';
 import { markEl } from './diagram-view';
 import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
-import { stationName } from './home';
+import { answeredFor, stationName } from './home';
 import { currentKinds } from './kinds';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
+import type { AutoWait } from './ci-wait';
 import { stationRecords } from './record';
+import { UNQUEUE_LABEL, type Phase } from './run-state';
 import { recordView } from './record-view';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { replyBox } from './reply-box';
@@ -185,9 +187,10 @@ export interface PaneArgs {
   events: () => RunEvent[];
   started: boolean;
   runNote: string;
-  ciWaiting: boolean;
-  /** 実行中か順番待ちか（実行の状態から。Issue を閉じたあとも動いていることがある） */
-  running: boolean;
+  /** CI の結果、またはマージできるかの判定を待って止まっているか */
+  autoWait: AutoWait | undefined;
+  /** 動いているか、順番を待っているか（実行の状態から。Issue を閉じたあとも動いていることがある） */
+  phase: Phase | undefined;
   /** 開閉の記憶（描き直しても保つ） */
   openState: OpenState;
   /** 答えを渡したばかりの相談か（一覧を読み直すまでのあいだ、また出さない） */
@@ -338,7 +341,8 @@ function paneHead(
   /** 本人の答えを渡した後で、まだ実行が始まっていない（相談は隠している） */
   answered: boolean,
 ): HTMLElement {
-  const { detail, row, running } = args;
+  const { detail, row } = args;
+  const running = args.phase !== undefined;
   const t = detail.ticket;
   return el(
     'header',
@@ -368,8 +372,8 @@ function paneHead(
       detail.summary,
       ticketStatus({
         ticket: t,
-        running,
-        ciWaiting: args.ciWaiting,
+        phase: args.phase,
+        autoWait: args.autoWait,
         pullRequests: detail.pullRequests,
         askReason: currentEscalation(detail.comments)?.marker?.attrs.reason,
         answered,
@@ -433,13 +437,15 @@ function paneBody(
 }
 
 export function ticketPane(args: PaneArgs): Pane {
-  const { detail, row, events, running } = args;
+  const { detail, row, events } = args;
+  const running = args.phase !== undefined;
   const t = detail.ticket;
   const escalation = currentEscalation(detail.comments);
-  // 実行中は、Issue のラベルがまだ残っていても答えさせない。答えを渡した相談は、読み直すまでのあいだも出さない
+  // 実行中と順番待ちは、Issue のラベルがまだ残っていても答えさせない。答えを渡した相談は、読み直すまでのあいだも、アプリを開き直したあとも出さない
   const waitingForOwner = t.state === 'open' && t.needsHuman && !running;
   const answered = Boolean(
-    escalation && args.answered(ticketKey(t, escalation)),
+    answeredFor(t, escalation?.id) ||
+    (escalation && args.answered(ticketKey(t, escalation))),
   );
   const answering = waitingForOwner && !answered;
 
@@ -450,12 +456,14 @@ export function ticketPane(args: PaneArgs): Pane {
       : el(
           'button',
           { type: 'button', onclick: args.start },
-          args.started ? '続きを進める' : '始める',
+          // 答えを投稿済みなら、まだ一度も動いていなくても、始めるのではなく、その答えから続ける
+          args.started || answered ? '続きを進める' : '始める',
         );
   const stopButton = el(
     'button',
     { type: 'button', class: 'danger', onclick: args.stop },
-    '中止',
+    // 順番待ちのものは、動いていないので「中止」ではなく、順番から外すと言う
+    args.phase === 'queued' ? UNQUEUE_LABEL : '中止',
   );
 
   const consult = consultSection(args, answering);
@@ -467,7 +475,7 @@ export function ticketPane(args: PaneArgs): Pane {
     markOf: (stage: Stage | undefined, current: boolean) =>
       row.cells.find((c) => c.stage === stage)?.mark ??
       (current ? currentMark(row.state) : 'passed'),
-    running: () => running,
+    running: () => args.phase === 'running',
     // 相談を出していないのに畳むと、開いているものが 1 つも無くなる
     asking: Boolean(consult),
     started: args.started,

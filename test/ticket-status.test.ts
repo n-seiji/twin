@@ -37,8 +37,8 @@ const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
 const status = (over: Partial<StatusInput> = {}) =>
   ticketStatus({
     ticket: ticket(),
-    running: false,
-    ciWaiting: false,
+    phase: undefined,
+    autoWait: undefined,
     pullRequests: [],
     askReason: undefined,
     answered: false,
@@ -51,13 +51,13 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
     expect(status({ ticket: t })).toBe(
       'まだ振り分け前で、分身は動いていません。あなたに聞くことは今はありません。',
     );
-    expect(status({ ticket: t, running: true })).toBe(
+    expect(status({ ticket: t, phase: 'running' })).toBe(
       'いま分身が、種類を振り分けています。あなたに聞くことは今はありません。',
     );
   });
 
   it('実行中: いまの駅と、聞くことが無いこと', () => {
-    expect(status({ running: true })).toBe(
+    expect(status({ phase: 'running' })).toBe(
       'いまは実装の駅で、分身が進めています。あなたに聞くことは今はありません。',
     );
   });
@@ -66,13 +66,13 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
     expect(
       status({
         ticket: ticket({ kind: 'investigation', stage: 'problem' }),
-        running: true,
+        phase: 'running',
       }),
     ).toContain('いまは調査の駅で');
     expect(
       status({
         ticket: ticket({ kind: 'investigation', stage: 'report' }),
-        running: true,
+        phase: 'running',
       }),
     ).toContain('いまは報告の駅で');
     // 画面の見出しは動詞のまま（文の中だけ名詞にする）
@@ -83,35 +83,35 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
     expect(status({ ticket: ticket({ stage: 'review' }) })).toBe(
       'いまはレビューの駅で止まっていて、分身は動いていません。あなたに聞くことは今はありません。',
     );
-    expect(status({ ciWaiting: true })).toBe(
+    expect(status({ autoWait: 'ci' })).toBe(
       'いまは実装の駅で、CI の結果を待っています。あなたに聞くことは今はありません。',
     );
   });
 
   it('PR は、下書き・開いている（CI つき）・マージ済み・閉じた、を言う。開いている PR を「レビュー待ち」とは言わない。作業中の PR を先に言う', () => {
     expect(
-      status({ pullRequests: [pr({ state: 'draft' })], running: true }),
+      status({ pullRequests: [pr({ state: 'draft' })], phase: 'running' }),
     ).toContain('PR #30 は下書きです。');
     expect(
       status({
         pullRequests: [pr({ checks: 'passing' })],
-        running: true,
+        phase: 'running',
       }),
     ).toContain('PR #30 は開いていて、CI は通っています。');
     expect(
-      status({ pullRequests: [pr({ checks: 'failing' })], running: true }),
+      status({ pullRequests: [pr({ checks: 'failing' })], phase: 'running' }),
     ).toContain('CI は失敗しています。');
     expect(
-      status({ pullRequests: [pr({ checks: 'pending' })], running: true }),
+      status({ pullRequests: [pr({ checks: 'pending' })], phase: 'running' }),
     ).toContain('CI はまだ動いています。');
     expect(
       status({
         pullRequests: [pr({ number: 1, state: 'closed' }), pr({ number: 2 })],
-        running: true,
+        phase: 'running',
       }),
     ).toContain('PR #2 は開いています。');
     expect(
-      status({ pullRequests: [pr({ state: 'closed' })], running: true }),
+      status({ pullRequests: [pr({ state: 'closed' })], phase: 'running' }),
     ).toContain('PR #30 は閉じています。');
   });
 
@@ -126,7 +126,7 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
       '完了しています。PR #1 はマージ済みです。',
     );
     expect(
-      status({ pullRequests: [merged, pr({ number: 3 })], running: true }),
+      status({ pullRequests: [merged, pr({ number: 3 })], phase: 'running' }),
     ).toContain('PR #3 は開いています。');
   });
 
@@ -160,7 +160,25 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
         pullRequests: [pr({ checks: 'passing' })],
       }),
     ).toBe(
-      'いまはレビューの駅で、返事を受け取りました。分身が続きを始めます。PR #30 は開いていて、CI は通っています。',
+      'いまはレビューの駅で、返事を受け取りました。分身はまだ続きを始めていません（「続きを進める」で始められます）。PR #30 は開いていて、CI は通っています。',
+    );
+  });
+
+  it('マージできるかの判定待ちは、CI 待ちと言い分ける', () => {
+    expect(status({ autoWait: 'mergeable' })).toBe(
+      'いまは実装の駅で、マージできるかの判定を待っています。あなたに聞くことは今はありません。',
+    );
+  });
+
+  it('順番待ちは、動いているとも、返答待ちとも言わない（返答は送り済み）', () => {
+    expect(
+      status({
+        ticket: ticket({ needsHuman: true }),
+        phase: 'queued',
+        askReason: 'merge',
+      }),
+    ).toBe(
+      'いまは実装の駅で、順番を待っています（ほかのチケットが終わると始まります）。あなたに聞くことは今はありません。',
     );
   });
 
@@ -168,7 +186,7 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
     expect(
       status({
         ticket: ticket({ needsHuman: true }),
-        running: true,
+        phase: 'running',
         askReason: 'merge',
       }),
     ).toBe(

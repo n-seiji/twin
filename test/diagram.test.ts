@@ -36,7 +36,10 @@ const build = (
     queued?: string;
     ask?: (t: Ticket) => TicketAsk | undefined;
     ci?: string;
+    ciKind?: 'ci' | 'mergeable';
     groupBy?: 'kind' | 'priority';
+    /** 相談のコメントを読めたチケットの、いまの相談の id */
+    escalationId?: (t: Ticket) => number | undefined;
   } = {},
 ): Diagram =>
   buildDiagram(tickets, {
@@ -53,7 +56,10 @@ const build = (
       last: {},
     },
     askOf: opts.ask ?? (() => undefined),
-    ciWaiting: new Set(opts.ci ? [opts.ci] : []),
+    escalationIdOf: opts.escalationId,
+    autoWaiting: new Map(
+      opts.ci ? [[opts.ci, opts.ciKind ?? ('ci' as const)]] : [],
+    ),
     now: NOW,
   });
 
@@ -167,11 +173,32 @@ describe('buildDiagram: 行の印', () => {
     expect(r.state).toBe('judgement');
   });
 
-  it('順番待ちのチケットも、要判断のラベルが残っていても判断待ちにしない（返答は送り済み）', () => {
+  it('順番待ちのチケットは、動いている印にも判断待ちにもしない（返答は送り済み）。止まっている印で、順番を待っていると言う', () => {
     const d = build([t(1, 'review', { needsHuman: true })], {
       queued: 'me/app#1',
     });
-    expect(rowOf(d, 1).state).toBe('running');
+    const r = rowOf(d, 1);
+    expect(r.state).toBe('queued');
+    expect(r.cells.find((c) => c.stage === 'review')!.mark).toBe('paused');
+    expect(r.note).toBe('順番を待っています');
+    expect(r.lead).toBeUndefined();
+  });
+
+  it('答えを投稿済みの返答待ちは、判断待ちにしない。2 行目は「返事済み・止まっています」と言う', () => {
+    const d = build([
+      t(1, 'review', { needsHuman: true, answeredConsultation: 10 }),
+    ]);
+    expect(rowOf(d, 1).state).toBe('paused');
+    expect(rowOf(d, 1).note).toBe('返事済み・止まっています');
+  });
+
+  it('いまの相談が、答えた相談と違えば（別の場所で出た相談）、判断待ちのままにする', () => {
+    const d = build(
+      [t(1, 'review', { needsHuman: true, answeredConsultation: 10 })],
+      { escalationId: () => 11 },
+    );
+    expect(rowOf(d, 1).state).not.toBe('paused');
+    expect(rowOf(d, 1).lead).toBe(WAITING_LEAD);
   });
 
   it('実行中のチケットは、要判断のラベルが残っていても判断待ちにしない', () => {
@@ -323,6 +350,9 @@ describe('buildDiagram: 2 行目', () => {
       'レビューで止まっています・1 時間前',
     );
     expect(rows(t(1, 'review'), { ci: 'me/app#1' }).note).toBe('CI の結果待ち');
+    expect(
+      rows(t(1, 'review'), { ci: 'me/app#1', ciKind: 'mergeable' }).note,
+    ).toBe('マージできるかの判定待ち');
   });
 
   it('終わったものは、結果と時間を言う', () => {

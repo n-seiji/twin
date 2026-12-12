@@ -166,6 +166,8 @@ export interface Ticket {
   /** 通るステージ。一覧では、その repo の WORKFLOW.md の手順（読めなければ既定）。種類が無ければ機能の手順。done で終わる */
   route: Stage[];
   needsHuman: boolean;
+  /** 返答待ちで、本人の答えを Issue に投稿済みで、実行がまだ読んでいない相談のコメント id（実行がまだ始まっていない、または失われた）。アプリの記録から */
+  answeredConsultation?: number;
   updatedAt: string;
   /** 急ぎ・大事（アプリの記録から）。まだ付いていなければ未設定 */
   priority?: TicketPriority;
@@ -265,6 +267,8 @@ export type RunStatus =
   | 'waiting'
   /** CI の結果待ち。本人の返答待ちではなく、終われば自動で続けられる */
   | 'waiting_ci'
+  /** GitHub が PR をマージできるかをまだ判定していない。waiting_ci と同じく、本人の返答待ちではなく、自動で続けられる */
+  | 'waiting_mergeable'
   | 'failed'
   | 'budget'
   | 'canceled'

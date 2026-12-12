@@ -13,7 +13,10 @@ import {
   type TicketKind,
 } from '../shared/types';
 
+import { answeredFor } from '../shared/answered';
 import { isActive } from './run-state';
+
+export { answeredFor };
 
 // ホーム画面の一覧分け、段階の棒の状態、表示用の小さな純粋関数。
 
@@ -67,9 +70,16 @@ export const localizeStages = (text: string): string =>
 export const isFinished = (t: Ticket): boolean =>
   t.stage === 'done' || t.state === 'closed';
 
-/** 本人の判断待ちか（実行中と順番待ちのものは、ラベルが残っていても除く） */
-export const isWaiting = (t: Ticket, runState: RunState): boolean =>
+/** 返答待ちのラベルがあり、実行中でも順番待ちでも終わってもいない（答え済みかは見ない） */
+export const needsOwner = (t: Ticket, runState: RunState): boolean =>
   t.needsHuman && !isActive(runState, t.id) && !isFinished(t);
+
+/** 本人の判断待ちか。実行中と順番待ちのもの、答えを投稿済みのもの（実行が始まっていない、または失われた）は、ラベルが残っていても除く */
+export const isWaiting = (
+  t: Ticket,
+  runState: RunState,
+  escalationId?: number,
+): boolean => needsOwner(t, runState) && !answeredFor(t, escalationId);
 
 /** ホームに出す順。title は組の見出し */
 export const ASK_GROUPS: { id: AskGroup; title: string }[] = [

@@ -75,6 +75,20 @@ describe('buildChatContext: どのチケットのどの項目を渡すか', () =
     expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:/);
   });
 
+  it('答えを投稿済みの返答待ちは、判断待ちと言わない（本人はもう答えている）。いまの相談が別の相談なら、判断待ち', () => {
+    const answered = { ...waiting, answeredConsultation: 5 };
+    const stateOf = (t: typeof answered, id: number) =>
+      buildChatContext(
+        base({
+          tickets: [t],
+          comments: new Map([[t.id, [escalation({ id })]]]),
+        }),
+      );
+    expect(stateOf(answered, 5)).toContain('状態: 返事済み・止まっている');
+    expect(stateOf(answered, 5)).not.toContain('あなたの判断待ち');
+    expect(stateOf(answered, 6)).toContain('状態: あなたの判断待ち');
+  });
+
   it('判断待ちは、聞かれていること・おすすめ・相談の種類を添える', () => {
     const text = buildChatContext(
       base({

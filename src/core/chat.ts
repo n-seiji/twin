@@ -39,6 +39,7 @@ import {
 import { redact } from './redact';
 import { validateProposal } from './route-proposal';
 import { readRunLogs } from './run-log';
+import { attachAnswered } from './ticket-answered';
 import type { Tracker } from './tracker';
 
 /**
@@ -138,7 +139,7 @@ export async function askTwin(
   let viewer: string;
   try {
     [tickets, viewer] = await Promise.all([
-      tracker.listTickets(config.repos),
+      tracker.listTickets(config.repos).then((l) => attachAnswered(home, l)),
       tracker.viewer(),
     ]);
   } catch (error) {

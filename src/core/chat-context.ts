@@ -4,6 +4,7 @@ import {
   escalationAsk,
   parseEscalation,
 } from '../shared/escalation';
+import { answeredFor } from '../shared/answered';
 import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
 import {
   STAGE_LABEL,
@@ -113,14 +114,23 @@ type Status =
   | '実行中'
   | '順番待ち'
   | 'あなたの判断待ち'
+  | '返事済み・止まっている'
   | '完了'
   | '止まっている';
 
-function statusOf(t: Ticket, active: RunState['active'] | undefined): Status {
+/** 本人の答えを投稿済みの返答待ち（動いていない）は、判断待ちではなく、返事済みで止まっているものと言う。いまの相談が読めていれば、答えた相談と同じときだけ */
+function statusOf(
+  t: Ticket,
+  active: RunState['active'] | undefined,
+  escalationId?: number,
+): Status {
   if (finished(t)) return '完了';
   const run = active?.find((a) => a.ticket === t.id);
   if (run) return run.phase === 'queued' ? '順番待ち' : '実行中';
-  return t.needsHuman ? 'あなたの判断待ち' : '止まっている';
+  if (!t.needsHuman) return '止まっている';
+  return answeredFor(t, escalationId)
+    ? '返事済み・止まっている'
+    : 'あなたの判断待ち';
 }
 
 const ownComments = (
@@ -175,9 +185,16 @@ function ticketHead(
   return parts.join(' / ');
 }
 
+const statusIn = (i: ChatContextInput, t: Ticket): Status =>
+  statusOf(
+    t,
+    i.active,
+    currentEscalation(ownComments(i.comments.get(t.id), i.viewer))?.id,
+  );
+
 function listEntry(i: ChatContextInput, t: Ticket): string {
   const own = t.author === i.viewer;
-  const status = statusOf(t, i.active);
+  const status = statusIn(i, t);
   const lines = [ticketHead(t, status, own, i.kinds ?? DEFAULT_KINDS)];
   if (!own) return lines.join('\n');
   const ask =
@@ -196,7 +213,7 @@ function listEntry(i: ChatContextInput, t: Ticket): string {
 
 function detailEntry(i: ChatContextInput, t: Ticket): string {
   const own = t.author === i.viewer;
-  const status = statusOf(t, i.active);
+  const status = statusIn(i, t);
   const lines = [
     `## 詳細: ${ticketHead(t, status, own, i.kinds ?? DEFAULT_KINDS).replace(/^- /, '')}`,
   ];

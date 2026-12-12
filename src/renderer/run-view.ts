@@ -1,5 +1,5 @@
 import type { RunEvent, Stage } from '../shared/types';
-import { CI_WAIT_TEXT } from './ci-wait';
+import { CI_WAIT_TEXT, MERGEABLE_WAIT_TEXT } from './ci-wait';
 
 export interface Activity {
   stage?: Stage;
@@ -150,6 +150,7 @@ export const RUN_STATUS_TEXT: Record<string, string> = {
   escalated: '本人の判断待ちで止まりました',
   waiting: '本人の返答待ちです',
   waiting_ci: CI_WAIT_TEXT,
+  waiting_mergeable: MERGEABLE_WAIT_TEXT,
   failed: '失敗しました',
   budget: '予算の上限で止まりました',
   canceled: '中止しました',

@@ -14,7 +14,13 @@ import { repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
 import { replyBox, type ReplyScope } from './reply-box';
 import type { FlowChange, ReplyFlow, ReplyTarget } from './reply-flow';
-import { isActive, isRunning, QUEUED_TEXT } from './run-state';
+import {
+  ANSWERED_STOPPED_TEXT,
+  QUEUED_TEXT,
+  STOP_LABEL,
+  UNQUEUE_LABEL,
+  activeTickets,
+} from './run-state';
 import { liveLine } from './run-view';
 
 /**
@@ -40,6 +46,12 @@ export interface HomeArgs {
   /** 実行の記録（いま何をしているかの元） */
   eventsOf: (id: string) => RunEvent[];
   open: (id: string) => void;
+  /** そのチケットの実行を止める、または順番から外す */
+  stop: (id: string) => void;
+  /** 答えは投稿済みなのに、実行が動いていないチケット（本人が止めた、または失われた） */
+  answeredStopped: Ticket[];
+  /** そのチケットを、投稿済みの答えから続ける */
+  resume: (id: string) => void;
   /** 相談の列（先頭が、いま本人に来ている 1 つ） */
   queue: Consultation[];
   consult: ConsultDeps;
@@ -47,45 +59,81 @@ export interface HomeArgs {
   defer: (c: Consultation) => void;
 }
 
-/** 分身がいま進めているもの。1 行が、そのチケットをダイヤで開くボタン */
+/** 1 チケット 1 行。名前の部分が、そのチケットをダイヤで開くボタン。右の操作は、行の種類ごと */
+function workingItem(
+  args: HomeArgs,
+  t: Ticket,
+  line: HTMLElement,
+  action: HTMLElement,
+): HTMLElement {
+  return el(
+    'div',
+    { class: 'working-item' },
+    el(
+      'button',
+      {
+        type: 'button',
+        class: 'working-row',
+        onclick: () => args.open(t.id),
+      },
+      el('span', { class: 'working-id' }, `${repoName(t.repo)}#${t.number}`),
+      el('span', { class: 'working-stage' }, stageNow(t, currentKinds())),
+      line,
+    ),
+    action,
+  );
+}
+
+/**
+ * 分身がいま進めているもの。動いているものと順番待ちを、1 チケット 1 行で。
+ * そのあとに、答えは投稿済みなのに止まっているもの（「返事済み・止まっています」と、続きを進めるボタン）
+ */
 function workingRows(args: HomeArgs): HTMLElement {
-  const running = args.tickets.filter((t) => isActive(args.runState, t.id));
+  const active = activeTickets(args.tickets, args.runState);
+  const rows = [
+    ...active.map(({ ticket: t, phase }) =>
+      workingItem(
+        args,
+        t,
+        el(
+          'span',
+          { class: 'live-line', 'data-ticket': t.id },
+          phase === 'running' ? liveLine(args.eventsOf(t.id)) : QUEUED_TEXT,
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'danger small',
+            onclick: () => args.stop(t.id),
+          },
+          phase === 'running' ? STOP_LABEL : UNQUEUE_LABEL,
+        ),
+      ),
+    ),
+    ...args.answeredStopped.map((t) =>
+      workingItem(
+        args,
+        t,
+        el('span', { class: 'live-line' }, ANSWERED_STOPPED_TEXT),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'small',
+            onclick: () => args.resume(t.id),
+          },
+          '続きを進める',
+        ),
+      ),
+    ),
+  ];
   return el(
     'section',
     { class: 'home-working' },
     el('h4', { class: 'cv-label' }, '分身がいま進めているもの'),
-    running.length
-      ? el(
-          'div',
-          {},
-          ...running.map((t) =>
-            el(
-              'button',
-              {
-                type: 'button',
-                class: 'working-row',
-                onclick: () => args.open(t.id),
-              },
-              el(
-                'span',
-                { class: 'working-id' },
-                `${repoName(t.repo)}#${t.number}`,
-              ),
-              el(
-                'span',
-                { class: 'working-stage' },
-                stageNow(t, currentKinds()),
-              ),
-              el(
-                'span',
-                { class: 'live-line', 'data-ticket': t.id },
-                isRunning(args.runState, t.id)
-                  ? liveLine(args.eventsOf(t.id))
-                  : QUEUED_TEXT,
-              ),
-            ),
-          ),
-        )
+    rows.length
+      ? el('div', {}, ...rows)
       : el('p', { class: 'muted' }, 'いま動いているものはありません'),
   );
 }

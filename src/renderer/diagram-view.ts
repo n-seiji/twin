@@ -3,6 +3,12 @@ import type { Diagram, Mark, Row } from './diagram';
 import { agoLabel, repoName } from './home';
 import { el } from './dom';
 import { kindMark } from './kind-mark';
+import {
+  QUEUED_TEXT,
+  STOP_LABEL,
+  UNQUEUE_LABEL,
+  type Phase,
+} from './run-state';
 
 /** ダイヤの左（全チケットの路線図）と、何も選んでいないときの右の面の描画。値は必ず textContent で入れる */
 
@@ -149,6 +155,7 @@ export function diagramMap(args: {
 
 function idleRunning(
   running: Ticket,
+  phase: Phase,
   liveLine: (id: string) => string,
   open: (id: string) => void,
   stop: (id: string) => void,
@@ -175,14 +182,14 @@ function idleRunning(
           class: 'danger small',
           onclick: () => stop(running.id),
         },
-        '止める',
+        phase === 'running' ? STOP_LABEL : UNQUEUE_LABEL,
       ),
     ),
     el('p', { class: 'idle-title' }, running.title),
     el(
       'p',
       { class: 'live-line muted', 'data-ticket': running.id },
-      liveLine(running.id),
+      phase === 'running' ? liveLine(running.id) : QUEUED_TEXT,
     ),
   );
 }
@@ -219,18 +226,27 @@ const idleRecent = (recent: Row[], open: (id: string) => void): HTMLElement =>
  * 最近のものは、実行の記録（アプリを開き直すと空になる）ではなく、チケットの一覧が持つ更新の時刻から出す
  */
 export function idlePane(args: {
-  /** 動いているもの、順番を待っているもの（それぞれに止めるボタン） */
-  running: Ticket[];
+  /** 動いているもの、順番を待っているもの（それぞれに、止める、または順番から外すボタン） */
+  active: { ticket: Ticket; phase: Phase }[];
   liveLine: (id: string) => string;
   recent: Row[];
   open: (id: string) => void;
   stop: (id: string) => void;
 }): HTMLElement {
-  const { running, liveLine, recent, open, stop } = args;
+  const { active, liveLine, recent, open, stop } = args;
   return el(
     'div',
     { class: 'pane-idle' },
-    ...running.map((t) => idleRunning(t, liveLine, open, stop)),
+    active.length
+      ? el(
+          'section',
+          { class: 'idle-active' },
+          el('h3', {}, 'いま分身が進めているもの'),
+          ...active.map((a) =>
+            idleRunning(a.ticket, a.phase, liveLine, open, stop),
+          ),
+        )
+      : null,
     recent.length
       ? el(
           'section',

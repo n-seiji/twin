@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { activeTickets } from '../src/renderer/run-state';
+import type { RunState, Ticket } from '../src/shared/types';
+
+const t = (n: number) => ({ id: `me/app#${n}`, number: n }) as Ticket;
+
+describe('activeTickets（画面に並べる、動いているものと順番待ち）', () => {
+  it('動いているものを先に、順番待ちは順番の並びのまま、あとに並べる', () => {
+    const s: RunState = {
+      active: [
+        { ticket: 'me/app#4', phase: 'queued' },
+        { ticket: 'me/app#2', phase: 'running' },
+        { ticket: 'me/app#5', phase: 'queued' },
+        { ticket: 'me/app#1', phase: 'running' },
+      ],
+      last: {},
+    };
+    const rows = activeTickets([t(1), t(2), t(4), t(5), t(9)], s);
+    expect(rows.map((r) => [r.ticket.number, r.phase])).toEqual([
+      [2, 'running'],
+      [1, 'running'],
+      [4, 'queued'],
+      [5, 'queued'],
+    ]);
+  });
+
+  it('一覧に無いチケットは出さない', () => {
+    const s: RunState = {
+      active: [{ ticket: 'me/app#7', phase: 'running' }],
+      last: {},
+    };
+    expect(activeTickets([t(1)], s)).toEqual([]);
+  });
+});

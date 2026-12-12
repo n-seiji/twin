@@ -3,6 +3,7 @@ import {
   parseEscalation,
   type Escalation,
 } from './escalation-view';
+import { answeredFor } from './home';
 import type { AskGroup } from '../shared/ask-group';
 import type { RecordedOperation } from '../shared/operations';
 import {
@@ -74,12 +75,15 @@ export function checkSend(
   shownEscalationId: number,
   shown: ShownOption,
   fresh: Pick<TicketDetail, 'comments' | 'permit'> & {
-    ticket: Pick<TicketDetail['ticket'], 'needsHuman'>;
+    ticket: Pick<TicketDetail['ticket'], 'needsHuman' | 'answeredConsultation'>;
   },
 ): SendCheck {
   if (!fresh.ticket.needsHuman) return skip('もう本人の返答待ちではありません');
   const escalation = currentEscalation(fresh.comments);
   if (!escalation) return skip('相談のコメントが見つかりません');
+  // 画面を開き直したあとなど、答えは投稿済みで実行だけが無い相談に、二度目を送らない。答えたのが別の相談なら、この相談は答えていない
+  if (answeredFor(fresh.ticket, escalation.id))
+    return skip('この相談には、もう答えています');
   if (escalation.id !== shownEscalationId)
     return skip('相談が新しくなっています（読んだものと違います）');
   const own = parseOptions(escalation).find((o) => o.number === shown.number);

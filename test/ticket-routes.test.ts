@@ -89,7 +89,7 @@ describe('listTickets の route（WORKFLOW.md の手順）', () => {
     ]);
     const row = buildDiagram([docs], {
       runState: { active: [], last: {} },
-      ciWaiting: new Set(),
+      autoWaiting: new Map(),
       askOf: () => undefined,
       now: Date.parse('2026-12-08T00:00:00Z'),
     }).groups[0]!.rows[0]!;

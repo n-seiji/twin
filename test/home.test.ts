@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   agoLabel,
+  answeredFor,
   headlineDue,
+  isWaiting,
+  needsOwner,
   localizeStages,
   stationName,
   repoName,
@@ -129,6 +132,68 @@ describe('stageNow（いまの段階の名前）', () => {
       '報告する',
     );
     expect(stageNow(t(1, 'problem', { kind: 'bug' }))).toBe('課題');
+  });
+});
+
+describe('isWaiting（本人の判断待ちか）', () => {
+  const idle = { active: [], last: {} };
+  it('返答待ちのラベルがあれば待っている', () => {
+    expect(isWaiting(t(1, 'review', { needsHuman: true }), idle)).toBe(true);
+  });
+
+  it('答えを投稿済み（アプリを開き直したあとも）、実行中、順番待ちは、ラベルが残っていても待っていない', () => {
+    expect(
+      isWaiting(
+        t(1, 'review', { needsHuman: true, answeredConsultation: 10 }),
+        idle,
+      ),
+    ).toBe(false);
+    for (const phase of ['running', 'queued'] as const)
+      expect(
+        isWaiting(t(1, 'review', { needsHuman: true }), {
+          active: [{ ticket: 'me/app#1', phase }],
+          last: {},
+        }),
+      ).toBe(false);
+  });
+});
+
+describe('answeredFor（答えを投稿済みの相談か。いまの相談の id と突き合わせる）', () => {
+  const answered = t(1, 'review', {
+    needsHuman: true,
+    answeredConsultation: 10,
+  });
+
+  it('一覧だけで（相談のコメントを読む前は）、id があれば答え済みとみなす', () => {
+    expect(answeredFor(answered)).toBe(true);
+    expect(answeredFor(t(1, 'review', { needsHuman: true }))).toBe(false);
+  });
+
+  it('いまの相談のコメント id が、答えた相談と同じなら答え済み。違えば、別の場所で出た相談なので答え済みにしない', () => {
+    expect(answeredFor(answered, 10)).toBe(true);
+    expect(answeredFor(answered, 11)).toBe(false);
+  });
+
+  it('答え済みでない相談は、id が分かっても答え済みにならない', () => {
+    expect(answeredFor(t(1, 'review', { needsHuman: true }), 10)).toBe(false);
+  });
+
+  it('isWaiting も、相談の id が違えば待っているものとして数える', () => {
+    const idle = { active: [], last: {} };
+    expect(isWaiting(answered, idle, 10)).toBe(false);
+    expect(isWaiting(answered, idle, 11)).toBe(true);
+  });
+
+  it('needsOwner は、答え済みかどうかを見ない（返答待ちで、動いていない、終わっていない）', () => {
+    const idle = { active: [], last: {} };
+    expect(needsOwner(answered, idle)).toBe(true);
+    expect(
+      needsOwner(answered, {
+        active: [{ ticket: 'me/app#1', phase: 'queued' }],
+        last: {},
+      }),
+    ).toBe(false);
+    expect(needsOwner(t(1, 'done', { needsHuman: true }), idle)).toBe(false);
   });
 });
 

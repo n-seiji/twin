@@ -103,6 +103,7 @@ import { KeyedLock, LockAbortedError } from './keyed-lock';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import { sanitizeLine, sanitizeProse } from './public-text';
 import { parseReviewGroups, saveReviewGroups } from './review-groups';
+import { recordConsumed } from './ticket-answered';
 import { recordTwinPriority } from './ticket-priority';
 import { parseTicketSummary, saveTicketSummary } from './ticket-summary';
 import { ghCli, type GhApi, type Tracker } from './tracker';
@@ -628,6 +629,8 @@ async function runTicketOnce(
       applied: false,
     });
     ticket = await tracker.setNeedsHuman(ticket, false);
+    // 返答待ちを解いたあとに書く（解く前に落ちたら、答えは「読んでいない」のままなので、続きを進めるで拾い直せる）
+    if (escalation) recordConsumed(home, id, escalation.id);
     log('info', '本人の返答を受け取りました。続きから進めます');
   }
   /**
@@ -1840,8 +1843,9 @@ async function runTicketOnce(
           undefined,
           landing.head ? { head: landing.head } : undefined,
         );
-      // CI の結果待ち。聞かずに止まり、次の実行が同じ着地を最初から評価する
-      if (landing.kind === 'wait') return 'waiting_ci';
+      // CI の結果待ち、またはマージできるかの判定待ち。聞かずに止まり、次の実行が同じ着地を最初から評価する
+      if (landing.kind === 'wait')
+        return landing.waitFor === 'ci' ? 'waiting_ci' : 'waiting_mergeable';
       if (landing.kind === 'fix' || landing.kind === 'review') {
         const to: Stage = landing.kind === 'fix' ? 'implementation' : 'review';
         notes = [landing.note];

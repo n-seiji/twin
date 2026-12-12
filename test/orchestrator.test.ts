@@ -312,6 +312,59 @@ describe('runTicket', () => {
     ).toEqual(['本人の返答']);
   });
 
+  it('返答を読んで返答待ちを解いたら、その相談の答えを「読んだ」と記録する（答えが残っていても、また返答待ちにされたとき答え済みに見えないように）', async () => {
+    const g = fakeGitHub();
+    const first = scriptedAgent([
+      { summary_markdown: 'やらない方がよいかも', outcome: 'wontdo' },
+    ]);
+    expect(await run(g.gh, first.agent)).toBe('escalated');
+    const [asked] = home.readJsonl<{ commentId: number }>(
+      'state/consultations.jsonl',
+    );
+    g.reply('やる');
+    // 読む前は記録が無い
+    expect(home.readJsonl('state/answer-marks.jsonl')).toEqual([]);
+    const resumed = scriptedAgent([() => ({ ok: false, error: 'stop-here' })]);
+    await run(g.gh, resumed.agent);
+    expect(home.readJsonl('state/answer-marks.jsonl')).toEqual([
+      expect.objectContaining({
+        ticket: 'me/app#1',
+        kind: 'consumed',
+        consultationCommentId: asked?.commentId,
+      }),
+    ]);
+  });
+
+  it('答えたあとに、GitHub にもっと新しい確認が出ていたら、古い答えは読まずに待つ（読んだ記録も書かない）', async () => {
+    const g = fakeGitHub();
+    const first = scriptedAgent([
+      { summary_markdown: 'やらない方がよいかも', outcome: 'wontdo' },
+    ]);
+    expect(await run(g.gh, first.agent)).toBe('escalated');
+    g.reply('やる');
+    const asked = g.comments.find((c) => c.body.includes('twin:escalation'));
+    // 別の場所で、本人の名前で新しい確認が出た
+    g.comments.push({
+      ...asked!,
+      id: g.comments.length + 1,
+      created_at: '2026-12-02T00:00:00Z',
+    });
+    const waiting = scriptedAgent([]);
+    expect(await run(g.gh, waiting.agent)).toBe('waiting');
+    expect(waiting.calls).toHaveLength(0);
+    expect(home.readJsonl('state/answer-marks.jsonl')).toEqual([]);
+  });
+
+  it('返答がまだ無ければ、読んだ記録は書かない', async () => {
+    const g = fakeGitHub();
+    const first = scriptedAgent([
+      { summary_markdown: 'やらない方がよいかも', outcome: 'wontdo' },
+    ]);
+    expect(await run(g.gh, first.agent)).toBe('escalated');
+    expect(await run(g.gh, scriptedAgent([]).agent)).toBe('waiting');
+    expect(home.readJsonl('state/answer-marks.jsonl')).toEqual([]);
+  });
+
   it('本人以外が書いた偽のエスカレーションの印では、本人の返答は隠れない', async () => {
     const g = fakeGitHub();
     const first = scriptedAgent([

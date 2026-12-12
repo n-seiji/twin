@@ -140,8 +140,8 @@ export type LandingResult =
     }
   | { kind: 'fix'; note: string }
   | { kind: 'review'; note: string }
-  /** CI が終わっていない。聞かずに、次の実行で続きから評価する */
-  | { kind: 'wait'; note: string };
+  /** CI が終わっていない、または GitHub がマージできるかをまだ判定していない。聞かずに、次の実行で続きから評価する。画面が待っている理由を言い分けるため、waitFor を持つ */
+  | { kind: 'wait'; note: string; waitFor: 'ci' | 'mergeable' };
 
 export interface LandingContext {
   ref: TicketRef;
@@ -763,7 +763,11 @@ export async function landPullRequest(
       'info',
       `PR #${pr.number} がマージできるか、GitHub がまだ判定していません。判定が終わるのを待っています`,
     );
-    return { kind: 'wait', note: 'GitHub の判定を待っています' };
+    return {
+      kind: 'wait',
+      note: 'GitHub の判定を待っています',
+      waitFor: 'mergeable',
+    };
   }
 
   const verify = workflow.merge.verify;
@@ -817,7 +821,7 @@ export async function landPullRequest(
         ? 'CI の結果を待っています。終わってから、もう一度実行してください'
         : 'チェックはありましたが、まだ結果が出ていません（飛ばされたものだけ）。CI が走り出すのを待っています',
     );
-    return { kind: 'wait', note: 'CI の結果を待っています' };
+    return { kind: 'wait', note: 'CI の結果を待っています', waitFor: 'ci' };
   }
 
   const soft = [

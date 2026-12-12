@@ -7,7 +7,7 @@ import type {
 import type { ConsultDetail } from './consultation-send';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { errorText } from './dom';
-import { headlineDue, isWaiting } from './home';
+import { headlineDue, needsOwner } from './home';
 
 /**
  * 判断待ちの相談の、見出しとおすすめ（一覧のあとで 1 件ずつ）と、カードに出す中身（背景、選択肢、確認のコメント）を読む。
@@ -97,7 +97,8 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
       for (const t of deps.tickets()) {
         const failed = detailFailures.get(t.id);
         if (
-          !isWaiting(t, deps.runState()) ||
+          // 答え済みに見えるチケットも読む。別の場所で出た新しい相談かどうかは、コメントを読まないと分からない
+          !needsOwner(t, deps.runState()) ||
           detailOf(t) ||
           detailsLoading.has(t.id) ||
           (failed !== undefined && Date.now() - failed.at < DETAIL_RETRY_MS)

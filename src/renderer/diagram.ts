@@ -16,12 +16,14 @@ import {
   ASK_GROUPS,
   STAGES,
   agoLabel,
+  answeredFor,
   isFinished,
   isWaiting,
   repoName,
   stageNow,
 } from './home';
-import { isActive } from './run-state';
+import { AUTO_WAIT_TEXT, type AutoWait } from './ci-wait';
+import { ANSWERED_STOPPED_TEXT, QUEUED_TEXT, phaseOf } from './run-state';
 
 // ダイヤ（全チケットを路線図で見る画面）の行の組み立て。DOM にも保存先にも触らない純粋な関数だけを置く。
 // 行ごとの手順は、チケットが持つ route（WORKFLOW.md の種類ごとの手順。repo ごとに違いうる）をそのまま使う。
@@ -39,7 +41,14 @@ export type Mark =
   | 'paused'
   | 'todo';
 
-export type RowState = 'running' | 'judgement' | 'gate' | 'paused' | 'finished';
+export type RowState =
+  | 'running'
+  /** 順番待ち。返答は送り済みで、動いてはいない */
+  | 'queued'
+  | 'judgement'
+  | 'gate'
+  | 'paused'
+  | 'finished';
 
 export interface Cell {
   stage: Stage;
@@ -97,9 +106,11 @@ const askKindName = (reason: string | undefined): string =>
 export interface DiagramContext {
   runState: RunState;
   askOf: (t: Ticket) => TicketAsk | undefined;
-  /** CI の結果待ちで止まっているチケット */
-  ciWaiting: ReadonlySet<string>;
+  /** CI の結果や、マージできるかの判定を待って止まっているチケット（待っているもの別） */
+  autoWaiting: ReadonlyMap<string, AutoWait>;
   now: number;
+  /** 相談のコメントを読めたチケットの、いまの相談のコメント id（答えた相談と突き合わせる。読めていなければ undefined） */
+  escalationIdOf?: (t: Ticket) => number | undefined;
   /** いま定義されている種類。省くと既定 */
   kinds?: readonly KindDef[];
   /** 組の軸。省くと種類 */
@@ -108,8 +119,9 @@ export interface DiagramContext {
 
 function stateOf(t: Ticket, ctx: DiagramContext, ask?: TicketAsk): RowState {
   if (isFinished(t)) return 'finished';
-  if (isActive(ctx.runState, t.id)) return 'running';
-  if (isWaiting(t, ctx.runState))
+  const phase = phaseOf(ctx.runState, t.id);
+  if (phase) return phase;
+  if (isWaiting(t, ctx.runState, ctx.escalationIdOf?.(t)))
     return askGroupOf(ask?.reason) === 'stuck' ? 'judgement' : 'gate';
   return 'paused';
 }
@@ -124,6 +136,8 @@ function noteOf(
   switch (state) {
     case 'running':
       return { note: '' };
+    case 'queued':
+      return { note: QUEUED_TEXT };
     case 'judgement':
     case 'gate':
       return {
@@ -135,17 +149,23 @@ function noteOf(
       return {
         note: `${t.state === 'closed' ? 'Issue を閉じました' : '完了'}・${ago}`,
       };
-    case 'paused':
+    case 'paused': {
+      // 答えは投稿済みなのに実行が動いていない。止めたのか、失われたのか、本人には「返事は届いている」ことが要点
+      if (answeredFor(t, ctx.escalationIdOf?.(t)))
+        return { note: ANSWERED_STOPPED_TEXT };
+      const waiting = ctx.autoWaiting.get(t.id);
       return {
-        note: ctx.ciWaiting.has(t.id)
-          ? 'CI の結果待ち'
+        note: waiting
+          ? AUTO_WAIT_TEXT[waiting].note
           : `${stageNow(t, ctx.kinds)}で止まっています・${ago}`,
       };
+    }
   }
 }
 
 const CURRENT_MARK: Record<RowState, Mark> = {
   running: 'working',
+  queued: 'paused',
   judgement: 'judgement',
   gate: 'gate',
   paused: 'paused',

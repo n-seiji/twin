@@ -1,7 +1,7 @@
 import { withPriority, type TicketPriority } from '../shared/priority';
 import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
 import { mountHome } from './home-view';
-import { isWaiting } from './home';
+import { answeredFor, isWaiting, needsOwner } from './home';
 import {
   createReplyFlow,
   type FlowChange,
@@ -11,6 +11,7 @@ import {
 import type { ConversationDeps } from './conversation-view';
 import {
   isApplying,
+  reportFailure,
   replyTarget,
   ticketKey,
   type ConsultDeps,
@@ -24,11 +25,16 @@ import {
   type QueueEntry,
 } from './consultation-queue';
 import { createConsultLoader } from './consult-loader';
-import { waitForRun, type ApplyDeps } from './bundle-apply';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { clear, el, errorText, restoreFocus, type OpenState } from './dom';
 import { permitSignature } from '../shared/permit';
-import { CI_GIVE_UP_TEXT, ciWaitStep, type CiWatch } from './ci-wait';
+import {
+  AUTO_WAIT_TEXT,
+  autoWaitOf,
+  ciWaitStep,
+  type AutoWait,
+  type CiWatch,
+} from './ci-wait';
 import { latestWins, shouldRedrawDetail } from './latest';
 import { newTaskForm } from './new-task-form';
 import { buildDiagram, rowFor, type DiagramContext } from './diagram';
@@ -42,6 +48,7 @@ import { createReviewWiring } from './review-wiring';
 import {
   NO_RUNS,
   QUEUED_TEXT,
+  activeTickets,
   isActive,
   isRunning,
   phaseOf,
@@ -121,13 +128,18 @@ export function mountTickets(
   let queueMemory = EMPTY_MEMORY;
   // 答えを渡した相談の鍵。一覧を読み直すまでの間、答えたばかりの相談を、また出さない
   const answeredKeys = new Set<string>();
+  /** 相談のコメントを読めたチケットの、いまの相談の id（答えた相談と突き合わせる。読めていなければ undefined） */
+  const escalationIdOf = (t: Ticket): number | undefined =>
+    detailOf(t)?.escalation.id;
   const answeredAlready = (t: Ticket): boolean => {
     const d = loader.lastDetailOf(t);
     return Boolean(d && answeredKeys.has(ticketKey(t, d.escalation)));
   };
   const queueNow = () => {
     const entries: QueueEntry[] = tickets
-      .filter((t) => isWaiting(t, runState) && !answeredAlready(t))
+      .filter(
+        (t) => isWaiting(t, runState, escalationIdOf(t)) && !answeredAlready(t),
+      )
       .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
       .map((ticket) => {
         const d = detailOf(ticket);
@@ -150,16 +162,6 @@ export function mountTickets(
         };
       });
     return buildQueue(entries, queueMemory);
-  };
-  // 答えると続けて実行が始まる（空きが無ければ順番待ち）。そのチケットの実行が終わるまで待ってから次を答える
-  const applyDeps: ApplyDeps = {
-    waitRun: (id) =>
-      waitForRun(id, {
-        subscribe: (l) => window.twin.onRunState(l),
-        read: () => window.twin.runState(),
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-        now: Date.now,
-      }),
   };
   const ticketsOf = (key: string): Ticket[] =>
     key
@@ -236,7 +238,7 @@ export function mountTickets(
       if (view === 'home') renderHome();
       else pane?.consult?.redraw();
     },
-    apply: applyDeps,
+    answered: (key) => answeredKeys.add(key),
     reread: (t) => window.twin.getTicket(t.id),
     errorOf: loader.errorOf,
     refresh: () => void renderList(true),
@@ -442,7 +444,7 @@ export function mountTickets(
     const { last } = runState;
     // 直近の実行が CI 待ちでなくなった課題の記録は捨てる（あとで CI 待ちになったとき、古い待ち始めから数えない）
     for (const id of [...ciWatches.keys(), ...ciGaveUp])
-      if (last[id] !== 'waiting_ci') {
+      if (!autoWaitOf(last[id])) {
         ciWatches.delete(id);
         ciGaveUp.delete(id);
       }
@@ -469,21 +471,20 @@ export function mountTickets(
   setInterval(autoRefresh, AUTO_REFRESH_MS);
 
   /** CI の結果待ちで止まっている課題（あきらめたものは除く） */
-  const ciWaitingIds = (): Set<string> =>
-    new Set(
-      Object.entries(runState.last)
-        .filter(([id, s]) => s === 'waiting_ci' && !ciGaveUp.has(id))
-        .map(([id]) => id),
+  const autoWaitingIds = (): Map<string, AutoWait> =>
+    new Map(
+      Object.entries(runState.last).flatMap(([id, s]) => {
+        const wait = autoWaitOf(s);
+        return wait && !ciGaveUp.has(id) ? [[id, wait] as const] : [];
+      }),
     );
 
-  const liveLineOf = (id: string) =>
-    isRunning(runState, id) || !isActive(runState, id)
-      ? liveLine(events.get(id) ?? [])
-      : QUEUED_TEXT;
+  const liveLineOf = (id: string) => liveLine(events.get(id) ?? []);
   const diagramContext = (): DiagramContext => ({
     runState,
     askOf,
-    ciWaiting: ciWaitingIds(),
+    autoWaiting: autoWaitingIds(),
+    escalationIdOf,
     now: Date.now(),
     kinds: currentKinds(),
   });
@@ -493,7 +494,8 @@ export function mountTickets(
     const phase = phaseOf(runState, id);
     if (phase === 'running') return '実行中…';
     if (phase === 'queued') return QUEUED_TEXT;
-    if (ciGaveUp.has(id)) return CI_GIVE_UP_TEXT;
+    if (ciGaveUp.has(id))
+      return AUTO_WAIT_TEXT[autoWaitOf(runState.last[id]) ?? 'ci'].giveUp;
     const status = runState.last[id];
     return status ? (RUN_STATUS_TEXT[status] ?? '') : '';
   };
@@ -518,6 +520,12 @@ export function mountTickets(
         runState,
         eventsOf: (id) => events.get(id) ?? [],
         open: openTicket,
+        stop: (id) => stopRun(id),
+        // 答えは投稿済みなのに、実行が動いていないもの（本人が止めた、または失われた）
+        answeredStopped: tickets.filter(
+          (t) => needsOwner(t, runState) && answeredFor(t, escalationIdOf(t)),
+        ),
+        resume: (id) => resumeRun(id),
         queue: homeQueue(),
         consult: consultDeps,
         defer: (c) => {
@@ -560,7 +568,8 @@ export function mountTickets(
     diagramRoot,
     tickets: () => tickets,
     selected: () => selected,
-    waiting: (t) => isWaiting(t, runState) && !answeredAlready(t),
+    waiting: (t) =>
+      isWaiting(t, runState, escalationIdOf(t)) && !answeredAlready(t),
     detailOf,
     consult: consultDeps,
     flow,
@@ -668,7 +677,7 @@ export function mountTickets(
     const keep = paneBox.querySelector('.pane-idle')?.scrollTop ?? 0;
     const recent = buildDiagram(tickets, diagramContext())
       .groups.flatMap((g) => g.rows)
-      .filter((r) => r.state !== 'running')
+      .filter((r) => r.state !== 'running' && r.state !== 'queued')
       .sort(
         (a, b) =>
           Date.parse(b.ticket.updatedAt) - Date.parse(a.ticket.updatedAt),
@@ -677,11 +686,11 @@ export function mountTickets(
     clear(
       paneBox,
       idlePane({
-        running: tickets.filter((t) => isActive(runState, t.id)),
+        active: activeTickets(tickets, runState),
         liveLine: liveLineOf,
         recent,
         open: select,
-        stop: (id) => void window.twin.stopRun(id),
+        stop: (id) => stopRun(id),
       }),
     );
     const idle = paneBox.querySelector('.pane-idle');
@@ -716,15 +725,17 @@ export function mountTickets(
       ...diagramContext(),
       askOf: (x) =>
         x.id === id && reason ? { headline: '', reason } : askOf(x),
+      // 開いたチケットは、いま読んだコメントから、いまの相談の id が分かる
+      escalationIdOf: (x) => (x.id === id ? escalation?.id : escalationIdOf(x)),
     });
     return ticketPane({
       detail,
       row,
       events: () => events.get(id) ?? [],
       started,
-      running: isActive(runState, id),
+      phase: phaseOf(runState, id),
       runNote: runNoteText(id),
-      ciWaiting: ciWaitingIds().has(id),
+      autoWait: autoWaitingIds().get(id),
       openState,
       answered: (key) => answeredKeys.has(key),
       previousConsult:
@@ -732,16 +743,8 @@ export function mountTickets(
       consult: consultDeps,
       conversation,
       close: () => select(undefined),
-      start: () =>
-        void startRun(id).catch((e: unknown) =>
-          addEvent({
-            ticket: id,
-            kind: 'error',
-            text: errorText(e),
-            at: new Date().toISOString(),
-          }),
-        ),
-      stop: () => void window.twin.stopRun(id),
+      start: () => resumeRun(id),
+      stop: () => stopRun(id),
       openReview: () => void openReview(id),
       // 種類が変わると、路線図の組も変わる
       refresh: () => {
@@ -806,6 +809,23 @@ export function mountTickets(
     return window.twin.runTicket(id);
   };
 
+  /** 始める、止めるの失敗を、そのチケットの実行の記録に出す（握りつぶさない） */
+  const showRunError = (id: string, e: unknown) => {
+    addEvent({
+      ticket: id,
+      kind: 'error',
+      text: errorText(e),
+      at: new Date().toISOString(),
+    });
+    // ホームには、そのチケットの記録が見えない。答えの結果と同じ欄に出す
+    if (view === 'home')
+      reportFailure(id, `${id}: ${errorText(e)}`, consultDeps.redraw);
+  };
+  const stopRun = (id: string) =>
+    void window.twin.stopRun(id).catch((e: unknown) => showRunError(id, e));
+  const resumeRun = (id: string) =>
+    void startRun(id).catch((e: unknown) => showRunError(id, e));
+
   const addEvent = (e: RunEvent) => {
     const list = events.get(e.ticket) ?? [];
     list.push(e);
@@ -841,7 +861,7 @@ export function mountTickets(
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
     for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
-    if (Object.values(s.last).includes('waiting_ci')) continueCiWait();
+    if (Object.values(s.last).some(autoWaitOf)) continueCiWait();
     void renderList(true);
     // 選んでいる課題の動き始め・止まりだけが面を変える。他の課題の実行で書きかけの返答を消さない
     if (view === 'diagram' && shouldRedrawDetail(selected, prev, s))

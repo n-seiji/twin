@@ -174,6 +174,23 @@ describe('askTwin（分身に聞く）', () => {
     expect(fs.existsSync(home.file('chat.jsonl'))).toBe(true);
   });
 
+  it('答えを投稿済みの返答待ちは、材料で判断待ちと言わない', async () => {
+    const { service, calls, home } = setup();
+    home.appendJsonl('state/consultations.jsonl', {
+      ticket: 'me/app#1',
+      commentId: 10,
+      reason: 'agent',
+    });
+    home.appendJsonl('state/answers.jsonl', {
+      ticket: 'me/app#1',
+      commentId: 100,
+      consultationCommentId: 10,
+    });
+    await service.askTwin('#1 はどうなった？', [], auth);
+    const material = calls[0]?.prompt ?? '';
+    expect(material).toMatch(/me\/app#1 .*状態: 返事済み・止まっている/);
+  });
+
   it('質問は、聞いた時刻で保存する（答えが届いた時刻にしない）', async () => {
     const { service } = setup({
       agent: async () => {
