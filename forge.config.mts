@@ -51,6 +51,8 @@ const config: ForgeConfig = {
     asar: { unpack: '**/node_modules/@anthropic-ai/claude-agent-sdk-*/claude' },
     // 最初のリリースのあとは変えない（変えると別のアプリとして扱われる）
     appBundleId: 'io.github.n-seiji.twin',
+    // 拡張子は付けない（Mac では assets/icon.icns を使う）
+    icon: 'assets/icon',
   },
   rebuildConfig: {},
   hooks: {

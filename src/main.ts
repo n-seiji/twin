@@ -215,6 +215,9 @@ function createWindow(): BrowserWindow {
     width: 1280,
     height: 800,
     title: 'twin',
+    // 上のバーは出さない。信号機のボタンは、左の帯の上の余白に重ねる（style.css の .side）
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 16 },
     show: !SPIKE_REPORT || process.env.TWIN_SHOW === '1',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -453,6 +456,10 @@ async function spikeReport(): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  // 開発の起動（electron-forge start）は Electron.app のまま動くので、Dock には Electron のアイコンが出る。
+  // アプリにしたものは bundle のアイコンを使うので、ここでは触らない。名前（Electron）は bundle の外からは変えられない
+  if (!app.isPackaged)
+    app.dock?.setIcon(path.join(app.getAppPath(), 'assets', 'icon.png'));
   startCore();
   mainWindow = createWindow();
   if (SPIKE_REPORT) void spikeReport();

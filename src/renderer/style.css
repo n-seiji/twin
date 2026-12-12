@@ -163,13 +163,24 @@ h3 {
 }
 
 .side {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-height: 0;
-  padding: 12px 8px;
+  /* 上のバーが無いので、信号機のボタンの分を空ける */
+  padding: 44px 8px 12px;
   background: var(--side);
   border-right: 1px solid var(--line);
+}
+
+/* ウィンドウをつかんで動かす場所。上のバーの代わりに、左の帯の上の余白と名前を使う */
+.side::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 40px;
+  -webkit-app-region: drag;
 }
 
 .brand {
@@ -177,6 +188,7 @@ h3 {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.02em;
+  -webkit-app-region: drag;
 }
 
 .nav {
@@ -282,10 +294,21 @@ h3 {
     flex-wrap: wrap;
     align-items: center;
     gap: 2px 4px;
-    padding: 6px 8px;
+    /* 帯が上に来るので、信号機のボタンは左に並ぶ。その分を空け、帯の空いた所でつかめるようにする */
+    padding: 8px 8px 8px 88px;
     overflow: visible;
     border-right: 0;
     border-bottom: 1px solid var(--line);
+    -webkit-app-region: drag;
+  }
+
+  .side::before {
+    display: none;
+  }
+
+  /* つかめるのは帯の余白と名前だけ。中の部品（summary や textarea も）は押せるままにする */
+  .side > *:not(.brand) {
+    -webkit-app-region: no-drag;
   }
 
   .brand {
