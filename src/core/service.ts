@@ -1,5 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import {
-  TICKET_KINDS,
+  findKind,
+  type Definitions,
+  type DefinitionsState,
+} from '../shared/definitions';
+import {
   type AuthCredentials,
   type CoreRpc,
   type McpAddRequest,
@@ -8,25 +13,81 @@ import {
   type RunEvent,
   type RunState,
   type Ticket,
+  type TicketAsk,
   type TicketDetail,
   type TicketKind,
   type TwinConfig,
 } from '../shared/types';
+import type { TicketDiffResult } from '../shared/ticket-diff';
 import {
   belongsToTicket,
+  KIND_LABEL_PREFIX,
   branchName,
   parseTicketId,
+  ticketId,
   type TicketRef,
+  NOT_OWNER_ISSUE,
 } from './domain';
-import { escalationHeadline } from '../shared/escalation';
+import type { ChatMessage } from '../shared/chat';
+import {
+  parseReplyRequest,
+  parseTypedReplyRequest,
+  type ReplyInterpretation,
+} from '../shared/reply';
+import { escalationAsk, parseEscalation } from '../shared/escalation';
+import type { ChatProposal } from '../shared/route-change';
+import { askTwin } from './chat';
+import { DefinitionsStore } from './definitions';
+import { readRepoRoutes } from './chat-routes';
+import { TicketRoutes } from './ticket-routes';
+import type { TicketPriority } from '../shared/priority';
+import { attachPriorities, recordOwnerPriority } from './ticket-priority';
+import type { RepoRoutes } from '../shared/repo-routes';
+import { loadChat } from './chat-store';
+import { PriorityBackfill } from './priority-backfill';
+import { ModelLock } from './readonly-model';
+import { interpretReply, recheckTypedReply } from './reply-routing';
+import { TypedReplyStore } from './typed-replies';
+import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
 import { normalizeConfig, type TwinHome } from './home';
-import { monthSpend, runTicket } from './orchestrator';
+import {
+  lastTrustedEscalation,
+  type AnswerRecord,
+  type ConsultationRecord,
+} from './landing';
+import {
+  armGrant,
+  createGrant,
+  expireGrants,
+  permitOfferFor,
+  recordedOperationsFor,
+  readGrants,
+  trustedDenial,
+  type DenialRecord,
+} from './grants';
+import { mintAgentToken } from './agent-identity';
+import { monthSpend, runTicket, type OrchestratorDeps } from './orchestrator';
+import {
+  ensurePullRequestWithRetry,
+  plainGitHubError,
+  pullCreators,
+  recoverOffer,
+  recoveredReply,
+} from './pull-request';
+import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { redact } from './redact';
+import { applyProposal, cancelProposal } from './route-apply';
 import { readRunLog } from './run-log';
+import {
+  recoverAsk,
+  storedReviewGroups,
+  storedTicketSummary,
+} from './ticket-stored';
+import { computeTicketDiff } from './ticket-diff';
 import { Tracker, ghCli } from './tracker';
-import { Workspaces } from './workspace';
+import { execTool, Workspaces } from './workspace';
 
 /**
  * コアの操作をまとめたもの。Electron に依存しない（将来 CLI からも使う）。
@@ -38,6 +99,24 @@ export class TwinService implements CoreRpc {
   private current?: { ticket: string; abort: AbortController };
   private lastStatus?: RunState['lastStatus'];
   private viewerLogin?: string;
+  /** 読むだけのモデル呼び出し（分身に聞く、返答の振り分け）を、同時に 1 つにする */
+  private readonly modelLock = new ModelLock();
+  /** 打った文の振り分けが決めた、送れる返答（画面には id だけを返す） */
+  private readonly typedReplies = new TypedReplyStore();
+  /** 優先度が未設定のチケットに、一覧の読み込みのあとで背景で付ける（4.8） */
+  private readonly priorityBackfill: PriorityBackfill;
+  /** 手順の変更の適用ややめるを、1 つずつ順に動かすための列（同じカードの読み書きが重ならないように） */
+  private routeQueue: Promise<unknown> = Promise.resolve();
+  private readonly ticketRoutes: TicketRoutes;
+  private readonly definitionsStore: DefinitionsStore;
+  private readonly agent?: typeof runAgent;
+  /** テスト用に差し替えられる、チケットの実行のエージェントと外部コマンド */
+  private readonly runDeps: Partial<
+    Pick<
+      OrchestratorDeps,
+      'agent' | 'exec' | 'mintAgentToken' | 'ghFor' | 'sleep'
+    >
+  >;
 
   constructor(
     private readonly home: TwinHome,
@@ -45,11 +124,33 @@ export class TwinService implements CoreRpc {
       onRunEvent(e: RunEvent): void;
       onRunState(s: RunState): void;
     },
-    deps?: { tracker?: Tracker; workspaces?: Workspaces },
+    deps?: {
+      tracker?: Tracker;
+      workspaces?: Workspaces;
+      /** テスト用に差し替えられる、「分身に聞く」のエージェント */
+      agent?: typeof runAgent;
+      run?: Partial<
+        Pick<
+          OrchestratorDeps,
+          'agent' | 'exec' | 'mintAgentToken' | 'ghFor' | 'sleep'
+        >
+      >;
+    },
   ) {
     home.ensure();
-    this.tracker = deps?.tracker ?? new Tracker(ghCli());
+    this.agent = deps?.agent;
+    this.runDeps = deps?.run ?? {};
+    this.definitionsStore = new DefinitionsStore(home);
+    const kinds = () => this.definitionsStore.state().definitions.kinds;
+    this.tracker = deps?.tracker ?? new Tracker(ghCli(), kinds);
+    this.ticketRoutes = new TicketRoutes(this.tracker, home, undefined, kinds);
     this.workspaces = deps?.workspaces ?? new Workspaces();
+    this.priorityBackfill = new PriorityBackfill({
+      home,
+      agent: deps?.agent,
+      // 画面は実行の状態の通知で一覧を読み直す。優先度が付いたことも、同じ通知で知らせる
+      onRecorded: () => hooks.onRunState(this.state()),
+    });
   }
 
   async overview(): Promise<Overview> {
@@ -68,36 +169,248 @@ export class TwinService implements CoreRpc {
     return this.overview();
   }
 
-  async listTickets(): Promise<Ticket[]> {
-    const { repos } = this.home.loadConfig();
-    return this.tracker.listTickets(repos);
+  /** 手順の画面用。「分身に聞く」の材料と同じ読み方。読めない repo があっても、ほかは読む */
+  async repoRoutes(): Promise<RepoRoutes[]> {
+    const { repos, defaults } = this.home.loadConfig();
+    return readRepoRoutes(
+      this.tracker,
+      repos,
+      defaults.base_branch,
+      this.definitionsStore.state().definitions.kinds,
+    );
+  }
+
+  /** 種類の定義（definitions.yaml）。読めないときは、使っている定義と警告 */
+  async definitions(): Promise<DefinitionsState> {
+    return this.definitionsStore.state();
+  }
+
+  /** 種類の定義を検証して書く。誤りと、読んだあとのファイルの変更は理由つきで投げる（画面から来た値は、ここで初めて信じる） */
+  async saveDefinitions(
+    definitions: Definitions,
+    version: string | undefined,
+  ): Promise<DefinitionsState> {
+    return this.definitionsStore.save(definitions, version);
+  }
+
+  /** auth を渡すと、優先度が未設定のチケットを背景で補完する（一覧は待たせず、失敗しても返す） */
+  async listTickets(auth?: AuthCredentials): Promise<Ticket[]> {
+    const { repos, defaults } = this.home.loadConfig();
+    const tickets = attachPriorities(
+      this.home,
+      await this.ticketRoutes.apply(
+        await this.tracker.listTickets(repos),
+        defaults.base_branch,
+      ),
+    );
+    if (auth)
+      void this.priorityBackfill.run(
+        tickets,
+        this.definitionsStore.state().definitions.priority,
+        auth,
+      );
+    return tickets;
   }
 
   async getTicket(id: string): Promise<TicketDetail> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     const { repos, defaults } = this.home.loadConfig();
-    const [ticket, comments, prs] = await Promise.all([
-      this.tracker.getTicket(ref),
+    const [ticket, comments, prs, owner] = await Promise.all([
+      this.tracker
+        .getTicket(ref)
+        .then((t) => this.ticketRoutes.applyOne(t, defaults.base_branch))
+        .then((t) => attachPriorities(this.home, [t])[0] as Ticket),
       this.tracker.getComments(ref),
       this.tracker.listPullRequests(
         repos,
         branchName(ref, defaults.branch_prefix),
       ),
+      this.tracker.viewer(),
     ]);
+    // 許可の有無と見せる全文は、コアの記録から決める（コメントの文面は使わない）
+    const current = ticket.needsHuman
+      ? comments.findLast(
+          (c) => c.author === owner && c.marker?.kind === 'escalation',
+        )
+      : undefined;
+    const permit = current
+      ? permitOfferFor(this.home, id, current, owner)
+      : undefined;
+    const operations = current
+      ? recordedOperationsFor(this.home, id, current, owner)
+      : undefined;
+    const pullRequests = prs.pullRequests.filter((pr) =>
+      belongsToTicket(pr, ref),
+    );
+    // 「PR を作って続ける」を出すか: 実装の段階で本人の返答待ちで、相談の記録が「PR を作ること」を答えにできる種類で（recoverOffer）、
+    // この作業ブランチの PR が（閉じたもの、マージ済みも含めて）無く、GitHub の作業ブランチがベースより先にあるとき
+    const recover = recoverOffer(
+      ticket,
+      owner,
+      recoverAsk(this.home, id, current, owner),
+    );
+    const canOpenPullRequest =
+      'offer' in recover &&
+      !prs.errors.length &&
+      !pullRequests.length &&
+      (await this.tracker
+        .branchAhead(
+          ref.repo,
+          defaults.base_branch,
+          branchName(ref, defaults.branch_prefix),
+        )
+        .then((a) => a.exists && a.ahead > 0)
+        .catch(() => false))
+        ? recover.offer
+        : undefined;
+    const summary = storedTicketSummary(this.home, id, (t, x) =>
+      this.logInfo(t, x),
+    );
     return {
       ticket,
       comments,
-      pullRequests: prs.pullRequests.filter((pr) => belongsToTicket(pr, ref)),
+      pullRequests,
       pullRequestErrors: prs.errors,
+      ...(permit ? { permit } : {}),
+      ...(operations ? { operations } : {}),
+      ...(canOpenPullRequest ? { canOpenPullRequest } : {}),
+      ...(summary ? { summary } : {}),
     };
   }
 
-  /** ボードのカードに出す、いまの相談の見出し。Issue のコメントだけを読む（getTicket は PR や checks まで読むので、カードの数だけ呼ぶには重い） */
-  async ticketHeadline(id: string): Promise<string> {
+  /**
+   * 「PR を作って続ける」。実装の段階で本人の返答待ちのチケットに、分身の本体が draft の PR を作り（orchestrator の実装の終わりと同じ手順）、
+   * 作れたら、本人の返答として PR を知らせて続ける。受け取るのはチケットの id だけで、チケットの状態、いまの相談の種類、作業ブランチ、PR は、
+   * すべて GitHub と core の記録から確かめる。
+   * 実行の枠（this.current）を先に取り、PR を作る間も持つ（二重に押しても、別の実行が走っていても、PR の作成と実行が交ざらない）。
+   * 作れたら枠を空けてすぐに answerTicket を呼ぶ（同じ tick のうちに枠を取り直すので、間に別の実行は入らない）
+   */
+  async openPullRequestAndContinue(
+    id: string,
+    auth: AuthCredentials,
+  ): Promise<RunState> {
+    if (this.current)
+      throw new Error(
+        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
+      );
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    return escalationHeadline(await this.tracker.getComments(ref)) ?? '';
+    this.current = { ticket: id, abort: new AbortController() };
+    let answer: { text: string; consultationId: number };
+    try {
+      answer = await this.openPullRequest(id, ref, auth);
+    } catch (error) {
+      this.current = undefined;
+      throw error;
+    }
+    this.current = undefined;
+    return this.answerTicket(id, answer.text, auth, answer.consultationId);
+  }
+
+  /** 枠を持ったまま、条件を確かめて PR を作る。作れたら、本人の返答として書く文と、答える相談の id を返す */
+  private async openPullRequest(
+    id: string,
+    ref: TicketRef,
+    auth: AuthCredentials,
+  ): Promise<{ text: string; consultationId: number }> {
+    const config = this.home.loadConfig();
+    const [ticket, comments, owner] = await Promise.all([
+      this.tracker.getTicket(ref),
+      this.tracker.getComments(ref),
+      this.tracker.viewer(),
+    ]);
+    const asked = comments.findLast(
+      (c) => c.author === owner && c.marker?.kind === 'escalation',
+    );
+    const recover = recoverOffer(
+      ticket,
+      owner,
+      recoverAsk(this.home, id, asked, owner),
+    );
+    if ('blocker' in recover)
+      throw new Error(`PR を作って続けられません: ${recover.blocker}`);
+    if (!asked)
+      throw new Error(
+        'PR を作って続けられません: 本人への確認が見つかりません',
+      );
+    const secrets = [auth.apiKey].filter((v): v is string => Boolean(v));
+    this.tracker.setSecrets(secrets);
+    const result = await ensurePullRequestWithRetry(
+      {
+        tracker: this.tracker,
+        repo: ref.repo,
+        branch: branchName(ref, config.defaults.branch_prefix),
+        baseBranch: config.defaults.base_branch,
+        ticket: {
+          number: ticket.number,
+          title: ticket.title,
+          kind: ticket.kind,
+        },
+        secrets,
+        creators: pullCreators({
+          owner: this.tracker,
+          appId: config.agentApp?.appId,
+          agentAppKey: auth.agentAppKey,
+          repo: ref.repo,
+          mint: this.runDeps.mintAgentToken ?? mintAgentToken,
+          ghFor:
+            this.runDeps.ghFor ??
+            ((token) => ghCli({ ...process.env, GH_TOKEN: token })),
+          onToken: (token) => {
+            secrets.push(token);
+            this.tracker.setSecrets(secrets);
+          },
+        }),
+      },
+      this.runDeps.sleep,
+    );
+    switch (result.kind) {
+      case 'exists':
+        throw new Error(
+          `PR はすでにあります（#${result.number}）。返答して、続きを進めてください`,
+        );
+      case 'closed':
+        throw new Error(
+          `この作業ブランチの PR #${result.number} は閉じられています。新しい PR は作りません（再オープンするか、方針を書いて答えてください）`,
+        );
+      case 'merged':
+        throw new Error(
+          `この作業ブランチの PR #${result.number} はマージ済みです。PR は作りません`,
+        );
+      case 'no_branch':
+        throw new Error('作業ブランチが GitHub に無いので、PR は作れません');
+      case 'not_ahead':
+        throw new Error(
+          '作業ブランチにベースより先のコミットが無いので、PR は作れません',
+        );
+      case 'failed':
+        throw new Error(
+          `PR を作れませんでした: ${plainGitHubError(result.error, secrets)}`,
+        );
+      case 'created':
+        this.logInfo(
+          id,
+          `draft の PR #${result.number} を作りました（${
+            result.identity === 'agent'
+              ? '分身用の GitHub App の身元'
+              : `本人の gh の身元。${result.fallback ?? '分身用の GitHub App が設定されていないため'}`
+          }）: ${result.url}`,
+        );
+        return {
+          text: recoveredReply(result.number, result.url),
+          consultationId: asked.id,
+        };
+    }
+  }
+
+  /** ホームに出す、いまの相談の要約。Issue のコメントだけを読む（getTicket は PR や checks まで読むので、チケットの数だけ呼ぶには重い） */
+  async ticketAsk(id: string): Promise<TicketAsk> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    return (
+      escalationAsk(await this.tracker.getComments(ref)) ?? { headline: '' }
+    );
   }
 
   /** 画面を開き直したあとに実行の記録を見せるため、logs から読み戻す（直近 7 日、最後の 500 件） */
@@ -105,6 +418,24 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     return readRunLog(this.home, id);
+  }
+
+  /**
+   * 「PR を見る」のための差分。チケットの id だけを受け取り、ブランチとベースは設定とチケットの番号から決める。
+   * 返す中身はエージェントが書いたコードそのままなので、画面はテキストとして描画する
+   */
+  async ticketDiff(id: string): Promise<TicketDiffResult> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    const { defaults } = this.home.loadConfig();
+    return computeTicketDiff({
+      workspaces: this.workspaces,
+      exec: this.runDeps.exec ?? execTool,
+      repo: ref.repo,
+      branch: branchName(ref, defaults.branch_prefix),
+      baseBranch: defaults.base_branch,
+      stored: storedReviewGroups(this.home, id, (t, x) => this.logInfo(t, x)),
+    });
   }
 
   async createTicket(
@@ -120,18 +451,45 @@ export class TwinService implements CoreRpc {
   async adoptTicket(id: string): Promise<Ticket> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
+    const [ticket, owner] = await Promise.all([
+      this.tracker.getTicket(ref),
+      this.tracker.viewer(),
+    ]);
+    if (ticket.author !== owner) throw new Error(NOT_OWNER_ISSUE);
     return this.tracker.adopt(ref);
   }
 
   /** 種類を変える。実行中のチケットは、実行が種類のラベルを読み書きしているので触らない */
   async setTicketKind(id: string, kind: TicketKind): Promise<Ticket> {
-    if (!TICKET_KINDS.includes(kind))
+    if (!findKind(this.definitionsStore.state().definitions.kinds, kind))
       throw new Error(`知らない種類です: ${String(kind)}`);
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     if (this.current?.ticket === id)
       throw new Error(`${id} は実行中なので、種類は変えられません`);
-    return this.tracker.setKind(await this.tracker.getTicket(ref), kind);
+    const ticket = await this.tracker.getTicket(ref);
+    const stale =
+      !ticket.kind &&
+      ticket.labels.some((l) => l.startsWith(KIND_LABEL_PREFIX));
+    const set = await this.tracker.setKind(ticket, kind);
+    // 定義から消えた種類で止めた（本人に種類を選んでもらう）チケットは、選んだら返答待ちを解く。返事のコメントは無いので、そのままでは待ち続ける
+    return stale && set.needsHuman
+      ? this.tracker.setNeedsHuman(set, false)
+      : set;
+  }
+
+  /**
+   * 優先度（急ぎ・大事）を本人の判断として記録する。アプリの記録だけを書き、GitHub には触れない。
+   * 本人が付けたものは、分身が後から書き換えない
+   */
+  async setTicketPriority(
+    id: string,
+    priority: { urgent: boolean; important: boolean },
+  ): Promise<TicketPriority> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    // 記録の鍵は owner/repo#番号。URL のまま書くと、一覧のチケットに付かない
+    return recordOwnerPriority(this.home, ticketId(ref), priority);
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
@@ -161,6 +519,8 @@ export class TwinService implements CoreRpc {
       auth,
       signal: abort.signal,
       emit: (e) => this.hooks.onRunEvent(e),
+      definitions: this.definitionsStore.state().definitions,
+      ...this.runDeps,
     })
       .catch((error: unknown) => {
         const event: RunEvent = {
@@ -194,25 +554,276 @@ export class TwinService implements CoreRpc {
     id: string,
     text: string,
     auth: AuthCredentials,
+    consultationId?: number,
+    /** 許可の選択肢を選んだときの、その番号（許可の中身は、コアの記録から作る。画面が送った値は使わない） */
+    permitOption?: number,
   ): Promise<RunState> {
     const answer = text.trim();
     if (!answer) throw new Error('返答を入力してください');
-    if (this.current)
-      throw new Error(
-        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
-      );
+    this.assertIdle();
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     // 投稿の待ち中に別の実行が始まると、コメントだけ書かれて実行が断られ、再送で二重になる。先に枠を取る
     const abort = new AbortController();
     this.current = { ticket: id, abort };
+    let grantId: string | undefined;
     try {
-      await this.tracker.comment(ref, answer);
+      // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
+      const comments = await this.tracker.getComments(ref);
+      const owner = await this.tracker.viewer();
+      // 画面が見せた確認が、いまの最新でなければ、古い確認への答えになる（別の確認が出たあとに、前の画面から答えた場合など）
+      const latest = comments.findLast(
+        (c) => c.author === owner && c.marker?.kind === 'escalation',
+      );
+      if (consultationId !== undefined && latest?.id !== consultationId)
+        throw new Error(
+          '答えようとした確認より新しい確認が出ています。画面を開き直して、新しい確認に答えてください',
+        );
+      // 許可: 止めた時点の入力を残したコアの記録がある確認にだけ、その番号の選択肢で許可できる。返答の文もコアが決める
+      let denial: DenialRecord | undefined;
+      if (permitOption !== undefined) {
+        denial = trustedDenial(this.home, id, latest, owner);
+        if (
+          !denial ||
+          consultationId === undefined ||
+          denial.commentId !== consultationId ||
+          denial.permitOption !== permitOption
+        )
+          throw new Error(
+            'この確認には、許可して実行できる操作の記録がありません（古い確認や、別の Mac で出した確認です）。「この操作なしで続ける」を選ぶか、方針を書いてください',
+          );
+        // 許可は 1 つの確認につき 1 回だけ。作ったあとの状態（使った、失効した、失敗した）にかかわらず、同じ確認への 2 回目は断る
+        if (
+          readGrants(this.home).some(
+            (g) =>
+              g.ticket === id &&
+              g.escalationId === denial!.escalationId &&
+              g.commentId === denial!.commentId,
+          )
+        )
+          throw new Error(
+            'この確認には、すでに許可を出しています（許可は 1 つの確認につき 1 回だけです）。同じ操作をもう一度通したいときは、分身がまた止まって新しい確認が出るのを待ってください',
+          );
+        // 許可は、いま本人の返答待ちの確認にだけ出せる（返答待ちでなくなった確認への許可は、前の答えの再送）
+        if (!(await this.tracker.getTicket(ref)).needsHuman)
+          throw new Error(
+            'このチケットは、いま本人の返答待ちではありません。画面を開き直してください',
+          );
+        if (answer !== `${permitOption}. ${PERMIT_OPTION_TEXT}`)
+          throw new Error(
+            '許可には補足を付けられません（許可するのは、見せた操作だけです）。補足を消して、もう一度送ってください',
+          );
+      }
+      // 新しい答えは、前の確認への許可を置き換える
+      expireGrants(this.home, id, 'superseded', (t) => this.logInfo(id, t));
+      if (denial) {
+        grantId = createGrant(this.home, denial).id;
+        this.logInfo(
+          id,
+          `許可を作りました（確認 ${denial.escalationId}、操作 ${denial.calls.length} 件: ${[...new Set(denial.calls.map((c) => c.tool))].join('、')}）`,
+        );
+      }
+      const escalation = lastTrustedEscalation(comments, owner, {
+        ticket: id,
+        consultations: this.home.readJsonl<ConsultationRecord>(
+          'state/consultations.jsonl',
+        ),
+        answers: [],
+      });
+      // コメントの id は投稿のあとでしか分からない。投稿で落ちて id の記録が残らなくても、返答を読めるように、先に途中の記録を書く
+      const pendingId = randomUUID();
+      // 選んだ選択肢の番号は、いまの確認の選択肢の行（「N. 文」）に、答えが一致したときだけ記録する（文の一部を探すのではない）
+      const option = escalation
+        ? parseEscalation(escalation.body).options.find(
+            (o) =>
+              answer === `${o.number}. ${o.text}` ||
+              answer.startsWith(`${o.number}. ${o.text}\n`),
+          )?.number
+        : undefined;
+      const consultation = escalation
+        ? {
+            consultationCommentId: escalation.id,
+            ...(option !== undefined ? { option } : {}),
+          }
+        : {};
+      this.home.appendJsonl('state/answers.jsonl', {
+        ticket: id,
+        pendingId,
+        text: redact(answer),
+        at: new Date().toISOString(),
+        ...consultation,
+      } satisfies AnswerRecord);
+      const posted = await this.tracker.comment(ref, answer);
+      // 返答が書けてから、許可に答えの印を付ける（付くまで、許可は実行に渡らない）
+      if (grantId) armGrant(this.home, grantId, posted.id);
+      this.home.appendJsonl('state/answers.jsonl', {
+        ticket: id,
+        commentId: posted.id,
+        pendingId,
+        ...consultation,
+      } satisfies AnswerRecord);
     } catch (error) {
+      if (grantId)
+        expireGrants(this.home, id, 'answer_failed', (t) =>
+          this.logInfo(id, t),
+        );
       this.current = undefined;
       throw error;
     }
     return this.launch(ref, id, auth, abort);
+  }
+
+  private assertIdle(): void {
+    if (this.current)
+      throw new Error(
+        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
+      );
+  }
+
+  /** 実行の記録（画面とログ）に、1 行足す。許可の作成と失効など、実行の外で起きることに使う。秘密は伏せる */
+  private logInfo(ticket: string, text: string): void {
+    const event: RunEvent = {
+      ticket,
+      kind: 'info',
+      text: redact(text),
+      at: new Date().toISOString(),
+    };
+    this.hooks.onRunEvent(event);
+    this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+      ticket,
+      event: 'info',
+      text: event.text,
+      at: event.at,
+    });
+  }
+
+  /** 保存してある「分身に聞く」の会話（新しい 100 件） */
+  async chatHistory(): Promise<ChatMessage[]> {
+    return loadChat(this.home);
+  }
+
+  /**
+   * 「分身に聞く」。読むだけで、実行も承認もマージもしない。実行中でも聞ける（実行の枠は使わない）。
+   * 質問と履歴の検証は askTwin の中（RPC の境界）
+   */
+  async askTwin(
+    question: unknown,
+    history: unknown,
+    auth: AuthCredentials,
+  ): Promise<ChatMessage> {
+    return this.modelLock.run(() =>
+      askTwin(
+        {
+          tracker: this.tracker,
+          home: this.home,
+          auth,
+          runningId: this.current?.ticket,
+          agent: this.agent,
+          kinds: this.definitionsStore.state().definitions.kinds,
+        },
+        question,
+        history,
+      ),
+    );
+  }
+
+  /**
+   * 本人が打った 1 文の振り分け（答え・あとで・質問・手順の変更・分からない）。読むだけで、何も送らず、実行も承認もマージもしない。
+   * 送るのは、本人が内容を確かめたあとの answerTicket（返された text と consultationId をそのまま渡せる）。
+   * 型と大きさは、ここ（RPC の境界）で確かめる
+   */
+  async interpretReply(
+    id: unknown,
+    consultationId: unknown,
+    text: unknown,
+    auth: AuthCredentials,
+    direction?: unknown,
+  ): Promise<ReplyInterpretation> {
+    const req = parseReplyRequest(id, consultationId, text, direction);
+    const ref = this.ref(req.ticket);
+    this.assertRepo(ref.repo);
+    return interpretReply(
+      {
+        tracker: this.tracker,
+        home: this.home,
+        auth,
+        agent: this.agent,
+        lock: this.modelLock,
+        typedReplies: this.typedReplies,
+      },
+      ref,
+      req,
+    );
+  }
+
+  /**
+   * 打った文で選んだ返答を送る。本人が interpretReply の結果（受け取った内容）を確かめたあとに呼ぶ。
+   * 打った文の返答は、画面が文を渡す answerTicket ではなく、必ずこちらから送る（画面が書き換えられない文だけを送る）。
+   * 送る文は、interpretReply が core に預けたもの。預かった id は、推測できず、10 分で切れ、1 回しか使えない。
+   * 送る前に、確認がまだ同じ返答待ちで、その選択肢が言葉で選べることを、読み直して確かめる（許可の番号は付けない）。
+   * ボタンで選ぶ答えは、これまでどおり answerTicket
+   */
+  async sendTypedReply(
+    id: unknown,
+    interpretationId: unknown,
+    auth: AuthCredentials,
+  ): Promise<RunState> {
+    const req = parseTypedReplyRequest(id, interpretationId);
+    const ref = this.ref(req.ticket);
+    this.assertRepo(ref.repo);
+    // 実行中は、預かった返答を使い切らずに断る（実行が終われば、同じ返答をまた送れる）
+    this.assertIdle();
+    const reply = this.typedReplies.take(req.interpretationId, ticketId(ref));
+    await recheckTypedReply(
+      { tracker: this.tracker, home: this.home },
+      ref,
+      reply,
+    );
+    return this.answerTicket(
+      req.ticket,
+      reply.text,
+      auth,
+      reply.consultationId,
+    );
+  }
+
+  /** 打った文で選んだ返答の取り消し。預かった返答を捨てる（無い id でも失敗にしない） */
+  async cancelTypedReply(
+    id: unknown,
+    interpretationId: unknown,
+  ): Promise<void> {
+    const req = parseTypedReplyRequest(id, interpretationId);
+    const ref = this.ref(req.ticket);
+    this.assertRepo(ref.repo);
+    this.typedReplies.discard(req.interpretationId, ticketId(ref));
+  }
+
+  /**
+   * 「分身に聞く」のカード「この手順に変える」。受け取るのはカードの id だけで、書く内容は会話に保存したカードから決める。
+   * 書くのは、そのカードの repo のベースブランチの WORKFLOW.md の routes.<kind> だけ（route-apply.ts）
+   */
+  async applyRouteProposal(id: string): Promise<ChatProposal> {
+    return this.serializeRoute(() =>
+      applyProposal(
+        {
+          tracker: this.tracker,
+          home: this.home,
+          kinds: this.definitionsStore.state().definitions.kinds,
+        },
+        id,
+      ),
+    );
+  }
+
+  /** カードの「やめる」。何も書かない。適用と同じ列に並ぶので、適用の途中のカードをやめたことにしたり、適用の結果を上書きしたりしない */
+  async cancelRouteProposal(id: string): Promise<ChatProposal> {
+    return this.serializeRoute(async () => cancelProposal(this.home, id));
+  }
+
+  private serializeRoute<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.routeQueue.then(task);
+    this.routeQueue = run.catch(() => undefined);
+    return run;
   }
 
   async stopRun(): Promise<RunState> {

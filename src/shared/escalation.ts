@@ -1,9 +1,10 @@
 import { describeBlocked } from './blocked';
-import { HEADLINE_MAX, type TicketComment } from './types';
+import { parseOperationLines, type OperationSummary } from './operations';
+import { HEADLINE_MAX, type TicketAsk, type TicketComment } from './types';
 
 /**
  * 分身が出した確認コメント（core/prompts.ts の escalationComment）を、読める形に読み戻す。Node にも DOM にも依存しない。
- * 画面と、ボードのカードの見出しを返す core の両方が使う
+ * 画面と、ホームの見出しを返す core の両方が使う
  */
 
 export interface Escalation {
@@ -16,23 +17,73 @@ export interface Escalation {
     text: string;
     consequence: string;
     recommended: boolean;
+    /** おすすめが分身の報告に基づくとき 'twin'（コメントの「（分身のおすすめ）」） */
+    recommendedBy?: 'twin';
     /** 本人に手を動かしてもらい、結果を貼ってもらう案。inputHint は何を貼るか */
     needsInput: boolean;
     inputHint?: string;
   }[];
   recommendedReason: string;
   lookAt: { title: string; url: string }[];
-  /** 分身が止めた操作。summary は 1 文の説明（古いコメントでは固定の見出し）、command は生のコマンド */
-  blocked?: { summary: string; command: string };
+  /**
+   * 分身が止めた操作、または先に許可を求めた操作。summary は 1 文の説明（古いコメントでは固定の見出し）。
+   * operations は照合用の控え（道具、宛先、入力の長さと SHA-256。コマンドの文字は無い）。
+   * 古いコメントは控えの代わりに生のコマンドが入っていて、command にそれが入る（operations は無い）
+   */
+  blocked?: {
+    summary: string;
+    command: string;
+    operations?: OperationSummary[];
+  };
+  /** 「## 背景」などの見出しを持つ、いまの形のコメントか（古い形式や手書きの確認は false） */
+  structured: boolean;
+  /** 分身の説明。止めた操作ごとに、何をしたかったか・代わりにしたこと・（要るなら）無しで進めると何が起きるか。古いコメントには無い */
+  explanations?: {
+    action: string;
+    purpose: string;
+    instead: string;
+    without?: string;
+    /** 分身が自分で書いた確認の文。この文の選択肢は使われない（説明としてだけ見せる） */
+    note?: string;
+  }[];
 }
 
-const SECTION = /^#### (背景|質問|選択肢|推奨の理由|見てほしいもの)\s*$/;
+const SECTION =
+  /^#### (背景|質問|分身の説明|選択肢|推奨の理由|見てほしいもの)\s*$/;
 const OPTION = /^(\d+)\.\s+(.*)$/;
 const CONSEQUENCE = /^\s+-\s+選ぶと:\s*(.*)$/;
 const INPUT_NEEDED = /^\s+-\s+入力が必要:\s*(.*)$/;
 const HEADLINE = /^\*\*(.+)\*\*$/;
 const LINK = /^- \[(.*)\]\((\S+)\)$/;
+const EXPLAIN_ITEM = /^- (.+)$/;
+const EXPLAIN_FIELD =
+  /^\s+-\s+(したかったこと|代わりにしたこと|操作なしで進めると|分身の文):\s*(.*)$/;
+/** 分身の説明の末尾の 1 行（prompts.ts が書く）。目的と理由はプログラムが確かめていない、と伝える */
+export const EXPLAIN_CAVEAT =
+  '目的と理由は分身が書いた文で、アプリは確かめていません';
 const RECOMMENDED = '（推奨）';
+const TWIN_RECOMMENDED = '（分身のおすすめ）';
+
+/** おすすめを出すときの言葉。分身の報告に基づくものは、プログラムのおすすめと区別して「分身のおすすめ」と言う */
+export function recommendWords(by?: 'twin'): { tag: string; reason: string } {
+  return by === 'twin'
+    ? { tag: '分身のおすすめ', reason: '分身のおすすめの理由' }
+    : { tag: 'おすすめ', reason: 'おすすめの理由' };
+}
+
+/** 選択肢の行の末尾の印を読む */
+function readRecommended(label: string): {
+  text: string;
+  recommended: boolean;
+  recommendedBy?: 'twin';
+} {
+  const twin = label.includes(TWIN_RECOMMENDED);
+  return {
+    text: label.replace(TWIN_RECOMMENDED, '').replace(RECOMMENDED, '').trim(),
+    recommended: twin || label.includes(RECOMMENDED),
+    ...(twin ? { recommendedBy: 'twin' as const } : {}),
+  };
+}
 
 // prompts.ts の detailsBlock が書く形。コマンドの中の </details> と <!-- は書くときに <\\ と <\\! に変えてある
 const DETAILS =
@@ -59,7 +110,11 @@ export function parseEscalation(body: string): Escalation {
   const lines = stripped
     .replace(/<details>[\s\S]*?<\/details>/g, '')
     .split('\n')
-    .filter((l) => !l.startsWith('返信で番号か方針を'));
+    .filter(
+      (l) =>
+        !l.startsWith('返信で番号か方針を') &&
+        !l.startsWith('アプリで答えると、続きから進みます'),
+    );
 
   const sections: Record<string, string[]> = {};
   const preamble: string[] = [];
@@ -80,9 +135,8 @@ export function parseEscalation(body: string): Escalation {
       const label = o[2]!.trim();
       options.push({
         number: Number(o[1]),
-        text: label.replace(RECOMMENDED, '').trim(),
+        ...readRecommended(label),
         consequence: '',
-        recommended: label.includes(RECOMMENDED),
         needsInput: false,
       });
       continue;
@@ -101,6 +155,23 @@ export function parseEscalation(body: string): Escalation {
     return m ? [{ title: m[1]!, url: m[2]! }] : [];
   });
 
+  const explanations: NonNullable<Escalation['explanations']> = [];
+  for (const line of sections['分身の説明'] ?? []) {
+    const f = EXPLAIN_FIELD.exec(line);
+    const last = explanations.at(-1);
+    if (f && last) {
+      if (f[1] === 'したかったこと') last.purpose = f[2]!.trim();
+      else if (f[1] === '代わりにしたこと')
+        last.instead = f[2]!.trim() === 'なし' ? '' : f[2]!.trim();
+      else if (f[1] === '分身の文') last.note = f[2]!.trim();
+      else last.without = f[2]!.trim();
+      continue;
+    }
+    const item = EXPLAIN_ITEM.exec(line);
+    if (item)
+      explanations.push({ action: item[1]!.trim(), purpose: '', instead: '' });
+  }
+
   if (legacy) options.push(...legacy.options);
 
   const question = legacy ? legacy.question : text('質問');
@@ -114,14 +185,24 @@ export function parseEscalation(body: string): Escalation {
     options,
     recommendedReason: text('推奨の理由'),
     lookAt,
+    ...(explanations.some((x) => x.purpose || x.note)
+      ? { explanations: explanations.filter((x) => x.purpose || x.note) }
+      : {}),
     blocked: details
       ? {
           summary: unescapeDetails(details[1]!),
           command: unescapeDetails(details[3]!),
+          ...operationsOf(unescapeDetails(details[3]!)),
         }
       : undefined,
+    structured,
   };
 }
+
+const operationsOf = (body: string) => {
+  const operations = parseOperationLines(body);
+  return operations ? { operations } : {};
+};
 
 /** 見出しの無い古いコメント: 質問の最初の 1 文を、30 文字で切る */
 function headlineFromQuestion(question: string): string {
@@ -132,13 +213,28 @@ function headlineFromQuestion(question: string): string {
     : chars.join('');
 }
 
-/** いま答えるべき相談の見出し。ボードのカードに出す */
-export function escalationHeadline(
+/** いま答えるべき相談の見出しとおすすめ。相談が無ければ undefined */
+export function escalationAsk(
   comments: TicketComment[],
-): string | undefined {
+): TicketAsk | undefined {
   const c = currentEscalation(comments);
-  return c ? parseEscalation(c.body).headline || undefined : undefined;
+  if (!c) return undefined;
+  const { headline, options } = parseEscalation(c.body);
+  const recommended = options.find((o) => o.recommended);
+  return {
+    headline,
+    recommended: recommended?.text,
+    ...(recommended?.recommendedBy
+      ? { recommendedBy: recommended.recommendedBy }
+      : {}),
+    reason: c.marker?.attrs.reason,
+  };
 }
+
+/** いま答えるべき相談の見出し */
+export const escalationHeadline = (
+  comments: TicketComment[],
+): string | undefined => escalationAsk(comments)?.headline || undefined;
 
 const LEGACY_HEADING = /^#{1,4}\s*判断をお願いします\s*$/;
 
@@ -156,9 +252,8 @@ function parseLegacy(
     const label = o[2]!.trim();
     return {
       number: Number(o[1]),
-      text: label.replace(RECOMMENDED, '').trim(),
+      ...readRecommended(label),
       consequence: '',
-      recommended: label.includes(RECOMMENDED),
       needsInput: false,
     };
   });
@@ -171,3 +266,6 @@ export function currentEscalation(
 ): TicketComment | undefined {
   return comments.findLast((c) => c.marker?.kind === 'escalation');
 }
+
+/** マージの相談の背景の書き出し（人が見るべきとき）。このあとに、先頭の理由が続く。core が書き、画面が古い相談の重複を見分けるのに使う */
+export const HUMAN_NEEDED_LEAD = '分身は、人が見たほうがよいと判断しました。';

@@ -1,0 +1,384 @@
+import type { PullRequest, Ticket } from '../shared/types';
+import type {
+  ReviewGroup,
+  TicketDiff,
+  TicketDiffResult,
+} from '../shared/ticket-diff';
+import { entryViews, type ConversationDeps } from './conversation-view';
+import { el, errorText } from './dom';
+import type { ReplyFlow, ReplyTarget } from './reply-flow';
+import {
+  NO_CONSULT_NOTE,
+  NO_OPTION_NOTE,
+  createBand,
+  type Band,
+} from './review-band';
+import { createComments } from './review-comments';
+import type { DiffBoxes, LineRef } from './review-diff';
+import { UNCHANGED_TEXT, drawHead } from './review-head';
+import { decideLoad } from './review-load';
+import { drawMain } from './review-main';
+import { drawNav } from './review-nav';
+import { composeFixReply, tooLong, type ReviewComment } from './review-send';
+import {
+  commandOf,
+  firstUnseen,
+  groupsKey,
+  step,
+  toggleSeen,
+  type ReviewPosition,
+} from './review-state';
+import { loadSeen, saveSeen, type KeyValueStore } from './review-store';
+import './review.css';
+
+/**
+ * 「PR を見る」画面。ダイヤの下の全面に、チケットの変更を、意味のあるまとまりごとに 1 つずつ出す（仕様書 15 章）。
+ * 1 度作ったら、描き直しや実行の知らせでは作り直さない（選んだ行、書きかけの指摘、スクロール、畳んだファイルを保つ）。
+ * 差分を読み直すのは、開いたとき、「読み直す」、変更の先頭のコミットが変わったとき（実行が止まったとき）だけ。
+ * 指摘を渡し終えたあとの片付け（どの指摘を一覧から外すか）は、画面の外でも起きるので host が決める
+ */
+
+export interface ReviewConsult {
+  target: ReplyTarget;
+  /** 指摘を渡せる選択肢の番号（その相談に無ければ undefined） */
+  optionNumber: number | undefined;
+  /** マージの確認か（全部見たとき、確認へ戻る道を出すか） */
+  isMerge: boolean;
+}
+
+export interface ReviewDeps {
+  ticket: Ticket;
+  pr: PullRequest | undefined;
+  load(): Promise<TicketDiffResult>;
+  consult(): ReviewConsult | undefined;
+  flow: ReplyFlow;
+  conversation: ConversationDeps;
+  store: KeyValueStore;
+  back(): void;
+  toConsult(): void;
+  /** 全体を GitHub で開く（開く道は、ほかの画面と同じ） */
+  openGitHub(url: string): void;
+}
+
+export interface ReviewView {
+  root: HTMLElement;
+  /** 指摘の入力（受け取った内容と数える行を含む）。これが画面の中にあるときだけ、数えている返答を渡せる */
+  input: HTMLElement;
+  reload(silent: boolean): Promise<void>;
+  /** 相談の有無や中身が変わったので、渡せるかを見直す */
+  refresh(): void;
+  /** 一覧にある指摘 */
+  comments(): readonly ReviewComment[];
+  /** 渡し終えた指摘を、一覧から外す（渡している間に足した指摘は、まだ渡していないので残す） */
+  removeSent(ids: readonly string[]): void;
+  dispose(): void;
+}
+
+const SENT_TEXT =
+  '分身に渡しました。直し終わると、この画面の差分を新しい版に読み直します';
+const TOO_LONG_TEXT =
+  '指摘が長すぎて、1 度には渡せません。分けて渡してください';
+const THREAD_MAX = 6;
+
+export function createReviewView(deps: ReviewDeps): ReviewView {
+  const { ticket, flow, store } = deps;
+  let diff: TicketDiff | undefined;
+  let failure: string | undefined;
+  let loading = true;
+  let pos: ReviewPosition = { current: 0, seen: new Set() };
+  let updated: 'head' | 'groups' | undefined;
+  let selected: LineRef | undefined;
+  let note: string | undefined;
+  let checked: string | undefined;
+  let boxes: DiffBoxes | undefined;
+  let seq = 0;
+  let nextId = 0;
+  let disposed = false;
+  const collapsed = new Map<string, boolean>();
+
+  const groups = (): ReviewGroup[] => diff?.groups ?? [];
+
+  // ---- 骨組み（1 度だけ作る） ----
+  const head = el('header', { class: 'rv-head' });
+  const nav = el('nav', { class: 'rv-groups', 'aria-label': '変更のまとまり' });
+  const main = el('section', { class: 'rv-main' });
+  const scroller = el(
+    'div',
+    { class: 'rv-body' },
+    el('div', { class: 'rv-grid' }, nav, main),
+  );
+  // 指摘を足す・消す・外すたびに、覚えて、画面に出す。note は、直前の操作の案内なので、操作のたびに消える
+  const comments = createComments(
+    store,
+    ticket.id,
+    () => {
+      note = undefined;
+      boxes?.syncComments();
+      syncBand();
+    },
+    () => `${Date.now()}-${nextId++}`,
+  );
+  const band: Band = createBand(
+    {
+      submit: (text, andSend) => submit(text, andSend),
+      send: () => send(),
+      remove: (id) => comments.remove(id),
+      clearSelection: () => select(undefined),
+    },
+    flow,
+  );
+  const root = el('div', { class: 'rv' }, head, scroller, band.root);
+
+  // ---- 状態 ----
+  const total = () => groups().length;
+  const savePosition = () => {
+    if (diff)
+      saveSeen(store, ticket.id, diff.head, groupsKey(diff.groups), pos.seen);
+  };
+
+  const cannotSend = (): string | undefined => {
+    const c = deps.consult();
+    if (!c) return NO_CONSULT_NOTE;
+    return c.optionNumber === undefined ? NO_OPTION_NOTE : undefined;
+  };
+
+  function syncBand() {
+    band.sync({
+      selected,
+      comments: comments.list(),
+      head: diff?.head ?? '',
+      cannotSend: cannotSend(),
+      busy: flow.state().phase.kind !== 'idle',
+      note,
+      key: deps.consult()?.target.key ?? '',
+    });
+    syncThread();
+  }
+
+  function syncThread() {
+    const target = deps.consult()?.target;
+    if (!target) return band.thread([]);
+    const { entries } = flow.state();
+    const at = Math.min(flow.anchor(target.key), entries.length);
+    band.thread(
+      entryViews(entries.slice(at).slice(-THREAD_MAX), deps.conversation),
+    );
+  }
+
+  // ---- 描く ----
+  const drawHeadNow = () =>
+    drawHead(
+      head,
+      { ticket, pr: deps.pr, diff, loading, updated, checked },
+      { back: deps.back, reload: () => void reload(false) },
+    );
+
+  const drawNavNow = () =>
+    drawNav(nav, { groups: groups(), files: diff?.files ?? [], pos }, (i) =>
+      goto(i),
+    );
+
+  function drawMainNow() {
+    boxes?.dispose();
+    boxes = drawMain(
+      main,
+      {
+        diff,
+        failure,
+        pos,
+        isMerge: deps.consult()?.isMerge ?? false,
+        prUrl: deps.pr?.url,
+      },
+      {
+        scroller,
+        collapsed,
+        comments: comments.list,
+        selected: () => selected,
+      },
+      {
+        mark: () => mark(),
+        go: (next) => go(next),
+        toConsult: deps.toConsult,
+        openGitHub: deps.openGitHub,
+      },
+    );
+  }
+
+  function drawAll() {
+    drawHeadNow();
+    drawNavNow();
+    drawMainNow();
+    syncBand();
+  }
+
+  // ---- 操作 ----
+  function go(next: ReviewPosition, focusSeen = true) {
+    const moved = next.current !== pos.current;
+    pos = next;
+    savePosition();
+    if (moved) select(undefined);
+    drawNavNow();
+    drawMainNow();
+    if (moved) scroller.scrollTop = 0;
+    if (focusSeen)
+      main
+        .querySelector<HTMLElement>('.rv-seenb')
+        ?.focus({ preventScroll: true });
+  }
+  const goto = (i: number) => go({ ...pos, current: i });
+  const mark = (focusSeen = true) => {
+    if (diff) go(toggleSeen(pos, total()), focusSeen);
+  };
+
+  function select(ref: LineRef | undefined) {
+    const same =
+      ref &&
+      selected &&
+      ref.path === selected.path &&
+      ref.line === selected.line &&
+      ref.removed === selected.removed;
+    selected = same ? undefined : ref;
+    boxes?.select(selected);
+    syncBand();
+    if (selected) band.focus();
+  }
+
+  main.addEventListener('click', (e) => {
+    const row = (e.target as Element).closest<HTMLElement>('tr.rv-row');
+    const path = row?.closest<HTMLElement>('.rv-file')?.dataset.path;
+    if (!row || path === undefined || !row.dataset.ln) return;
+    // 文字を選んでいる途中の離しは、行を指したことにしない
+    if (window.getSelection()?.toString()) return;
+    select({
+      path,
+      line: Number(row.dataset.ln),
+      removed: 'old' in row.dataset,
+    });
+  });
+
+  // ---- 指摘と、渡す ----
+  /** 入力欄の文。「見た」「次」は指摘にせず操作にする。入力欄を空にするなら true */
+  function submit(text: string, andSend: boolean): boolean {
+    const said = commandOf(text);
+    if (said) {
+      // 見た印を付けるだけ（付いているまとまりに言っても、外さない）
+      if (said === 'seen') {
+        if (!pos.seen.has(pos.current)) mark(false);
+      } else go(step(pos, total()), false);
+      return true;
+    }
+    if (text.trim()) {
+      const at = selected;
+      selected = undefined;
+      boxes?.select(undefined);
+      comments.add(text, at, {
+        head: diff?.head ?? '',
+        files: diff?.files ?? [],
+      });
+    } else if (!andSend || !comments.list().length) return false;
+    if (andSend) send();
+    return true;
+  }
+
+  /**
+   * 集めた指摘を、打った文の流れに渡す。渡せなかった文は、指摘が一覧に残っているので、入力の下書きには戻さない（keep）。
+   * 一覧から外すのは、返答が実際に渡されたあと（host.answered）だけ
+   */
+  function send() {
+    const c = deps.consult();
+    // 渡している途中に、もう 1 つ渡さない
+    if (flow.state().phase.kind !== 'idle') return;
+    if (!c || c.optionNumber === undefined || !comments.list().length) return;
+    const typed = composeFixReply(c.optionNumber, comments.list(), diff?.head);
+    note = tooLong(typed) ? TOO_LONG_TEXT : undefined;
+    if (note) return syncBand();
+    void flow.submit(typed, c.target, { place: 'review', keep: true });
+  }
+
+  const stop = flow.subscribe((change) => {
+    if (disposed || change === 'tick') return;
+    syncBand();
+  });
+
+  // ---- 読み込み ----
+  function adopt(next: TicketDiff) {
+    const first = !diff;
+    const headMoved = !first && diff!.head !== next.head;
+    const loaded = loadSeen(
+      store,
+      ticket.id,
+      next.head,
+      groupsKey(next.groups),
+      next.groups.length,
+    );
+    diff = next;
+    failure = undefined;
+    note = undefined;
+    updated = loaded.changed ?? (headMoved ? 'head' : undefined);
+    pos = {
+      seen: loaded.seen,
+      current: first
+        ? firstUnseen(loaded.seen, next.groups.length)
+        : Math.min(pos.current, next.groups.length - 1),
+    };
+    if (headMoved) {
+      collapsed.clear();
+      selected = undefined;
+    }
+  }
+
+  async function reload(silent: boolean): Promise<void> {
+    const mine = ++seq;
+    loading = true;
+    checked = undefined;
+    if (!silent) drawHeadNow();
+    let result: TicketDiffResult;
+    try {
+      result = await deps.load();
+    } catch (e) {
+      result = {
+        ok: false,
+        error: { kind: 'git_failed', message: errorText(e) },
+      };
+    }
+    if (mine !== seq || disposed) return;
+    loading = false;
+    const next = decideLoad(diff, result, silent);
+    switch (next.kind) {
+      case 'keep':
+        return drawHeadNow();
+      case 'same':
+        checked = silent ? undefined : UNCHANGED_TEXT;
+        return drawHeadNow();
+      case 'failed':
+        failure = next.text;
+        diff = undefined;
+        return drawAll();
+      case 'adopt':
+        adopt(next.diff);
+        return drawAll();
+    }
+  }
+
+  drawAll();
+  void reload(true);
+
+  return {
+    root,
+    input: band.root,
+    reload,
+    refresh: syncBand,
+    comments: comments.list,
+    removeSent(ids) {
+      comments.drop(ids);
+      note = SENT_TEXT;
+      syncBand();
+    },
+    dispose() {
+      disposed = true;
+      stop();
+      band.dispose();
+      boxes?.dispose();
+    },
+  };
+}

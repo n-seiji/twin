@@ -42,6 +42,25 @@ const prompt = (autonomy: Autonomy) =>
     notes: [],
   });
 
+describe('レビューのステージのリード（I-2）', () => {
+  it('コミットしていないファイルを残さないよう伝える。生成物は消すか、既に無視している種類のときだけ .gitignore に足す', () => {
+    const p = stagePrompt({
+      ticket,
+      stage: 'review',
+      comments: [],
+      workspace: '/w',
+      branch: 'b',
+      baseBranch: 'main',
+      autonomy: 'supervised',
+      repoInstructions: '',
+      notes: [],
+    });
+    expect(p).toContain('コミットしていないファイルを残さない');
+    expect(p).toContain('.gitignore');
+    expect(p).toContain('既に無視している');
+  });
+});
+
 describe('systemAppend', () => {
   it('既定の作業ルールを含む', () => {
     const s = systemAppend('');
@@ -54,6 +73,43 @@ describe('systemAppend', () => {
       'コメントは最小限',
     ])
       expect(s).toContain(t);
+  });
+});
+
+describe('systemAppend のサンドボックスの説明', () => {
+  it('シェルでできることとできないこと、ブランチを替えないことを伝える', () => {
+    const s = systemAppend('');
+    for (const t of [
+      '作業用のコピーと一時ディレクトリ',
+      'git commit',
+      'git push origin',
+      'refs/remotes',
+      'git stash',
+      'git gc',
+      'git fetch',
+      '共有のキャッシュ',
+      'このチケットのブランチ',
+      '実行ごとの専用のキャッシュ',
+    ])
+      expect(s).toContain(t);
+  });
+});
+
+describe('systemAppend の GitHub App の説明', () => {
+  it('App の身元で動かすときだけ、できることと断られること、ほかの道を探さないことを伝える', () => {
+    const app = systemAppend('', { appIdentity: true });
+    for (const t of [
+      'GitHub App',
+      '.github/workflows/',
+      'ほかの資格情報や別の方法は探さない',
+      '最後の出力',
+      '1 時間',
+    ])
+      expect(app).toContain(t);
+    expect(systemAppend('')).not.toContain('GitHub App');
+    expect(systemAppend('', { appIdentity: false })).not.toContain(
+      'GitHub App',
+    );
   });
 });
 
@@ -74,13 +130,26 @@ describe('PR の書き方', () => {
       expect(at.every((i) => i >= 0)).toBe(true);
       expect([...at].sort((a, b) => a - b)).toEqual(at);
       expect(p).toContain('40 行');
-      expect(p).toContain('Closes #1');
+      // PR を作るのはアプリ。エージェントは pull_request に文を書くだけで、Closes の行も書かない
+      expect(p).toContain('pull_request');
+      expect(p).toContain('本文に `Closes #n` は書かない');
     },
   );
 
-  it('supervised は draft のまま', () => {
-    expect(prompt('supervised')).toContain('--draft');
-    expect(prompt('dark')).not.toContain('--draft');
+  it('PR はアプリが draft で作る。作れなかったことを理由に escalate させない。dark でも、ready とマージはエージェントがしない', () => {
+    for (const autonomy of ['assist', 'supervised', 'dark'] as const) {
+      const p = prompt(autonomy);
+      expect(p).not.toContain('gh pr create');
+      expect(p).toContain('PR を作れ');
+      expect(p).toContain('escalate しない');
+    }
+    expect(prompt('supervised')).toContain('PR を作るのはアプリ');
+    expect(prompt('dark')).toContain(
+      'ready にするのもマージするのも分身の本体',
+    );
+    expect(prompt('dark')).not.toContain(
+      'マージは ⑤ のレビューで承認されてから',
+    );
   });
 });
 
@@ -240,6 +309,17 @@ describe('相談の書き方の決まり', () => {
     expect(esc.properties.options.items.required).not.toContain('needs_input');
   });
 
+  it('スキーマは blocked_actions を任意にし、ref・purpose・needed を必須にする', () => {
+    const schema = stageSchema('implementation');
+    expect(schema.required).not.toContain('blocked_actions');
+    const item = schema.properties.blocked_actions.items;
+    expect(item.required).toEqual(['ref', 'purpose', 'needed']);
+    expect(item.properties.recommend.enum).toEqual(['without']);
+    expect(JSON.stringify(schema.properties.blocked_actions)).not.toMatch(
+      /別の手段|代わりの手段|許された範囲/,
+    );
+  });
+
   it('isEscalation は headline と、貼る欄の指定を確かめる', () => {
     expect(isEscalation(valid)).toBe(true);
     expect(isEscalation({ ...valid, headline: undefined })).toBe(false);
@@ -306,5 +386,54 @@ describe('Issue に書く見出しは、画面と同じステージの呼び名'
     const route = routeComment('docs', 'feature', 'solutions');
     expect(route).toContain('解決策が要るので');
     for (const t of [stage, route]) expect(t).not.toMatch(/[①-⑥]/);
+  });
+});
+
+describe('種類を広げた 1 行', () => {
+  it('元の種類が分からないとき、空の「」ではなく、手順の元になった先頭の種類を名指す', () => {
+    const line = routeComment(undefined, 'bug', 'implementation');
+    expect(line).not.toContain('「」');
+    expect(line).toContain('「機能」から「バグ」に広げました');
+  });
+});
+
+describe('Issue に書く文の細部', () => {
+  it('相談の最後は、アプリで答える案内にする', () => {
+    const body = escalationComment('e-1', 'agent', {
+      headline: '進め方',
+      background: '背景。',
+      question: 'どうしますか？',
+      options: [{ label: 'A', consequence: 'a' }],
+      look_at: [],
+    });
+    expect(body).toContain('アプリで答えると、続きから進みます。');
+    expect(body).not.toContain('もう一度実行すると');
+  });
+  it('成果の文に署名が入っていても、署名は 1 回だけ', () => {
+    const body = stageComment(
+      'report',
+      {
+        summary_markdown:
+          'まとめ\n\n<sub>🤖 このコメントは分身（twin）が書きました</sub>',
+        outcome: 'advance',
+      },
+      'r1',
+    );
+    expect(body.match(/このコメントは分身/g)).toHaveLength(1);
+  });
+});
+
+describe('既定の種類の振り分けの文言（導入前から変えない）', () => {
+  it('振り分けのプロンプトに、以前の種類の選び方の文がそのまま載る', () => {
+    const p = triagePrompt({
+      ticket: { id: 'me/app#1', title: 't', body: '', url: 'u' } as never,
+      comments: [],
+    });
+    for (const line of [
+      'README・文言・コメントなど、書いてあることの変更で、振る舞いは変わらない。課題・解決策・選択を省き、実装から始める',
+      '動いていた、または動くはずのものが壊れていて、あるべき振る舞いがはっきりしている。解決策・選択を省く',
+      '本人が調べる・比べる・説明することを求めていて、変更は求めていない。調べて報告するだけで、コードは変えない',
+    ])
+      expect(p).toContain(line);
   });
 });

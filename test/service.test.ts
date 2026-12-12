@@ -17,13 +17,14 @@ function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
     viewer: async () => 'me',
     comment: async (_ref: unknown, body: string) => {
       log.comments.push(body);
-      return over.comment ? over.comment() : {};
+      return over.comment ? over.comment() : { id: 1 };
     },
     getTicket: async () => {
       log.started++;
       return never();
     },
     getComments: async () => [],
+    setSecrets: () => {},
     setKind: async (_t: unknown, kind: string) => {
       log.kinds.push(kind);
       return { kind };
@@ -112,6 +113,139 @@ describe('TwinService.answerTicket', () => {
   });
 });
 
+describe('TwinService.answerTicket の記録（I-1b）', () => {
+  const answered = async (comments: unknown[]) => {
+    const { tracker } = fakeTracker({ comment: async () => ({ id: 77 }) });
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-')),
+    );
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    home.appendJsonl('state/consultations.jsonl', {
+      ticket: 'me/app#1',
+      commentId: 55,
+      reason: 'merge',
+    });
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      {
+        tracker: { ...tracker, getComments: async () => comments } as Tracker,
+        workspaces: {} as Workspaces,
+      },
+    );
+    await service.answerTicket('me/app#1', '1. マージする', auth);
+    return home.readJsonl('state/answers.jsonl');
+  };
+
+  it('書いたコメントの id と、答えた確認のコメントの id を state/answers.jsonl に残す', async () => {
+    expect(
+      await answered([
+        {
+          id: 55,
+          author: 'me',
+          byTwin: true,
+          body: '',
+          marker: { kind: 'escalation', attrs: { reason: 'merge' } },
+          createdAt: '2026-12-01T00:00:01Z',
+        },
+      ]),
+    ).toEqual([
+      expect.objectContaining({
+        ticket: 'me/app#1',
+        text: '1. マージする',
+        consultationCommentId: 55,
+        pendingId: expect.any(String),
+      }),
+      expect.objectContaining({
+        ticket: 'me/app#1',
+        commentId: 77,
+        consultationCommentId: 55,
+        pendingId: expect.any(String),
+      }),
+    ]);
+  });
+
+  it('確認が無い返答も、コメントの id は残す（確認の id は無し）', async () => {
+    const [pending, done] = await answered([]);
+    expect(pending).not.toHaveProperty('consultationCommentId');
+    expect(done).toMatchObject({ ticket: 'me/app#1', commentId: 77 });
+  });
+
+  it('途中の記録は、コメントを書く前に残す（書いている途中で落ちても、返答を読めるように）', async () => {
+    const seen: unknown[] = [];
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-')),
+    );
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const { tracker } = fakeTracker({
+      comment: async () => {
+        seen.push(...home.readJsonl('state/answers.jsonl'));
+        throw new Error('接続が切れた');
+      },
+    });
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      { tracker, workspaces: {} as Workspaces },
+    );
+    await expect(
+      service.answerTicket('me/app#1', '1. マージする', auth),
+    ).rejects.toThrow('接続');
+    expect(seen).toEqual([
+      expect.objectContaining({
+        pendingId: expect.any(String),
+        text: '1. マージする',
+      }),
+    ]);
+  });
+});
+
+describe('TwinService.answerTicket は、最新でない確認への答えを断る', () => {
+  const comments = [
+    {
+      id: 55,
+      author: 'me',
+      byTwin: true,
+      body: '',
+      marker: { kind: 'escalation', attrs: { reason: 'agent' } },
+    },
+    {
+      id: 60,
+      author: 'me',
+      byTwin: true,
+      body: '',
+      marker: { kind: 'escalation', attrs: { reason: 'merge' } },
+    },
+  ];
+  const build = () => {
+    const { tracker, log } = fakeTracker();
+    return {
+      log,
+      service: make({
+        ...tracker,
+        getComments: async () => comments,
+      } as Tracker),
+    };
+  };
+
+  it('画面が見せていた確認が最新でなければ、コメントを書かず、実行もしない', async () => {
+    const { service, log } = build();
+    await expect(
+      service.answerTicket('me/app#1', '1', auth, 55),
+    ).rejects.toThrow('新しい確認');
+    expect(log.comments).toEqual([]);
+    expect((await service.runState()).running).toBeUndefined();
+  });
+
+  it('最新の確認なら通す', async () => {
+    const { service, log } = build();
+    await service.answerTicket('me/app#1', '1', auth, 60);
+    expect(log.comments).toEqual(['1']);
+  });
+});
+
 describe('TwinService.getTicket', () => {
   it('設定に無い repo のチケットは読まない', async () => {
     const { tracker } = fakeTracker();
@@ -121,7 +255,7 @@ describe('TwinService.getTicket', () => {
   });
 });
 
-describe('TwinService.ticketHeadline', () => {
+describe('TwinService.ticketAsk', () => {
   const body = `<!-- twin:escalation id=e-1 reason=agent -->
 ### 判断をお願いします
 
@@ -131,10 +265,10 @@ describe('TwinService.ticketHeadline', () => {
 どちらにしますか？
 
 #### 選択肢
-1. セッション
+1. セッション（推奨）
 2. トークン`;
 
-  it('Issue のコメントだけを読み、いまの相談の見出しを返す（PR などは読まない）', async () => {
+  it('Issue のコメントだけを読み、いまの相談の見出しとおすすめを返す（PR などは読まない）', async () => {
     const calls: string[] = [];
     const { tracker } = fakeTracker();
     const service = make({
@@ -159,20 +293,23 @@ describe('TwinService.ticketHeadline', () => {
         return never();
       },
     } as unknown as Tracker);
-    await expect(service.ticketHeadline('me/app#1')).resolves.toBe(
-      '認証方式をどちらにするか',
-    );
+    await expect(service.ticketAsk('me/app#1')).resolves.toEqual({
+      headline: '認証方式をどちらにするか',
+      recommended: 'セッション',
+    });
     expect(calls).toEqual(['getComments']);
   });
 
   it('相談が無ければ空', async () => {
     const { tracker } = fakeTracker();
-    await expect(make(tracker).ticketHeadline('me/app#1')).resolves.toBe('');
+    await expect(make(tracker).ticketAsk('me/app#1')).resolves.toEqual({
+      headline: '',
+    });
   });
 
   it('設定に無い repo は読まない', async () => {
     const { tracker } = fakeTracker();
-    await expect(make(tracker).ticketHeadline('other/repo#1')).rejects.toThrow(
+    await expect(make(tracker).ticketAsk('other/repo#1')).rejects.toThrow(
       '設定の repos にありません',
     );
   });
@@ -201,10 +338,107 @@ describe('TwinService.setTicketKind', () => {
     const { tracker, log } = fakeTracker();
     const service = make({
       ...tracker,
-      getTicket: async () => ({ id: 'me/app#1' }),
+      getTicket: async () => ({ id: 'me/app#1', labels: [] }),
       setKind: tracker.setKind,
     } as unknown as Tracker);
     await service.setTicketKind('me/app#1', 'investigation');
     expect(log.kinds).toEqual(['investigation']);
+  });
+});
+
+describe('TwinService.setTicketPriority', () => {
+  const withTickets = () => {
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-pri-')),
+    );
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const tracker = {
+      listTickets: async () => [
+        { id: 'me/app#1', repo: 'me/app', kind: 'bug' },
+      ],
+      getTicket: async () => ({ id: 'me/app#1', repo: 'me/app' }),
+      getComments: async () => [],
+      listPullRequests: async () => ({ pullRequests: [], errors: [] }),
+      viewer: async () => 'me',
+      listBranchFiles: async () => [],
+    } as unknown as Tracker;
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      { tracker, workspaces: {} as Workspaces },
+    );
+    return service;
+  };
+
+  it('本人の変更を記録して、一覧のチケットに付く', async () => {
+    const service = withTickets();
+    const set = await service.setTicketPriority('me/app#1', {
+      urgent: true,
+      important: false,
+    });
+    expect(set).toMatchObject({ urgent: true, important: false, by: 'owner' });
+    expect((await service.listTickets())[0]?.priority).toMatchObject({
+      urgent: true,
+      by: 'owner',
+    });
+  });
+
+  it('Issue の URL で渡されても、owner/repo#番号の形で記録する', async () => {
+    const service = withTickets();
+    await service.setTicketPriority('https://github.com/me/app/issues/1', {
+      urgent: true,
+      important: true,
+    });
+    expect((await service.listTickets())[0]?.priority).toMatchObject({
+      urgent: true,
+      important: true,
+      by: 'owner',
+    });
+  });
+
+  it('真偽値でないもの、設定に無い repo は断る', async () => {
+    const service = withTickets();
+    await expect(
+      service.setTicketPriority('me/app#1', {
+        urgent: 'x',
+        important: true,
+      } as never),
+    ).rejects.toThrow('急ぎと大事');
+    await expect(
+      service.setTicketPriority('other/repo#1', {
+        urgent: true,
+        important: true,
+      }),
+    ).rejects.toThrow('設定の repos にありません');
+  });
+});
+
+describe('TwinService.adoptTicket', () => {
+  const adoptWith = (author: string) => {
+    const adopted: unknown[] = [];
+    const tracker = {
+      viewer: async () => 'me',
+      getTicket: async () => ({ author }),
+      adopt: async (ref: unknown) => {
+        adopted.push(ref);
+        return { author };
+      },
+    } as unknown as Tracker;
+    return { service: make(tracker), adopted };
+  };
+
+  it('本人以外が作った Issue は、ラベルを付けずに断る', async () => {
+    const { service, adopted } = adoptWith('stranger');
+    await expect(service.adoptTicket('me/app#1')).rejects.toThrow(
+      'この Issue は本人以外が作成したものなので、分身は扱いません（本文を後から書き換えられるため）。内容を写した Issue を本人が作り直してください',
+    );
+    expect(adopted).toHaveLength(0);
+  });
+
+  it('本人が作った Issue は引き受ける', async () => {
+    const { service, adopted } = adoptWith('me');
+    await service.adoptTicket('me/app#1');
+    expect(adopted).toHaveLength(1);
   });
 });

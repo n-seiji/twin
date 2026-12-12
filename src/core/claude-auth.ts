@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import type { ClaudeLoginStatus } from '../shared/types';
 
 /**
@@ -20,13 +21,24 @@ export function claudeBinaryPath(): string {
   const base = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
   for (const name of [base, `${base}-musl`]) {
     try {
-      return resolver.resolve(`${name}/claude`);
+      return outsideAsar(resolver.resolve(`${name}/claude`));
     } catch {
       // 次の候補へ
     }
   }
   throw new Error(
     `同梱の Claude Code が見つかりません（${process.platform}-${process.arch}）`,
+  );
+}
+
+/**
+ * 配ったアプリでは node_modules が app.asar に入っている。実行ファイルは asar の中からは起動できないので、
+ * パッケージ時に app.asar.unpacked へ出してある（forge.config.mts の asar.unpack）。そちらを指す。
+ */
+export function outsideAsar(file: string): string {
+  return file.replace(
+    `${path.sep}app.asar${path.sep}`,
+    `${path.sep}app.asar.unpacked${path.sep}`,
   );
 }
 

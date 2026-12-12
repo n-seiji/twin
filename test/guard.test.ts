@@ -115,6 +115,16 @@ describe('調査（届けない）', () => {
     expect(d.behavior).toBe('deny');
     expect(d).not.toHaveProperty('escalation');
   });
+  it('断る理由は、止めている理由（変更を作らない種類か、結果共有か）に合わせて言う', () => {
+    const investigation = bash('git commit -am wip', inv);
+    const report = bash('git commit -am wip', {
+      ...inv,
+      noDeliveryReason: 'report',
+    });
+    expect(JSON.stringify(investigation)).toContain('変更を作らない');
+    expect(JSON.stringify(report)).not.toContain('変更を作らない');
+    expect(JSON.stringify(report)).toContain('結果共有');
+  });
   it('調査でなければ、コミットと push は止めない', () => {
     expect(
       bash('git commit -am x && git push -u origin twin/app-1').behavior,
@@ -194,11 +204,29 @@ describe('任せ方（autonomy）', () => {
         .behavior,
     ).toBe('allow');
   });
-  it('dark ではマージを任せるが、main への直接の push とデプロイは止める', () => {
+  it('マージと ready にするのは分身の本体だけ。dark でも、escalateOn が空でも、エージェントには出させない', () => {
+    for (const extra of [
+      { autonomy: 'dark' as const },
+      { autonomy: 'dark' as const, escalateOn: [] },
+      { autonomy: 'supervised' as const, escalateOn: [] },
+    ])
+      for (const command of [
+        'gh pr merge 3 --squash',
+        'gh pr ready 3',
+        'gh api repos/me/app/pulls/3/merge -X PUT -f merge_method=squash',
+        'bash -c "gh pr merge 3"',
+      ])
+        expect(bash(command, { ...ctx, ...extra }).behavior).toBe('deny');
+  });
+  it('dark でも、main への直接の push とデプロイは止める', () => {
     const dark = { ...ctx, autonomy: 'dark' as const };
-    expect(bash('gh pr merge 3 --squash', dark).behavior).toBe('allow');
     expect(bash('git push origin main', dark).behavior).toBe('deny');
     expect(bash('vercel --prod', dark).behavior).toBe('deny');
+  });
+  it('マージの試みは、本人への確認にはせず、断るだけにする（escalateOn が空のとき）', () => {
+    const d = bash('gh pr merge 3', { ...ctx, escalateOn: [] });
+    expect(d).toMatchObject({ behavior: 'deny' });
+    expect('escalation' in d).toBe(false);
   });
 });
 
@@ -247,6 +275,20 @@ describe('MCP の道具', () => {
       'toolu_1',
     );
     expect(r.blocked[0]?.command).toContain('a@example.com');
+  });
+
+  it('確認に回す拒否には 1 から番号を振り、同じ tool_use id は同じ番号。確認に回さない拒否と許可には振らない', () => {
+    const r = createDenialRecorder(ctx, () => {});
+    r.check('mcp__gmail__send_message', { to: 'a@example.com' }, 'toolu_1');
+    r.check('mcp__gmail__send_message', { to: 'b@example.com' }, 'toolu_2');
+    r.check('mcp__gmail__send_message', { to: 'a@example.com' }, 'toolu_1');
+    r.check('Read', { file_path: ctx.workspace + '/x' }, 'toolu_3');
+    expect(r.blocked).toHaveLength(2);
+    expect([1, 2, 3].map((n) => r.numberOf(`toolu_${n}`))).toEqual([
+      1,
+      2,
+      undefined,
+    ]);
   });
 
   it('レビュアーは読み取りだけ通し、書き込みは確認に回さず断る', () => {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import type { TwinConfig } from '../shared/types';
+import { DEFINITIONS_FILE, defaultDefinitionsText } from './definitions';
 
 /**
  * TWIN_HOME（仕様書 5.1）。分身自身のデータの置き場所。
@@ -9,7 +10,9 @@ import type { TwinConfig } from '../shared/types';
  *
  *   config.yaml     全体設定
  *   profile.md      判断基準（コードのリポジトリには入れない）
+ *   definitions.yaml  チケットの種類の定義（分身が振り分けに読む）
  *   feedback.jsonl  回収したフィードバック
+ *   chat.jsonl      「分身に聞く」の会話
  *   runs.jsonl      実行の記録（費用など）
  *   logs/           構造化ログ
  *   state/          実行中の状態（消えてよい）
@@ -56,6 +59,8 @@ export class TwinHome {
       this.saveConfig(DEFAULT_CONFIG);
     if (!fs.existsSync(this.file('profile.md')))
       fs.writeFileSync(this.file('profile.md'), PROFILE_TEMPLATE);
+    if (!fs.existsSync(this.file(DEFINITIONS_FILE)))
+      fs.writeFileSync(this.file(DEFINITIONS_FILE), defaultDefinitionsText());
   }
 
   loadConfig(): TwinConfig {
@@ -131,6 +136,8 @@ export function normalizeConfig(raw: unknown): TwinConfig {
     Array.isArray(r.preview?.port_range) && r.preview.port_range.length === 2
       ? r.preview.port_range.map(Number)
       : DEFAULT_CONFIG.preview.port_range;
+  const appId =
+    typeof r.agentApp?.appId === 'string' ? r.agentApp.appId.trim() : '';
   return {
     repos: [...new Set<string>(repos)],
     autonomy: ['assist', 'supervised', 'dark'].includes(r.autonomy)
@@ -162,5 +169,6 @@ export function normalizeConfig(raw: unknown): TwinConfig {
       max_turns: num(r.claude?.max_turns, DEFAULT_CONFIG.claude.max_turns),
     },
     preview: { port_range: [portRange[0], portRange[1]] as [number, number] },
+    ...(appId ? { agentApp: { appId } } : {}),
   };
 }

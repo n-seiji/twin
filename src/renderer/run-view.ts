@@ -1,28 +1,30 @@
 import type { RunEvent, Stage } from '../shared/types';
+import { CI_WAIT_TEXT } from './ci-wait';
 
-export interface RunSummary {
-  /** 最新の agent の文（考えていること）と、その後の最新の tool（している操作） */
-  current?: { stage?: Stage; thought?: string; action?: string };
-  /** stage が同じ連続したイベントのまとまり。同じ stage に戻ってきても別のまとまりにする（時系列を崩さない） */
-  stages: { stage?: Stage; entries: RunEvent[] }[];
+export interface Activity {
+  stage?: Stage;
+  /** 最新の agent の文（考えていること） */
+  thought?: string;
+  /** その後の最新の tool（している操作） */
+  action?: string;
 }
 
-export function summarizeRun(events: RunEvent[]): RunSummary {
-  const stages: RunSummary['stages'] = [];
-  for (const e of events) {
-    const last = stages[stages.length - 1];
-    if (last && last.stage === e.stage) last.entries.push(e);
-    else stages.push({ stage: e.stage, entries: [e] });
-  }
-
+/** いま何をしているか。考えていること（最新の agent の文）と、その後のしている操作。実行の記録が空なら undefined */
+export function currentActivity(events: RunEvent[]): Activity | undefined {
   const thoughtAt = events.findLastIndex((e) => e.kind === 'agent');
   const action = events.slice(thoughtAt + 1).findLast((e) => e.kind === 'tool');
   const thought = thoughtAt >= 0 ? events[thoughtAt] : undefined;
   const source = thought ?? action;
-  const current = source
+  return source
     ? { stage: source.stage, thought: thought?.text, action: action?.text }
     : undefined;
-  return { current, stages };
+}
+
+/** いま何をしているか。考えていることがあればそれ、無ければ操作の言い方 */
+export function liveLine(events: RunEvent[]): string {
+  const current = currentActivity(events);
+  if (current?.thought) return current.thought;
+  return current?.action ? describeAction(current.action) : '作業しています';
 }
 
 /** tool の要約（"Bash pnpm test" のように先頭が道具の名前）を、操作の短い言い方にする */
@@ -65,7 +67,7 @@ export interface CommentBlock {
 }
 
 const ITEM = /^(?:(-)|(\d+\.))\s+(.*)$/;
-const HEADING = /^#{1,4}\s+/;
+const HEADING = /^#{1,6}\s+/;
 // コードを先に取るので、`**x**` のようにコードの中の ** は太字にならない
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
 
@@ -88,7 +90,7 @@ function parseInline(text: string): Span[] {
 }
 
 /**
- * Issue のコメントや PR の説明を、読みやすい最小限の形に分ける。空行で段落、`#` から `####` は見出し、`- ` と `1. ` は箇条書き、行の中は `コード` と **太字** だけ。
+ * Issue のコメントや PR の説明を、読みやすい最小限の形に分ける。空行で段落、`#` から `######` は見出し、`- ` と `1. ` は箇条書き、行の中は `コード` と **太字** だけ。
  * Markdown としては解釈しない（出力は呼び出し側が textContent で入れる）
  */
 export function parseCommentBody(text: string): CommentBlock[][] {
@@ -135,21 +137,6 @@ export function stripMarkers(text: string): string {
     .trim();
 }
 
-/** 先頭の n 行（空行は数えない）。切ったかどうかも返す。PR の説明を相談の中で途中まで見せるのに使う */
-export function firstLines(
-  text: string,
-  n: number,
-): { text: string; cut: boolean } {
-  const lines = text.trim() ? text.trim().split('\n') : [];
-  let kept = 0;
-  let end = 0;
-  for (; end < lines.length && kept < n; end++) if (lines[end]!.trim()) kept++;
-  return {
-    text: lines.slice(0, end).join('\n'),
-    cut: lines.slice(end).some((l) => l.trim()),
-  };
-}
-
 /** まだ実行の記録が無いときの案内。ボタンの名前は、押すと何が起きるかと一緒に出す */
 export function emptyLogText(started: boolean): string {
   return started
@@ -157,6 +144,14 @@ export function emptyLogText(started: boolean): string {
     : 'まだ実行していません。「始める」を押すと、分身が Issue を読んで本当の課題を掘り下げ、結果を Issue のコメントに書きます。判断が必要なときだけ、あなたに聞きます。';
 }
 
-/** まだコメントが無いときの案内 */
-export const EMPTY_COMMENTS_TEXT =
-  '分身が書いたコメントと、あなたの返答がここに並びます。「始める」を押すと、最初のコメントが付きます。';
+/** 実行が止まった理由の一言（ダイヤの右の面の実行の行） */
+export const RUN_STATUS_TEXT: Record<string, string> = {
+  done: '完了しました',
+  escalated: '本人の判断待ちで止まりました',
+  waiting: '本人の返答待ちです',
+  waiting_ci: CI_WAIT_TEXT,
+  failed: '失敗しました',
+  budget: '予算の上限で止まりました',
+  canceled: '中止しました',
+  paused: '一区切りで止まりました。もう一度実行すると続きから進めます',
+};

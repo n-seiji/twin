@@ -12,6 +12,8 @@ const api: TwinApi = {
   getAuthSettings: () => ipcRenderer.invoke('twin:getAuthSettings'),
   updateAuthSettings: (update) =>
     ipcRenderer.invoke('twin:updateAuthSettings', update),
+  loadAgentAppKey: () => ipcRenderer.invoke('twin:loadAgentAppKey'),
+  clearAgentAppKey: () => ipcRenderer.invoke('twin:clearAgentAppKey'),
   runChecks: (only) => ipcRenderer.invoke('twin:runChecks', only),
   onCheckUpdate: (listener) => {
     const handler = (_event: IpcRendererEvent, result: CheckResult) =>
@@ -32,18 +34,52 @@ const api: TwinApi = {
   },
   openLoginUrl: (url) => ipcRenderer.invoke('twin:openLoginUrl', url),
   overview: () => ipcRenderer.invoke('twin:overview'),
+  repoRoutes: () => ipcRenderer.invoke('twin:repoRoutes'),
+  definitions: () => ipcRenderer.invoke('twin:definitions'),
+  saveDefinitions: (definitions, version) =>
+    ipcRenderer.invoke('twin:saveDefinitions', definitions, version),
   saveConfig: (config) => ipcRenderer.invoke('twin:saveConfig', config),
   listTickets: () => ipcRenderer.invoke('twin:listTickets'),
   getTicket: (id) => ipcRenderer.invoke('twin:getTicket', id),
-  ticketHeadline: (id) => ipcRenderer.invoke('twin:ticketHeadline', id),
+  ticketAsk: (id) => ipcRenderer.invoke('twin:ticketAsk', id),
   runLog: (id) => ipcRenderer.invoke('twin:runLog', id),
+  ticketDiff: (id) => ipcRenderer.invoke('twin:ticketDiff', id),
+  askTwin: (question, history) =>
+    ipcRenderer.invoke('twin:askTwin', question, history),
+  interpretReply: (id, consultationId, text, direction) =>
+    ipcRenderer.invoke(
+      'twin:interpretReply',
+      id,
+      consultationId,
+      text,
+      direction,
+    ),
+  sendTypedReply: (id, interpretationId) =>
+    ipcRenderer.invoke('twin:sendTypedReply', id, interpretationId),
+  cancelTypedReply: (id, interpretationId) =>
+    ipcRenderer.invoke('twin:cancelTypedReply', id, interpretationId),
+  chatHistory: () => ipcRenderer.invoke('twin:chatHistory'),
+  applyRouteProposal: (id) => ipcRenderer.invoke('twin:applyRouteProposal', id),
+  cancelRouteProposal: (id) =>
+    ipcRenderer.invoke('twin:cancelRouteProposal', id),
   createTicket: (repo, title, body) =>
     ipcRenderer.invoke('twin:createTicket', repo, title, body),
   adoptTicket: (id) => ipcRenderer.invoke('twin:adoptTicket', id),
   setTicketKind: (id, kind) =>
     ipcRenderer.invoke('twin:setTicketKind', id, kind),
+  setTicketPriority: (id, priority) =>
+    ipcRenderer.invoke('twin:setTicketPriority', id, priority),
   runTicket: (id) => ipcRenderer.invoke('twin:runTicket', id),
-  answerTicket: (id, text) => ipcRenderer.invoke('twin:answerTicket', id, text),
+  answerTicket: (id, text, consultationId, permitOption) =>
+    ipcRenderer.invoke(
+      'twin:answerTicket',
+      id,
+      text,
+      consultationId,
+      permitOption,
+    ),
+  openPullRequestAndContinue: (id) =>
+    ipcRenderer.invoke('twin:openPullRequestAndContinue', id),
   stopRun: () => ipcRenderer.invoke('twin:stopRun'),
   runState: () => ipcRenderer.invoke('twin:runState'),
   onRunEvent: (listener) => {

@@ -1,5 +1,15 @@
 // main・core・renderer で共有する型。
 
+import type { ChatMessage, ChatTurn } from './chat';
+import type { RecordedOperation } from './operations';
+import type { PermitOffer } from './permit';
+import type { TicketPriority } from './priority';
+import type { ReplyInterpretation } from './reply';
+import type { Definitions, DefinitionsState } from './definitions';
+import type { RepoRoutes } from './repo-routes';
+import type { ChatProposal } from './route-change';
+import type { TicketDiffResult } from './ticket-diff';
+
 /** Claude をどう認証するか */
 export type AuthMode = 'subscription' | 'apiKey';
 
@@ -8,6 +18,8 @@ export interface AuthSettingsView {
   mode: AuthMode;
   /** API キーが保存済みか */
   hasApiKey: boolean;
+  /** 分身用の GitHub App の秘密鍵が保存済みか */
+  hasAgentAppKey: boolean;
   /** macOS のキーチェーンなど、OS の暗号化が使えるか */
   encryptionAvailable: boolean;
 }
@@ -25,6 +37,8 @@ export interface AuthSettingsUpdate {
 export interface AuthCredentials {
   mode: AuthMode;
   apiKey?: string;
+  /** 分身用の GitHub App の秘密鍵（PEM）。トークンを作るためだけに使う */
+  agentAppKey?: string;
 }
 
 /** Claude のサブスクリプションへのログイン状態（`claude auth status` より） */
@@ -116,25 +130,23 @@ export const STAGE_LABEL: Record<Stage, string> = {
   done: '完了',
 };
 
-/** 相談の見出し（何を聞かれているか）の最大文字数。ボードのカードに 1〜2 行で収まる長さ */
+/** 相談の見出し（何を聞かれているか）の最大文字数。ホームの一覧とダイヤの行に 1〜2 行で収まる長さ */
 export const HEADLINE_MAX = 30;
 
-/** チケットの種類。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
-export type TicketKind = 'feature' | 'bug' | 'docs' | 'investigation';
+/** いまの相談の要約。ホームの判断待ちに出す */
+export interface TicketAsk {
+  /** 何を聞かれているか（相談が無ければ空） */
+  headline: string;
+  /** おすすめの選択肢の文 */
+  recommended?: string;
+  /** おすすめが分身の報告に基づくとき 'twin' */
+  recommendedBy?: 'twin';
+  /** 相談の印（`twin:escalation reason=...`）の reason。何の答えを待っているかの区別に使う */
+  reason?: string;
+}
 
-export const TICKET_KINDS: TicketKind[] = [
-  'feature',
-  'bug',
-  'docs',
-  'investigation',
-];
-
-export const KIND_NAME: Record<TicketKind, string> = {
-  feature: '機能',
-  bug: 'バグ',
-  docs: '記載の修正',
-  investigation: '調査',
-};
+/** チケットの種類の id。種類は definitions.yaml で本人が定義する（shared/definitions.ts）。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
+export type TicketKind = string;
 
 export interface Ticket {
   /** owner/repo#number */
@@ -143,16 +155,20 @@ export interface Ticket {
   number: number;
   title: string;
   body: string;
+  /** Issue を作った人の login */
+  author: string;
   url: string;
   state: 'open' | 'closed';
   labels: string[];
   stage: Stage;
-  /** 種類のラベル（twin:kind/...）から。無ければ未判定 */
+  /** 種類のラベル（twin:kind/...）から。無い、または定義に無い種類のラベルなら未判定 */
   kind?: TicketKind;
-  /** 通るステージ。種類が無ければ機能の手順。done で終わる */
+  /** 通るステージ。一覧では、その repo の WORKFLOW.md の手順（読めなければ既定）。種類が無ければ機能の手順。done で終わる */
   route: Stage[];
   needsHuman: boolean;
   updatedAt: string;
+  /** 急ぎ・大事（アプリの記録から）。まだ付いていなければ未設定 */
+  priority?: TicketPriority;
 }
 
 export interface TicketComment {
@@ -182,6 +198,9 @@ export interface PullRequest {
   updatedAt: string;
 }
 
+/** 「PR を作って続ける」の意味。answer: 相談への答えが「PR を作る」こと。replaces: 相談には答えず、PR を作って先へ進める */
+export type OpenPullRequestOffer = 'answer' | 'replaces';
+
 export interface TicketDetail {
   ticket: Ticket;
   comments: TicketComment[];
@@ -189,12 +208,36 @@ export interface TicketDetail {
   pullRequests: PullRequest[];
   /** PR を読めなかった repo のエラー。他の repo の PR は返す */
   pullRequestErrors: string[];
+  /** いまの確認で「許可する」を選べるとき、その中身（見せる全文）。コアの記録から作る。無ければ許可は出せない */
+  permit?: PermitOffer;
+  /** いまの確認が見せた操作の全文。コアが相談と一緒に残した記録から作る（公開コメントにはコマンドの文字が無い）。記録が無ければ出せない */
+  operations?: RecordedOperation[];
+  /**
+   * 「PR を作って続ける」を出してよいとき、その意味（コアが GitHub と相談の記録から決めた値。相談の文面は読まない）。
+   * 実装の段階で本人の返答待ちで、PR が（閉じたものやマージ済みも含めて）無く、GitHub の作業ブランチがベースより先にあるときだけ付く。
+   * answer: 相談への答えが「PR を作る」こと（PR を作れなかった確認など）。replaces: 分身が自分で書いた確認で、PR の作成は答えの代わり（相談には答えない）
+   */
+  canOpenPullRequest?: OpenPullRequestOffer;
+  /** 分身が最後に書いた「このチケットは何か」。まだ書いていなければ無い */
+  summary?: TicketSummary;
+}
+
+/** 要約の最大文字数。書くときの境界（core/ticket-summary.ts）と、描くときの両方で切る */
+export const TICKET_SUMMARY_MAX_CHARS = 200;
+
+/** 分身が書いた、チケットが何かの 1〜2 文（14 章 getTicket）。信用できない文なので、画面はテキストとして描画する */
+export interface TicketSummary {
+  text: string;
+  /** 書いたステージ */
+  stage: Stage;
+  /** 書いた時刻（ISO） */
+  at: string;
 }
 
 /** config.yaml（仕様書 5.2） */
 /**
  * 任せ方（last-blackhole/factory の ADR 0033 を参考）。どこまで本人を待たずに進めるか
- * - assist: ブランチの中の作業まで。PR を出す前に本人に聞く
+ * - assist: ブランチの中の作業まで。PR は出さず、マージもしない（エージェントが PR を出そうとしたら止めて聞く）
  * - supervised: PR（draft）を出すところまで。マージは本人
  * - dark: マージまで。デプロイは本人
  * どの段階でも、デプロイ・課金・データ削除・外部への送信は本人に聞く
@@ -212,12 +255,16 @@ export interface TwinConfig {
     max_turns: number;
   };
   preview: { port_range: [number, number] };
+  /** 分身用の GitHub App。設定すると、エージェントは本人ではなくこの App の権限で GitHub を操作する（秘密鍵は別に保存） */
+  agentApp?: { appId: string };
 }
 
 export type RunStatus =
   | 'done'
   | 'escalated'
   | 'waiting'
+  /** CI の結果待ち。本人の返答待ちではなく、終われば自動で続けられる */
+  | 'waiting_ci'
   | 'failed'
   | 'budget'
   | 'canceled'
@@ -257,19 +304,79 @@ export interface Overview {
 export interface CoreRpc {
   overview(): Promise<Overview>;
   saveConfig(config: TwinConfig): Promise<Overview>;
-  listTickets(): Promise<Ticket[]>;
+  /** 設定の repo それぞれの、種類ごとの手順（読むだけ） */
+  repoRoutes(): Promise<RepoRoutes[]>;
+  /** 種類の定義（definitions.yaml）。読めないときは使っている定義と警告 */
+  definitions(): Promise<DefinitionsState>;
+  /** 種類の定義を検証して書く（コメントとキーの順は残る）。誤りは理由つきで投げる */
+  saveDefinitions(
+    definitions: Definitions,
+    version: string | undefined,
+  ): Promise<DefinitionsState>;
+  /** auth を渡すと、優先度が未設定のチケットを背景で補完する（4.8） */
+  listTickets(auth?: AuthCredentials): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
-  /** いまの相談の見出し（無ければ空）。Issue のコメントだけを読む */
-  ticketHeadline(id: string): Promise<string>;
+  /** いまの相談の要約（相談が無ければ見出しは空）。Issue のコメントだけを読む */
+  ticketAsk(id: string): Promise<TicketAsk>;
   /** 直近 7 日の logs から、そのチケットの実行の記録（最後の 500 件） */
   runLog(id: string): Promise<RunEvent[]>;
+  /** 「PR を見る」のための、作業ブランチの変更（ベースとの merge base から）。失敗は例外ではなく、種類つきのエラーで返る */
+  ticketDiff(id: string): Promise<TicketDiffResult>;
+  /** 「分身に聞く」。読むだけ（道具を渡さない）。質問と履歴は core の境界で検証する */
+  askTwin(
+    question: string,
+    history: ChatTurn[],
+    auth: AuthCredentials,
+  ): Promise<ChatMessage>;
+  /**
+   * 本人が打った 1 文の振り分け。読むだけ（道具を渡さない）。answer のときは、送る文ではなく、core が預かった返答の id（interpretationId）を返す。
+   * 型と大きさは core の境界で検証する
+   */
+  interpretReply(
+    id: string,
+    consultationId: number,
+    text: string,
+    auth: AuthCredentials,
+    /** true なら、モデルを呼ばず、選択肢を選ばない方針として渡す返答にする */
+    direction?: boolean,
+  ): Promise<ReplyInterpretation>;
+  /**
+   * 打った文で選んだ返答を送る（interpretReply の answer の interpretationId）。打った文の返答は、answerTicket ではなくこちらで送る。
+   * 預かった返答は 1 回だけ、10 分以内に使える。確認が変わっていたり、選択肢が言葉で選べなくなっていたりすれば断る
+   */
+  sendTypedReply(
+    id: string,
+    interpretationId: string,
+    auth: AuthCredentials,
+  ): Promise<RunState>;
+  /** 預かった返答を捨てる。無い id でも失敗にしない */
+  cancelTypedReply(id: string, interpretationId: string): Promise<void>;
+  /** 保存してある会話（新しい 100 件） */
+  chatHistory(): Promise<ChatMessage[]>;
+  /** カードの「この手順に変える」。カードの id だけを受け取り、書く内容は保存したカードから決める */
+  applyRouteProposal(id: string): Promise<ChatProposal>;
+  /** カードの「やめる」。何も書かない */
+  cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
+  setTicketPriority(
+    id: string,
+    priority: { urgent: boolean; important: boolean },
+  ): Promise<TicketPriority>;
   runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
   answerTicket(
     id: string,
     text: string,
+    auth: AuthCredentials,
+    /** 画面が見せていた確認のコメントの id。最新の確認でなければ断る */
+    consultationId?: number,
+    /** 許可の選択肢を選んだときの、その番号。許可の中身は、コアが止めたときに残した記録から作る */
+    permitOption?: number,
+  ): Promise<RunState>;
+  /** 「PR を作って続ける」。チケットの id だけを受け取り、状態・ブランチ・PR は core が GitHub から確かめる */
+  openPullRequestAndContinue(
+    id: string,
     auth: AuthCredentials,
   ): Promise<RunState>;
   stopRun(): Promise<RunState>;
@@ -324,6 +431,9 @@ export type CoreEvent =
 export interface TwinApi {
   getAuthSettings(): Promise<AuthSettingsView>;
   updateAuthSettings(update: AuthSettingsUpdate): Promise<AuthSettingsView>;
+  /** ファイル選択で、分身用の GitHub App の秘密鍵（.pem）を読み込んで保存する。選ばなかったときは undefined。鍵は画面に戻らない */
+  loadAgentAppKey(): Promise<AuthSettingsView | undefined>;
+  clearAgentAppKey(): Promise<AuthSettingsView>;
   runChecks(only?: CheckId[]): Promise<CheckResult[]>;
   onCheckUpdate(listener: (result: CheckResult) => void): () => void;
   /** Claude のサブスクリプションへのログイン状態 */
@@ -341,18 +451,59 @@ export interface TwinApi {
   // ---- チケット ----
   overview(): Promise<Overview>;
   saveConfig(config: TwinConfig): Promise<Overview>;
+  /** 設定の repo それぞれの、種類ごとの手順（「手順と任せ方」の画面用） */
+  repoRoutes(): Promise<RepoRoutes[]>;
+  /** 種類の定義（definitions.yaml）。読めないときは使っている定義と警告 */
+  definitions(): Promise<DefinitionsState>;
+  /** 種類の定義を検証して書く（コメントとキーの順は残る）。誤りは理由つきで投げる */
+  saveDefinitions(
+    definitions: Definitions,
+    version: string | undefined,
+  ): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
-  /** いまの相談の見出し（無ければ空）。ボードのカード用 */
-  ticketHeadline(id: string): Promise<string>;
+  /** いまの相談の要約（相談が無ければ見出しは空）。ホームの「あなたの番」用 */
+  ticketAsk(id: string): Promise<TicketAsk>;
   /** 再起動後も実行の記録を見せるため、logs から読み戻す */
   runLog(id: string): Promise<RunEvent[]>;
+  /** 「PR を見る」のための、作業ブランチの変更。失敗は例外ではなく、種類つきのエラーで返る。中身はエージェントが書いたコードそのまま */
+  ticketDiff(id: string): Promise<TicketDiffResult>;
+  /** 「分身に聞く」。会話のこれまでのやり取りを添えて送る。答えは文字として返るだけで、何も実行しない */
+  askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
+  /** 本人が打った 1 文の振り分け。読むだけで、何も送らない（仕様書 11.3 章）。direction が true なら、モデルを呼ばず、選択肢を選ばない方針として渡す返答にする */
+  interpretReply(
+    id: string,
+    consultationId: number,
+    text: string,
+    direction?: boolean,
+  ): Promise<ReplyInterpretation>;
+  /** 打った文で選んだ返答を送る。interpretReply の answer の interpretationId だけを渡す */
+  sendTypedReply(id: string, interpretationId: string): Promise<RunState>;
+  /** 預かった返答を捨てる */
+  cancelTypedReply(id: string, interpretationId: string): Promise<void>;
+  chatHistory(): Promise<ChatMessage[]>;
+  /** 手順の変更のカードの「この手順に変える」。ベースブランチの WORKFLOW.md の routes を 1 つ、本人の名前でコミットする */
+  applyRouteProposal(id: string): Promise<ChatProposal>;
+  /** カードの「やめる」 */
+  cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
+  /** 急ぎ・大事を本人の判断として変える。分身は、あとから書き換えない */
+  setTicketPriority(
+    id: string,
+    priority: { urgent: boolean; important: boolean },
+  ): Promise<TicketPriority>;
   runTicket(id: string): Promise<RunState>;
-  answerTicket(id: string, text: string): Promise<RunState>;
+  answerTicket(
+    id: string,
+    text: string,
+    consultationId?: number,
+    permitOption?: number,
+  ): Promise<RunState>;
+  /** 実装の段階で返答待ちのチケットに、分身の本体が draft の PR を作って、続きを進める */
+  openPullRequestAndContinue(id: string): Promise<RunState>;
   stopRun(): Promise<RunState>;
   runState(): Promise<RunState>;
   onRunEvent(listener: (event: RunEvent) => void): () => void;

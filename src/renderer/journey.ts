@@ -1,5 +1,11 @@
 import {
-  KIND_NAME,
+  DEFAULT_KINDS,
+  findKind,
+  kindName,
+  reportsOnly,
+  type KindDef,
+} from '../shared/definitions';
+import {
   STAGE_LABEL,
   type PullRequest,
   type Stage,
@@ -7,13 +13,14 @@ import {
   type TicketComment,
   type TicketKind,
 } from '../shared/types';
+import { askGroupOf } from '../shared/ask-group';
 import { escalationHeadline } from './escalation-view';
 
 /** 「ここまでの流れ」と、経緯タブの見出し。コメントの目印と PR だけから作る純粋な関数（Node に依存しない） */
 
 const PR_STATE: Record<PullRequest['state'], string> = {
   draft: '下書き',
-  open: 'レビュー待ち',
+  open: '開いている',
   merged: 'マージ済み',
   closed: 'クローズ',
 };
@@ -49,13 +56,11 @@ export function commentAuthorLabel(c: TicketComment): string {
   return label ? `分身 · ${label}` : '分身';
 }
 
-const KIND_INTRO: Record<TicketKind, string> = {
-  feature: '機能として受けた',
-  bug: 'バグとして受けた',
-  docs: '記載の修正として受けた',
-  investigation: '調査として受けた（コードは変えず、報告だけする）',
-};
-const VERDICT_LABEL: Record<string, string> = {
+const kindIntro = (kinds: readonly KindDef[], kind: TicketKind): string =>
+  `${kindName(kinds, kind)}として受けた${
+    reportsOnly(kinds, kind) ? '（コードは変えず、報告だけする）' : ''
+  }`;
+export const VERDICT_LABEL: Record<string, string> = {
   approve: '承認',
   revise: '要修正',
   reselect: '選び直し',
@@ -67,15 +72,16 @@ export function summarizeJourney(
   t: Ticket,
   comments: TicketComment[],
   pullRequests: PullRequest[],
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): string[] {
   const twin = comments.filter((c) => c.byTwin && c.marker);
   const markers = (kind: string) => twin.filter((c) => c.marker?.kind === kind);
   const lines: string[] = [];
 
-  if (t.kind) lines.push(KIND_INTRO[t.kind]);
+  if (t.kind) lines.push(kindIntro(kinds, t.kind));
   const widened = markers('route').at(-1)?.marker?.attrs.kind;
-  if (widened && widened in KIND_NAME)
-    lines.push(`種類を「${KIND_NAME[widened as TicketKind]}」に広げた`);
+  if (widened && findKind(kinds, widened))
+    lines.push(`種類を「${kindName(kinds, widened)}」に広げた`);
 
   if (pullRequests.length)
     lines.push(
@@ -92,8 +98,8 @@ export function summarizeJourney(
       c.marker?.attrs.stage === 'report' &&
       c.marker.attrs.outcome === 'advance',
   );
-  if (t.kind === 'investigation' && reported)
-    lines.push('調査の報告を Issue にコメントした');
+  if (reportsOnly(kinds, t.kind) && reported)
+    lines.push(`${kindName(kinds, t.kind)}の報告を Issue にコメントした`);
 
   const verdicts = markers('review')
     .map((c) => VERDICT_LABEL[c.marker?.attrs.verdict ?? ''])
@@ -101,15 +107,18 @@ export function summarizeJourney(
   if (verdicts.length) lines.push(`AI レビュー: ${verdicts.join(' → ')}`);
 
   const escalated = markers('escalation').at(-1);
+  const merged = markers('merged').at(-1);
+  // 「マージ待ち」「CI を待っている」「完了」は、頭の「いまの状況」の文（ticket-status.ts）が言うので、ここには並べない
   if (t.needsHuman && escalated) {
-    const headline = escalationHeadline([escalated]);
-    lines.push(
-      `${STAGE_LABEL[t.stage]}で止まっています${headline ? `: ${headline}` : ''}（${clock(escalated.createdAt)} から待っています）`,
-    );
-  } else if (t.stage === 'done')
-    lines.push(
-      t.kind === 'investigation' ? '完了' : '完了: マージはあなたが行います',
-    );
+    // マージの確認は、頭の文が「聞いているのは、マージしてよいかです」と言う
+    if (askGroupOf(escalated.marker?.attrs.reason) !== 'merge') {
+      const headline = escalationHeadline([escalated]);
+      lines.push(
+        `${STAGE_LABEL[t.stage]}で止まっています${headline ? `: ${headline}` : ''}（${clock(escalated.createdAt)} から待っています）`,
+      );
+    }
+  } else if (merged)
+    lines.push(`マージ: PR #${merged.marker?.attrs.pr} をマージしました`);
 
   return lines.slice(0, MAX_LINES);
 }

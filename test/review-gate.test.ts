@@ -6,19 +6,21 @@ import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
 import type { TriageOutput } from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
-import type { Workspaces } from '../src/core/workspace';
 import type { RunEvent } from '../src/shared/types';
 import {
+  BASE_SHA,
   advance,
+  appAnswer,
   approve,
   fakeExec,
   fakeGitHub,
+  fakeWorkspaces,
   scriptedAgent,
 } from './helpers';
 
 let home: TwinHome;
 let workspace: string;
-const workspaces = { ensure: async () => workspace } as unknown as Workspaces;
+const workspaces = fakeWorkspaces(() => workspace);
 
 beforeEach(() => {
   home = new TwinHome(fs.mkdtempSync(path.join(os.tmpdir(), 'twin-gate-')));
@@ -97,7 +99,7 @@ describe('I1: レビューを飛ばせない', () => {
     ];
     g.reply(impl);
     expect(await run(g.gh, scriptedAgent([]).agent)).toBe('escalated');
-    g.reply('2 で。変更は捨てて調査として報告して');
+    appAnswer(home, g, 2, '2. 変更を捨てて調査として報告する');
     const { agent, calls } = scriptedAgent([advance('報告')]);
     expect(await run(g.gh, agent)).toBe('done');
     expect(calls).toHaveLength(1);
@@ -124,7 +126,9 @@ describe('I1: レビューを飛ばせない', () => {
     const ex = fakeExec();
     expect(await run(g.gh, agent, { exec: ex.exec })).toBe('done');
     expect(calls.map((c) => c.maxTurns)).toContain(30); // レビュアーが動いた
-    expect(ex.calls).toContain('git show origin/main:WORKFLOW.md');
+    // GitHub のベースブランチの先頭（ローカルの参照ではなく）から読む
+    expect(g.contentRefs).toEqual([BASE_SHA]);
+    expect(ex.calls.some((c) => c.startsWith('git show'))).toBe(false);
   });
 
   it('ベースブランチの WORKFLOW.md があれば、routes や hooks はそれに従う', async () => {
@@ -136,12 +140,8 @@ describe('I1: レビューを飛ばせない', () => {
     ];
     const events: RunEvent[] = [];
     const { agent } = scriptedAgent([() => ({ ok: false, error: 'stop' })]);
-    await run(g.gh, agent, {
-      events,
-      exec: fakeExec({
-        workflow: '---\nroutes:\n  docs: [implementation, report]\n---\n',
-      }).exec,
-    });
+    g.setWorkflow('---\nroutes:\n  docs: [implementation, report]\n---\n');
+    await run(g.gh, agent, { events });
     expect(events.some((e) => e.text.includes('routes.docs'))).toBe(true);
   });
 });
@@ -180,7 +180,17 @@ describe('I2: 調査は届けない', () => {
         advance('変更が要る', { outcome: 'back', back_to: 'implementation' }),
       ]).agent,
     );
-    g.reply('1 で。機能として進めて');
+    // アプリで答えると、選んだ選択肢の番号が記録される。広げるのは、この記録があるときだけ
+    const ask = g.comments.findLast((c) =>
+      c.body.includes('reason=investigation_widen'),
+    );
+    g.reply('1. 機能として進める');
+    home.appendJsonl('state/answers.jsonl', {
+      ticket: 'me/app#1',
+      commentId: g.comments.length,
+      consultationCommentId: ask?.id,
+      option: 1,
+    });
     const { agent } = scriptedAgent([
       advance('やはり変更が要る', {
         outcome: 'back',
@@ -275,9 +285,8 @@ describe('I4 / M6: 戻り先が無いときに同じステージを繰り返さ�
       advance('選び直したい', { outcome: 'back', back_to: 'selection' }),
     ]);
     const wf = `---\nroutes:\n  feature: [problem, solutions, implementation, review, report, done]\n  bug: [problem, implementation, review, report, done]\n---\n`;
-    expect(
-      await run(g.gh, agent, { exec: fakeExec({ workflow: wf }).exec }),
-    ).toBe('escalated');
+    g.setWorkflow(wf);
+    expect(await run(g.gh, agent)).toBe('escalated');
     expect(calls).toHaveLength(1);
     expect(labels(g)).toContain('twin:implementation');
     expect(labels(g)).not.toContain('twin:selection');

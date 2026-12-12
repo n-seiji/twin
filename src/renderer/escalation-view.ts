@@ -1,13 +1,17 @@
 import {
+  HUMAN_NEEDED_LEAD,
   blockedSentence,
   currentEscalation,
   escalationHeadline,
   parseEscalation,
   type Escalation,
 } from '../shared/escalation';
+import { isPermitOption } from '../shared/permit';
+import { fenced } from '../shared/reply';
 import type { PullRequest } from '../shared/types';
 
 export {
+  isPermitOption,
   blockedSentence,
   currentEscalation,
   escalationHeadline,
@@ -24,6 +28,22 @@ export function lookAtTitle(
   return pr ? `#${pr.number} ${pr.title}` : l.title;
 }
 
+/**
+ * 投稿済みのマージの相談は、背景に書いた先頭の理由を、見てほしいものにも入れていた。その 1 件を落とす。
+ * 背景に題が含まれるかでは見ない（「PR」のような短い題が、関係のない背景に当たって消える）。
+ * 落として空になるときは、PR の変更を開く入口として 1 件残す
+ */
+export function withoutRestated<T extends { title: string }>(
+  items: T[],
+  background: string,
+): T[] {
+  if (!background.startsWith(HUMAN_NEEDED_LEAD)) return items;
+  const rest = background.slice(HUMAN_NEEDED_LEAD.length);
+  const kept = items.filter((l) => !rest.startsWith(l.title));
+  if (kept.length || !items.length) return kept;
+  return [{ ...items[0]!, title: 'PR の変更' }];
+}
+
 /** アプリから開けるのは https://github.com の URL だけ。他は文字として見せる */
 export function isOpenableUrl(url: string): boolean {
   try {
@@ -34,21 +54,20 @@ export function isOpenableUrl(url: string): boolean {
   }
 }
 
-/** 送れなかったときの文。返答は Issue に書けていないので、そのまま送り直せる */
-export const sendFailure = (error: string): string =>
-  `送れませんでした: ${error}`;
+/** 1 件の説明の行（画面とまとめた相談の両方が使う） */
+export function explanationRows(
+  x: NonNullable<Escalation['explanations']>[number],
+): string[] {
+  if (x.note) return [`分身の文: ${x.note}`];
+  return [
+    `したかったこと: ${x.purpose}`,
+    // 報告があるときだけ（古いコメントは「なし」と書いてある）
+    ...(x.instead ? [`代わりにしたこと: ${x.instead}`] : []),
+    ...(x.without ? [`操作なしで進めると: ${x.without}`] : []),
+  ];
+}
 
 type Option = Escalation['options'][number];
-
-/** 貼った文字を囲むコードの囲み。貼った文字の中の ``` より長くして、囲みを閉じさせない */
-function fenced(text: string): string {
-  const longest = Math.max(
-    0,
-    ...(text.match(/`+/g) ?? []).map((m) => m.length),
-  );
-  const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${fence}\n${text}\n${fence}`;
-}
 
 /** 送る返答。選んだ選択肢の行に、補足と、貼った文字（コードの囲み）を続ける。選んでいなければ、書いた方針だけ */
 export function answerText(
@@ -58,6 +77,8 @@ export function answerText(
 ): string {
   const note = extra.trim();
   if (!selected) return note;
+  // 許可の返答は、選択肢の行だけ（補足も貼った文字も付けない。許可するのは見せた操作だけ）
+  if (isPermitOption(selected)) return `${selected.number}. ${selected.text}`;
   const input = selected.needsInput ? pasted.trim() : '';
   const head = `${selected.number}. ${selected.text}`;
   return [note ? `${head}\n${note}` : head, input ? fenced(input) : '']
@@ -65,28 +86,18 @@ export function answerText(
     .join('\n\n');
 }
 
-/** 送れない理由。送れるなら undefined。押せない理由が、ボタンの横で分かるようにする */
-export function sendBlocker(
-  selected: Option | undefined,
-  extra: string,
-  pasted: string,
-): string | undefined {
-  if (!selected)
-    return extra.trim() ? undefined : '選択肢を選ぶか、方針を書くと送れます';
-  if (needsFreeText(selected) && !extra.trim()) return '方針を書くと送れます';
-  if (selected.needsInput && !pasted.trim())
-    return `「${selected.inputHint}」を貼ると送れます`;
-  return undefined;
-}
+/** generic な問い（「どうしますか？」）。題にしても、何を聞かれているかが分からない */
+const GENERIC_QUESTION = /^どう(?:しますか|しましょうか|する(?:か)?)[？?。.]*$/;
 
-/** 送るボタンの名前。何を送るかが、押す前に分かるようにする */
-export function submitLabel(
-  selected: Option | undefined,
-  extra: string,
+/**
+ * 相談の題。聞かれていること（質問）が具体的ならその全文、「どうしますか？」だけなら、見出しを使う
+ * （見出しは 30 文字で切れていることがあるが、何の相談かは分かる）。どちらも無ければチケットの題
+ */
+export function consultTitle(
+  question: string | undefined,
+  headline: string | undefined,
+  ticketTitle: string,
 ): string {
-  if (selected) return `${selected.number} を選んで送る`;
-  return extra.trim() ? '方針を送る' : '選んで送る';
+  const q = question?.trim() ?? '';
+  return (q && !GENERIC_QUESTION.test(q) ? q : '') || headline || ticketTitle;
 }
-
-/** 「方針を書いて指示する」のように、書かないと意味が伝わらない選択肢 */
-export const needsFreeText = (o: Option): boolean => /方針.*指示/.test(o.text);

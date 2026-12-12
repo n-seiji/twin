@@ -1,26 +1,44 @@
+import { parseEscalation } from '../shared/escalation';
 import { execFile } from 'node:child_process';
 import {
-  KIND_NAME,
+  DEFAULT_DEFINITIONS,
+  findKind,
+  kindName,
+  reportsOnly,
+  type Definitions,
+} from '../shared/definitions';
+import {
   STAGE_LABEL,
-  TICKET_KINDS,
   type AuthCredentials,
   type RunEvent,
   type RunStatus,
   type Stage,
   type Ticket,
   type TicketComment,
-  type TicketKind,
 } from '../shared/types';
-import { runAgent, type AgentEvent, type AgentRunResult } from './agent';
+import {
+  mintAgentToken,
+  type MintOptions,
+  type AgentToken,
+} from './agent-identity';
+import {
+  runAgent,
+  type AgentEvent,
+  type AgentRunOptions,
+  type AgentRunResult,
+} from './agent';
 import {
   branchName,
   hasStageLabel,
+  KIND_LABEL_PREFIX,
   nextStage,
   routeFor,
+  routesOf,
   skippedStages,
   ticketId,
   widenKind,
   type TicketRef,
+  NOT_OWNER_ISSUE,
 } from './domain';
 import { augmentedPath } from './env';
 import {
@@ -30,6 +48,10 @@ import {
   investigationWidenEscalation,
   maxTurnsEscalation,
   noRouteEscalation,
+  REPORT_ONLY_LABEL,
+  REVIEW_GAP_REPORT_LABEL,
+  WIDEN_LABEL,
+  requestCapEscalation,
   reviewGapEscalation,
   reviewerEscalation,
   uncertainEscalation,
@@ -37,8 +59,13 @@ import {
 } from './escalation-fallbacks';
 import type { TwinHome } from './home';
 import {
-  REVIEW_SCHEMA,
-  TRIAGE_SCHEMA,
+  runSandboxedScript,
+  runSandboxedScripts,
+  SandboxUnavailableError,
+  type SandboxSpawn,
+} from './sandboxed-command';
+import {
+  triageSchema,
   decisionComment,
   escalationComment,
   isEscalation,
@@ -47,8 +74,10 @@ import {
   isTriageOutput,
   parseScope,
   reviewComment,
+  reviewSchema,
   reviewerPrompt,
   routeComment,
+  sanitizeEscalation,
   stageComment,
   stagePrompt,
   stageSchema,
@@ -59,15 +88,73 @@ import {
   type Scope,
   type StageOutput,
 } from './prompts';
-import type { Tracker } from './tracker';
-import { redact } from './redact';
 import {
-  baseBranchReader,
+  landPullRequest,
+  landingAnswer,
+  recordMergeIfMissed,
+  type AnswerRecord,
+  type ApprovalRecord,
+  type ConsultationRecord,
+  type LandingResult,
+  type VerifiedRecord,
+} from './landing';
+import { chosenOption, isOwnerReply } from './chosen-option';
+import { checkReviewBase, dirtyEscalation } from './workspace-checks';
+import { sanitizeLine, sanitizeProse } from './public-text';
+import { parseReviewGroups, saveReviewGroups } from './review-groups';
+import { recordTwinPriority } from './ticket-priority';
+import { parseTicketSummary, saveTicketSummary } from './ticket-summary';
+import { ghCli, type GhApi, type Tracker } from './tracker';
+import {
+  ensurePullRequestWithRetry,
+  prClosedEscalation,
+  refreshPullText,
+  parsePullProposal,
+  plainGitHubError,
+  prFailedEscalation,
+  prRetryRequested,
+  pullCreators,
+  type PullProposal,
+} from './pull-request';
+import { redact } from './redact';
+import { operationLabel, storedOperations } from './operation-summary';
+import { attachReports, parseBlockedReports } from './blocked-decision';
+import {
+  MAX_REQUESTED_CONSULTATIONS,
+  classifyRequests,
+  droppedRequestText,
+  earlierRequests,
+  parsePermissionRequests,
+  requestBudget,
+} from './permission-requests';
+import {
+  DENIALS_FILE,
+  GrantSession,
+  PERMIT_OPTION_NUMBER,
+  deniedCallsFor,
+  canonicalJson,
+  expireGrants,
+  grantNote,
+  grantOnlyComment,
+  sha256Hex,
+  type DeniedCall,
+  type DenialRecord,
+} from './grants';
+import { PERMIT_OPTION_TEXT } from '../shared/permit';
+import { WRITE as WRITE_LABEL } from '../shared/reply-policy';
+import {
+  githubWorkflowReader,
   loadWorkflow,
   renderTemplate,
   type Workflow,
 } from './workflow';
-import { execTool, type Exec, type Workspaces } from './workspace';
+import {
+  execTool,
+  gitsFor,
+  type Exec,
+  type Gits,
+  type Workspaces,
+} from './workspace';
 
 /**
  * Orchestrator（仕様書 7 章）。1 つのチケットを「止まるところ」まで進める。
@@ -85,19 +172,34 @@ export interface OrchestratorDeps {
   emit: (event: RunEvent) => void;
   /** テスト用に差し替えられるエージェント */
   agent?: typeof runAgent;
-  /** git を呼ぶ（ベースブランチの WORKFLOW.md、調査の後の確認）。テスト用に差し替えられる */
+  /** git と gh を呼ぶ（報告だけの種類の後の確認、レビューと着地の前の確認）。テスト用に差し替えられる */
   exec?: Exec;
+  /** テスト用に差し替えられる、分身用の GitHub App のトークンの発行 */
+  mintAgentToken?: (
+    o: Omit<MintOptions, 'fetch' | 'now'>,
+  ) => Promise<AgentToken>;
+  /** テスト用に差し替えられる、分身用の GitHub App のトークンで GitHub を呼ぶ関数（既定は GH_TOKEN を渡した gh） */
+  ghFor?: (token: string) => GhApi;
+  /** 種類の定義（definitions.yaml）。実行の途中で書き換えられても、この実行は開始時のものを使う。省くと既定 */
+  definitions?: Definitions;
+  /** テスト用に差し替えられる、サンドボックス越しにコマンド（before_run と merge.verify）を起動する関数 */
+  sandboxSpawn?: SandboxSpawn;
+  /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
+  sleep?: (ms: number) => Promise<void>;
 }
 
-interface RunRecord {
+/** runs.jsonl の 1 行。費用を数える monthSpend が読むのは at と costUsd だけ */
+export type RunRecord = {
   ticket: string;
-  stage: Stage;
-  role: 'lead' | 'reviewer' | 'triage';
   ok: boolean;
   costUsd: number;
   turns: number;
   at: string;
-}
+} & (
+  | { stage: Stage; role: 'lead' | 'reviewer' | 'triage' }
+  /** 「分身に聞く」の質問と、優先度の補完（4.8）。チケットの実行ではないので、段階が無い */
+  | { stage?: undefined; role: 'chat' | 'priority' }
+);
 
 const MAX_STEPS = 14;
 /** 振り分けは種類を決めるだけなので、短く切り上げる */
@@ -113,20 +215,31 @@ export function monthSpend(home: TwinHome, now = new Date()): number {
     .reduce((sum, r) => sum + (r.costUsd || 0), 0);
 }
 
-function runHook(script: string, cwd: string): Promise<string> {
+function runHook(
+  script: string,
+  cwd: string,
+  env: Record<string, string> = {},
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       'bash',
       ['-lc', script],
       {
         cwd,
-        env: { ...process.env, PATH: augmentedPath(process.env.PATH) },
+        env: { ...process.env, PATH: augmentedPath(process.env.PATH), ...env },
         timeout: 15 * 60_000,
         maxBuffer: 16 * 1024 * 1024,
       },
       (error, stdout, stderr) =>
         error
-          ? reject(new Error((stderr || error.message).trim()))
+          ? reject(
+              // merge.verify の失敗は、テストの結果が stdout に出るので、両方を残す
+              new Error(
+                [stdout.trim(), (stderr || error.message).trim()]
+                  .filter(Boolean)
+                  .join('\n'),
+              ),
+            )
           : resolve(stdout),
     );
   });
@@ -148,25 +261,6 @@ export function humanRepliesAfterEscalation(
         !c.byTwin && c.author === owner && c.createdAt > escalation.createdAt,
     ),
   };
-}
-
-/** 返答でも分身のコメントでもない、本人が書いたコメント（返信）か */
-const isOwnerReply = (c: TicketComment, owner: string) =>
-  !c.byTwin && c.author === owner;
-
-/** その理由の確認に、本人がもう答えたか（最後の確認より後に本人の返信がある）。答えたあとは同じ確認を繰り返さない */
-function answeredEscalation(
-  comments: TicketComment[],
-  owner: string,
-  reason: string,
-): boolean {
-  const at = comments.findLastIndex(
-    (c) =>
-      c.author === owner &&
-      c.marker?.kind === 'escalation' &&
-      c.marker.attrs.reason === reason,
-  );
-  return at >= 0 && comments.slice(at + 1).some((c) => isOwnerReply(c, owner));
 }
 
 /**
@@ -234,13 +328,65 @@ function defaultBack(stage: Stage, route: Stage[]): Stage {
   return route[Math.max(route.indexOf(stage) - 1, 0)] as Stage;
 }
 
+/**
+ * 1 回の実行。許可（仕様書 9.3.1）は、答えが始めたこの実行だけのものなので、実行がどう終わっても、使わなかった分は失効させる
+ */
 export async function runTicket(
   ref: TicketRef,
   deps: OrchestratorDeps,
 ): Promise<RunStatus> {
-  const { tracker, workspaces, home, signal } = deps;
+  try {
+    return await runTicketOnce(ref, deps);
+  } finally {
+    try {
+      expireGrants(deps.home, ticketId(ref), 'run_ended', (text) =>
+        deps.home.appendJsonl(
+          `logs/${new Date().toISOString().slice(0, 10)}.jsonl`,
+          {
+            ticket: ticketId(ref),
+            event: 'info',
+            text,
+            at: new Date().toISOString(),
+          },
+        ),
+      );
+    } catch {
+      // 失効を残せなくても、実行の結果は変えない（次に開くときに、答えの検証と渡した印で失効する）
+    }
+  }
+}
+
+async function runTicketOnce(
+  ref: TicketRef,
+  deps: OrchestratorDeps,
+): Promise<RunStatus> {
+  const { workspaces, home, signal } = deps;
   const agent = deps.agent ?? runAgent;
+  const { kinds, priority } = deps.definitions ?? DEFAULT_DEFINITIONS;
+  // 種類はこの実行の開始時の定義で読む。途中で definitions.yaml が書き換わっても、ラベルから読む種類が途中で変わらないように
+  const tracker = deps.tracker.withKinds(kinds);
   const exec = deps.exec ?? execTool;
+  // エージェントが書いたコードを動かすコマンド。使えないときは失敗させ、サンドボックスの外では動かさない
+  const sandboxed = (
+    script: string,
+    cwd: string,
+    env?: Record<string, string>,
+  ) =>
+    runSandboxedScript(script, cwd, {
+      twinHome: home.dir,
+      env,
+      spawn: deps.sandboxSpawn,
+      signal,
+    });
+  // 取れなければ渡さない（gh にログインしていない環境では、もともと gh は使えない）
+  const ownerToken = await exec('gh', ['auth', 'token'], {})
+    .then((out) => out.trim() || undefined)
+    .catch(() => undefined);
+  // 画面にも、ログにも、Issue のコメントにも出さない値。実行のたびに登録し直す
+  const secrets = [ownerToken, deps.auth.apiKey].filter((v): v is string =>
+    Boolean(v),
+  );
+  tracker.setSecrets(secrets);
   const id = ticketId(ref);
   let ticket: Ticket | undefined;
   const emit = (kind: RunEvent['kind'], text: string) =>
@@ -258,7 +404,7 @@ export async function runTicket(
     extra?: Record<string, string>,
   ) => {
     // エージェントは .env や gh の出力を読むので、画面にもログにも出す前に秘密を伏せる（ここが記録の出入口）
-    const text = redact(rawText, deps.auth.apiKey ? [deps.auth.apiKey] : []);
+    const text = redact(rawText, secrets);
     emit(kind, text);
     home.appendJsonl(`logs/${new Date().toISOString().slice(0, 10)}.jsonl`, {
       ticket: id,
@@ -269,7 +415,11 @@ export async function runTicket(
       ...extra,
     });
   };
-  const record = (stage: Stage, role: RunRecord['role'], r: AgentRunResult) =>
+  const record = (
+    stage: Stage,
+    role: 'lead' | 'reviewer' | 'triage',
+    r: AgentRunResult,
+  ) =>
     home.appendJsonl('runs.jsonl', {
       ticket: id,
       stage,
@@ -289,19 +439,161 @@ export async function runTicket(
     return 'failed';
   }
 
+  // 分身用の GitHub App があれば、エージェントはそのトークンで動く。本体（Issue、ラベル、マージ）は本人のトークンのまま。
+  // トークンはエージェントを呼ぶ直前に毎回作る（着地だけの実行では作らない。有効期間は 1 時間で、使い回すと段階の途中で切れる）。
+  // 作れないときに本人のトークンへ切り替えると、ruleset が効かない状態で黙って動いてしまうので、その呼び出しを失敗にする
+  const appId = config.agentApp?.appId;
+  const mint = deps.mintAgentToken ?? mintAgentToken;
+  const runAgentAs = async (
+    o: Omit<AgentRunOptions, 'ghToken' | 'appIdentity' | 'systemAppend'>,
+  ): Promise<AgentRunResult> => {
+    const systemPrompt = systemAppend(home.profile(), {
+      appIdentity: Boolean(appId),
+    });
+    if (!appId)
+      return agent({ ...o, systemAppend: systemPrompt, ghToken: ownerToken });
+    let token: string;
+    try {
+      const key = deps.auth.agentAppKey;
+      if (!key)
+        throw new Error(
+          '分身用の GitHub App の秘密鍵が読み込まれていません。設定で .pem を読み込んでください',
+        );
+      ({ token } = await mint({
+        appId,
+        privateKey: key,
+        repo: ref.repo,
+        signal,
+      }));
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+        costUsd: 0,
+        turns: 0,
+        blocked: [],
+      };
+    }
+    secrets.push(token);
+    tracker.setSecrets(secrets);
+    return agent({
+      ...o,
+      systemAppend: systemPrompt,
+      ghToken: token,
+      appIdentity: true,
+    });
+  };
+
+  // PR を作る身元（9 章）。分身用の GitHub App があればその身元、無ければ（または使えなければ）本人の gh
+  const creators = pullCreators({
+    owner: tracker,
+    appId,
+    agentAppKey: deps.auth.agentAppKey,
+    repo: ref.repo,
+    mint,
+    ghFor:
+      deps.ghFor ?? ((token) => ghCli({ ...process.env, GH_TOKEN: token })),
+    signal,
+    onToken: (token) => {
+      secrets.push(token);
+      tracker.setSecrets(secrets);
+    },
+  });
+  // assist は PR を出さない任せ方。アプリが勝手に PR を作らない（エージェントが出そうとしたらガードが止めて聞く。本人が「PR を作って続ける」を押したときだけ作る）
+  const autoPr = config.autonomy !== 'assist';
+
   ticket = await tracker.getTicket(ref);
+  const owner = await tracker.viewer();
+  if (ticket.author !== owner) {
+    log('error', NOT_OWNER_ISSUE);
+    return 'failed';
+  }
+  // 他人のコメントはプロンプトに入れない。印と返答は元から本人のものだけを信じているので、ここで落としても判定は変わらない
+  const getComments = async () =>
+    (await tracker.getComments(ref)).filter((c) => c.author === owner);
+  const branch = branchName(ref, config.defaults.branch_prefix);
+  // マージのあとで落ちたとき（印を書く前、done にする前）に、記録を直す。Issue は PR のマージ（Closes #N）で閉じる
+  if (
+    (ticket.state === 'closed' || ticket.stage === 'report') &&
+    routeFor(ticket.kind, routesOf(kinds)).includes('implementation')
+  ) {
+    const recovered = await recordMergeIfMissed({
+      ref,
+      branch,
+      baseBranch: config.defaults.base_branch,
+      autonomy: config.autonomy,
+      owner,
+      comments: await getComments(),
+      tracker,
+      workspaces,
+      exec,
+      approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
+      consultations: home.readJsonl<ConsultationRecord>(
+        'state/consultations.jsonl',
+      ),
+      answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+      log: (kind, text) => log(kind, text),
+    });
+    if (recovered === 'recorded') {
+      await tracker.setStage(ticket, 'done');
+      log('done', '完了しました（マージ済みの PR の記録を書きました）');
+      return 'done';
+    }
+    if (recovered === 'foreign' && ticket.stage !== 'done') {
+      await tracker.setStage(ticket, 'done');
+      log(
+        'done',
+        '完了しました（マージ済みの PR は、分身のマージではないので印は書いていません）',
+      );
+      return 'done';
+    }
+  }
   if (ticket.state === 'closed') {
     log('info', 'Issue は閉じています');
     return 'done';
   }
   if (ticket.stage === 'done') {
-    log('info', '完了しています（マージ待ち）');
+    log('info', '完了しています');
     return 'done';
   }
 
-  let comments = await tracker.getComments(ref);
+  let comments = await getComments();
+  /** この reason の最後の相談に、本人がどの選択肢を選んだか。返信があるだけでは選んだことにならない（chosen-option.ts） */
+  const chosenFor = (reason: string) =>
+    chosenOption({
+      ticket: id,
+      owner,
+      comments,
+      reason,
+      consultations: home.readJsonl<ConsultationRecord>(
+        'state/consultations.jsonl',
+      ),
+      answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+    });
+  /**
+   * 本人がアプリで、この選択肢を選んだ記録があるか。実行を進める・確認を飛ばす・再試行する・数え直すなど、決まりを緩める効果に使う。
+   * Issue に直接書いた返信は、本人の名前で分身も書けるので、緩める効果には使わない
+   */
+  const recordedChoice = (reason: string, label: string) => {
+    const c = chosenFor(reason);
+    return c?.recorded === true && c.label === label;
+  };
+  /**
+   * 報告だけの種類（changes: none）をコードを変える種類に広げてよいか。広げるとコミット、push、PR が許されるので、アプリで「機能として進める」を選んだ記録がある場合だけ。
+   * Issue に直接書いた返信は、本人の名前で分身も書けるので使わない
+   */
+  const widenChosen = () => {
+    const c = chosenFor('investigation_widen');
+    if (c?.recorded !== true || c.label !== WIDEN_LABEL) return false;
+    // 1 回の答えで広げるのは 1 回だけ。広げたあとに種類が報告だけの種類へ戻されたら、答えは使い切っている
+    const at = comments.findIndex((x) => x.id === c.reply.id);
+    return !comments.some(
+      (x, i) => i > at && x.author === owner && x.marker?.kind === 'route',
+    );
+  };
   let notes: string[] = [];
-  const owner = await tracker.viewer();
+  /** 許可は要らない、または本人が答えた依頼を伝えて、同じステージをやり直したステージ（1 回の実行で 1 回まで） */
+  const rerunForRequests = new Set<Stage>();
 
   // エスカレーション中なら、本人の返答を待つ（11.2）
   if (ticket.needsHuman) {
@@ -329,9 +621,16 @@ export async function runTicket(
     ticket = await tracker.setNeedsHuman(ticket, false);
     log('info', '本人の返答を受け取りました。続きから進めます');
   }
+  /**
+   * 報告だけの種類の、広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める。
+   * 毎回の実行で記録から決める（返答待ちを解いたあとに落ちても、次の実行で結果共有に進めるように）。
+   * 広げない側の効果なので、Issue に直接書いた返信でも認める
+   */
+  const reportOnly = () =>
+    reportsOnly(kinds, (ticket as Ticket).kind) &&
+    chosenFor('investigation_widen')?.label === REPORT_ONLY_LABEL;
 
   // ワークスペース（8 章）
-  const branch = branchName(ref, config.defaults.branch_prefix);
   const known = home.readJsonl<{ branch: string; path: string }>(
     'state/workspaces.jsonl',
   );
@@ -339,13 +638,32 @@ export async function runTicket(
     ref.repo,
     branch,
     config.defaults.base_branch,
+    (text) => log('error', text),
   );
+  let git: Gits;
+  try {
+    git = gitsFor(exec, await workspaces.gitTrust(ref.repo, workspace, branch));
+    git.assertWorkspace();
+  } catch (error) {
+    log('error', error instanceof Error ? error.message : String(error));
+    return 'failed';
+  }
   const workflow: Workflow = await loadWorkflow(
-    baseBranchReader(exec, workspace, config.defaults.base_branch),
-    `origin/${config.defaults.base_branch}:WORKFLOW.md`,
+    githubWorkflowReader(tracker, ref.repo, config.defaults.base_branch),
+    `GitHub の ${config.defaults.base_branch}:WORKFLOW.md`,
+    kinds,
   );
   for (const w of workflow.warnings) log('info', w);
   const routes = workflow.routes;
+  // 「報告だけで終える」は、種類を広げずに結果共有へ進む。同じステージを回すと、また同じ変更を求めて同じ確認が出る
+  if (
+    reportOnly() &&
+    routeFor(ticket.kind, routes).includes('report') &&
+    ticket.stage !== 'report'
+  ) {
+    log('stage', '報告だけで終えるので、結果共有に進みます');
+    ticket = await tracker.setStage(ticket, 'report');
+  }
   if (!known.some((w) => w.branch === branch && w.path === workspace)) {
     home.appendJsonl('state/workspaces.jsonl', {
       ticket: id,
@@ -354,19 +672,47 @@ export async function runTicket(
     });
     if (workflow.hooks.after_create) {
       log('info', '作業用のコピーの準備コマンドを実行しています');
-      await runHook(workflow.hooks.after_create, workspace);
+      // ベースブランチから作った直後（ベースより先のコミットが無い）なら、エージェントが書いたものはまだ無く、
+      // WORKFLOW.md も GitHub のベースから読む。依存の入れ直し（mise install など）が本人の環境に頼ることも多いので、外で動かす。
+      // ブランチが既にある（別の Mac で続きから、前に push 済み）と、エージェントが書いたコードが入っている。
+      // 数えられないときも、サンドボックスに入れる
+      const base = config.defaults.base_branch;
+      const fresh = await git
+        .ticket(['rev-list', '--count', `origin/${base}..HEAD`])
+        .then((n) => n.trim() === '0')
+        .catch(() => false);
+      if (fresh)
+        await runHook(workflow.hooks.after_create, workspace, git.hookEnv());
+      else
+        await sandboxed(workflow.hooks.after_create, workspace, git.hookEnv());
     }
   }
-  if (workflow.hooks.before_run)
-    await runHook(workflow.hooks.before_run, workspace).catch((e) =>
-      log('error', `before_run: ${String(e)}`),
-    );
+  if (workflow.hooks.before_run) {
+    try {
+      await sandboxed(workflow.hooks.before_run, workspace, git.hookEnv());
+    } catch (e) {
+      if (e instanceof SandboxUnavailableError) {
+        log(
+          'error',
+          `サンドボックスを起動できないため、before_run を動かさず、実行を止めました: ${e.message}`,
+        );
+        return 'failed';
+      }
+      log('error', `before_run: ${String(e)}`);
+    }
+  }
   log('info', '作業用のコピーを用意しました', {
     workspace,
     workflow: workflow.source,
     branch,
   });
 
+  const gitAccess = {
+    commonDir: git.trust.commonDir,
+    gitDir: git.trust.gitDir,
+    branch,
+    baseBranch: config.defaults.base_branch,
+  };
   const guardBase = {
     workspace,
     baseBranch: config.defaults.base_branch,
@@ -381,26 +727,39 @@ export async function runTicket(
       e.text,
     );
 
-  // 種類もステージのコメントも無ければ、先に種類を決める（導入前のチケットは機能の手順で続ける）
-  if (
-    !ticket.kind &&
-    !comments.some((c) => c.marker?.kind === 'stage') &&
-    !signal.aborted
-  ) {
+  // 種類もステージのコメントも無ければ、先に種類を決める（導入前のチケットは、定義の先頭の種類の手順で続ける）。
+  // 種類のラベルがあるのに定義に無い（定義から消した）チケットも、まだ何も進めていなければ振り分け直す。
+  // もう進んでいる（ステージのコメントがある）なら、AI が別の種類に決めて、コードを変えない種類で進めたものにコードを変える手順を足したり、
+  // 実装やレビューを飛ばしたりしないよう、振り分けず、本人に種類を選んでもらう
+  const staleKindLabel = ticket.kind
+    ? undefined
+    : ticket.labels.find((l) => l.startsWith(KIND_LABEL_PREFIX));
+  const staleKind = staleKindLabel !== undefined;
+  const hasStageComment = comments.some((c) => c.marker?.kind === 'stage');
+  if (staleKind && hasStageComment && !signal.aborted) {
+    const already = ticket.needsHuman;
+    if (!already) ticket = await tracker.setNeedsHuman(ticket, true);
+    log(
+      already ? 'info' : 'escalated',
+      `種類のラベル（${staleKindLabel}）が definitions.yaml に無く、もう進めたチケットなので、振り分け直さずに止めます。definitions.yaml にその種類を戻すか、画面で種類を選び直してください`,
+    );
+    return already ? 'waiting' : 'escalated';
+  }
+  if (!ticket.kind && !hasStageComment && !signal.aborted) {
     // 前回、振り分けのコメントを書いたあとでラベルの書き込みに失敗していたら、AI をやり直さず印の種類を付け直す
     const marked = comments.findLast(
       (c) => c.author === owner && c.marker?.kind === 'triage',
     )?.marker?.attrs.kind;
-    if (TICKET_KINDS.includes(marked as TicketKind)) {
-      const kind = marked as TicketKind;
+    const markedKind = findKind(kinds, marked);
+    if (markedKind) {
+      const kind = markedKind.id;
       ticket = await tracker.setKind(ticket, kind);
-      ticket = await tracker.setStage(
-        ticket,
-        routeFor(kind, routes)[0] as Stage,
-      );
+      const markedRoute = routeFor(kind, routes);
+      if (!staleKind || !markedRoute.includes(ticket.stage))
+        ticket = await tracker.setStage(ticket, markedRoute[0] as Stage);
       log(
         'info',
-        `振り分けは済んでいるので、種類を「${KIND_NAME[kind]}」に付け直します`,
+        `振り分けは済んでいるので、種類を「${markedKind.name}」に付け直します`,
       );
     } else {
       const remaining = config.claude.monthly_budget_usd - monthSpend(home);
@@ -412,13 +771,14 @@ export async function runTicket(
         return 'budget';
       }
       log('stage', '種類を振り分けます');
-      const triage = await agent({
-        prompt: triagePrompt({ ticket, comments }),
-        systemAppend: systemAppend(home.profile()),
+      const triage = await runAgentAs({
+        prompt: triagePrompt({ ticket, comments, kinds, routes, priority }),
         cwd: workspace,
+        twinHome: home.dir,
+        git: gitAccess,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
-        schema: TRIAGE_SCHEMA as unknown as Record<string, unknown>,
+        schema: triageSchema(kinds) as unknown as Record<string, unknown>,
         maxTurns: TRIAGE_MAX_TURNS,
         model: config.claude.model,
         maxBudgetUsd: Math.min(TRIAGE_MAX_BUDGET_USD, remaining),
@@ -426,11 +786,18 @@ export async function runTicket(
         onEvent: onAgentEvent,
       });
       record(ticket.stage, 'triage', triage);
-      if (!triage.ok || !isTriageOutput(triage.output)) {
+      if (!triage.ok || !isTriageOutput(triage.output, kinds)) {
         if (signal.aborted) return 'canceled';
+        // 定義に無い種類を答えたときは、未判定のまま止める（ラベルを付けない。次の実行でまた振り分ける）
+        const unknownKind =
+          triage.ok &&
+          typeof (triage.output as { kind?: unknown } | undefined)?.kind ===
+            'string'
+            ? `定義に無い種類「${(triage.output as { kind: string }).kind}」が返りました（未判定のままにします。definitions.yaml の種類: ${kinds.map((k) => k.id).join('、')}）`
+            : undefined;
         log(
           'error',
-          `振り分けに失敗しました: ${triage.error ?? '出力の形が違います'}`,
+          `振り分けに失敗しました: ${unknownKind ?? triage.error ?? '出力の形が違います'}`,
         );
         return 'failed';
       }
@@ -438,14 +805,32 @@ export async function runTicket(
       // コメントを先に書く。ラベルのあとで落ちると、ゴールの読み戻し先が無いまま進んでしまう
       await tracker.comment(
         ref,
-        triageComment(triage.output, skippedStages(route)),
+        triageComment(triage.output, skippedStages(route), ref.repo, kinds),
       );
       ticket = await tracker.setKind(ticket, triage.output.kind);
-      ticket = await tracker.setStage(ticket, route[0] as Stage);
-      comments = await tracker.getComments(ref);
+      const { urgent, important } = triage.output;
+      if (typeof urgent === 'boolean' && typeof important === 'boolean') {
+        // 優先度は付け足しの記録。書けなくても、種類とステージは進める
+        try {
+          recordTwinPriority(home, id, {
+            urgent,
+            important,
+            reason: triage.output.priority_reason ?? '',
+          });
+        } catch (e) {
+          log(
+            'info',
+            `優先度を記録できませんでした（未設定のまま進めます）: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      } else
+        log('info', '優先度の判断が返らなかったので、未設定のままにします');
+      if (!staleKind || !route.includes(ticket.stage))
+        ticket = await tracker.setStage(ticket, route[0] as Stage);
+      comments = await getComments();
       log(
         'info',
-        `種類: ${KIND_NAME[triage.output.kind]}（${triage.output.reason}）`,
+        `種類: ${kindName(kinds, triage.output.kind)}（${triage.output.reason}）`,
       );
     }
   }
@@ -458,20 +843,78 @@ export async function runTicket(
 
   const escalate = async (
     reason: string,
-    e: Escalation,
+    raw: Escalation,
     details?: Parameters<typeof escalationComment>[3],
+    attrs?: Record<string, string>,
+    /** 許可できる操作の記録（止めた時点の入力）。許可の選択肢を出す確認だけに渡す */
+    permit?: { stage: Stage; calls: DeniedCall[] },
+    /** 相談の記録に足す値（分身が先に許可を求めた依頼の SHA-256、上限で聞かなかった依頼、「この操作なしで続ける」の番号、アプリが全文を出すための入力） */
+    extra?: Pick<
+      ConsultationRecord,
+      | 'stage'
+      | 'requested'
+      | 'skipped'
+      | 'declineOption'
+      | 'operations'
+      | 'kinds'
+    >,
   ) => {
+    // 確認の文は、分身が書いたものも、分身の文を引用して組んだものも、公開の場に書く前に無害化する
+    const e = sanitizeEscalation(raw, ref.repo);
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
-    await tracker.comment(
-      ref,
-      escalationComment(
-        `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
-        reason,
-        e,
-        details,
-      ),
+    const escalationId = `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`;
+    // 分身が書いた選択肢が許可の文面を真似ても、許可の選択肢には見えないようにする（許可は core の記録だけが決める）
+    const shown = permit
+      ? e
+      : {
+          ...e,
+          options: e.options.map((o) =>
+            o.label.trim() === PERMIT_OPTION_TEXT
+              ? {
+                  ...o,
+                  label: `${o.label}（分身が書いた文。実行の許可ではありません）`,
+                }
+              : o,
+          ),
+        };
+    const body = escalationComment(
+      escalationId,
+      reason,
+      shown,
+      // 止めた操作の詳細も、宛先など、エージェントの入力から取った文字を含むので無害化する
+      details && {
+        summary: sanitizeLine(details.summary, { repo: ref.repo }),
+        body: sanitizeProse(details.body, { repo: ref.repo }),
+      },
+      attrs,
     );
+    const posted = await tracker.comment(ref, body);
+    // 確認の印は本人のアカウントで誰でも書けるので、分身の本体が出したことを記録する。マージの確認は、この記録にあるものだけを読む。
+    // 選択肢の文面も残す（あとでコメントが書き換えられたら、文での返答は選択肢を決めない）
+    home.appendJsonl('state/consultations.jsonl', {
+      ticket: id,
+      commentId: posted.id,
+      reason,
+      labels: parseEscalation(body).options.map((o) => o.text),
+      ...(attrs?.head ? { head: attrs.head } : {}),
+      ...extra,
+    } satisfies ConsultationRecord);
+    if (permit) {
+      home.appendJsonl(DENIALS_FILE, {
+        ticket: id,
+        commentId: posted.id,
+        escalationId,
+        stage: permit.stage,
+        permitOption: PERMIT_OPTION_NUMBER,
+        calls: permit.calls,
+        at: new Date().toISOString(),
+      } satisfies DenialRecord);
+      log(
+        'info',
+        `許可できる操作の記録を残しました（確認 ${escalationId}、${permit.calls.length} 件）`,
+      );
+    }
     ticket = await tracker.setNeedsHuman(ticket as Ticket, true);
     log('escalated', `本人に確認: ${e.headline}`);
     return 'escalated' as const;
@@ -485,52 +928,150 @@ export async function runTicket(
     const current = ticket as Ticket;
     if (routeFor(current.kind, routes).includes(to))
       return tracker.setStage(current, to);
-    const widened = widenKind(current.kind, to, routes);
+    const widened = widenKind(current.kind, to, routes, kinds);
     if (!widened) return undefined;
-    await tracker.comment(ref, routeComment(current.kind, widened, to));
+    await tracker.comment(ref, routeComment(current.kind, widened, to, kinds));
     log(
       'stage',
-      `${STAGE_LABEL[to]}が要るので、種類を「${KIND_NAME[widened]}」に広げます`,
+      `${STAGE_LABEL[to]}が要るので、種類を「${kindName(kinds, widened)}」に広げます`,
     );
     return tracker.setStage(await tracker.setKind(current, widened), to);
   };
 
-  /** 調査はコミットも push もしない決まり。ガードをすり抜けた分を、git で確かめて記録する */
-  const verifyNoDelivery = async (
-    cwd: string,
-    workBranch: string,
-    baseBranch: string,
+  /**
+   * PR があることを確かめ、無ければ分身の本体が draft で作る。作る条件は GitHub が見せるものだけ（pull-request.ts）。
+   * 作れなければ、1 回やり直してから、本人に聞く（「PR を手で作る」案は出さない）。聞いたときだけ、その return を返す
+   */
+  let prKnown = false;
+  /** この作業ブランチの open の PR の番号（ensurePr で分かったもの） */
+  let prNumber: number | undefined;
+  const prContext = (proposal?: PullProposal) => {
+    const t = ticket as Ticket;
+    return {
+      tracker,
+      repo: ref.repo,
+      branch,
+      baseBranch: config.defaults.base_branch,
+      ticket: { number: t.number, title: t.title, kind: t.kind },
+      kinds,
+      proposal,
+      secrets,
+      creators,
+    };
+  };
+  const ensurePr = async (
+    proposal?: PullProposal,
+    /** 閉じた PR を、聞かずに通す（実装の最初で、本人が閉じた PR の確認に答えたあと。実装をやり直してから、もう一度聞く） */
+    closedOk = false,
   ) => {
+    if (!autoPr || prKnown) return undefined;
+    const result = await ensurePullRequestWithRetry(
+      prContext(proposal),
+      deps.sleep,
+      (error) =>
+        log(
+          'info',
+          `PR を作れませんでした。もう一度試します: ${plainGitHubError(error, secrets)}`,
+        ),
+    );
+    switch (result.kind) {
+      case 'exists':
+        prKnown = true;
+        prNumber = result.number;
+        return undefined;
+      case 'merged':
+        // マージ済みの PR がある。作るものは無い（あとの手順が、マージ済みとして扱う）
+        prKnown = true;
+        log('info', `PR #${result.number} はマージ済みです。PR は作りません`);
+        return undefined;
+      case 'closed':
+        // 閉じた PR は、本人が断ったものかもしれない。作り直さず、本人に聞く
+        if (closedOk) return undefined;
+        return escalate('pr_closed', prClosedEscalation(result));
+      case 'created':
+        prKnown = true;
+        prNumber = result.number;
+        log(
+          'info',
+          `draft の PR #${result.number} を作りました（${
+            result.identity === 'agent'
+              ? '分身用の GitHub App の身元'
+              : `本人の gh の身元。${result.fallback ?? '分身用の GitHub App が設定されていないため'}`
+          }）: ${result.url}`,
+        );
+        return undefined;
+      case 'no_branch':
+      case 'not_ahead':
+        // 作るものが無い（ブランチが無い、変更が無い）。これまでの扱い（変更なしの完了など）に任せる
+        return undefined;
+      case 'failed':
+        return escalate(
+          'pr_failed',
+          prFailedEscalation(
+            result.error,
+            branch,
+            config.defaults.base_branch,
+            secrets,
+          ),
+        );
+    }
+  };
+
+  /**
+   * 実装の提案（title、body）で、すでにある PR の文を更新する。再実行では、PR を実装の前に既定の文で作るので、
+   * 提案は実装が終わってからでないと使えない。本人が編集した PR は、書き換えない（pull-request.ts の refreshPullText）
+   */
+  const refreshPr = async (proposal: PullProposal | undefined) => {
+    if (!autoPr || !proposal || prNumber === undefined) return;
+    const result = await refreshPullText(prContext(proposal), prNumber);
+    if (result === 'updated')
+      log(
+        'info',
+        `PR #${prNumber} のタイトルと本文を、実装が書いた文に更新しました`,
+      );
+    else if (result === 'edited')
+      log(
+        'info',
+        `PR #${prNumber} は編集されている（またはエージェントが作った）ので、タイトルと本文は書き換えません`,
+      );
+    else if (result === 'failed')
+      log('error', `PR #${prNumber} のタイトルと本文を更新できませんでした`);
+  };
+
+  /** 報告だけの種類（changes: none）はコミットも push もしない決まり。ガードをすり抜けた分を、git で確かめて記録する */
+  const verifyNoDelivery = async (workBranch: string, baseBranch: string) => {
+    const kindLabelName = () => kindName(kinds, (ticket as Ticket).kind);
     try {
       const ahead = (
-        await exec(
-          'git',
-          ['rev-list', '--count', `origin/${baseBranch}..HEAD`],
-          {
-            cwd,
-          },
-        )
+        await git.ticket(['rev-list', '--count', `origin/${baseBranch}..HEAD`])
       ).trim();
       const pushed = (
-        await exec('git', ['ls-remote', '--heads', 'origin', workBranch], {
-          cwd,
-        })
+        await git.root(['ls-remote', '--heads', 'origin', workBranch])
       ).trim();
       if (ahead !== '0')
         log(
           'error',
-          `調査なのに、作業ブランチにコミットが ${ahead} 件あります。内容を確かめてください`,
+          `「${kindLabelName()}」は報告だけの種類なのに、作業ブランチにコミットが ${ahead} 件あります。内容を確かめてください`,
         );
       if (pushed)
         log(
           'error',
-          `調査なのに、作業ブランチ（${workBranch}）が push されています。内容を確かめてください`,
+          `「${kindLabelName()}」は報告だけの種類なのに、作業ブランチ（${workBranch}）が push されています。内容を確かめてください`,
         );
     } catch (error) {
-      log('error', `調査の後の確認ができませんでした: ${String(error)}`);
+      log(
+        'error',
+        `報告だけの種類の後の確認ができませんでした: ${String(error)}`,
+      );
     }
   };
 
+  /** 完了のログに添える、マージについて実際に起きたこと */
+  let landedNote: string | undefined;
+
+  // 同じ実行の中で、実装に戻して片付けさせるのは 1 回だけ。2 回目は本人に聞く（片付かない原因は、リードを回しても変わらない）
+  let unpushedSeen = false;
+  let dirtySeen = false;
   for (let step = 0; step < MAX_STEPS; step++) {
     if (signal.aborted) {
       log('info', '中止しました');
@@ -539,7 +1080,10 @@ export async function runTicket(
     const stage = ticket.stage;
     const scope = scopeFrom(comments, owner);
     if (stage === 'done') {
-      log('done', '完了しました（マージは本人が行います）');
+      log(
+        'done',
+        landedNote ? `完了しました（${landedNote}）` : '完了しました',
+      );
       return 'done';
     }
     // 種類を変えたあとなどで手順に無いステージにいるときは、手順の次のステージへ移す
@@ -556,13 +1100,13 @@ export async function runTicket(
               c.marker?.kind === 'stage' &&
               c.marker.attrs.stage === 'implementation',
           )) &&
-        !answeredEscalation(comments, owner, 'review_gap')
+        !recordedChoice('review_gap', REVIEW_GAP_REPORT_LABEL)
       )
-        return escalate('review_gap', reviewGapEscalation(ticket.kind));
+        return escalate('review_gap', reviewGapEscalation(ticket.kind, kinds));
       const to = nextStage(stage, route);
       log(
         'stage',
-        `${STAGE_LABEL[stage]}は「${KIND_NAME[ticket.kind ?? 'feature']}」の手順に無いので${STAGE_LABEL[to]}に進みます`,
+        `${STAGE_LABEL[stage]}は「${ticket.kind ? kindName(kinds, ticket.kind) : '未判定'}」の手順に無いので${STAGE_LABEL[to]}に進みます`,
       );
       ticket = await tracker.setStage(ticket, to);
       continue;
@@ -591,6 +1135,43 @@ export async function runTicket(
       Math.min(budget - spent, config.claude.run_budget_usd - runSpent),
     );
 
+    // PR が要る段階（実装、レビュー、結果共有）の最初に、PR があることを確かめる。古い状態から再開したチケット
+    // （PR を作れないまま止まったものなど）も、ここで PR ができて先へ進める
+    // 実装は、前に一度動いたあと（再実行）だけ。初めての実装の前に、ブランチも PR も要らない
+    if (
+      autoPr &&
+      route.includes('implementation') &&
+      (stage === 'review' ||
+        stage === 'report' ||
+        (stage === 'implementation' &&
+          comments.some(
+            (c) =>
+              c.author === owner &&
+              c.marker?.kind === 'stage' &&
+              c.marker.attrs.stage === 'implementation',
+          )))
+    ) {
+      const lastAsk = comments.findLast(
+        (c) => c.author === owner && c.marker?.kind === 'escalation',
+      );
+      const lastReason = lastAsk?.marker?.attrs.reason;
+      // 「閉じた PR がある」に「方針を書いて指示する」と答えたときだけ、閉じた PR を聞かずに実装をやり直す（やり直しのあとで、また聞く）。
+      // 「再オープンした」や、選択肢ではない返信は、PR の今の状態を見て、閉じたままならすぐ聞き直す（実装は動かさない）
+      const directedPastClosed =
+        stage === 'implementation' &&
+        lastReason === 'pr_closed' &&
+        recordedChoice('pr_closed', WRITE_LABEL);
+      // 「PR を作れなかった」に「もう一度試す」以外で答えたときは、リードが方針を受け取って動くまで PR を作らない（作るのは、実装のあと）
+      const retryNotChosen =
+        stage === 'implementation' &&
+        lastReason === 'pr_failed' &&
+        !prRetryRequested(comments, owner, chosenFor);
+      const asked = retryNotChosen
+        ? undefined
+        : await ensurePr(undefined, directedPastClosed);
+      if (asked) return asked;
+    }
+
     const repoInstructions = await renderTemplate(workflow.template, {
       ticket: {
         id,
@@ -605,16 +1186,65 @@ export async function runTicket(
       profile: home.profile(),
     });
 
+    // マージの確認に本人が答えたあとは、結果共有をやり直さず、答えに従って着地する
+    const landingRecords = {
+      ticket: id,
+      consultations: home.readJsonl<ConsultationRecord>(
+        'state/consultations.jsonl',
+      ),
+      answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+    };
+    const landingReply =
+      stage === 'report'
+        ? landingAnswer(comments, owner, landingRecords, (kind, text) =>
+            log(kind, text),
+          )
+        : undefined;
     // 前回、ステージのコメントを書いたあとで落ちていたら、リードはやり直さない（7.5）
-    const resumed = resumableStage(comments, stage, owner);
-    if (resumed)
+    // 「PR を作れなかった」確認に「もう一度試す」と答えたときは、実装をやり直さず、PR を作る手順だけをやり直す（上で済んでいる）
+    const resumed = landingReply
+      ? { approved: true }
+      : (resumableStage(comments, stage, owner) ??
+        (stage === 'implementation' &&
+        prRetryRequested(comments, owner, chosenFor)
+          ? { approved: false }
+          : undefined));
+    let pullProposal: PullProposal | undefined;
+    if (resumed && !landingReply)
       log(
         'info',
         `${STAGE_LABEL[stage]}は成果のコメントが済んでいるので、続きから進めます`,
       );
     if (!resumed) {
       log('stage', `${STAGE_LABEL[stage]}を進めています`);
-      const lead = await agent({
+      // 本人が許可した操作は、答えが始めたこの実行のリードにだけ渡す。いまの確認への、アプリが書いた答えのままのものに限る
+      // （答えのあとに本人が別の返信を書いたら、渡さない）
+      const lastAsk = comments.findLast(
+        (c) => c.author === owner && c.marker?.kind === 'escalation',
+      );
+      const lastReply = humanRepliesAfterEscalation(comments, owner).replies.at(
+        -1,
+      );
+      const grantSession = GrantSession.open(
+        home,
+        id,
+        stage,
+        (g) =>
+          lastAsk?.id === g.commentId && lastReply?.id === g.answerCommentId,
+        (text) => log('info', text),
+      );
+      // リードが動く文脈。先に許可を求められた操作も、同じ文脈で判定する
+      const leadGuard =
+        reportsOnly(kinds, ticket.kind) || stage === 'report'
+          ? {
+              ...guardBase,
+              noDelivery: true,
+              noDeliveryReason: reportsOnly(kinds, ticket.kind)
+                ? ('report_only_kind' as const)
+                : ('report' as const),
+            }
+          : guardBase;
+      const lead = await runAgentAs({
         prompt: stagePrompt({
           ticket,
           stage,
@@ -628,16 +1258,22 @@ export async function runTicket(
           scope,
           kind: ticket.kind,
           route,
+          permits: grantSession.entries.map((e) => ({
+            n: e.n,
+            tool: e.tool,
+            input: e.input,
+            ...(e.requested ? { requested: true } : {}),
+          })),
         }),
-        systemAppend: systemAppend(home.profile()),
         cwd: workspace,
+        twinHome: home.dir,
+        git: gitAccess,
         auth: deps.auth,
-        // 調査を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
+        grants: grantSession.entries.length ? grantSession : undefined,
+        // 報告だけの種類を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
         // 届ける操作（コミット、push、PR）だけを止める
-        guard:
-          ticket.kind === 'investigation'
-            ? { ...guardBase, noDelivery: true }
-            : guardBase,
+        // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
+        guard: leadGuard,
         schema: stageSchema(stage) as unknown as Record<string, unknown>,
         maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
         model: config.claude.model,
@@ -645,10 +1281,21 @@ export async function runTicket(
         signal,
         onEvent: onAgentEvent,
       });
+      const grantReport = grantSession.finish();
       record(stage, 'lead', lead);
-      if (ticket.kind === 'investigation')
-        await verifyNoDelivery(workspace, branch, config.defaults.base_branch);
+      if (reportsOnly(kinds, ticket.kind))
+        await verifyNoDelivery(branch, config.defaults.base_branch);
       if (!lead.ok || !isStageOutput(lead.output)) {
+        // 許可した操作を使ったあとで終わったときも、使ったことを Issue に残す（ステージのコメントは書けない）
+        if (grantReport.some((r) => r.status === 'used'))
+          await tracker
+            .comment(ref, grantOnlyComment(stage, grantReport))
+            .catch((e: unknown) =>
+              log(
+                'error',
+                `許可した操作の記録を Issue に書けませんでした: ${String(e)}`,
+              ),
+            );
         if (signal.aborted) return 'canceled';
         if (lead.error === 'error_max_turns') {
           return escalate('max_turns', maxTurnsEscalation(stage, lead.turns));
@@ -660,9 +1307,68 @@ export async function runTicket(
         return 'failed';
       }
       const out: StageOutput = lead.output;
+      pullProposal = parsePullProposal(out.pull_request);
       notes = [];
+      // 画面のチケットの面だけが読む。公開のコメントにも、相談の文脈にも載せない。書けなくてもステージは続ける
+      const summary = parseTicketSummary(out.ticket_summary);
+      if (summary)
+        try {
+          saveTicketSummary(home, {
+            ticket: id,
+            text: summary,
+            stage,
+            at: new Date().toISOString(),
+          });
+        } catch (error) {
+          log(
+            'error',
+            `チケットの要約を保存できませんでした: ${String(error)}`,
+          );
+        }
 
-      await tracker.comment(ref, stageComment(stage, out, `r${step + 1}`));
+      // 分身が試す前に求めた許可は、起きた拒否と同じに、本物のガードで判定する（9.3.1）
+      const requests = classifyRequests(
+        parsePermissionRequests(out.permission_requests),
+        {
+          ctx: { ...leadGuard, twinHome: home.dir },
+          denied: lead.blocked,
+          earlier: earlierRequests(home, id),
+        },
+      );
+      // 依頼を理由にした相談は、1 つのチケットで MAX_REQUESTED_CONSULTATIONS 回まで。超えた分は聞かない。
+      // 聞かなかった依頼は、本人に 1 回だけ伝える（上限の相談、または、ほかの相談に載せる）。伝えたあとの依頼は、本人には聞かず、分身にだけ伝えて落とす
+      const budget = requestBudget(home, id);
+      const overCap = budget.reached ? requests.asks : [];
+      const asks = budget.reached ? [] : requests.asks;
+      const silent = overCap.length > 0 && budget.notified;
+      const settled = [
+        ...requests.settled,
+        ...(silent
+          ? overCap.map((a) => droppedRequestText(String(a.op.input?.command)))
+          : []),
+      ];
+      const capNote = overCap.length
+        ? `\n${overCap
+            .map(
+              (a) =>
+                `- 依頼（${operationLabel(a.op)}）: 許可を求められる回数の上限（${MAX_REQUESTED_CONSULTATIONS} 回）に達したため、${silent ? '聞かずに落としました' : '聞いていません'}`,
+            )
+            .join('\n')}`
+        : '';
+      await tracker.comment(
+        ref,
+        stageComment(
+          stage,
+          out,
+          `r${step + 1}`,
+          grantNote(grantReport) +
+            requests.note +
+            (requests.note || !capNote
+              ? capNote
+              : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`) +
+            ref.repo,
+        ),
+      );
       if (
         out.decision &&
         out.decision.alternatives.length > 0 &&
@@ -676,25 +1382,112 @@ export async function runTicket(
             `d-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
             stage,
             out.decision,
+            ref.repo,
           ),
         );
       }
 
-      // 止めた操作があれば本人に回す（9.3）。AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
-      const blocked = lead.blocked[0];
+      // 止めた操作があれば、分身が何と報告しても本人に回す（9.3）。分身の説明は、本人に見せる情報として付けるだけ。
+      // AI が理由を書いていればそれを使い、無ければ分かることから組み立てる
+      const refused = [
+        ...requests.refused,
+        ...(overCap.length && !silent
+          ? overCap.map((a) => ({
+              command: String(a.op.input?.command ?? ''),
+              label: operationLabel(a.op),
+              purpose: a.report?.purpose ?? '',
+              without: a.report?.without ?? '',
+              reason: `許可を求められる回数の上限（${MAX_REQUESTED_CONSULTATIONS} 回）に達したため、聞いていません`,
+            }))
+          : []),
+      ];
+      const skippedShas = silent
+        ? []
+        : overCap.map((a) => sha256Hex(canonicalJson(a.op.input)));
+      const consult = [
+        ...attachReports(
+          lead.blocked,
+          parseBlockedReports(out.blocked_actions),
+        ),
+        ...asks,
+      ];
       const written = isEscalation(out.escalation) ? out.escalation : undefined;
+      // 止めた操作があるときの相談は、分身が確認を書いていても、必ずプログラムが組む。分身の確認の選択肢は、許可に見えても
+      // 許可を作らない（選んでも、分身はまた止まる）ので使わず、文章だけを「分身の説明」に添える。
+      // 許可の選択肢は、止めた操作が全部「許可できる種類で、ほかの規則に触れない」もので、止めた時点の入力の記録（TWIN_HOME）がある相談にだけ付ける
+      if (consult.length) {
+        const permitCalls = deniedCallsFor(consult.map((k) => k.op));
+        if (written)
+          log(
+            'info',
+            '止めた操作があるので、分身が書いた確認ではなく、止めた操作の全文を見せる確認にします（分身の確認は説明として添えます）',
+          );
+        return escalate(
+          consult[0]!.op.kind,
+          blockedEscalation(stage, consult, out, permitCalls !== undefined, {
+            written,
+            // 全部は許可できないときだけ、単独なら許可できた操作を本人に伝える
+            grantableAlone: permitCalls
+              ? []
+              : consult.flatMap((k, i) =>
+                  deniedCallsFor([k.op]) ? [i + 1] : [],
+                ),
+            refused,
+          }),
+          blockedDetails(consult.map((k) => k.op)),
+          // 画面が「実行前に確認しています」と言えるように、全件が先に求められた操作の確認には印を付ける
+          asks.length === consult.length ? { requested: '1' } : undefined,
+          permitCalls ? { stage, calls: permitCalls } : undefined,
+          {
+            stage,
+            ...(asks.length
+              ? {
+                  requested: asks.map((a) =>
+                    sha256Hex(canonicalJson(a.op.input)),
+                  ),
+                }
+              : {}),
+            ...(skippedShas.length ? { skipped: skippedShas } : {}),
+            declineOption: permitCalls ? 2 : 1,
+            operations: storedOperations(consult.map((k) => k.op)),
+            kinds: consult.map((k) => k.op.kind),
+          },
+        );
+      }
+      if (overCap.length && !silent) {
+        const ops = overCap.map((a) => a.op);
+        return escalate(
+          'request_cap',
+          requestCapEscalation(stage, MAX_REQUESTED_CONSULTATIONS),
+          blockedDetails(ops),
+          { skipped: '1' },
+          undefined,
+          {
+            stage,
+            skipped: skippedShas,
+            declineOption: 1,
+            operations: storedOperations(ops),
+            kinds: ops.map((o) => o.kind),
+          },
+        );
+      }
+      // 聞かずに決まった依頼（許可は要らない、本人が答えた）は、次の実行で分身に伝えて、同じステージをやり直す。1 回の実行で 1 回まで
+      if (
+        settled.length &&
+        out.outcome === 'escalate' &&
+        !rerunForRequests.has(stage)
+      ) {
+        rerunForRequests.add(stage);
+        notes = settled;
+        log(
+          'stage',
+          `${STAGE_LABEL[stage]}を、依頼への答えを伝えてやり直します`,
+        );
+        comments = await getComments();
+        continue;
+      }
       if (written && (out.outcome === 'escalate' || out.outcome === 'wontdo'))
-        return escalate(
-          blocked?.kind ?? (out.outcome === 'wontdo' ? 'wontdo' : 'agent'),
-          written,
-          blocked && blockedDetails(blocked),
-        );
-      if (blocked)
-        return escalate(
-          blocked.kind,
-          blockedEscalation(stage, blocked, out),
-          blockedDetails(blocked),
-        );
+        return escalate(out.outcome === 'wontdo' ? 'wontdo' : 'agent', written);
       if (
         out.outcome === 'escalate' ||
         (out.decision?.confidence === 'low' &&
@@ -708,47 +1501,151 @@ export async function runTicket(
       }
       if (out.outcome === 'wontdo')
         return escalate('wontdo', wontdoEscalation(stage, out));
-      if (out.outcome === 'back') {
+      // 「報告だけで終える」と答えたあとは、同じ確認を聞き直さない。結果共有のリードが手順の外へ戻りたいと言っても、報告をここで完了する
+      const refusedBack =
+        out.outcome === 'back' &&
+        stage === 'report' &&
+        reportOnly() &&
+        !route.includes(out.back_to ?? defaultBack(stage, route));
+      if (refusedBack)
+        log(
+          'info',
+          '報告だけで終えると決まっているので、実装には戻らず、報告を完了します',
+        );
+      if (out.outcome === 'back' && !refusedBack) {
         let to: Stage = out.back_to ?? defaultBack(stage, route);
         // 同じステージに戻ると、同じことを繰り返す。手順の外（記載の修正の ① など）へ広げて戻れるなら戻り、無理なら聞く
         if (to === stage) {
           if (
             route.includes('problem') ||
-            !widenKind(ticket.kind, 'problem', routes)
+            !widenKind(ticket.kind, 'problem', routes, kinds)
           )
             return escalate('no_route', noRouteEscalation(stage, stage));
           to = 'problem';
         }
-        // 調査は変更を届けない。実装を含む種類へ広げるのは、本人に聞いてから
+        // 変更を作らない種類（changes: none）は変更を届けない。実装を含む種類へ広げるのは、本人に聞いてから
         if (
-          ticket.kind === 'investigation' &&
+          reportsOnly(kinds, ticket.kind) &&
           !route.includes(to) &&
-          !answeredEscalation(comments, owner, 'investigation_widen')
+          !widenChosen()
         )
           return escalate(
             'investigation_widen',
-            investigationWidenEscalation(to),
+            investigationWidenEscalation(to, {
+              from: kindName(kinds, ticket.kind),
+              widenTo: kindName(
+                kinds,
+                widenKind(ticket.kind, to, routes, kinds),
+              ),
+            }),
           );
         log('stage', `${STAGE_LABEL[to]}に戻ります`);
         const moved = await goTo(to);
         if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
         ticket = moved;
-        comments = await tracker.getComments(ref);
+        comments = await getComments();
         continue;
       }
     }
 
+    // 実装が push して終わったら、PR が無ければ作る（エージェントが作っていればそれを使う）。作れなければ本人に聞く
+    if (stage === 'implementation' && route.includes('implementation')) {
+      const hadPr = prKnown;
+      const asked = await ensurePr(pullProposal);
+      if (asked) return asked;
+      // 作ったばかりの PR は、すでに提案の文で作ってある。前からある PR だけ、文を更新する
+      if (hadPr) await refreshPr(pullProposal);
+    }
+
     // AI レビュー（10 章）
     if ((stage === 'selection' || stage === 'review') && !resumed?.approved) {
-      comments = await tracker.getComments(ref);
-      // 本人の返信のあとの指摘だけを数える。返信のたびに上限をやり直さないと、返信で再開しても同じ確認がすぐ出る
-      const lastReply = comments.findLastIndex((c) => isOwnerReply(c, owner));
+      comments = await getComments();
+      // 承認は、レビュアーが見たコミットに対するもの。マージの前に、PR の先頭と突き合わせる
+      let reviewedHead: string | undefined;
+      if (stage === 'review') {
+        try {
+          reviewedHead = (await git.ticket(['rev-parse', 'HEAD'])).trim();
+        } catch (error) {
+          log(
+            'error',
+            `レビューするコミットを記録できませんでした: ${String(error)}`,
+          );
+          return 'failed';
+        }
+        // レビュアーの差分の基準を、エージェントが書き換えられるローカルの git だけに任せない
+        try {
+          const base = await checkReviewBase({
+            tracker,
+            git,
+            repo: ref.repo,
+            branch,
+            baseBranch: config.defaults.base_branch,
+            localHead: reviewedHead as string,
+            log: (kind, text) => log(kind, text),
+          });
+          if (base.kind === 'consult')
+            return escalate('review_blocked', base.escalation);
+          if (base.kind === 'unpushed') {
+            if (unpushedSeen)
+              return escalate('review_blocked', base.escalation);
+            unpushedSeen = true;
+            notes = [
+              `作業用のコピーのコミット（${base.local.slice(0, 7)}）が PR の先頭（${base.remote.slice(0, 7)}）と違います。push していないコミットがあれば push してください（force push はしない）。PR の方が進んでいるなら、取り込んでから push してください。`,
+            ];
+            log(
+              'stage',
+              `PR と作業用のコピーが違うので${STAGE_LABEL.implementation}に戻ります`,
+            );
+            const moved = await goTo('implementation');
+            if (!moved)
+              return escalate(
+                'no_route',
+                noRouteEscalation(stage, 'implementation'),
+              );
+            ticket = moved;
+            comments = await getComments();
+            continue;
+          }
+          if (base.kind === 'dirty') {
+            if (dirtySeen)
+              return escalate('review_blocked', dirtyEscalation(base.paths));
+            dirtySeen = true;
+            notes = [
+              ...notes,
+              `作業用のコピーに、コミットしていない変更があります。コミットするか、消してください（レビューはコミットしたものを見ます）: ${base.paths.join('、')}`,
+            ];
+            log(
+              'stage',
+              `コミットしていない変更があるので${STAGE_LABEL.implementation}に戻ります`,
+            );
+            const moved = await goTo('implementation');
+            if (!moved)
+              return escalate(
+                'no_route',
+                noRouteEscalation(stage, 'implementation'),
+              );
+            ticket = moved;
+            comments = await getComments();
+            continue;
+          }
+        } catch (error) {
+          log('error', `レビューの前の確認に失敗しました: ${String(error)}`);
+          return 'failed';
+        }
+      }
+      // 指摘の回数は、「レビューが承認しない」の確認に、本人が選択肢を選んで答えたあとの分だけを数える。
+      // どんな返信でも数え直すと、選んでいない返信や関係ないコメントで、上限が何度でも使える。
+      // 人に回したレビュー（escalate）は、その相談が人の判断なので数えない
+      const chosen = chosenFor('disagreement');
+      const reset = chosen?.recorded ? chosen.reply : undefined;
+      const resetAt = reset ? comments.findIndex((c) => c.id === reset.id) : -1;
       const pastRounds = comments.filter(
         (c, idx) =>
-          idx > lastReply &&
+          idx > resetAt &&
           c.marker?.kind === 'review' &&
           c.marker.attrs.gate === stage &&
-          c.marker.attrs.verdict !== 'approve',
+          c.marker.attrs.verdict !== 'approve' &&
+          c.marker.attrs.verdict !== 'escalate',
       ).length;
       if (pastRounds >= workflow.review.max_rounds) {
         const last = comments.findLast(
@@ -769,7 +1666,7 @@ export async function runTicket(
           ? '選んだ案を AI がレビューしています'
           : '実装を AI がレビューしています',
       );
-      const reviewer = await agent({
+      const reviewer = await runAgentAs({
         prompt: reviewerPrompt({
           ticket,
           gate: stage,
@@ -778,11 +1675,12 @@ export async function runTicket(
           baseBranch: config.defaults.base_branch,
           scope,
         }),
-        systemAppend: systemAppend(home.profile()),
         cwd: workspace,
+        twinHome: home.dir,
+        git: gitAccess,
         auth: deps.auth,
         guard: { ...guardBase, readOnly: true },
-        schema: REVIEW_SCHEMA as unknown as Record<string, unknown>,
+        schema: reviewSchema(stage) as unknown as Record<string, unknown>,
         maxTurns: 30,
         model: config.claude.model,
         maxBudgetUsd: allowance,
@@ -790,7 +1688,7 @@ export async function runTicket(
         onEvent: onAgentEvent,
       });
       record(stage, 'reviewer', reviewer);
-      if (!reviewer.ok || !isReviewOutput(reviewer.output)) {
+      if (!reviewer.ok || !isReviewOutput(reviewer.output, stage)) {
         if (signal.aborted) return 'canceled';
         log(
           'error',
@@ -799,7 +1697,44 @@ export async function runTicket(
         return 'failed';
       }
       const r = reviewer.output;
-      await tracker.comment(ref, reviewComment(stage, r, pastRounds + 1));
+      const posted = await tracker.comment(
+        ref,
+        reviewComment(stage, r, pastRounds + 1, reviewedHead, ref.repo),
+      );
+      // コメントの印は本人のアカウントで書けるので、承認は、分身の本体が書いたことの記録と突き合わせて読む
+      // 承認は、いまある PR の番号にも結びつける（閉じた PR の承認が、同じコミットの別の PR に移らないように）。PR がまだ無いときは結びつけない
+      const approvedPr =
+        stage === 'review'
+          ? (prNumber ??
+            (await tracker
+              .findBranchPulls(ref.repo, branch)
+              .then((ps) => ps.find((p) => p.state === 'open')?.number)
+              .catch((error: unknown) => {
+                // 番号を結べないまま記録する。assist 以外では、結べていない承認は着地で使われず、本人に聞く
+                log(
+                  'error',
+                  `承認に結びつける PR の番号を読めませんでした: ${String(error)}`,
+                );
+                return undefined;
+              })))
+          : undefined;
+      home.appendJsonl('state/approvals.jsonl', {
+        ticket: id,
+        commentId: posted.id,
+        gate: stage,
+        verdict: r.verdict,
+        head: reviewedHead,
+        human_review: r.human_review,
+        ...(approvedPr !== undefined ? { pr: approvedPr } : {}),
+      } satisfies ApprovalRecord);
+      // 画面の「PR を見る」だけが読む。公開のコメントにも、相談の文脈にも載せない
+      if (stage === 'review')
+        saveReviewGroups(home, {
+          ticket: id,
+          commentId: posted.id,
+          head: reviewedHead,
+          groups: parseReviewGroups(r.review_groups),
+        });
       if (r.verdict === 'escalate') {
         return escalate(
           'reviewer',
@@ -816,14 +1751,76 @@ export async function runTicket(
         const moved = await goTo(to);
         if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
         ticket = moved;
-        comments = await tracker.getComments(ref);
+        comments = await getComments();
         continue;
       }
     }
 
     const next = nextStage(stage, route);
+    if (
+      stage === 'report' &&
+      next === 'done' &&
+      route.includes('implementation')
+    ) {
+      let landing: LandingResult;
+      try {
+        landing = await landPullRequest({
+          ref,
+          branch,
+          baseBranch: config.defaults.base_branch,
+          autonomy: config.autonomy,
+          workflow,
+          workspace,
+          owner,
+          comments,
+          tracker,
+          workspaces,
+          exec,
+          git,
+          runSandboxed: (steps, cwd) =>
+            runSandboxedScripts(steps, cwd, {
+              twinHome: home.dir,
+              spawn: deps.sandboxSpawn,
+              signal,
+            }),
+          verifyRoot: home.file('state/verify'),
+          verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
+          onVerified: (record) =>
+            home.appendJsonl('state/verified.jsonl', record),
+          approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
+          consultations: landingRecords.consultations,
+          answers: landingRecords.answers,
+          sleep: deps.sleep,
+          log: (kind, text) => log(kind, text),
+          reply: landingReply,
+        });
+      } catch (error) {
+        log('error', `マージの判断に失敗しました: ${String(error)}`);
+        return 'failed';
+      }
+      if (landing.kind === 'consult')
+        return escalate(
+          landing.reason,
+          landing.escalation,
+          undefined,
+          landing.head ? { head: landing.head } : undefined,
+        );
+      // CI の結果待ち。聞かずに止まり、次の実行が同じ着地を最初から評価する
+      if (landing.kind === 'wait') return 'waiting_ci';
+      if (landing.kind === 'fix' || landing.kind === 'review') {
+        const to: Stage = landing.kind === 'fix' ? 'implementation' : 'review';
+        notes = [landing.note];
+        log('stage', `${STAGE_LABEL[to]}に戻ります`);
+        const moved = await goTo(to);
+        if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
+        ticket = moved;
+        comments = await getComments();
+        continue;
+      }
+      landedNote = landing.note;
+    }
     ticket = await tracker.setStage(ticket, next);
-    comments = await tracker.getComments(ref);
+    comments = await getComments();
   }
   log(
     'info',

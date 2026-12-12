@@ -1,0 +1,363 @@
+name: release
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only main shares the release group; a manual run from another ref fails in check without queueing behind it.
+  group: ${{ github.ref == 'refs/heads/main' && 'release' || format('release-{0}', github.ref) }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      # write is only needed to see draft releases; this job writes nothing.
+      contents: write
+      # read the settings of the signing and release environments
+      actions: read
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The version before the push is compared below; a push can carry several commits.
+          fetch-depth: 0
+      - name: Decide whether to release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RELEASE_REVIEWER: n-seiji
+        run: |
+          set -eu
+          # package.json changes with every dependency update, and releases need the signing secrets.
+          # Releases stay off until a maintainer sets the RELEASE_ENABLED repository variable (see docs/releasing.md).
+          if [ "$RELEASE_ENABLED" != true ]; then
+            echo "release disabled (set the RELEASE_ENABLED repository variable to true)"
+            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          [ "$GITHUB_REF" = refs/heads/main ] \
+            || { echo "releases run from main only, not $GITHUB_REF" >&2; exit 1; }
+          version="$(node -p 'require("./package.json").version')"
+          [ -n "$version" ] || { echo "version not found in package.json" >&2; exit 1; }
+          printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "version '$version' is not X.Y.Z" >&2; exit 1; }
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # Any API error fails the job; only a real 404 means the tag is absent.
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | "\(.tag_name) \(.draft)"')"
+          if printf '%s\n' "$releases" | cut -d' ' -f1 | grep -Fxq -- "$tag"; then
+            echo "$tag already has a release or draft; nothing to do"
+            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2>&1)"; then
+            echo "$tag already has a git tag; nothing to do"
+            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          elif ! printf '%s' "$out" | grep -q 'HTTP 404'; then
+            echo "could not check the tag $tag: $out" >&2; exit 1
+          fi
+          # This version is unreleased. A manual run releases it (the first release). A push releases it when
+          # it changed the version, or when the repo has released before: then a push that finds the current
+          # version unreleased (a bump whose run was cancelled or rejected, say) starts it. Before the first
+          # release a dependency update must not start one, so only a real bump does.
+          if [ "$EVENT_NAME" = push ]; then
+            before="$(git show "$BEFORE_SHA:package.json" 2>/dev/null | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version' 2>/dev/null || true)"
+            if ! printf '%s' "$before" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "could not read an X.Y.Z version before this push ($BEFORE_SHA); treating the version as unchanged"
+              before=""
+            fi
+            if [ "$before" != "$version" ] && [ -n "$before" ]; then
+              echo "version changed from $before to $version"
+            elif printf '%s\n' "$releases" | grep -Fq ' false'; then
+              echo "$tag is unreleased and the repo has released before; releasing"
+            else
+              echo "version is unchanged and there is no release yet; nothing to release (run the workflow manually for the first release)"
+              echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          # Refuse to build if the approval gate or the secrets' environment is not configured as documented.
+          fail() { echo "$1 (run scripts/setup-release-env.sh)" >&2; exit 1; }
+          for env_name in release signing; do
+            info="$(gh api "repos/$GITHUB_REPOSITORY/environments/$env_name")" || fail "could not read the $env_name environment"
+            [ "$(printf '%s' "$info" | jq -r '.deployment_branch_policy.custom_branch_policies')" = true ] \
+              || fail "the $env_name environment must use custom deployment branch policies"
+            policies="$(gh api "repos/$GITHUB_REPOSITORY/environments/$env_name/deployment-branch-policies" --jq '.branch_policies[] | "\(.type) \(.name)"')" \
+              || fail "could not read the deployment branch policies of $env_name"
+            [ "$policies" = "branch main" ] || fail "the $env_name environment must deploy from the main branch only"
+          done
+          release_env="$(gh api "repos/$GITHUB_REPOSITORY/environments/release")"
+          [ "$(printf '%s' "$release_env" | jq -r '.can_admins_bypass')" = false ] \
+            || fail "the release environment must not let admins bypass its rules"
+          reviewers="$(printf '%s' "$release_env" | jq -r '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] | sort | join(",")')"
+          [ "$reviewers" = "$RELEASE_REVIEWER" ] \
+            || fail "the release environment's required reviewers must be exactly $RELEASE_REVIEWER, not '$reviewers'"
+          echo "$tag is new; releasing"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+  # Runs third-party code (pnpm install, Forge) with no secrets and a read-only token. It never signs.
+  build:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - run: corepack enable && pnpm --version
+      - run: pnpm install --frozen-lockfile
+      - name: Package the unsigned app
+        run: pnpm package
+      - name: Zip the app
+        run: |
+          set -eu
+          # ditto keeps the symlinks and permissions Electron's frameworks rely on.
+          mkdir -p unsigned
+          ditto -c -k --keepParent out/twin-darwin-arm64/twin.app unsigned/twin-unsigned.zip
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: unsigned-app
+          path: unsigned/twin-unsigned.zip
+          if-no-files-found: error
+          compression-level: 0
+          # Artifacts of a public repo can be downloaded by anyone signed in to GitHub.
+          retention-days: 1
+
+  # Holds the signing and notarization secrets and creates the draft release. It runs only scripts/ and build/ of the
+  # commit being released: no node, no pnpm, no dependencies. The signed zip never becomes an Actions artifact
+  # (artifacts of a public repo are downloadable by anyone signed in); it goes straight into the draft.
+  sign:
+    needs: [check, build]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    # Only main can deploy to it (scripts/setup-release-env.sh).
+    environment: signing
+    permissions:
+      # write: create the draft release. actions: write: delete the unsigned artifact at the end.
+      contents: write
+      actions: write
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check signing and notarization secrets
+        env:
+          P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          set -eu
+          # A release is always signed and notarized; there is no ad-hoc fallback.
+          if [ -z "$P12_BASE64" ] || [ -z "$P12_PASSWORD" ] || [ -z "$KEY_ID" ] \
+            || [ -z "$ISSUER_ID" ] || [ -z "$KEY_P8_BASE64" ]; then
+            echo "release needs DEVELOPER_ID_P12_BASE64, DEVELOPER_ID_P12_PASSWORD, ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8_BASE64 as secrets of the signing environment (gh secret set NAME --env signing)" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: unsigned-app
+          path: unsigned
+      - name: Import Developer ID certificate
+        env:
+          P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -eu
+          keychain="$RUNNER_TEMP/twin-signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          echo "::add-mask::$keychain_password"
+          echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          p12="$RUNNER_TEMP/developer-id.p12"
+          (umask 077; printf '%s' "$P12_BASE64" | base64 --decode > "$p12")
+          security import "$p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          existing="$(security list-keychains -d user | sed 's/^ *"//; s/"$//')"
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$keychain" $existing
+          security default-keychain -d user -s "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^ *[0-9]*) [0-9A-F]* "\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+          [ -n "$identity" ] || { echo "no 'Developer ID Application' identity in the imported certificate" >&2; exit 1; }
+          # Keep the signer's name and Team ID out of the public logs, including the env shown for later steps.
+          team="$(printf '%s' "$identity" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')"
+          name="${identity#Developer ID Application: }"; name="${name% (*}"
+          echo "::add-mask::$identity"
+          [ -z "$team" ] || echo "::add-mask::$team"
+          [ -z "$name" ] || echo "::add-mask::$name"
+          echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Sign
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/app"
+          rm -rf "$work"; mkdir -p "$work"
+          ditto -x -k unsigned/twin-unsigned.zip "$work"
+          scripts/sign-app.sh "$work/twin.app"
+      - name: Notarize and staple
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          set -eu
+          export ASC_KEY_P8="$RUNNER_TEMP/AuthKey.p8"
+          (umask 077; printf '%s' "$KEY_P8_BASE64" | base64 --decode > "$ASC_KEY_P8")
+          work="$RUNNER_TEMP/app"
+          ditto -c -k --keepParent "$work/twin.app" "$RUNNER_TEMP/twin-notarize.zip"
+          scripts/notarize.sh "$RUNNER_TEMP/twin-notarize.zip"
+          xcrun stapler staple "$work/twin.app"
+      - name: Zip the stapled app
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -eu
+          # macos-latest is arm64, so this is an Apple Silicon build.
+          mkdir -p dist
+          ditto -c -k --keepParent "$RUNNER_TEMP/app/twin.app" "dist/twin-${TAG#v}-arm64.app.zip"
+      - name: Verify signatures
+        run: |
+          set -eu
+          check="$RUNNER_TEMP/verify-app"
+          rm -rf "$check"; mkdir -p "$check"
+          ditto -x -k dist/twin-*.app.zip "$check"
+          codesign --verify --deep --strict --verbose=2 "$check/twin.app"
+          xcrun stapler validate "$check/twin.app"
+          spctl --assess --type execute --verbose=4 "$check/twin.app" > "$RUNNER_TEMP/spctl.txt" 2>&1 || true
+          grep -q 'source=Notarized Developer ID' "$RUNNER_TEMP/spctl.txt" \
+            || { echo "Gatekeeper does not accept the app as notarized Developer ID" >&2; exit 1; }
+          echo "Gatekeeper: notarized Developer ID"
+      - name: Checksums
+        id: sums
+        run: |
+          cd dist
+          for f in twin-*.app.zip; do shasum -a 256 "$f" > "$f.sha256"; done
+          # publish checks the draft against these, not against the .sha256 files next to them.
+          { echo "sums<<EOF"; cat ./*.sha256; echo EOF; } >> "$GITHUB_OUTPUT"
+      - name: Tag must not exist yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -eu
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" 2>&1)"; then
+            echo "the git tag $TAG already exists" >&2; exit 1
+          elif ! printf '%s' "$out" | grep -q 'HTTP 404'; then
+            echo "could not check the tag $TAG: $out" >&2; exit 1
+          fi
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -eu
+          files=(dist/*.app.zip dist/*.app.zip.sha256)
+          # Retried: a transient API error (HTTP 500) here should not cost a full rebuild and notarization.
+          # The release list (drafts included) decides: no entry creates the draft, a draft gets its uploads
+          # finished, a published release stops the job. An API error never counts as "absent", so a second
+          # draft is never created. TAG is vX.Y.Z (checked by the check job), so it is safe inside the filter.
+          for attempt in 1 2 3; do
+            if state="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .draft")"; then
+              case "$state" in
+                # The tag does not exist yet; GitHub creates it at --target when the draft is published.
+                "") gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --generate-notes && exit 0 ;;
+                true) gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber && exit 0 ;;
+                *) echo "release $TAG is already published or listed twice" >&2; exit 1 ;;
+              esac
+            fi
+            echo "draft release attempt $attempt failed" >&2
+            [ "$attempt" -eq 3 ] || sleep $((attempt * 20))
+          done
+          exit 1
+      - name: Remove signing keychain and keys
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ]; then security delete-keychain "$KEYCHAIN_PATH" || true; fi
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8"
+      - name: Delete the unsigned app artifact
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
+
+  publish:
+    needs: [check, sign]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download draft release assets
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+      - name: Verify the draft is what sign made
+        env:
+          SUMS: ${{ needs.sign.outputs.sums }}
+        run: |
+          set -eu
+          expected="$RUNNER_TEMP/expected.sha256"
+          printf '%s\n' "$SUMS" > "$expected"
+          cd dist
+          shasum -a 256 -c "$expected"
+          # Nothing but the zip and its .sha256 may be in the draft.
+          want="$({ awk '{print $2}' "$expected"; awk '{print $2 ".sha256"}' "$expected"; } | sort)"
+          [ "$(find . -mindepth 1 -maxdepth 1 | sed 's#^\./##' | sort)" = "$want" ] \
+            || { echo "the draft's files differ from the ones sign made" >&2; exit 1; }
+          [ "$(cat ./*.sha256 | sort)" = "$(sort "$expected")" ] \
+            || { echo "the draft's .sha256 files differ from the ones sign made" >&2; exit 1; }
+      - name: Tag must not exist yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -eu
+          # Checked before attesting too: the attestation goes to the public Sigstore log.
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" 2>&1)"; then
+            echo "the git tag $TAG appeared during approval; not publishing" >&2; exit 1
+          elif ! printf '%s' "$out" | grep -q 'HTTP 404'; then
+            echo "could not check the tag $TAG: $out" >&2; exit 1
+          fi
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.app.zip
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -eu
+          # Publishing creates the tag; refuse if someone made it while we waited for approval.
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" 2>&1)"; then
+            echo "the git tag $TAG appeared during approval; not publishing" >&2; exit 1
+          elif ! printf '%s' "$out" | grep -q 'HTTP 404'; then
+            echo "could not check the tag $TAG: $out" >&2; exit 1
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

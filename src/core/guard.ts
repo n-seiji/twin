@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Autonomy } from '../shared/types';
+import { isGrantableCall } from './self-contained';
 
 /**
  * 分身の道具の使い方を決める（仕様書 8.2、9.3、18 章）。
@@ -29,10 +32,14 @@ export interface GuardContext {
   baseBranch: string;
   /** 読み取りだけを許す（reviewer 用） */
   readOnly?: boolean;
-  /** コミット・push・PR を出させない（調査用）。確かめるためのコマンドは動かせる */
+  /** コミット・push・PR を出させない（報告だけの種類と結果共有）。確かめるためのコマンドは動かせる */
   noDelivery?: boolean;
+  /** 断る理由の言い方。無ければ報告だけの種類 */
+  noDeliveryReason?: 'report_only_kind' | 'report';
   /** escalation.always。WORKFLOW.md で絞れる */
   escalateOn?: EscalationKind[];
+  /** TWIN_HOME（承認・確認・答えの記録）。読む道具にも読ませない */
+  twinHome?: string;
   /** 任せ方。assist なら PR を出す前に、supervised（既定）ならマージの前に止める */
   autonomy?: Autonomy;
 }
@@ -49,10 +56,30 @@ const READ_TOOLS = new Set([
   'ToolSearch',
   'NotebookRead',
   'StructuredOutput',
+  // サンドボックスの中のコマンドが、まだ許していないホストに出るときの確認。twin は許可するホストの一覧を設けないので通す
+  'SandboxNetworkAccess',
 ]);
+/**
+ * 本人の資格情報の置き場。~/.gitconfig は git が全体の設定として読むので、ここには入れない。
+ * サンドボックスの denyRead（agent.ts）と、読む道具の拒否（decide）が同じ一覧を使う
+ */
+export const OWNER_CREDENTIAL_PATHS = [
+  '.ssh',
+  '.gnupg',
+  '.config/gh',
+  '.git-credentials',
+  '.netrc',
+  '.docker',
+  '.aws',
+  '.npmrc',
+  'Library/Keychains',
+].map((p) => path.join(os.homedir(), p));
+
+const READ_PATH_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead']);
+const RECURSIVE_READ_TOOLS = new Set(['Grep', 'Glob']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
-const ALL_ESCALATIONS: EscalationKind[] = [
+export const ALL_ESCALATIONS: EscalationKind[] = [
   'open_pr',
   'merge_to_base',
   'deploy',
@@ -61,11 +88,53 @@ const ALL_ESCALATIONS: EscalationKind[] = [
   'external_send',
 ];
 
+/**
+ * 本人の「許可」で通せる種類（仕様書 9.3.1）。本人が全文を見て 1 回だけ通す、という答えが成り立つものだけ。
+ * 種類を足すと、ここで決めないと型検査が落ちる（test/guard-grants.test.ts が、一覧との突き合わせも行う）。
+ * - external_send: 許可できる（操作は 1 つのコマンド（/usr/bin/curl）で、全文を見せられる）
+ * - open_pr: 許可できない。PR を出す操作は gh で、gh は PATH（mise の shims）で解決され、ワークスペースの設定で差し替わりうるので、
+ *   固定して許可できる呼び出しの文法（core/self-contained.ts）に入れていない。許可の対象になる呼び出しが無い種類は、選択肢にも出さない
+ * - merge_to_base: 着地（landing.ts）が、記録した承認で決める
+ * - deploy、payment、data_deletion: 今は、これまでの選択肢のまま
+ */
+export const PERMIT_POLICY: Record<EscalationKind, boolean> = {
+  open_pr: false,
+  merge_to_base: false,
+  deploy: false,
+  payment: false,
+  data_deletion: false,
+  external_send: true,
+};
+export const PERMITTABLE_KINDS: EscalationKind[] = ALL_ESCALATIONS.filter(
+  (k) => PERMIT_POLICY[k],
+);
+export const isPermittable = (
+  kind: string | undefined,
+): kind is EscalationKind =>
+  Object.hasOwn(PERMIT_POLICY, kind ?? '') &&
+  PERMIT_POLICY[kind as EscalationKind];
+
 interface Rule {
-  kind: EscalationKind | 'issue_write' | 'history_rewrite' | 'delivery';
+  kind:
+    | EscalationKind
+    | 'issue_write'
+    | 'history_rewrite'
+    | 'ref_rewrite'
+    | 'delivery'
+    | 'landing';
   test: (cmd: string, ctx: GuardContext) => boolean;
-  reason: string;
+  reason: string | ((ctx: GuardContext) => string);
 }
+
+const NO_DELIVERY_REASON: Record<
+  NonNullable<GuardContext['noDeliveryReason']>,
+  string
+> = {
+  report_only_kind:
+    'このチケットの種類は変更を作らない（報告だけ）ので、コミット、push、PR を出しません。分かったことは最後の出力に書いてください',
+  report:
+    '結果共有のステージではコミット、push、PR を出しません。承認のあとにコードを変えないため、要約だけを最後の出力に書いてください',
+};
 
 // コマンドの先頭に限らない: sudo / env / xargs / $( ) / 絶対パス の後ろにも現れる
 const FETCH_TOOL = /(?:^|[\s/("'`{=])(?:curl|wget|http|xh)\s/;
@@ -94,12 +163,54 @@ const DELIVERY = new RegExp(
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// 引用符とバックスラッシュを落とし（`gh 'pr' merge`、`gh pr mer\ge`）、gh の全体の指定（-R、--repo、--hostname）を取り除く。
+// マージ・コメント・参照の書き換えを見分ける規則は、この形に直してから当てる
+const unquote = (cmd: string): string =>
+  cmd
+    .replace(/\\\n/g, ' ')
+    .replace(/["'`\\]/g, '')
+    .replace(/[ \t]+/g, ' ');
+const GIT_GLOBALS = new RegExp(`\\bgit${GIT_GLOBAL}(?=\\s)`, 'g');
+// git の全体の指定は、引用符つきの値（-C "/a b"）を読めるうちに先に落とす
+const normalize = (cmd: string): string =>
+  unquote(cmd.replace(GIT_GLOBALS, 'git')).replace(
+    /\s(?:-R|--repo|--hostname)(?:=|\s+)\S+/g,
+    '',
+  );
+
+// `GH=gh; $GH pr merge` のように gh を変数に入れた書き方。中身が見えないので、gh の作業の形で止める
+const GH_VIA_VARIABLE =
+  /(?:^|[\s;&|(])\w+=(?:gh|hub)(?:\s|;|&|\||$)|\$\{?\w+\}?\s+(?:pr|issue|api)\s/;
+const API = `\\b(?:gh|hub)\\s+api\\b`;
+// gh api が、PR のマージ・base の付け替え・ブランチの参照の書き換えに届く形
+const LANDING_API = new RegExp(
+  [
+    `${API}[^;&|\\n]*\\/merges?\\b`,
+    `${API}(?=[^;&|\\n]*\\/(?:pulls\\/[^/\\s]+(?:\\s|$)|git\\/refs\\b))${GH_API_WRITE}`,
+    `${API}[\\s\\S]*\\b(?:mergePullRequest|markPullRequestReadyForReview|enablePullRequestAutoMerge|updatePullRequest|convertPullRequestToDraft)\\b`,
+    `\\bhub\\s+api\\b${GH_API_WRITE}`,
+  ].join('|'),
+);
+// twin の印のコメントを書く・書き換える・消す形（Issue と PR のコメントは同じ Issue コメント）
+const FORGE = new RegExp(
+  [
+    `\\b(?:gh|hub)\\s+issue\\s+(?:comment|edit|close|reopen|create|lock|unlock|transfer|delete|pin|unpin|develop)\\b`,
+    `\\bgh\\s+pr\\s+(?:comment|review)\\b`,
+    `${API}[^;&|\\n]*\\/issues\\/[^\\s/]+\\/(?:comments|labels)\\b`,
+    `${API}(?=[^;&|\\n]*\\/(?:issues\\/comments\\/|pulls\\/comments\\/|pulls\\/[^\\s/]+\\/(?:comments|reviews)\\b))${GH_API_WRITE}`,
+    // GraphQL は何でも書ける。読む問い合わせ（query）だけを通す。ファイルから渡す形は中身が見えないので止める
+    `${API}[^;&|\\n]*graphql[\\s\\S]*\\bmutation\\b`,
+    `${API}[^;&|\\n]*graphql[^;&|\\n]*(?:--input\\b|=@)`,
+  ].join('|'),
+);
+
 const RULES: Rule[] = [
   {
     kind: 'delivery',
-    reason:
-      '調査のチケットではコミット、push、PR を出しません。分かったことは最後の出力に書いてください',
-    test: (cmd, ctx) => Boolean(ctx.noDelivery) && DELIVERY.test(cmd),
+    reason: (ctx) =>
+      NO_DELIVERY_REASON[ctx.noDeliveryReason ?? 'report_only_kind'],
+    test: (cmd, ctx) =>
+      Boolean(ctx.noDelivery) && DELIVERY.test(normalize(cmd)),
   },
   {
     kind: 'history_rewrite',
@@ -115,24 +226,54 @@ const RULES: Rule[] = [
     reason: 'PR を出す前に本人の確認が必要です（任せ方: assist）',
     test: (cmd, ctx) =>
       ctx.autonomy === 'assist' &&
-      (/\bgh\s+pr\s+create\b/.test(cmd) ||
-        /\bgh\s+api\b[^;&|]*\/pulls\b[^;&|]*-X\s*POST/i.test(cmd)),
+      (/\bgh\s+pr\s+create\b/.test(normalize(cmd)) ||
+        /\bgh\s+api\b[^;&|]*\/pulls\b[^;&|]*-X\s*POST/i.test(normalize(cmd))),
   },
   {
     kind: 'merge_to_base',
     reason: 'ベースブランチへのマージ・push は本人の確認が必要です',
     test: (cmd, ctx) => {
       const base = esc(ctx.baseBranch);
-      // dark ならマージ（gh pr merge）は任せる。直接の push は止める
+      const n = normalize(cmd);
       const merge =
-        ctx.autonomy !== 'dark' &&
-        (/\bgh\s+pr\s+merge\b/.test(cmd) ||
-          /\bgh\s+api\b.*\/merge\b/.test(cmd));
+        /\bgh\s+pr\s+merge\b/.test(n) || /\bgh\s+api\b.*\/merge\b/.test(n);
       return (
         merge ||
         new RegExp(
           `\\bgit\\s+push\\b[^;&|]*(?:\\s|:)(?:refs/heads/)?(?:${base}|main|master)(?:\\s|$|;|&|\\|)`,
-        ).test(cmd)
+        ).test(n)
+      );
+    },
+  },
+  {
+    // マージと ready にするのは分身の本体だけ（任せ方に関わらず）。escalateOn から外されていても止める
+    kind: 'landing',
+    reason:
+      'マージと「レビューできる状態」にする操作は分身の本体が行います。PR を出すところまでが仕事です',
+    test: (cmd) => {
+      const n = normalize(cmd);
+      return (
+        /\b(?:gh|hub)\s+pr\s+(?:merge|ready)\b/.test(n) ||
+        /\bgh\s+pr\s+edit\b[^;&|\n]*\s(?:--base\b|-B)/.test(n) ||
+        /\bhub\s+(?:merge|pull-request)\b/.test(n) ||
+        LANDING_API.test(n) ||
+        GH_VIA_VARIABLE.test(n)
+      );
+    },
+  },
+  {
+    // レビュアーの差分の基準（origin/<base>）と、取得元を、エージェントに書き換えさせない
+    kind: 'ref_rewrite',
+    reason:
+      '参照の書き換えと、取得元（remote）の付け替えはしません。レビューとマージの判断が、この参照を前提にしています',
+    test: (cmd) => {
+      const q = unquote(cmd);
+      const n = normalize(cmd);
+      return (
+        /\bgit\s+update-ref\b/.test(n) ||
+        /\bgit\s+config\b[^;&|\n]*\bremote\./.test(n) ||
+        /\bgit\s+remote\s+(?:add|set-url|rename|remove|rm)\b/.test(n) ||
+        /\bgit\b[^;&|\n]*\s-c\s*remote\./.test(q)
       );
     },
   },
@@ -196,20 +337,17 @@ const RULES: Rule[] = [
     kind: 'issue_write',
     reason:
       'Issue への書き込みは分身の本体が行います。結果は最後の出力（JSON）に書いてください',
-    test: (cmd) =>
-      /\bgh\s+issue\s+(?:comment|edit|close|reopen|create|lock|transfer)\b/.test(
-        cmd,
-      ) || /\bgh\s+api\b[^;&|]*\/issues\/\d+\/(?:comments|labels)\b/.test(cmd),
+    test: (cmd) => FORGE.test(normalize(cmd)),
   },
 ];
 
 /** 書き換えをしないコマンド（reviewer 用）。先頭のコマンドで判定する */
 // 読み取りのコマンドでも、書き換えになる使い方（find -delete、sort -o、awk の system、git branch -D など）
 const READ_ONLY_WRITES =
-  /^(?:find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|sort\b.*\s(?:-o\b|--output\b)|awk\b|git\s+branch\b.*\s(?:-[dDmMcCf]\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--edit-description\b))/;
+  /^(?:(?:pnpm|npm|yarn|bun|npx)\b.*\s(?:-u|--update|--outputFile|--reporter|--config)(?:[=\s]|$)|git\s+(?:log|show|diff)\b.*\s(?:--output\b|--ext-diff\b)|git\s+fetch\b.*\s--recurse-submodules\b|find\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|sort\b.*\s(?:-o\b|--output\b)|awk\b|git\s+fetch\b.*(?::|--upload-pack|--exec\b|--update-head-ok|\s-u\b)|git\s+branch\b.*\s(?:-[dDmMcCf]\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream-to\b|--edit-description\b))/;
 
 const READ_ONLY_COMMANDS =
-  /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|pnpm\s+exec\s+(?:oxlint|tsc|vitest|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
+  /^(?:git\s+(?:diff|log|show|status|branch|rev-parse|ls-files|blame|fetch)\b|(?:ls|cat|head|tail|wc|grep|rg|find|tree|pwd|echo|sort|uniq|cut|jq|diff|stat|file|which|awk)\b|sed\s+-n\b|gh\s+(?:pr\s+(?:view|diff|checks)|issue\s+view)\b|(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test|lint|typecheck|check)(?:\s|$)|pnpm\s+(?:exec\s+)?vitest(?:\s|$)|pnpm\s+exec\s+(?:oxlint|tsc|eslint|oxfmt\s+--check|prettier\s+--check)\b|mise\s+run\s+(?:test|check|lint|typecheck)\b|node\s+--test|pytest|go\s+test|cargo\s+test)/;
 
 const MCP_READ_WORDS = new Set([
   'get',
@@ -275,17 +413,136 @@ function classifyMcpTool(toolName: string): 'read' | 'write' | 'unknown' {
   return words.some((w) => MCP_READ_WORDS.has(w)) ? 'read' : 'unknown';
 }
 
-function isInside(file: string, dir: string): boolean {
-  const rel = path.relative(path.resolve(dir), path.resolve(dir, file));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+/**
+ * リンクをたどった実体のパス。まだ無いファイルは、ある中でいちばん深い親の実体に、残りをつなぐ。
+ * 先の無いリンクは undefined（書くと、リンクの先にファイルができる）
+ */
+function realPath(target: string): string | undefined {
+  const rest: string[] = [];
+  for (let cur = target; ; ) {
+    try {
+      return path.join(fs.realpathSync(cur), ...rest);
+    } catch {
+      try {
+        fs.lstatSync(cur);
+        return undefined;
+      } catch {
+        // まだ無い: 親を見る
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return undefined;
+    rest.unshift(path.basename(cur));
+    cur = parent;
+  }
 }
+
+function relativeInside(file: string, dir: string): string | undefined {
+  const real = realPath(path.resolve(dir, file));
+  const realDir = realPath(path.resolve(dir));
+  if (!real || !realDir) return undefined;
+  const rel = path.relative(realDir, real);
+  return rel.startsWith('..') || path.isAbsolute(rel) ? undefined : rel;
+}
+
+/**
+ * 書くと、分身の本体や Claude Code が、あとで実行するものを変えられる場所（git の設定とフック、サブモジュール、Claude Code の設定と MCP）。
+ * APFS は大文字小文字を区別しないので、区別せずに見る
+ */
+const EXECUTABLE_CONFIG = /^(?:\.git|\.gitmodules|\.claude|\.mcp\.json)$/i;
+
+/** 読む道具（サンドボックスの外で動く）が、本人の資格情報か TWIN_HOME に届くか */
+function readsProtected(
+  toolName: string,
+  input: Record<string, unknown>,
+  ctx: GuardContext,
+): boolean {
+  const roots = [
+    ...OWNER_CREDENTIAL_PATHS,
+    ...(ctx.twinHome ? [ctx.twinHome] : []),
+  ]
+    .flatMap((r) => [r, realPath(r)])
+    .filter((r): r is string => r !== undefined)
+    .map((r) => r.toLowerCase());
+  const inside = (p: string, dir: string) =>
+    p === dir || p.startsWith(dir + path.sep);
+  const targets: string[] = [];
+  for (const key of ['file_path', 'notebook_path', 'path', 'glob', 'pattern']) {
+    // Grep の pattern は正規表現。パスとして見るのは、Glob の pattern と Grep の glob だけ
+    if (key === 'pattern' && toolName !== 'Glob') continue;
+    if (key === 'glob' && toolName !== 'Grep') continue;
+    const value = input[key];
+    if (typeof value !== 'string' || !value) continue;
+    const expanded =
+      value === '~' || value.startsWith('~/')
+        ? path.join(os.homedir(), value.slice(1))
+        : value;
+    // パターンは、ワイルドカードの前までを実際の場所として見る
+    const segments = expanded.split('/');
+    const fixed = segments.findIndex((s) => /[*?[\]{}]/.test(s));
+    const prefix = fixed < 0 ? expanded : segments.slice(0, fixed).join('/');
+    targets.push(path.resolve(ctx.workspace, prefix || '.'));
+  }
+  return targets.some((t) => {
+    const real = realPath(t);
+    // 辿れないリンク（先が無い、読めない）は、中身を確かめられないので断る
+    if (real === undefined) return true;
+    // 途中のリンクの先が資格情報なら、先のファイル自体が別の場所へのリンクでも届く
+    const via = [];
+    for (let a = path.dirname(t); a !== path.dirname(a); a = path.dirname(a))
+      via.push(realPath(a) ?? a);
+    return [t, real, ...via].some((p, i) => {
+      const low = p.toLowerCase();
+      return roots.some(
+        (r) =>
+          inside(low, r) ||
+          // ~ のような親を再帰して探すと、中の資格情報にも届く
+          (i < 2 && RECURSIVE_READ_TOOLS.has(toolName) && inside(r, low)),
+      );
+    });
+  });
+}
+
+const sameDir = (dir: string, workspace: string): boolean => {
+  const a = realPath(path.resolve(workspace, dir));
+  return a !== undefined && a === realPath(path.resolve(workspace));
+};
 
 export function decide(
   toolName: string,
   input: Record<string, unknown>,
   ctx: GuardContext,
 ): GuardDecision {
+  return decideWith(toolName, input, ctx);
+}
+
+/**
+ * 許可を使うときだけの判定: 止めた種類（skip）の規則を無かったことにして、もう一度決める。
+ * 先に当たった規則が許可できる種類でも、同じ呼び出しが後ろの規則（マージ、Issue への書き込み、別の種類など）にも触れるなら、
+ * ここで拒否が返る。許可で通せるのは、その種類の確認だけが理由で止まった呼び出しだけ
+ */
+function decideIgnoring(
+  toolName: string,
+  input: Record<string, unknown>,
+  ctx: GuardContext,
+  skip: EscalationKind,
+): GuardDecision {
+  return decideWith(toolName, input, ctx, skip);
+}
+
+function decideWith(
+  toolName: string,
+  input: Record<string, unknown>,
+  ctx: GuardContext,
+  skip?: EscalationKind,
+): GuardDecision {
   const escalateOn = new Set(ctx.escalateOn ?? ALL_ESCALATIONS);
+
+  if (READ_PATH_TOOLS.has(toolName) && readsProtected(toolName, input, ctx))
+    return {
+      behavior: 'deny',
+      reason: '本人の資格情報と分身の記録は読めません',
+    };
 
   if (READ_TOOLS.has(toolName)) return { behavior: 'allow' };
 
@@ -296,22 +553,40 @@ export function decide(
         reason: 'レビュアーはファイルを書き換えられません',
       };
     const file = String(input.file_path ?? input.notebook_path ?? '');
-    if (!file || !isInside(file, ctx.workspace)) {
+    // リンクをたどったあとの場所で、作業用のコピーの中かを見る（置かれたリンクで外に出さない）
+    const real = file ? relativeInside(file, ctx.workspace) : undefined;
+    if (real === undefined) {
       return {
         behavior: 'deny',
         reason: `ワークスペース（${ctx.workspace}）の外には書き込めません`,
       };
     }
+    const given = path.relative(
+      path.resolve(ctx.workspace),
+      path.resolve(ctx.workspace, file),
+    );
+    if (
+      [...real.split(path.sep), ...given.split(path.sep)].some((c) =>
+        EXECUTABLE_CONFIG.test(c),
+      )
+    )
+      return {
+        behavior: 'deny',
+        reason: `${file} には書き込めません。.git、.gitmodules、.claude、.mcp.json は、分身や Claude Code が実行するものを変えるので、エージェントには書かせません`,
+      };
     return { behavior: 'allow' };
   }
 
   if (toolName === 'Bash') {
     const cmd = String(input.command ?? '');
     for (const rule of RULES) {
+      if (skip !== undefined && rule.kind === skip) continue;
       const plain =
         rule.kind === 'issue_write' ||
         rule.kind === 'history_rewrite' ||
-        rule.kind === 'delivery';
+        rule.kind === 'ref_rewrite' ||
+        rule.kind === 'delivery' ||
+        rule.kind === 'landing';
       if (
         !plain &&
         rule.kind !== 'open_pr' &&
@@ -319,11 +594,13 @@ export function decide(
       )
         continue;
       if (rule.test(cmd, ctx)) {
+        const reason =
+          typeof rule.reason === 'function' ? rule.reason(ctx) : rule.reason;
         return plain
-          ? { behavior: 'deny', reason: rule.reason }
+          ? { behavior: 'deny', reason }
           : {
               behavior: 'deny',
-              reason: rule.reason,
+              reason,
               escalation: rule.kind as EscalationKind,
             };
       }
@@ -341,6 +618,12 @@ export function decide(
       const parts = bare
         .split(/&&|\|\||[;|&\n]/)
         .map((p) => p.trim())
+        // レビュアーは `git -C <作業用のコピー> diff` と書くことがある。作業用のコピーを指すときだけ外して読む
+        .map((p) =>
+          p.replace(/^git\s+-C\s+(\S+)\s+/, (all, dir: string) =>
+            sameDir(dir, ctx.workspace) ? 'git ' : all,
+          ),
+        )
         .filter(Boolean);
       const writes = parts.some((p) => READ_ONLY_WRITES.test(p));
       if (
@@ -372,6 +655,9 @@ export function decide(
         behavior: 'deny',
         reason: `${toolName} は読み取りと判断できないため使えません`,
       };
+    // 本人の確認が要る、というのが唯一の拒否の理由なので、その確認を外す判定では通す。
+    // ただし、許可の対象は Bash だけなので（isGrantableCall）、MCP の道具がここを通って許可されることはない
+    if (skip === 'external_send') return { behavior: 'allow' };
     const reason =
       'MCP 経由の書き込み（送信・作成・更新・削除など）は本人の確認が必要です';
     // external_send を escalateOn から外していても、書き込み自体は止める
@@ -408,7 +694,73 @@ export function summarizeInput(
 export interface BlockedOperation {
   kind: EscalationKind;
   reason: string;
+  /** 本人に見せる 1 行（summarizeInput。200 文字で切ってある）。許可の根拠にはしない */
   command: string;
+  /** ガードが止めたときの道具の名前と、入力そのもの（許可の根拠になる。無いものは、許可を出さない） */
+  tool?: string;
+  input?: Record<string, unknown>;
+  /**
+   * 許可の対象にできるか。Bash の固定した単純な 1 コマンドで（isGrantableCall）、許可できる種類で、かつ、その種類の規則を外した判定が allow になる（ほかの規則に触れない）ときだけ true
+   */
+  grantable?: boolean;
+  /** 分身が、試す前に確認を求めた操作（core/permission-requests.ts）。止められた操作ではない */
+  requested?: boolean;
+}
+
+/** 本人の許可を、ガードが 1 回の呼び出しに使うための口（core/grants.ts の GrantSession） */
+export interface GrantGate {
+  /**
+   * 道具の名前と入力が、渡された許可の 1 件と完全に同じで、まだ使っていなければ、使用済みを記録してから true を返す。
+   * 使用済みを残せなかったときは false（通さない）。同じ tool_use id の 2 回目（フックと canUseTool）は、消費せずに true
+   */
+  use(req: {
+    tool: string;
+    input: Record<string, unknown>;
+    kind: EscalationKind;
+    toolUseId: string;
+  }): boolean;
+}
+
+/** 入力の複製。JSON にできない入力は undefined（許可の根拠にしない） */
+function snapshot(
+  input: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  try {
+    return JSON.parse(JSON.stringify(input)) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 呼び出し 1 件の判定と、許可の対象にできるか。止められた呼び出し（createDenialRecorder）と、分身が先に確認を求めた操作
+ * （core/permission-requests.ts）が、同じこの 1 つを通る（先に求めた操作だけ別の基準で許可の対象にする、ということが無いように）。
+ * 通常の判定が「本人の確認が要る（許可できる種類）」という拒否のときだけ、許可の対象になりうる。
+ * その種類の規則を外してもなお拒否なら（複合コマンドが別の規則にも触れる）、対象にしない
+ */
+export function judge(
+  tool: string,
+  input: Record<string, unknown>,
+  ctx: GuardContext,
+): {
+  decision: GuardDecision;
+  /** 止めた時点の入力の複製。JSON にできない入力は undefined */
+  copy?: Record<string, unknown>;
+  grantable: boolean;
+} {
+  const decision = decide(tool, input, ctx);
+  if (decision.behavior === 'allow') return { decision, grantable: false };
+  const kind = decision.escalation;
+  const copy = snapshot(input);
+  // 許可の対象は、Bash の固定した単純な 1 コマンドだけ。MCP とそのほかの道具は、種類が許可できても対象にしない
+  const grantable =
+    copy !== undefined &&
+    kind !== undefined &&
+    isPermittable(kind) &&
+    !ctx.readOnly &&
+    isGrantableCall(tool, copy) &&
+    decideIgnoring(tool, input, ctx, kind).behavior === 'allow';
+  return { decision, ...(copy ? { copy } : {}), grantable };
 }
 
 /**
@@ -422,25 +774,43 @@ export function createDenialRecorder(
     input: Record<string, unknown>,
     d: Extract<GuardDecision, { behavior: 'deny' }>,
   ) => void,
+  /** 本人が許可した呼び出し。レビュアー（readOnly）には使わない */
+  grants?: GrantGate,
 ) {
   const blocked: BlockedOperation[] = [];
   const seen = new Set<string>();
+  /** 本人の確認が要る拒否の番号（1 始まり）。分身に伝え、最後の出力で説明を結びつけてもらう */
+  const numbers = new Map<string, number>();
   const check = (
     tool: string,
     input: Record<string, unknown>,
     toolUseId: string,
   ): GuardDecision => {
-    const d = decide(tool, input, ctx);
-    if (d.behavior === 'allow' || seen.has(toolUseId)) return d;
+    const { decision: d, copy, grantable } = judge(tool, input, ctx);
+    if (d.behavior === 'allow') return d;
+    const kind = d.escalation;
+    if (grantable && kind && grants?.use({ tool, input, kind, toolUseId }))
+      return { behavior: 'allow' };
+    if (seen.has(toolUseId)) return d;
     seen.add(toolUseId);
     onDenied(tool, input, d);
-    if (d.escalation)
+    if (kind) {
       blocked.push({
-        kind: d.escalation,
+        kind,
         reason: d.reason,
         command: summarizeInput(tool, input),
+        tool,
+        // 入力そのもの（後で書き換わっても、止めた時点の値を残す）
+        ...(copy ? { input: copy } : {}),
+        grantable,
       });
+      numbers.set(toolUseId, blocked.length);
+    }
     return d;
   };
-  return { check, blocked };
+  return {
+    check,
+    blocked,
+    numberOf: (toolUseId: string) => numbers.get(toolUseId),
+  };
 }
