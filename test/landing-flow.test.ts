@@ -608,13 +608,15 @@ describe('PR がベースブランチとコンフリクトしているとき', (
     expect(lastBody(g)).not.toContain('一度、自分で');
   });
 
-  it('GitHub がまだ判定していないとき（mergeable が null）は、直さず、これまで通り聞く', async () => {
+  it('GitHub がまだ判定していないとき（mergeable が null）は、直さず、聞かずに、CI 待ちと同じく次の実行で続きから評価する', async () => {
     setAutonomy('dark');
     const g = atLanding();
     g.openPull({ mergeable: null });
     const { agent, calls } = stop();
-    expect(await run(g.gh, agent)).toBe('escalated');
+    const commentsBefore = g.comments.length;
+    expect(await run(g.gh, agent)).toBe('waiting_ci');
     expect(calls).toHaveLength(0);
-    expect(lastBody(g)).toContain('GitHub がまだ判定していません');
+    expect(g.merges).toHaveLength(0);
+    expect(g.comments).toHaveLength(commentsBefore);
   });
 });

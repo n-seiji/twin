@@ -366,6 +366,15 @@ describe.skipIf(!canSandbox)('実際に sandbox-exec で動かす', () => {
     expect(fs.existsSync(path.join(cwd, '.git/x'))).toBe(false);
   });
 
+  it('同じ一時ディレクトリにある、ほかの実行（twin-run-*）とコマンドのサンドボックス（twin-sandbox-*）のディレクトリには書けない', async () => {
+    const { run } = setup();
+    for (const prefix of ['run', 'sandbox']) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `twin-${prefix}-`));
+      await expect(run(`echo x > ${dir}/gh-alias`)).rejects.toThrow();
+      expect(fs.existsSync(path.join(dir, 'gh-alias'))).toBe(false);
+    }
+  });
+
   it('.git がファイルのときも書き換えられない', async () => {
     const cwd = tmp('cwd');
     fs.writeFileSync(path.join(cwd, '.git'), 'gitdir: /elsewhere\n');

@@ -8,6 +8,7 @@ import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
 import {
   STAGE_LABEL,
   type RunEvent,
+  type RunState,
   type Ticket,
   type TicketComment,
 } from '../shared/types';
@@ -60,8 +61,8 @@ export interface ChatContextInput {
   timeZone?: string;
   /** gh のログインユーザー */
   viewer: string;
-  /** 実行中のチケットの id */
-  runningId?: string;
+  /** 動いている、または順番を待っている実行 */
+  active?: RunState['active'];
   /** アプリが知っているチケットすべて */
   tickets: Ticket[];
   /** 質問が触れたチケット */
@@ -96,14 +97,29 @@ const commentText = (c: TicketComment): string =>
     ? `相談: ${parseEscalation(c.body).headline}`
     : readable(c.body);
 
+const ids = (
+  active: RunState['active'] | undefined,
+  phase: 'running' | 'queued',
+): string =>
+  active
+    ?.filter((a) => a.phase === phase)
+    .map((a) => a.ticket)
+    .join('、') || 'なし';
+
 const finished = (t: Ticket): boolean =>
   t.stage === 'done' || t.state === 'closed';
 
-type Status = '実行中' | 'あなたの判断待ち' | '完了' | '止まっている';
+type Status =
+  | '実行中'
+  | '順番待ち'
+  | 'あなたの判断待ち'
+  | '完了'
+  | '止まっている';
 
-function statusOf(t: Ticket, runningId: string | undefined): Status {
+function statusOf(t: Ticket, active: RunState['active'] | undefined): Status {
   if (finished(t)) return '完了';
-  if (t.id === runningId) return '実行中';
+  const run = active?.find((a) => a.ticket === t.id);
+  if (run) return run.phase === 'queued' ? '順番待ち' : '実行中';
   return t.needsHuman ? 'あなたの判断待ち' : '止まっている';
 }
 
@@ -161,7 +177,7 @@ function ticketHead(
 
 function listEntry(i: ChatContextInput, t: Ticket): string {
   const own = t.author === i.viewer;
-  const status = statusOf(t, i.runningId);
+  const status = statusOf(t, i.active);
   const lines = [ticketHead(t, status, own, i.kinds ?? DEFAULT_KINDS)];
   if (!own) return lines.join('\n');
   const ask =
@@ -180,7 +196,7 @@ function listEntry(i: ChatContextInput, t: Ticket): string {
 
 function detailEntry(i: ChatContextInput, t: Ticket): string {
   const own = t.author === i.viewer;
-  const status = statusOf(t, i.runningId);
+  const status = statusOf(t, i.active);
   const lines = [
     `## 詳細: ${ticketHead(t, status, own, i.kinds ?? DEFAULT_KINDS).replace(/^- /, '')}`,
   ];
@@ -263,7 +279,8 @@ export function buildChatContext(raw: ChatContextInput): string {
     `現在時刻: ${localStamp(input.now, zone)}（${zone}）`,
     `以下の時刻はすべて ${zone} の時刻`,
     `本人: ${input.viewer}`,
-    `実行中: ${input.runningId ?? 'なし'}`,
+    `実行中: ${ids(input.active, 'running')}`,
+    `順番待ち（空きが出たら始まる）: ${ids(input.active, 'queued')}`,
     `アプリが知っているチケット: ${known.length} 件`,
   ].join('\n');
 

@@ -467,6 +467,36 @@ describe('runTicket', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('1 回の実行の予算は、その実行が自分で使った費用だけで数える（同時に動く別の実行の費用で止まらない）', async () => {
+    const g = fakeGitHub();
+    home.saveConfig({
+      ...home.loadConfig(),
+      claude: {
+        ...home.loadConfig().claude,
+        monthly_budget_usd: 100,
+        run_budget_usd: 0.02,
+      },
+    });
+    const sibling = () =>
+      home.appendJsonl('runs.jsonl', {
+        ticket: 'me/app#2',
+        stage: 'implementation',
+        role: 'lead',
+        ok: true,
+        costUsd: 3,
+        turns: 1,
+        at: new Date().toISOString(),
+      });
+    const { agent, calls } = scriptedAgent([
+      () => (sibling(), { output: advance('a') }),
+      advance('b'),
+      advance('c'),
+    ]);
+    expect(await run(g.gh, agent)).toBe('budget');
+    // 自分の費用（1 回 $0.01）で 2 回目に達する。別の実行の $3 は数えない
+    expect(calls).toHaveLength(2);
+  });
+
   it('予算を超えていたら動かさない', async () => {
     const g = fakeGitHub();
     home.appendJsonl('runs.jsonl', {

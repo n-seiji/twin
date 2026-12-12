@@ -1,8 +1,10 @@
 import type { RunState, RunStatus, Ticket } from '../shared/types';
 import { errorText } from './dom';
+import { isActive } from './run-state';
 
 // まとめた相談の答えを、チケットごとに 1 件ずつ送る。送る道は、チケットの画面と同じ answerTicket 1 つだけ（core には何も足さない）。
-// 答えると続けて実行が始まり、同時に動かせるのは 1 つだけなので、その実行が終わるのを待ってから次を送る。
+// 答えると続けて実行が始まる（同時に動かせる数が埋まっていれば、順番待ちになる）。そのチケットの実行が終わるのを待ってから次を送る。
+// 別のチケットが動いていても、送ることは妨げない。
 
 export type ItemState =
   | 'waiting'
@@ -40,9 +42,7 @@ export type RunOutcome =
   | { kind: 'timeout' };
 
 export interface ApplyDeps {
-  /** いま動いている実行のチケット（無ければ undefined） */
-  runningNow: () => Promise<string | undefined>;
-  /** そのチケットの実行が終わるのを待つ */
+  /** そのチケットの実行が終わるのを待つ（順番待ちの間も待つ） */
   waitRun: (ticketId: string) => Promise<RunOutcome>;
 }
 
@@ -65,33 +65,11 @@ export async function applyInOrder(
   for (const [index, item] of items.entries()) {
     set(index, { state: 'running' });
     try {
-      // ほかの実行が動いているあいだは、次を始めない（始めても core に断られる）
-      const busy = await deps.runningNow();
-      if (busy) {
-        set(index, {
-          state: 'untried',
-          note: `別の実行（${busy}）が動いているので、始めませんでした`,
-        });
-        break;
-      }
       const started = await item.send();
-      // 答えが始めた実行はそのチケットのもの。別のチケットが動いているなら、結果を取り違えるので止める
-      if (started.running && started.running !== item.ticket.id) {
-        set(index, {
-          state: 'failed',
-          note: `答えは送れましたが、別の実行（${started.running}）が動いています`,
-        });
-        break;
-      }
-      const outcome: RunOutcome = started.running
+      const active = isActive(started, item.ticket.id);
+      const outcome: RunOutcome = active
         ? await deps.waitRun(item.ticket.id)
-        : {
-            kind: 'finished',
-            status:
-              started.lastStatus?.ticket === item.ticket.id
-                ? started.lastStatus.status
-                : undefined,
-          };
+        : { kind: 'finished', status: started.last[item.ticket.id] };
       if (outcome.kind === 'timeout') {
         set(index, {
           state: 'timeout',
@@ -106,7 +84,7 @@ export async function applyInOrder(
         });
         break;
       }
-      if (started.running && !outcome.status) {
+      if (active && !outcome.status) {
         set(index, {
           state: 'failed',
           note: '答えは送れましたが、実行がどう終わったか確かめられませんでした',
@@ -144,8 +122,7 @@ export interface WaitRunDeps {
 
 /**
  * そのチケットの実行が終わるのを待つ。終わりは、実行の状態の通知（無ければ定期的に読んだ状態）で、
- * 動いているチケットが変わったときに決め、結果は、直近の結果がそのチケットのものであるときだけ使う
- * （ほかのチケットの結果を、このチケットの結果にしない）。上限を超えたら timeout
+ * そのチケットが動いても順番待ちでもなくなったときに決め、結果は、そのチケットの直近の結果を使う。上限を超えたら timeout
  */
 export async function waitForRun(
   ticketId: string,
@@ -156,12 +133,8 @@ export async function waitForRun(
   const started = deps.now();
   let result: RunOutcome | undefined;
   const look = (s: RunState) => {
-    if (result || s.running === ticketId) return;
-    result = {
-      kind: 'finished',
-      status:
-        s.lastStatus?.ticket === ticketId ? s.lastStatus.status : undefined,
-    };
+    if (result || isActive(s, ticketId)) return;
+    result = { kind: 'finished', status: s.last[ticketId] };
   };
   const unsubscribe = deps.subscribe(look);
   try {

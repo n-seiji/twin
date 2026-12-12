@@ -119,8 +119,8 @@ const serviceFor = (
 const finished = () =>
   vi.waitFor(() => {
     const last = states.at(-1);
-    expect(last?.running).toBeUndefined();
-    expect(last?.lastStatus).toBeDefined();
+    expect(last?.active).toEqual([]);
+    expect(Object.keys(last?.last ?? {})).toEqual(['me/app#1']);
   });
 
 const optionTexts = (g: ReturnType<typeof fakeGitHub>) =>

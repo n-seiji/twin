@@ -82,6 +82,9 @@ function applyAppGit(
   env.GIT_CONFIG_COUNT = String(start + APP_GIT_CONFIG.length);
 }
 
+/** 実行ごとのディレクトリの中の、その実行だけの一時ディレクトリ（TMPDIR） */
+export const agentTmpDir = (runDir: string): string => path.join(runDir, 'tmp');
+
 /**
  * 共有のキャッシュは、コマンドに書かせない（毒を入れると、本体が後で動かす pnpm install が実行してしまう）。
  * 書き込みは、この実行だけの場所に向ける。共有のものは読める（取得済みのものは使えず、pnpm は取り直す）。
@@ -136,6 +139,11 @@ export function buildAgentEnv(
   // サンドボックスの中の gh は macOS のキーチェーンを読めず、認証できない。本体が取ったトークンを渡す
   // App が無いときも同じ形で渡す: サンドボックスは ~/.ssh を読ませないので、origin が SSH だと push できない
   if (extra.ghToken) applyAppGit(env, extra.ghToken);
-  if (extra.runDir) applyPrivateCaches(env, extra.runDir);
+  if (extra.runDir) {
+    applyPrivateCaches(env, extra.runDir);
+    // 共有の os.tmpdir() には書かせない（同時に動くほかの実行の gh の設定やパッケージの置き場も、そこにあるため）。
+    // Claude Code 自身の一時ファイルも同じ場所へ
+    env.TMPDIR = env.CLAUDE_CODE_TMPDIR = agentTmpDir(extra.runDir);
+  }
   return env;
 }

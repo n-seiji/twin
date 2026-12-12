@@ -16,10 +16,8 @@ interface Opts {
   skipOn?: number;
   /** n 番の答えのあとの実行の終わり方 */
   outcome?: (n: number) => RunOutcome;
-  /** この番号の送信の前に、別の実行が動いている */
-  busyBefore?: number;
-  /** 送った答えが始める実行のチケット（既定は、答えたチケット自身） */
-  runsOther?: string;
+  /** 送った時点で、ほかに動いているチケット（そのチケットの実行が動いていても、送ることは妨げない） */
+  alsoRunning?: string;
 }
 
 function harness(o: Opts = {}) {
@@ -30,15 +28,18 @@ function harness(o: Opts = {}) {
       log.push(`send ${n}`);
       if (n === o.failOn) throw new Error('実行中です');
       if (n === o.skipOn) throw new SkipSend('相談が新しくなっています');
-      return { running: o.runsOther ?? `me/app#${n}` };
+      return {
+        active: [
+          ...(o.alsoRunning
+            ? [{ ticket: o.alsoRunning, phase: 'running' as const }]
+            : []),
+          { ticket: `me/app#${n}`, phase: 'queued' },
+        ],
+        last: {},
+      };
     },
   }));
-  let next = 0;
   const deps: ApplyDeps = {
-    runningNow: async () => {
-      next++;
-      return next === o.busyBefore ? 'me/app#99' : undefined;
-    },
     waitRun: async (id) => {
       log.push(`wait ${id}`);
       const n = Number(id.split('#')[1]);
@@ -105,11 +106,18 @@ describe('applyInOrder', () => {
     expect(p.map((i) => i.state)).toEqual(['failed', 'untried', 'untried']);
   });
 
-  it('答えが別のチケットの実行を動かしていたら、結果を取り違えないよう止める', async () => {
-    const h = harness({ runsOther: 'me/app#99' });
+  it('別のチケットが動いていても、送るのを妨げない（待つのは、答えたそのチケットだけ）', async () => {
+    const h = harness({ alsoRunning: 'me/app#99' });
     const p = await applyInOrder(h.items, h.deps, () => {});
-    expect(h.log).toEqual(['send 1']);
-    expect(p.map((i) => i.state)).toEqual(['failed', 'untried', 'untried']);
+    expect(h.log).toEqual([
+      'send 1',
+      'wait me/app#1',
+      'send 2',
+      'wait me/app#2',
+      'send 3',
+      'wait me/app#3',
+    ]);
+    expect(p.map((i) => i.state)).toEqual(['done', 'done', 'done']);
   });
 
   it('実行が上限の時間を超えたら、そこで止めて、まだ動いていると言う', async () => {
@@ -117,21 +125,6 @@ describe('applyInOrder', () => {
     const p = await applyInOrder(h.items, h.deps, () => {});
     expect(h.log).toEqual(['send 1', 'wait me/app#1']);
     expect(p.map((i) => i.state)).toEqual(['timeout', 'untried', 'untried']);
-  });
-
-  it('ほかの実行が動いているあいだは、次のチケットを始めない', async () => {
-    const h = harness({ busyBefore: 2 });
-    const p = await applyInOrder(h.items, h.deps, () => {});
-    expect(h.log).toEqual(['send 1', 'wait me/app#1']);
-    expect(p.map((i) => i.state)).toEqual(['done', 'untried', 'untried']);
-    expect(p[1]!.note).toContain('動いている');
-  });
-
-  it('最初から別の実行が動いていれば、何も送らない', async () => {
-    const h = harness({ busyBefore: 1 });
-    const p = await applyInOrder(h.items, h.deps, () => {});
-    expect(h.log).toEqual([]);
-    expect(p.map((i) => i.state)).toEqual(['untried', 'untried', 'untried']);
   });
 
   it('進み具合を、変わるたびに知らせる', async () => {
@@ -178,6 +171,11 @@ describe('summarizeApply', () => {
 });
 
 describe('waitForRun', () => {
+  const running = (...tickets: string[]): RunState => ({
+    active: tickets.map((ticket) => ({ ticket, phase: 'running' as const })),
+    last: {},
+  });
+
   function clock(states: RunState[]) {
     let at = 0;
     let i = 0;
@@ -202,8 +200,8 @@ describe('waitForRun', () => {
 
   it('そのチケットの実行が終わったら、そのチケットの結果を返す', async () => {
     const c = clock([
-      { running: 'me/app#1' },
-      { lastStatus: { ticket: 'me/app#1', status: 'escalated' } },
+      running('me/app#1'),
+      { active: [], last: { 'me/app#1': 'escalated' } },
     ]);
     expect(await waitForRun('me/app#1', c.deps)).toEqual({
       kind: 'finished',
@@ -212,19 +210,19 @@ describe('waitForRun', () => {
     expect(c.listeners.size).toBe(0);
   });
 
-  it('直近の結果がほかのチケットのものなら、結果を借りない', async () => {
-    const c = clock([{ lastStatus: { ticket: 'me/app#2', status: 'failed' } }]);
+  it('ほかのチケットの結果は、そのチケットの結果にしない', async () => {
+    const c = clock([{ active: [], last: { 'me/app#2': 'failed' } }]);
     expect(await waitForRun('me/app#1', c.deps)).toEqual({
       kind: 'finished',
       status: undefined,
     });
   });
 
-  it('ほかのチケットが動いているあいだは、終わったと見なさない', async () => {
+  it('そのチケットが順番待ちのあいだも、動いているあいだも（ほかのチケットが動いていても）、終わったと見なさない', async () => {
     const c = clock([
-      { running: 'me/app#1' },
-      { running: 'me/app#1' },
-      { lastStatus: { ticket: 'me/app#1', status: 'done' } },
+      { active: [{ ticket: 'me/app#1', phase: 'queued' }], last: {} },
+      running('me/app#1', 'me/app#2'),
+      { active: [], last: { 'me/app#1': 'done' } },
     ]);
     expect(await waitForRun('me/app#1', c.deps)).toEqual({
       kind: 'finished',
@@ -233,15 +231,15 @@ describe('waitForRun', () => {
   });
 
   it('通知で終わりが分かれば、それを使う', async () => {
-    const c = clock([{ running: 'me/app#1' }]);
+    const c = clock([running('me/app#1')]);
     const p = waitForRun('me/app#1', c.deps);
     for (const l of c.listeners)
-      l({ lastStatus: { ticket: 'me/app#1', status: 'budget' } });
+      l({ active: [], last: { 'me/app#1': 'budget' } });
     expect(await p).toEqual({ kind: 'finished', status: 'budget' });
   });
 
   it('上限の時間を超えたら timeout', async () => {
-    const c = clock([{ running: 'me/app#1' }]);
+    const c = clock([running('me/app#1')]);
     expect(await waitForRun('me/app#1', c.deps)).toEqual({ kind: 'timeout' });
     expect(c.listeners.size).toBe(0);
   });

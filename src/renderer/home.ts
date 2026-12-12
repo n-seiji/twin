@@ -7,10 +7,13 @@ import {
 } from '../shared/definitions';
 import {
   STAGE_LABEL,
+  type RunState,
   type Stage,
   type Ticket,
   type TicketKind,
 } from '../shared/types';
+
+import { isActive } from './run-state';
 
 // ホーム画面の一覧分け、段階の棒の状態、表示用の小さな純粋関数。
 
@@ -64,9 +67,9 @@ export const localizeStages = (text: string): string =>
 export const isFinished = (t: Ticket): boolean =>
   t.stage === 'done' || t.state === 'closed';
 
-/** 本人の判断待ちか（実行中のものは、ラベルが残っていても除く） */
-export const isWaiting = (t: Ticket, runningId: string | undefined): boolean =>
-  t.needsHuman && t.id !== runningId && !isFinished(t);
+/** 本人の判断待ちか（実行中と順番待ちのものは、ラベルが残っていても除く） */
+export const isWaiting = (t: Ticket, runState: RunState): boolean =>
+  t.needsHuman && !isActive(runState, t.id) && !isFinished(t);
 
 /** ホームに出す順。title は組の見出し */
 export const ASK_GROUPS: { id: AskGroup; title: string }[] = [

@@ -183,12 +183,10 @@ export interface PaneArgs {
   detail: TicketDetail;
   row: Row;
   events: () => RunEvent[];
-  /** 他のチケットが実行中で、このチケットは動かせない */
-  busy: boolean;
   started: boolean;
   runNote: string;
   ciWaiting: boolean;
-  /** 実行中か（実行の状態から。Issue を閉じたあとも動いていることがある） */
+  /** 実行中か順番待ちか（実行の状態から。Issue を閉じたあとも動いていることがある） */
   running: boolean;
   /** 開閉の記憶（描き直しても保つ） */
   openState: OpenState;
@@ -451,7 +449,7 @@ export function ticketPane(args: PaneArgs): Pane {
       ? undefined
       : el(
           'button',
-          { type: 'button', disabled: args.busy, onclick: args.start },
+          { type: 'button', onclick: args.start },
           args.started ? '続きを進める' : '始める',
         );
   const stopButton = el(

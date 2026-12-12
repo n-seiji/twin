@@ -6,6 +6,7 @@ import {
   groupByQuadrant,
 } from '../shared/priority';
 import {
+  type RunState,
   type Stage,
   type Ticket,
   type TicketAsk,
@@ -20,6 +21,7 @@ import {
   repoName,
   stageNow,
 } from './home';
+import { isActive } from './run-state';
 
 // ダイヤ（全チケットを路線図で見る画面）の行の組み立て。DOM にも保存先にも触らない純粋な関数だけを置く。
 // 行ごとの手順は、チケットが持つ route（WORKFLOW.md の種類ごとの手順。repo ごとに違いうる）をそのまま使う。
@@ -93,9 +95,10 @@ const askKindName = (reason: string | undefined): string =>
   ASK_GROUPS.find((g) => g.id === askGroupOf(reason))?.title ?? '';
 
 export interface DiagramContext {
-  runningId: string | undefined;
+  runState: RunState;
   askOf: (t: Ticket) => TicketAsk | undefined;
-  ciWaitingId: string | undefined;
+  /** CI の結果待ちで止まっているチケット */
+  ciWaiting: ReadonlySet<string>;
   now: number;
   /** いま定義されている種類。省くと既定 */
   kinds?: readonly KindDef[];
@@ -105,8 +108,8 @@ export interface DiagramContext {
 
 function stateOf(t: Ticket, ctx: DiagramContext, ask?: TicketAsk): RowState {
   if (isFinished(t)) return 'finished';
-  if (t.id === ctx.runningId) return 'running';
-  if (isWaiting(t, ctx.runningId))
+  if (isActive(ctx.runState, t.id)) return 'running';
+  if (isWaiting(t, ctx.runState))
     return askGroupOf(ask?.reason) === 'stuck' ? 'judgement' : 'gate';
   return 'paused';
 }
@@ -134,10 +137,9 @@ function noteOf(
       };
     case 'paused':
       return {
-        note:
-          t.id === ctx.ciWaitingId
-            ? 'CI の結果待ち'
-            : `${stageNow(t, ctx.kinds)}で止まっています・${ago}`,
+        note: ctx.ciWaiting.has(t.id)
+          ? 'CI の結果待ち'
+          : `${stageNow(t, ctx.kinds)}で止まっています・${ago}`,
       };
   }
 }

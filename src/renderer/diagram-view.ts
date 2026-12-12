@@ -151,7 +151,7 @@ function idleRunning(
   running: Ticket,
   liveLine: (id: string) => string,
   open: (id: string) => void,
-  stop: () => void,
+  stop: (id: string) => void,
 ): HTMLElement {
   return el(
     'section',
@@ -170,7 +170,11 @@ function idleRunning(
       ),
       el(
         'button',
-        { type: 'button', class: 'danger small', onclick: stop },
+        {
+          type: 'button',
+          class: 'danger small',
+          onclick: () => stop(running.id),
+        },
         '止める',
       ),
     ),
@@ -215,17 +219,18 @@ const idleRecent = (recent: Row[], open: (id: string) => void): HTMLElement =>
  * 最近のものは、実行の記録（アプリを開き直すと空になる）ではなく、チケットの一覧が持つ更新の時刻から出す
  */
 export function idlePane(args: {
-  running: Ticket | undefined;
+  /** 動いているもの、順番を待っているもの（それぞれに止めるボタン） */
+  running: Ticket[];
   liveLine: (id: string) => string;
   recent: Row[];
   open: (id: string) => void;
-  stop: () => void;
+  stop: (id: string) => void;
 }): HTMLElement {
   const { running, liveLine, recent, open, stop } = args;
   return el(
     'div',
     { class: 'pane-idle' },
-    running ? idleRunning(running, liveLine, open, stop) : null,
+    ...running.map((t) => idleRunning(t, liveLine, open, stop)),
     recent.length
       ? el(
           'section',

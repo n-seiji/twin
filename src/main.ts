@@ -393,7 +393,7 @@ ipcMain.handle(
 ipcMain.handle('twin:openPullRequestAndContinue', async (_e, id: string) =>
   rpc('openPullRequestAndContinue', String(id), await getAuthCredentials()),
 );
-ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
+ipcMain.handle('twin:stopRun', (_e, id: string) => rpc('stopRun', String(id)));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));
 ipcMain.handle('twin:addMcp', (_e, request: McpAddRequest) =>

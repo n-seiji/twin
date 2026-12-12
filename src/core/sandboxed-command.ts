@@ -62,6 +62,13 @@ const PNPM_LOCK_DIRS = [
   'pnpm-verify-deps-install-locks',
 ];
 
+/** pnpm が TMPDIR に関わらず /tmp に作るロックの置き場（macOS の実体は /private/tmp） */
+export const pnpmLockPaths = (uid: number): string[] =>
+  PNPM_LOCK_DIRS.flatMap((d) => [
+    `/private/tmp/${d}-${uid}`,
+    `/tmp/${d}-${uid}`,
+  ]);
+
 /**
  * sbpl のプロファイル。最後に当たった規則が効くので、順序が意味を持つ:
  * 全部書けなくする → cwd と scratch を許す → 資格情報と TWIN_HOME を読めなくする →

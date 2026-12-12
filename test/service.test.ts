@@ -62,10 +62,10 @@ describe('TwinService.answerTicket', () => {
     expect(log.comments).toEqual([]);
   });
 
-  it('別のチケットを実行中なら、コメントを書く前に断る', async () => {
+  it('同じチケットが実行中なら、コメントを書く前に断る', async () => {
     const { tracker, log } = fakeTracker();
     const service = make(tracker);
-    await service.runTicket('me/app#2', auth);
+    await service.runTicket('me/app#1', auth);
     await expect(
       service.answerTicket('me/app#1', '2 で', auth),
     ).rejects.toThrow('実行中');
@@ -83,23 +83,25 @@ describe('TwinService.answerTicket', () => {
       service.answerTicket('me/app#1', '2 で', auth),
     ).rejects.toThrow('500');
     expect(log.started).toBe(0);
-    expect((await service.runState()).running).toBeUndefined();
+    expect((await service.runState()).active).toEqual([]);
     // 枠が空いているので、そのまま再送できる
     await expect(
       service.answerTicket('me/app#1', '2 で', auth),
     ).rejects.toThrow('500');
   });
 
-  it('投稿の待ち中に別の実行が割り込めない（コメントだけ書かれて実行が断られることがない）', async () => {
+  it('投稿の待ち中に同じチケットの実行が割り込めない（コメントだけ書かれて実行が断られることがない）', async () => {
     let release!: () => void;
     const { tracker, log } = fakeTracker({
       comment: () => new Promise((r) => (release = () => r({}))),
     });
     const service = make(tracker);
     const answering = service.answerTicket('me/app#1', '2 で', auth);
-    await expect(service.runTicket('me/app#2', auth)).rejects.toThrow('実行中');
+    await expect(service.runTicket('me/app#1', auth)).rejects.toThrow('実行中');
     release();
-    expect((await answering).running).toBe('me/app#1');
+    expect((await answering).active).toEqual([
+      { ticket: 'me/app#1', phase: 'running' },
+    ]);
     expect(log.comments).toEqual(['2 で']);
   });
 
@@ -108,8 +110,9 @@ describe('TwinService.answerTicket', () => {
     const service = make(tracker);
     const state = await service.answerTicket('me/app#1', ' 2 で ', auth);
     expect(log.comments).toEqual(['2 で']);
-    expect(state.running).toBe('me/app#1');
-    expect(states.at(-1)?.running).toBe('me/app#1');
+    const running = [{ ticket: 'me/app#1', phase: 'running' }];
+    expect(state.active).toEqual(running);
+    expect(states.at(-1)?.active).toEqual(running);
   });
 });
 
@@ -236,7 +239,7 @@ describe('TwinService.answerTicket は、最新でない確認への答えを断
       service.answerTicket('me/app#1', '1', auth, 55),
     ).rejects.toThrow('新しい確認');
     expect(log.comments).toEqual([]);
-    expect((await service.runState()).running).toBeUndefined();
+    expect((await service.runState()).active).toEqual([]);
   });
 
   it('最新の確認なら通す', async () => {

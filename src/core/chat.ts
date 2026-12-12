@@ -18,6 +18,7 @@ import {
 import type {
   AuthCredentials,
   RunEvent,
+  RunState,
   Ticket,
   TicketComment,
 } from '../shared/types';
@@ -100,8 +101,8 @@ export interface ChatDeps {
   tracker: Tracker;
   home: TwinHome;
   auth: AuthCredentials;
-  /** 実行中のチケットの id */
-  runningId?: string;
+  /** 動いている、または順番を待っている実行 */
+  active?: RunState['active'];
   /** テスト用に差し替えられるエージェント */
   agent?: typeof runAgent;
   now?: () => Date;
@@ -167,7 +168,7 @@ export async function askTwin(
       (t) =>
         own(t) &&
         t.needsHuman &&
-        t.id !== deps.runningId &&
+        !deps.active?.some((a) => a.ticket === t.id) &&
         t.state === 'open' &&
         t.stage !== 'done',
     )
@@ -222,7 +223,7 @@ export async function askTwin(
   const context = buildChatContext({
     now: now(),
     viewer,
-    runningId: deps.runningId,
+    active: deps.active,
     tickets,
     mentioned,
     comments,

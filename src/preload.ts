@@ -80,7 +80,7 @@ const api: TwinApi = {
     ),
   openPullRequestAndContinue: (id) =>
     ipcRenderer.invoke('twin:openPullRequestAndContinue', id),
-  stopRun: () => ipcRenderer.invoke('twin:stopRun'),
+  stopRun: (id) => ipcRenderer.invoke('twin:stopRun', id),
   runState: () => ipcRenderer.invoke('twin:runState'),
   onRunEvent: (listener) => {
     const handler = (_event: IpcRendererEvent, e: RunEvent) => listener(e);

@@ -101,6 +101,8 @@ function mismatch(headline: string, background: string): ReviewBaseCheck {
 export async function checkReviewBase(c: {
   tracker: Tracker;
   git: Gits;
+  /** 共有クローンへの fetch を、同じ repo の別の実行の git 操作と重ねないための鍵 */
+  gitLock: <T>(fn: () => Promise<T>) => Promise<T>;
   repo: string;
   branch: string;
   baseBranch: string;
@@ -146,8 +148,8 @@ export async function checkReviewBase(c: {
       'info',
       `origin/${c.baseBranch}（${short(have)}）が GitHub（${short(remote)}）と違うので、fetch して確かめ直します`,
     );
-    await c.git
-      .root(['fetch', 'origin', c.baseBranch])
+    await c
+      .gitLock(() => c.git.root(['fetch', 'origin', c.baseBranch]))
       .catch((error: unknown) =>
         c.log('error', `fetch できませんでした: ${String(error)}`),
       );

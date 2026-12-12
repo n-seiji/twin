@@ -1,4 +1,9 @@
-import type { Ticket, TicketAsk, TicketComment } from '../shared/types';
+import type {
+  RunState,
+  Ticket,
+  TicketAsk,
+  TicketComment,
+} from '../shared/types';
 import type { ConsultDetail } from './consultation-send';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { errorText } from './dom';
@@ -14,7 +19,7 @@ const DETAIL_RETRY_MS = 5 * 60_000;
 
 export interface ConsultLoaderDeps {
   tickets: () => Ticket[];
-  running: () => string | undefined;
+  runState: () => RunState;
   /** 読み終えた（一覧を描き直す） */
   changed: () => void;
   /** 相談の中身を読めた（渡せなかった指摘を、返答の下書きに入れる） */
@@ -92,7 +97,7 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
       for (const t of deps.tickets()) {
         const failed = detailFailures.get(t.id);
         if (
-          !isWaiting(t, deps.running()) ||
+          !isWaiting(t, deps.runState()) ||
           detailOf(t) ||
           detailsLoading.has(t.id) ||
           (failed !== undefined && Date.now() - failed.at < DETAIL_RETRY_MS)

@@ -99,6 +99,7 @@ import {
   type VerifiedRecord,
 } from './landing';
 import { chosenOption, isOwnerReply } from './chosen-option';
+import { KeyedLock, LockAbortedError } from './keyed-lock';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import { sanitizeLine, sanitizeProse } from './public-text';
 import { parseReviewGroups, saveReviewGroups } from './review-groups';
@@ -186,6 +187,8 @@ export interface OrchestratorDeps {
   sandboxSpawn?: SandboxSpawn;
   /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
   sleep?: (ms: number) => Promise<void>;
+  /** 同じ repo の共有クローンへの git 操作とマージを、並んだ実行の間で 1 つずつにする鍵。省くと、この実行だけの鍵 */
+  locks?: KeyedLock;
 }
 
 /** runs.jsonl の 1 行。費用を数える monthSpend が読むのは at と costUsd だけ */
@@ -361,6 +364,7 @@ async function runTicketOnce(
   deps: OrchestratorDeps,
 ): Promise<RunStatus> {
   const { workspaces, home, signal } = deps;
+  const locks = deps.locks ?? new KeyedLock();
   const agent = deps.agent ?? runAgent;
   const { kinds, priority } = deps.definitions ?? DEFAULT_DEFINITIONS;
   // 種類はこの実行の開始時の定義で読む。途中で definitions.yaml が書き換わっても、ラベルから読む種類が途中で変わらないように
@@ -415,11 +419,14 @@ async function runTicketOnce(
       ...extra,
     });
   };
+  /** この実行が自分で使った費用。実行ごとの予算は、月の使用額の増え方ではなくこれで数える（同時に動く別の実行や質問の費用が混ざらないように） */
+  let runSpentUsd = 0;
   const record = (
     stage: Stage,
     role: 'lead' | 'reviewer' | 'triage',
     r: AgentRunResult,
-  ) =>
+  ) => {
+    runSpentUsd += r.costUsd || 0;
     home.appendJsonl('runs.jsonl', {
       ticket: id,
       stage,
@@ -429,6 +436,7 @@ async function runTicketOnce(
       turns: r.turns,
       at: new Date().toISOString(),
     } satisfies RunRecord);
+  };
 
   const config = home.loadConfig();
   if (!config.repos.includes(ref.repo)) {
@@ -526,6 +534,7 @@ async function runTicketOnce(
       comments: await getComments(),
       tracker,
       workspaces,
+      gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
       exec,
       approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
       consultations: home.readJsonl<ConsultationRecord>(
@@ -634,12 +643,24 @@ async function runTicketOnce(
   const known = home.readJsonl<{ branch: string; path: string }>(
     'state/workspaces.jsonl',
   );
-  const workspace = await workspaces.ensure(
-    ref.repo,
-    branch,
-    config.defaults.base_branch,
-    (text) => log('error', text),
-  );
+  let workspace: string;
+  try {
+    workspace = await locks.run(
+      `git:${ref.repo}`,
+      () =>
+        workspaces.ensure(
+          ref.repo,
+          branch,
+          config.defaults.base_branch,
+          (text) => log('error', text),
+        ),
+      signal,
+    );
+  } catch (error) {
+    if (!(error instanceof LockAbortedError)) throw error;
+    log('info', '中止しました');
+    return 'canceled';
+  }
   let git: Gits;
   try {
     git = gitsFor(exec, await workspaces.gitTrust(ref.repo, workspace, branch));
@@ -719,7 +740,6 @@ async function runTicketOnce(
     escalateOn: workflow.escalation.always,
     autonomy: config.autonomy,
   };
-  const runStartSpend = monthSpend(home);
   // 再起動後も「実行の記録」を見せるため、画面に出すものは log に書く（readRunLog が読み戻す）
   const onAgentEvent = (e: AgentEvent) =>
     log(
@@ -1122,7 +1142,7 @@ async function runTicketOnce(
       );
       return 'budget';
     }
-    const runSpent = spent - runStartSpend;
+    const runSpent = runSpentUsd;
     if (runSpent >= config.claude.run_budget_usd) {
       log(
         'error',
@@ -1577,6 +1597,7 @@ async function runTicketOnce(
           const base = await checkReviewBase({
             tracker,
             git,
+            gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
             repo: ref.repo,
             branch,
             baseBranch: config.defaults.base_branch,
@@ -1764,37 +1785,51 @@ async function runTicketOnce(
     ) {
       let landing: LandingResult;
       try {
-        landing = await landPullRequest({
-          ref,
-          branch,
-          baseBranch: config.defaults.base_branch,
-          autonomy: config.autonomy,
-          workflow,
-          workspace,
-          owner,
-          comments,
-          tracker,
-          workspaces,
-          exec,
-          git,
-          runSandboxed: (steps, cwd) =>
-            runSandboxedScripts(steps, cwd, {
-              twinHome: home.dir,
-              spawn: deps.sandboxSpawn,
-              signal,
+        // マージは repo ごとに 1 つずつ。マージの直後は、ほかの PR の mergeable やチェックの状態が GitHub 側でまだ古く、
+        // 2 つ同時にマージするとベースの上で競合する。merge.verify と依存の入れ直しの間も持つので、同じ repo の着地はその間待つ
+        landing = await locks.run(
+          `land:${ref.repo}`,
+          () =>
+            landPullRequest({
+              ref,
+              branch,
+              baseBranch: config.defaults.base_branch,
+              autonomy: config.autonomy,
+              workflow,
+              workspace,
+              owner,
+              comments,
+              tracker,
+              workspaces,
+              gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
+              exec,
+              git,
+              runSandboxed: (steps, cwd) =>
+                runSandboxedScripts(steps, cwd, {
+                  twinHome: home.dir,
+                  spawn: deps.sandboxSpawn,
+                  signal,
+                }),
+              verifyRoot: home.file('state/verify'),
+              verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
+              onVerified: (record) =>
+                home.appendJsonl('state/verified.jsonl', record),
+              approvals: home.readJsonl<ApprovalRecord>(
+                'state/approvals.jsonl',
+              ),
+              consultations: landingRecords.consultations,
+              answers: landingRecords.answers,
+              sleep: deps.sleep,
+              log: (kind, text) => log(kind, text),
+              reply: landingReply,
             }),
-          verifyRoot: home.file('state/verify'),
-          verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
-          onVerified: (record) =>
-            home.appendJsonl('state/verified.jsonl', record),
-          approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
-          consultations: landingRecords.consultations,
-          answers: landingRecords.answers,
-          sleep: deps.sleep,
-          log: (kind, text) => log(kind, text),
-          reply: landingReply,
-        });
+          signal,
+        );
       } catch (error) {
+        if (error instanceof LockAbortedError) {
+          log('info', '中止しました');
+          return 'canceled';
+        }
         log('error', `マージの判断に失敗しました: ${String(error)}`);
         return 'failed';
       }

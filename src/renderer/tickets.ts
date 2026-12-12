@@ -39,6 +39,14 @@ import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
 import { createReviewWiring } from './review-wiring';
+import {
+  NO_RUNS,
+  QUEUED_TEXT,
+  isActive,
+  isRunning,
+  phaseOf,
+  stoppedBetween,
+} from './run-state';
 import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
   loadRouteCollapsed,
@@ -59,14 +67,15 @@ const AUTO_REFRESH_MS = 60_000;
 /** 何も選んでいないときの右の面に出す、最近動いたチケットの数 */
 const RECENT_MAX = 6;
 const events = new Map<string, RunEvent[]>();
-let runState: RunState = {};
+let runState: RunState = NO_RUNS;
 /** 実行中のチケットを画面が見始めた時刻（ISO）。アプリを開く前から動いていたものは、見始めた時刻になる */
 const runningSince = new Map<string, string>();
 const noteRunning = (s: RunState): void => {
   for (const id of runningSince.keys())
-    if (id !== s.running) runningSince.delete(id);
-  if (s.running && !runningSince.has(s.running))
-    runningSince.set(s.running, new Date().toISOString());
+    if (!isRunning(s, id)) runningSince.delete(id);
+  for (const { ticket, phase } of s.active)
+    if (phase === 'running' && !runningSince.has(ticket))
+      runningSince.set(ticket, new Date().toISOString());
 };
 /** CI 待ちを自動で続けている課題（待ち始めと、直近に動かした時刻）。あきらめた課題は ciGaveUp に入れ、手で動かすまで続けない */
 const ciWatches = new Map<string, CiWatch>();
@@ -95,7 +104,7 @@ export function mountTickets(
   // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームとダイヤに出す
   const loader = createConsultLoader({
     tickets: () => tickets,
-    running: () => runState.running,
+    runState: () => runState,
     changed: () => drawList(),
     // 渡せなかった指摘があれば、この相談への返答の下書きに入れる
     loaded: (t, escalation) =>
@@ -118,7 +127,7 @@ export function mountTickets(
   };
   const queueNow = () => {
     const entries: QueueEntry[] = tickets
-      .filter((t) => isWaiting(t, runState.running) && !answeredAlready(t))
+      .filter((t) => isWaiting(t, runState) && !answeredAlready(t))
       .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
       .map((ticket) => {
         const d = detailOf(ticket);
@@ -142,9 +151,8 @@ export function mountTickets(
       });
     return buildQueue(entries, queueMemory);
   };
-  // 答えると続けて実行が始まり、同時に動かせるのは 1 つだけなので、終わるまで待ってから次を答える
+  // 答えると続けて実行が始まる（空きが無ければ順番待ち）。そのチケットの実行が終わるまで待ってから次を答える
   const applyDeps: ApplyDeps = {
-    runningNow: async () => (await window.twin.runState()).running,
     waitRun: (id) =>
       waitForRun(id, {
         subscribe: (l) => window.twin.onRunState(l),
@@ -431,62 +439,66 @@ export function mountTickets(
   };
   // CI の結果待ちは、本人の返答待ちではなく、終われば進める。アプリを開いているあいだ、一定の間隔で続きを実行する
   const continueCiWait = () => {
-    const last = runState.lastStatus;
+    const { last } = runState;
     // 直近の実行が CI 待ちでなくなった課題の記録は捨てる（あとで CI 待ちになったとき、古い待ち始めから数えない）
     for (const id of [...ciWatches.keys(), ...ciGaveUp])
-      if (id !== last?.ticket || last.status !== 'waiting_ci') {
+      if (last[id] !== 'waiting_ci') {
         ciWatches.delete(id);
         ciGaveUp.delete(id);
       }
-    const step = ciWaitStep({
-      last,
-      running: runState.running,
-      watch: last ? ciWatches.get(last.ticket) : undefined,
-      now: Date.now(),
-    });
-    if (!last) return;
-    if (step.watch) ciWatches.set(last.ticket, step.watch);
-    else ciWatches.delete(last.ticket);
-    if (step.action === 'give_up' && !ciGaveUp.has(last.ticket)) {
-      ciGaveUp.add(last.ticket);
-      drawList();
-      refreshRunRow();
-    } else if (step.action === 'run') {
-      // 記録は消さず、続きを足す
-      void window.twin.runTicket(last.ticket).catch(() => undefined);
+    for (const [ticket, status] of Object.entries(last)) {
+      const step = ciWaitStep({
+        last: status,
+        running: isActive(runState, ticket),
+        watch: ciWatches.get(ticket),
+        now: Date.now(),
+      });
+      if (step.watch) ciWatches.set(ticket, step.watch);
+      else ciWatches.delete(ticket);
+      if (step.action === 'give_up' && !ciGaveUp.has(ticket)) {
+        ciGaveUp.add(ticket);
+        drawList();
+        refreshRunRow();
+      } else if (step.action === 'run') {
+        // 記録は消さず、続きを足す
+        void window.twin.runTicket(ticket).catch(() => undefined);
+      }
     }
   };
   window.addEventListener('focus', autoRefresh);
   setInterval(autoRefresh, AUTO_REFRESH_MS);
 
   /** CI の結果待ちで止まっている課題（あきらめたものは除く） */
-  const ciWaitingId = () =>
-    runState.lastStatus?.status === 'waiting_ci' &&
-    !ciGaveUp.has(runState.lastStatus.ticket)
-      ? runState.lastStatus.ticket
-      : undefined;
+  const ciWaitingIds = (): Set<string> =>
+    new Set(
+      Object.entries(runState.last)
+        .filter(([id, s]) => s === 'waiting_ci' && !ciGaveUp.has(id))
+        .map(([id]) => id),
+    );
 
-  const liveLineOf = (id: string) => liveLine(events.get(id) ?? []);
+  const liveLineOf = (id: string) =>
+    isRunning(runState, id) || !isActive(runState, id)
+      ? liveLine(events.get(id) ?? [])
+      : QUEUED_TEXT;
   const diagramContext = (): DiagramContext => ({
-    runningId: runState.running,
+    runState,
     askOf,
-    ciWaitingId: ciWaitingId(),
+    ciWaiting: ciWaitingIds(),
     now: Date.now(),
     kinds: currentKinds(),
   });
 
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
   const runNoteText = (id: string) => {
-    if (runState.running === id) return '実行中…';
-    if (runState.running) return `${runState.running} を実行中`;
+    const phase = phaseOf(runState, id);
+    if (phase === 'running') return '実行中…';
+    if (phase === 'queued') return QUEUED_TEXT;
     if (ciGaveUp.has(id)) return CI_GIVE_UP_TEXT;
-    return runState.lastStatus?.ticket === id
-      ? (RUN_STATUS_TEXT[runState.lastStatus.status] ?? '')
-      : '';
+    const status = runState.last[id];
+    return status ? (RUN_STATUS_TEXT[status] ?? '') : '';
   };
   const refreshRunRow = () => {
     if (!selected || !pane) return;
-    if (pane.runButton) pane.runButton.disabled = Boolean(runState.running);
     pane.runNote.textContent = runNoteText(selected);
   };
 
@@ -503,7 +515,7 @@ export function mountTickets(
     home.render(
       {
         tickets,
-        runningId: runState.running,
+        runState,
         eventsOf: (id) => events.get(id) ?? [],
         open: openTicket,
         queue: homeQueue(),
@@ -548,7 +560,7 @@ export function mountTickets(
     diagramRoot,
     tickets: () => tickets,
     selected: () => selected,
-    waiting: (t) => isWaiting(t, runState.running) && !answeredAlready(t),
+    waiting: (t) => isWaiting(t, runState) && !answeredAlready(t),
     detailOf,
     consult: consultDeps,
     flow,
@@ -665,11 +677,11 @@ export function mountTickets(
     clear(
       paneBox,
       idlePane({
-        running: tickets.find((t) => t.id === runState.running),
+        running: tickets.filter((t) => isActive(runState, t.id)),
         liveLine: liveLineOf,
         recent,
         open: select,
-        stop: () => void window.twin.stopRun(),
+        stop: (id) => void window.twin.stopRun(id),
       }),
     );
     const idle = paneBox.querySelector('.pane-idle');
@@ -709,11 +721,10 @@ export function mountTickets(
       detail,
       row,
       events: () => events.get(id) ?? [],
-      busy: Boolean(runState.running) && runState.running !== id,
       started,
-      running: runState.running === id,
+      running: isActive(runState, id),
       runNote: runNoteText(id),
-      ciWaiting: ciWaitingId() === id,
+      ciWaiting: ciWaitingIds().has(id),
       openState,
       answered: (key) => answeredKeys.has(key),
       previousConsult:
@@ -730,7 +741,7 @@ export function mountTickets(
             at: new Date().toISOString(),
           }),
         ),
-      stop: () => void window.twin.stopRun(),
+      stop: () => void window.twin.stopRun(id),
       openReview: () => void openReview(id),
       // 種類が変わると、路線図の組も変わる
       refresh: () => {
@@ -808,7 +819,7 @@ export function mountTickets(
       if (atBottom) body.scrollTop = body.scrollHeight;
     }
     // 行の「いま何をしているか」は、描き直さず文だけ差し替える（畳んだ記録の開閉を保つ）
-    if (runState.running === e.ticket)
+    if (isRunning(runState, e.ticket))
       for (const n of detailRoot.querySelectorAll<HTMLElement>('.live-line'))
         if (n.dataset.ticket === e.ticket) n.textContent = liveLine(list);
     // ステージが変わったら Issue を読み直す
@@ -828,9 +839,9 @@ export function mountTickets(
     runState = s;
     noteRunning(s);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
-    if (prev.running && prev.running !== s.running) review.ran(prev.running);
+    for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
-    if (s.lastStatus?.status === 'waiting_ci') continueCiWait();
+    if (Object.values(s.last).includes('waiting_ci')) continueCiWait();
     void renderList(true);
     // 選んでいる課題の動き始め・止まりだけが面を変える。他の課題の実行で書きかけの返答を消さない
     if (view === 'diagram' && shouldRedrawDetail(selected, prev, s))

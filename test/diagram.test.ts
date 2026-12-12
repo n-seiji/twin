@@ -33,6 +33,7 @@ const build = (
   tickets: Ticket[],
   opts: {
     running?: string;
+    queued?: string;
     ask?: (t: Ticket) => TicketAsk | undefined;
     ci?: string;
     groupBy?: 'kind' | 'priority';
@@ -40,9 +41,19 @@ const build = (
 ): Diagram =>
   buildDiagram(tickets, {
     groupBy: opts.groupBy,
-    runningId: opts.running,
+    runState: {
+      active: [
+        ...(opts.running
+          ? [{ ticket: opts.running, phase: 'running' as const }]
+          : []),
+        ...(opts.queued
+          ? [{ ticket: opts.queued, phase: 'queued' as const }]
+          : []),
+      ],
+      last: {},
+    },
     askOf: opts.ask ?? (() => undefined),
-    ciWaitingId: opts.ci,
+    ciWaiting: new Set(opts.ci ? [opts.ci] : []),
     now: NOW,
   });
 
@@ -154,6 +165,13 @@ describe('buildDiagram: 行の印', () => {
   it('相談をまだ読めていない判断待ちは、四角にする（進められない側）', () => {
     const r = rowOf(build([t(1, 'review', { needsHuman: true })]), 1);
     expect(r.state).toBe('judgement');
+  });
+
+  it('順番待ちのチケットも、要判断のラベルが残っていても判断待ちにしない（返答は送り済み）', () => {
+    const d = build([t(1, 'review', { needsHuman: true })], {
+      queued: 'me/app#1',
+    });
+    expect(rowOf(d, 1).state).toBe('running');
   });
 
   it('実行中のチケットは、要判断のラベルが残っていても判断待ちにしない', () => {

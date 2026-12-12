@@ -8,6 +8,8 @@ const sdk = vi.hoisted(() => ({
   messages: [] as unknown[],
   /** 実行の途中で、実行ごとのディレクトリがあったか */
   runDirExisted: undefined as boolean | undefined,
+  /** 実行の途中で、TMPDIR のディレクトリがあったか */
+  tmpExisted: undefined as boolean | undefined,
 }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: ({ options }: { options: Record<string, any> }) => {
@@ -16,6 +18,9 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
       sdk.runDirExisted = Boolean(
         options.env?.GH_CONFIG_DIR &&
         fs.existsSync(path.dirname(options.env.GH_CONFIG_DIR)),
+      );
+      sdk.tmpExisted = Boolean(
+        options.env?.TMPDIR && fs.existsSync(options.env.TMPDIR),
       );
       for (const m of sdk.messages) yield m;
     })();
@@ -31,7 +36,8 @@ const tmp = (prefix: string) =>
 describe('sandboxFor（エージェントのシェルの OS サンドボックス）', () => {
   const workspace = '/work/app-1';
   const twinHome = '/Users/me/Library/Application Support/twin';
-  const s = sandboxFor(workspace, twinHome);
+  const runDir = path.join(os.tmpdir(), 'twin-run-mine');
+  const s = sandboxFor(workspace, twinHome, runDir);
 
   it('必ずサンドボックスの中で動かし、使えないときも、サンドボックスの外では動かさない', () => {
     expect(s.enabled).toBe(true);
@@ -43,13 +49,34 @@ describe('sandboxFor（エージェントのシェルの OS サンドボック�
     expect(s.autoAllowBashIfSandboxed).toBe(false);
   });
 
-  it('書けるのは作業用のコピーと一時ディレクトリで、TWIN_HOME は明示して書けなくする', () => {
+  it('書けるのは作業用のコピーと、この実行だけのディレクトリで、TWIN_HOME は明示して書けなくする', () => {
     expect(s.filesystem?.allowWrite).toContain(workspace);
-    expect(s.filesystem?.allowWrite).toContain(os.tmpdir());
-    expect(s.filesystem?.allowWrite).toContain('/tmp');
+    expect(s.filesystem?.allowWrite).toContain(runDir);
     expect(s.filesystem?.denyWrite).toContain(twinHome);
     expect(s.filesystem?.allowWrite).not.toContain(twinHome);
     expect(s.filesystem?.allowWrite).not.toContain(os.homedir());
+  });
+
+  it('共有の一時ディレクトリは書けない（ほかの実行の gh の設定やパッケージの置き場を書き換えられてしまう）', () => {
+    const allow = s.filesystem?.allowWrite ?? [];
+    for (const shared of [os.tmpdir(), '/tmp', '/var/tmp'])
+      expect(allow).not.toContain(shared);
+    // どの許可も、ほかの実行（twin-run-*）や、コマンドのサンドボックス（twin-sandbox-*）のディレクトリを含まない
+    for (const sibling of ['twin-run-other/gh', 'twin-sandbox-x/pnpm-store']) {
+      const target = path.join(os.tmpdir(), sibling);
+      for (const a of allow)
+        expect(target === a || target.startsWith(a + path.sep)).toBe(false);
+    }
+  });
+
+  it('pnpm が /tmp に決め打ちで作るロックの置き場だけは書ける（コマンドのサンドボックスと同じ）', () => {
+    const uid = process.getuid?.() ?? 0;
+    expect(s.filesystem?.allowWrite).toEqual(
+      expect.arrayContaining([
+        `/private/tmp/pnpm-dir-locks-${uid}`,
+        `/tmp/pnpm-dir-locks-${uid}`,
+      ]),
+    );
   });
 
   it('TWIN_HOME は読めなくする（承認・確認・答えの記録と、デバッグポートの番号がある）', () => {
@@ -94,7 +121,12 @@ describe('sandboxFor（エージェントのシェルの OS サンドボック�
       branch: 'twin/app-1',
       baseBranch: 'main',
     };
-    const g = sandboxFor(workspace, twinHome, git).filesystem!;
+    const g = sandboxFor(
+      workspace,
+      twinHome,
+      path.join(os.tmpdir(), 'twin-run-mine'),
+      git,
+    ).filesystem!;
 
     it('コミットに要る場所だけ書ける', () => {
       expect(g.allowWrite).toEqual(
@@ -198,6 +230,14 @@ describe('runAgent は、すべての実行でサンドボックスを有効に�
     expect(sdk.runDirExisted).toBe(true);
     const runDir = path.dirname(first.GH_CONFIG_DIR);
     expect(runDir.startsWith(os.tmpdir())).toBe(true);
+    // 一時ディレクトリも、この実行のものに向ける。書けるのもそこだけで、共有の一時ディレクトリではない
+    expect(first.TMPDIR).toBe(path.join(runDir, 'tmp'));
+    expect(first.CLAUDE_CODE_TMPDIR).toBe(path.join(runDir, 'tmp'));
+    expect(sdk.tmpExisted).toBe(true);
+    expect(sdk.options?.sandbox.filesystem.allowWrite).toContain(runDir);
+    expect(sdk.options?.sandbox.filesystem.allowWrite).not.toContain(
+      os.tmpdir(),
+    );
     for (const k of [
       'npm_config_store_dir',
       'pnpm_config_store_dir',

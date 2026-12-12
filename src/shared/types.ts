@@ -288,9 +288,10 @@ export interface RunEvent {
 }
 
 export interface RunState {
-  /** 実行中のチケット（MVP は同時に 1 つ） */
-  running?: string;
-  lastStatus?: { ticket: string; status: RunStatus };
+  /** 動いている、または順番を待っている実行。待ちは並びの順（先頭が次に始まる） */
+  active: { ticket: string; phase: 'queued' | 'running' }[];
+  /** チケットごとの、直近に終わった実行の結果 */
+  last: Record<string, RunStatus>;
 }
 
 export interface Overview {
@@ -379,7 +380,8 @@ export interface CoreRpc {
     id: string,
     auth: AuthCredentials,
   ): Promise<RunState>;
-  stopRun(): Promise<RunState>;
+  /** そのチケットの実行を止める（動いていれば中止、順番待ちなら外す） */
+  stopRun(id: string): Promise<RunState>;
   runState(): Promise<RunState>;
   listMcp(): Promise<McpServer[]>;
   addMcp(request: McpAddRequest): Promise<McpServer[]>;
@@ -504,7 +506,8 @@ export interface TwinApi {
   ): Promise<RunState>;
   /** 実装の段階で返答待ちのチケットに、分身の本体が draft の PR を作って、続きを進める */
   openPullRequestAndContinue(id: string): Promise<RunState>;
-  stopRun(): Promise<RunState>;
+  /** そのチケットの実行を止める（動いていれば中止、順番待ちなら外す） */
+  stopRun(id: string): Promise<RunState>;
   runState(): Promise<RunState>;
   onRunEvent(listener: (event: RunEvent) => void): () => void;
   onRunState(listener: (state: RunState) => void): () => void;

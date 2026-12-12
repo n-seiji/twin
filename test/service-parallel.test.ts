@@ -1,0 +1,283 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TwinHome } from '../src/core/home';
+import { MAX_PARALLEL_RUNS, TwinService } from '../src/core/service';
+import type { Tracker } from '../src/core/tracker';
+import type { Workspaces } from '../src/core/workspace';
+import type { RunEvent, RunState, RunStatus } from '../src/shared/types';
+
+/** runTicket の代わり。チケットごとに、終わらせる手と中止の合図を預かり、テストが好きな順で終わらせる */
+const control = vi.hoisted(() => ({
+  started: [] as string[],
+  locks: [] as unknown[],
+  runs: new Map<string, { finish: (s: string) => void; signal: AbortSignal }>(),
+}));
+vi.mock('../src/core/orchestrator', async (original) => ({
+  ...(await original<typeof import('../src/core/orchestrator')>()),
+  runTicket: (
+    ref: { repo: string; number: number },
+    deps: {
+      signal: AbortSignal;
+      emit: (e: RunEvent) => void;
+      locks?: unknown;
+    },
+  ) =>
+    new Promise<string>((resolve) => {
+      const id = `${ref.repo}#${ref.number}`;
+      control.started.push(id);
+      control.locks.push(deps.locks);
+      control.runs.set(id, { finish: resolve, signal: deps.signal });
+      deps.signal.addEventListener('abort', () => resolve('canceled'));
+      deps.emit({
+        ticket: id,
+        kind: 'info',
+        text: `${id} の実行`,
+        at: new Date().toISOString(),
+      });
+    }),
+}));
+
+const auth = { mode: 'subscription' } as const;
+const ID = (n: number) => `me/app#${n}`;
+
+let states: RunState[];
+let events: RunEvent[];
+let comments: { ticket: string; body: string }[];
+let home: TwinHome;
+
+function make(trackerOverrides: Record<string, unknown> = {}) {
+  home = new TwinHome(fs.mkdtempSync(path.join(os.tmpdir(), 'twin-par-')));
+  home.ensure();
+  home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+  const tracker = {
+    viewer: async () => 'me',
+    getComments: async () => [],
+    comment: async (ref: { number: number }, body: string) => {
+      comments.push({ ticket: ID(ref.number), body });
+      return { id: comments.length };
+    },
+    ...trackerOverrides,
+  } as unknown as Tracker;
+  return new TwinService(
+    home,
+    {
+      onRunEvent: (e) => events.push(e),
+      onRunState: (s) => states.push(s),
+    },
+    { tracker, workspaces: {} as Workspaces },
+  );
+}
+
+const finish = (n: number, status: RunStatus = 'done') =>
+  control.runs.get(ID(n))!.finish(status);
+const phases = (s: RunState) =>
+  Object.fromEntries(s.active.map((a) => [a.ticket, a.phase]));
+
+beforeEach(() => {
+  control.started.length = 0;
+  control.locks.length = 0;
+  control.runs.clear();
+  states = [];
+  events = [];
+  comments = [];
+});
+
+describe('TwinService: 複数のチケットを同時に動かす', () => {
+  it('2 つのチケットが同時に動き、実行の記録はチケットごとに分かれる', async () => {
+    const service = make();
+    await service.runTicket(ID(1), auth);
+    const state = await service.runTicket(ID(2), auth);
+    expect(phases(state)).toEqual({ [ID(1)]: 'running', [ID(2)]: 'running' });
+    expect(events.map((e) => [e.ticket, e.text])).toEqual([
+      [ID(1), `${ID(1)} の実行`],
+      [ID(2), `${ID(2)} の実行`],
+    ]);
+  });
+
+  it('同じチケットは二重に動かさない（実行中でも、順番待ちでも）', async () => {
+    const service = make();
+    for (let n = 1; n <= MAX_PARALLEL_RUNS; n++)
+      await service.runTicket(ID(n), auth);
+    await service.answerTicket(ID(9), '2 で', auth);
+    await expect(service.runTicket(ID(1), auth)).rejects.toThrow('実行中');
+    await expect(service.runTicket(ID(9), auth)).rejects.toThrow('順番');
+    // 断られた答えは、コメントも書かない
+    const before = comments.length;
+    await expect(service.answerTicket(ID(9), '3 で', auth)).rejects.toThrow();
+    expect(comments).toHaveLength(before);
+  });
+
+  it('空きが無いときの答えは、すぐ投稿して記録し、順番を待ち、空きが出たら始まる', async () => {
+    const service = make();
+    for (let n = 1; n <= MAX_PARALLEL_RUNS; n++)
+      await service.runTicket(ID(n), auth);
+    const state = await service.answerTicket(ID(4), '2 で', auth, undefined);
+    expect(phases(state)[ID(4)]).toBe('queued');
+    expect(control.started).not.toContain(ID(4));
+    expect(comments).toEqual([{ ticket: ID(4), body: '2 で' }]);
+    const recorded = home.readJsonl<{ ticket: string; commentId?: number }>(
+      'state/answers.jsonl',
+    );
+    expect(recorded.filter((r) => r.ticket === ID(4))).toHaveLength(2);
+
+    finish(2);
+    await vi.waitFor(() => expect(control.started).toContain(ID(4)));
+    expect(phases(states.at(-1)!)).toEqual({
+      [ID(1)]: 'running',
+      [ID(3)]: 'running',
+      [ID(4)]: 'running',
+    });
+    expect(states.at(-1)!.last).toEqual({ [ID(2)]: 'done' });
+  });
+
+  it('順番待ちは、並んだ順に始まる', async () => {
+    const service = make();
+    for (let n = 1; n <= MAX_PARALLEL_RUNS; n++)
+      await service.runTicket(ID(n), auth);
+    await service.runTicket(ID(4), auth);
+    await service.runTicket(ID(5), auth);
+    finish(1);
+    await vi.waitFor(() => expect(control.started).toContain(ID(4)));
+    expect(control.started).not.toContain(ID(5));
+    finish(3);
+    await vi.waitFor(() => expect(control.started).toContain(ID(5)));
+  });
+
+  it('止めるのは、そのチケットだけ', async () => {
+    const service = make();
+    await service.runTicket(ID(1), auth);
+    await service.runTicket(ID(2), auth);
+    const state = await service.stopRun(ID(2));
+    expect(control.runs.get(ID(2))!.signal.aborted).toBe(true);
+    expect(control.runs.get(ID(1))!.signal.aborted).toBe(false);
+    await vi.waitFor(() =>
+      expect(states.at(-1)!.last).toEqual({ [ID(2)]: 'canceled' }),
+    );
+    expect(phases(state)[ID(1)]).toBe('running');
+    expect(phases(states.at(-1)!)).toEqual({ [ID(1)]: 'running' });
+  });
+
+  it('順番待ちのものは、止めると名簿から外れる。送った返答は GitHub に残り、続きを進めると拾われる', async () => {
+    const service = make();
+    for (let n = 1; n <= MAX_PARALLEL_RUNS; n++)
+      await service.runTicket(ID(n), auth);
+    await service.answerTicket(ID(4), '2 で', auth);
+    const state = await service.stopRun(ID(4));
+    expect(phases(state)[ID(4)]).toBeUndefined();
+    expect(state.last[ID(4)]).toBe('canceled');
+    expect(comments).toHaveLength(1);
+    // 外れたものは、空きが出ても始まらない
+    finish(1);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(control.started).not.toContain(ID(4));
+    expect(phases(states.at(-1)!)).toEqual({
+      [ID(2)]: 'running',
+      [ID(3)]: 'running',
+    });
+    // 返答は消えていないので、同じチケットをあとから始められる
+    await service.runTicket(ID(4), auth);
+    await vi.waitFor(() => expect(control.started).toContain(ID(4)));
+  });
+
+  it('知らないチケットを止めても、何も起きない', async () => {
+    const service = make();
+    await service.runTicket(ID(1), auth);
+    expect(phases(await service.stopRun(ID(7)))).toEqual({
+      [ID(1)]: 'running',
+    });
+  });
+
+  it('種類は、動いているチケットと順番待ちのチケットだけ変えられない', async () => {
+    const service = make();
+    for (let n = 1; n <= MAX_PARALLEL_RUNS; n++)
+      await service.runTicket(ID(n), auth);
+    await service.runTicket(ID(4), auth);
+    await expect(service.setTicketKind(ID(4), 'feature')).rejects.toThrow(
+      '順番待ち',
+    );
+  });
+});
+
+describe('TwinService: 準備の途中で止める', () => {
+  const gate = () => {
+    let open!: () => void;
+    const promise = new Promise<void>((r) => (open = r));
+    return { promise, open };
+  };
+
+  it('返答の投稿の途中で止めても枠は残り、同じチケットは二重に取れず、投稿が終わったら始めずに枠を返す', async () => {
+    const posting = gate();
+    const posted = gate();
+    const service = make({
+      comment: async () => {
+        posting.open();
+        await posted.promise;
+        return { id: 1 };
+      },
+    });
+    const answering = service.answerTicket(ID(1), '2 で', auth);
+    await posting.promise;
+    await service.stopRun(ID(1));
+    expect(control.started).toEqual([]);
+    await expect(service.runTicket(ID(1), auth)).rejects.toThrow('実行中');
+    posted.open();
+    const state = await answering;
+    expect(control.started).toEqual([]);
+    expect(phases(state)).toEqual({});
+    expect(states.at(-1)).toMatchObject({
+      active: [],
+      last: { [ID(1)]: 'canceled' },
+    });
+    // 枠が返ったあとは、また始められる
+    await service.runTicket(ID(1), auth);
+    expect(control.started).toEqual([ID(1)]);
+  });
+
+  it('返答の投稿が失敗したら、枠を返したことを画面へ知らせる', async () => {
+    const service = make({
+      comment: async () => {
+        throw new Error('投稿できない');
+      },
+    });
+    await expect(service.answerTicket(ID(1), '2 で', auth)).rejects.toThrow(
+      '投稿できない',
+    );
+    expect(states.at(-1)?.active).toEqual([]);
+  });
+
+  it('枠を取る前に止められていた返答は、コメントを書かない', async () => {
+    const reading = gate();
+    const read = gate();
+    const service = make({
+      getComments: async () => {
+        reading.open();
+        await read.promise;
+        return [];
+      },
+    });
+    const answering = service.answerTicket(ID(1), '2 で', auth);
+    await reading.promise;
+    await service.stopRun(ID(1));
+    read.open();
+    await answering;
+    expect(comments).toEqual([]);
+    expect(control.started).toEqual([]);
+    expect(states.at(-1)).toMatchObject({
+      active: [],
+      last: { [ID(1)]: 'canceled' },
+    });
+  });
+});
+
+describe('TwinService: 共有の鍵', () => {
+  it('どのチケットの実行にも、同じ鍵を渡す', async () => {
+    const service = make();
+    await service.runTicket(ID(1), auth);
+    await service.runTicket(ID(2), auth);
+    expect(control.locks).toHaveLength(2);
+    expect(control.locks[0]).toBeDefined();
+    expect(control.locks[0]).toBe(control.locks[1]);
+  });
+});

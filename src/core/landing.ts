@@ -154,6 +154,8 @@ export interface LandingContext {
   comments: TicketComment[];
   tracker: Tracker;
   workspaces: Pick<Workspaces, 'rootClone'>;
+  /** 同じ repo の共有クローンを触る git 操作（fetch、worktree の追加と削除、hop rm）を、ほかの実行と重ねないための鍵 */
+  gitLock: <T>(fn: () => Promise<T>) => Promise<T>;
   /** gh、hop を呼ぶ。git は git を通す */
   exec: Exec;
   git: Gits;
@@ -565,7 +567,9 @@ async function verifyInCleanCheckout(
   fs.mkdirSync(c.verifyRoot, { recursive: true });
   const dir = fs.mkdtempSync(path.join(c.verifyRoot, 'v-'));
   try {
-    await c.git.root(['worktree', 'add', '--detach', dir, sha]);
+    await c.gitLock(() =>
+      c.git.root(['worktree', 'add', '--detach', dir, sha]),
+    );
     // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）。
     // 承認したコミットの package.json などを読むので、verify と同じサンドボックスで動かす
     const after = c.workflow.hooks.after_create;
@@ -577,8 +581,8 @@ async function verifyInCleanCheckout(
       dir,
     );
   } finally {
-    await c.git
-      .root(['worktree', 'remove', '--force', dir])
+    await c
+      .gitLock(() => c.git.root(['worktree', 'remove', '--force', dir]))
       .catch((error: unknown) =>
         c.log(
           'error',
@@ -737,8 +741,8 @@ export async function landPullRequest(
         '分身は一度、自分で直すために実装へ戻りましたが、まだコンフリクトが残っています。',
       );
     // エージェントは remote の参照を更新できない。こちらで取り込んでおかないと、古い origin/<base> をマージして試行が無駄になる
-    await c.git
-      .root(['fetch', 'origin', c.baseBranch])
+    await c
+      .gitLock(() => c.git.root(['fetch', 'origin', c.baseBranch]))
       .catch((error: unknown) =>
         log('error', `fetch できませんでした: ${String(error)}`),
       );
@@ -753,13 +757,14 @@ export async function landPullRequest(
     await tracker.comment(ref, conflictComment(pr, c.baseBranch, base));
     return { kind: 'fix', note: conflictDirection(pr, c.baseBranch, base) };
   }
-  if (status.mergeable !== true)
-    return blockedConsult(
-      ref.repo,
-      pr,
-      'マージできるか不明',
-      `PR #${pr.number} がマージできるか、GitHub がまだ判定していません。`,
+  // 判定が終わっていないだけなので、本人には聞かない。同じ兄弟のマージのあとは毎回こうなる。CI 待ちと同じく、次の実行が最初から評価する
+  if (status.mergeable === null) {
+    log(
+      'info',
+      `PR #${pr.number} がマージできるか、GitHub がまだ判定していません。判定が終わるのを待っています`,
     );
+    return { kind: 'wait', note: 'GitHub の判定を待っています' };
+  }
 
   const verify = workflow.merge.verify;
 
@@ -1005,11 +1010,14 @@ PR #${pr.number}（${pr.url}）を ${short(sha)} で squash マージしまし�
 
 /** マージ後に作業用のコピーを片付ける。失敗してもマージは済んでいるので、記録だけして続ける */
 async function cleanup(
-  c: Pick<LandingContext, 'ref' | 'branch' | 'workspaces' | 'exec' | 'log'>,
+  c: Pick<
+    LandingContext,
+    'ref' | 'branch' | 'workspaces' | 'gitLock' | 'exec' | 'log'
+  >,
 ): Promise<void> {
   try {
     const root = await c.workspaces.rootClone(c.ref.repo);
-    await c.exec('hop', ['rm', c.branch], { cwd: root });
+    await c.gitLock(() => c.exec('hop', ['rm', c.branch], { cwd: root }));
     c.log('info', '作業用のコピーを片付けました');
   } catch (error) {
     c.log('error', `作業用のコピーを片付けられませんでした: ${String(error)}`);
@@ -1066,6 +1074,7 @@ export async function recordMergeIfMissed(
     | 'comments'
     | 'tracker'
     | 'workspaces'
+    | 'gitLock'
     | 'exec'
     | 'approvals'
     | 'autonomy'

@@ -1,4 +1,4 @@
-import type { RunEvent, Ticket } from '../shared/types';
+import type { RunEvent, RunState, Ticket } from '../shared/types';
 import { entryViews, type ConversationDeps } from './conversation-view';
 import {
   applyingView,
@@ -14,6 +14,7 @@ import { repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
 import { replyBox, type ReplyScope } from './reply-box';
 import type { FlowChange, ReplyFlow, ReplyTarget } from './reply-flow';
+import { isActive, isRunning, QUEUED_TEXT } from './run-state';
 import { liveLine } from './run-view';
 
 /**
@@ -35,7 +36,7 @@ const EXAMPLES = (tickets: Ticket[]): string[] => {
 
 export interface HomeArgs {
   tickets: Ticket[];
-  runningId: string | undefined;
+  runState: RunState;
   /** 実行の記録（いま何をしているかの元） */
   eventsOf: (id: string) => RunEvent[];
   open: (id: string) => void;
@@ -48,7 +49,7 @@ export interface HomeArgs {
 
 /** 分身がいま進めているもの。1 行が、そのチケットをダイヤで開くボタン */
 function workingRows(args: HomeArgs): HTMLElement {
-  const running = args.tickets.filter((t) => t.id === args.runningId);
+  const running = args.tickets.filter((t) => isActive(args.runState, t.id));
   return el(
     'section',
     { class: 'home-working' },
@@ -78,7 +79,9 @@ function workingRows(args: HomeArgs): HTMLElement {
               el(
                 'span',
                 { class: 'live-line', 'data-ticket': t.id },
-                liveLine(args.eventsOf(t.id)),
+                isRunning(args.runState, t.id)
+                  ? liveLine(args.eventsOf(t.id))
+                  : QUEUED_TEXT,
               ),
             ),
           ),

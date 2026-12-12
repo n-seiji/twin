@@ -50,8 +50,8 @@ const serviceFor = (
 const finished = () =>
   vi.waitFor(() => {
     const last = states.at(-1);
-    expect(last?.running).toBeUndefined();
-    expect(last?.lastStatus).toBeDefined();
+    expect(last?.active).toEqual([]);
+    expect(Object.keys(last?.last ?? {})).toEqual(['me/app#1']);
   });
 const asks = (g: ReturnType<typeof fakeGitHub>, reason: string) =>
   g.comments.filter((c) => c.body.includes(`reason=${reason} `));
