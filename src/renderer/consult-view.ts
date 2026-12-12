@@ -21,7 +21,7 @@ import {
   type ApplyProgress,
   type ItemState,
 } from './bundle-apply';
-import { PR_EXCERPT_LINES, commentBody, pullRequestCard } from './body-view';
+import { commentBody, pullRequestCard } from './body-view';
 import {
   PERMIT_UNAVAILABLE,
   explanationBlock,
@@ -440,11 +440,7 @@ function prFacts(
   return el(
     'div',
     { class: 'cv-prs' },
-    el(
-      'ul',
-      { class: 'pr-list' },
-      ...prs.map((p) => pullRequestCard(p, PR_EXCERPT_LINES)),
-    ),
+    el('ul', { class: 'pr-list' }, ...prs.map((p) => pullRequestCard(p))),
     review
       ? el(
           'button',
