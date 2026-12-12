@@ -100,10 +100,11 @@ import {
 } from './landing';
 import { chosenOption, isOwnerReply } from './chosen-option';
 import { KeyedLock, LockAbortedError } from './keyed-lock';
+import type { ConflictRecord, UnpushedRecord } from './merge-carryover';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import { sanitizeLine, sanitizeProse } from './public-text';
 import { parseReviewGroups, saveReviewGroups } from './review-groups';
-import { recordConsumed } from './ticket-answered';
+import { readStops, recordConsumed } from './ticket-answered';
 import { recordTwinPriority } from './ticket-priority';
 import { parseTicketSummary, saveTicketSummary } from './ticket-summary';
 import { ghCli, type GhApi, type Tracker } from './tracker';
@@ -188,6 +189,8 @@ export interface OrchestratorDeps {
   sandboxSpawn?: SandboxSpawn;
   /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
   sleep?: (ms: number) => Promise<void>;
+  /** いまの時刻（ms）。持ち越しの期限の判定に使う。テストで差し替える */
+  now?: () => number;
   /** 同じ repo の共有クローンへの git 操作とマージを、並んだ実行の間で 1 つずつにする鍵。省くと、この実行だけの鍵 */
   locks?: KeyedLock;
 }
@@ -339,9 +342,13 @@ export async function runTicket(
   ref: TicketRef,
   deps: OrchestratorDeps,
 ): Promise<RunStatus> {
+  // repo の着地の順番（land:<repo>）。コンフリクトを直しに戻った実行は、実行が終わるまで持ち続ける。
+  // どの終わり方（マージ、本人に聞く、失敗、中止、例外）でも、ここで必ず手放す
+  const lane: Lane = {};
   try {
-    return await runTicketOnce(ref, deps);
+    return await runTicketOnce(ref, deps, lane);
   } finally {
+    lane.release?.();
     try {
       expireGrants(deps.home, ticketId(ref), 'run_ended', (text) =>
         deps.home.appendJsonl(
@@ -360,9 +367,15 @@ export async function runTicket(
   }
 }
 
+/** この実行が持っている repo の着地の順番（持っていなければ release が無い） */
+interface Lane {
+  release?: () => void;
+}
+
 async function runTicketOnce(
   ref: TicketRef,
   deps: OrchestratorDeps,
+  lane: Lane,
 ): Promise<RunStatus> {
   const { workspaces, home, signal } = deps;
   const locks = deps.locks ?? new KeyedLock();
@@ -1210,19 +1223,23 @@ async function runTicketOnce(
     });
 
     // マージの確認に本人が答えたあとは、結果共有をやり直さず、答えに従って着地する
-    const landingRecords = {
-      ticket: id,
-      consultations: home.readJsonl<ConsultationRecord>(
-        'state/consultations.jsonl',
-      ),
-      answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+    const readLanding = (read: TicketComment[]) => {
+      const records = {
+        ticket: id,
+        consultations: home.readJsonl<ConsultationRecord>(
+          'state/consultations.jsonl',
+        ),
+        answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+      };
+      return {
+        records,
+        reply: landingAnswer(read, owner, records, (kind, text) =>
+          log(kind, text),
+        ),
+      };
     };
     const landingReply =
-      stage === 'report'
-        ? landingAnswer(comments, owner, landingRecords, (kind, text) =>
-            log(kind, text),
-          )
-        : undefined;
+      stage === 'report' ? readLanding(comments).reply : undefined;
     // 前回、ステージのコメントを書いたあとで落ちていたら、リードはやり直さない（7.5）
     // 「PR を作れなかった」確認に「もう一度試す」と答えたときは、実装をやり直さず、PR を作る手順だけをやり直す（上で済んでいる）
     const resumed = landingReply
@@ -1610,6 +1627,11 @@ async function runTicketOnce(
           if (base.kind === 'consult')
             return escalate('review_blocked', base.escalation);
           if (base.kind === 'unpushed') {
+            // ほかの人が積んだコミットを取り込んで push し直すことになるかもしれない。「マージする」の持ち越しは、これ以降使わない（merge-carryover.ts）
+            home.appendJsonl('state/unpushed.jsonl', {
+              ticket: id,
+              at: new Date().toISOString(),
+            } satisfies UnpushedRecord);
             if (unpushedSeen)
               return escalate('review_blocked', base.escalation);
             unpushedSeen = true;
@@ -1789,45 +1811,51 @@ async function runTicketOnce(
       let landing: LandingResult;
       try {
         // マージは repo ごとに 1 つずつ。マージの直後は、ほかの PR の mergeable やチェックの状態が GitHub 側でまだ古く、
-        // 2 つ同時にマージするとベースの上で競合する。merge.verify と依存の入れ直しの間も持つので、同じ repo の着地はその間待つ
-        landing = await locks.run(
-          `land:${ref.repo}`,
-          () =>
-            landPullRequest({
-              ref,
-              branch,
-              baseBranch: config.defaults.base_branch,
-              autonomy: config.autonomy,
-              workflow,
-              workspace,
-              owner,
-              comments,
-              tracker,
-              workspaces,
-              gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
-              exec,
-              git,
-              runSandboxed: (steps, cwd) =>
-                runSandboxedScripts(steps, cwd, {
-                  twinHome: home.dir,
-                  spawn: deps.sandboxSpawn,
-                  signal,
-                }),
-              verifyRoot: home.file('state/verify'),
-              verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
-              onVerified: (record) =>
-                home.appendJsonl('state/verified.jsonl', record),
-              approvals: home.readJsonl<ApprovalRecord>(
-                'state/approvals.jsonl',
-              ),
-              consultations: landingRecords.consultations,
-              answers: landingRecords.answers,
-              sleep: deps.sleep,
-              log: (kind, text) => log(kind, text),
-              reply: landingReply,
+        // 2 つ同時にマージするとベースの上で競合する。merge.verify と依存の入れ直しの間も持つので、同じ repo の着地はその間待つ。
+        // コンフリクトを直しに戻ったときは、手放さずに持ち越す（下）。同じ実行の 2 回目の着地は、持っている順番をそのまま使う
+        // （もう一度取りに行くと、自分に待って動けなくなる）。順番はいつも land → git の順で取るので、git:<repo> とは行き違わない
+        lane.release ??= await locks.acquire(`land:${ref.repo}`, signal);
+        // 順番を待つあいだに（ほかの実行のコンフリクトの直しは長い）、本人が書いたことがある。待つ前に読んだ返答と記録で着地すると、取り消しを見ずにマージする。
+        // 順番を取ったあとに、コメントと、それに結びつく返答・記録をすべて読み直す
+        const fresh = await getComments();
+        const current = readLanding(fresh);
+        landing = await landPullRequest({
+          ref,
+          branch,
+          baseBranch: config.defaults.base_branch,
+          autonomy: config.autonomy,
+          workflow,
+          workspace,
+          owner,
+          comments: fresh,
+          tracker,
+          workspaces,
+          gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
+          exec,
+          git,
+          runSandboxed: (steps, cwd) =>
+            runSandboxedScripts(steps, cwd, {
+              twinHome: home.dir,
+              spawn: deps.sandboxSpawn,
+              signal,
             }),
-          signal,
-        );
+          verifyRoot: home.file('state/verify'),
+          conflicts: home.readJsonl<ConflictRecord>('state/conflicts.jsonl'),
+          onConflict: (record) =>
+            home.appendJsonl('state/conflicts.jsonl', record),
+          unpushed: home.readJsonl<UnpushedRecord>('state/unpushed.jsonl'),
+          stops: readStops(home, id),
+          now: deps.now,
+          verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
+          onVerified: (record) =>
+            home.appendJsonl('state/verified.jsonl', record),
+          approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
+          consultations: current.records.consultations,
+          answers: current.records.answers,
+          sleep: deps.sleep,
+          log: (kind, text) => log(kind, text),
+          reply: current.reply,
+        });
       } catch (error) {
         if (error instanceof LockAbortedError) {
           log('info', '中止しました');
@@ -1835,6 +1863,11 @@ async function runTicketOnce(
         }
         log('error', `マージの判断に失敗しました: ${String(error)}`);
         return 'failed';
+      }
+      // 順番を持ち続けるのは、コンフリクトを直しに戻るときだけ。ほかは（本人の指摘で直すときも）、この着地で用が済んだ
+      if (!(landing.kind === 'fix' && landing.conflict)) {
+        lane.release?.();
+        lane.release = undefined;
       }
       if (landing.kind === 'consult')
         return escalate(

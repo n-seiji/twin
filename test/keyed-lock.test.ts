@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { KeyedLock } from '../src/core/keyed-lock';
+import { KeyedLock, LockAbortedError } from '../src/core/keyed-lock';
 
 function deferred() {
   let resolve!: () => void;
@@ -105,5 +105,72 @@ describe('KeyedLock', () => {
     abort.abort();
     gate.resolve();
     await expect(running).resolves.toBe('done');
+  });
+
+  describe('acquire（複数の手順にまたがって鍵を持つ）', () => {
+    it('release するまで同じ鍵の後ろは動かず、別の鍵は動く。release は何度呼んでもよい', async () => {
+      const lock = new KeyedLock();
+      const release = await lock.acquire('a');
+      const log: string[] = [];
+      const behind = lock.run('a', async () => {
+        log.push('behind');
+      });
+      await lock.run('b', async () => {
+        log.push('b');
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(log).toEqual(['b']);
+      release();
+      release();
+      await behind;
+      expect(log).toEqual(['b', 'behind']);
+    });
+
+    it('前の保持者がいるあいだは待ち、終わったら取れる', async () => {
+      const lock = new KeyedLock();
+      const gate = deferred();
+      const holder = lock.run('a', () => gate.promise);
+      let got = false;
+      const acquiring = lock.acquire('a').then((release) => {
+        got = true;
+        return release;
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(got).toBe(false);
+      gate.resolve();
+      await holder;
+      (await acquiring)();
+      expect(got).toBe(true);
+    });
+
+    it('待っている間に中止されたら LockAbortedError で断り、後ろの待ちは前の保持者が終わってから動く', async () => {
+      const lock = new KeyedLock();
+      const gate = deferred();
+      const holder = lock.run('a', () => gate.promise);
+      const abort = new AbortController();
+      const waiting = lock.acquire('a', abort.signal);
+      let behindStarted = false;
+      const behind = lock.run('a', async () => {
+        behindStarted = true;
+      });
+      abort.abort();
+      await expect(waiting).rejects.toBeInstanceOf(LockAbortedError);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(behindStarted).toBe(false);
+      gate.resolve();
+      await holder;
+      await behind;
+      expect(behindStarted).toBe(true);
+    });
+
+    it('始める前から中止されていれば、取らずに断る', async () => {
+      const lock = new KeyedLock();
+      const abort = new AbortController();
+      abort.abort();
+      await expect(lock.acquire('a', abort.signal)).rejects.toBeInstanceOf(
+        LockAbortedError,
+      );
+      await expect(lock.run('a', async () => 'ok')).resolves.toBe('ok');
+    });
   });
 });

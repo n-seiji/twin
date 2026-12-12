@@ -76,6 +76,7 @@ interface MarkRow {
   kind: MarkKind;
   /** consumed では必ずある。stopped と started では、返答の投稿から始めた実行が答えていた相談が分かるときだけ（手で始めた started には無い） */
   consultationCommentId?: number;
+  at?: string;
 }
 
 const isMark = (v: unknown): v is MarkRow =>
@@ -83,6 +84,7 @@ const isMark = (v: unknown): v is MarkRow =>
   typeof v.ticket === 'string' &&
   (v.kind === 'consumed' || v.kind === 'stopped' || v.kind === 'started') &&
   (v.consultationCommentId === undefined || isNum(v.consultationCommentId)) &&
+  (v.at === undefined || typeof v.at === 'string') &&
   (v.kind !== 'consumed' || isNum(v.consultationCommentId));
 
 const readMarks = (home: Pick<TwinHome, 'readJsonl'>): MarkRow[] =>
@@ -143,6 +145,21 @@ export const recordStopped = (
     kind: 'stopped',
     ...(consultationCommentId !== undefined ? { consultationCommentId } : {}),
   });
+
+/** このチケットの、本人が実行を止めた印。「マージする」の持ち越しが、止めたあとは使われないように読む */
+export const readStops = (
+  home: Pick<TwinHome, 'readJsonl'>,
+  ticket: string,
+): { at: string; consultationCommentId?: number }[] =>
+  readMarks(home)
+    .filter((r) => r.ticket === ticket && r.kind === 'stopped')
+    .map((r) => ({
+      // 時刻の読めない印は、いつ止めたか分からないので、いつの答えにも効かせる（持ち越さない側に倒す）
+      at: r.at ?? '9999-12-31T00:00:00Z',
+      ...(r.consultationCommentId !== undefined
+        ? { consultationCommentId: r.consultationCommentId }
+        : {}),
+    }));
 
 /**
  * 自動で始め直してよい証拠があるか。このチケットの印のうち、最後（consumed を除く）が、この相談の id を持つ started のときだけ true。

@@ -14,6 +14,27 @@ export class LockAbortedError extends Error {
 export class KeyedLock {
   private readonly tails = new Map<string, Promise<unknown>>();
 
+  /**
+   * 鍵を取り、返した release を呼ぶまで持ち続ける（複数の手順にまたがって持つため）。
+   * 待ち方と中止の扱いは run と同じで、待っている間に中止されたら LockAbortedError で断る。
+   * release は何度呼んでもよい。呼び忘れると同じ鍵の後ろが永久に待つので、呼ぶ側が finally で必ず呼ぶ
+   */
+  async acquire(key: string, signal?: AbortSignal): Promise<() => void> {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await new Promise<void>((entered, refused) => {
+      void this.run(
+        key,
+        async () => {
+          entered();
+          await held;
+        },
+        signal,
+      ).catch(refused);
+    });
+    return release;
+  }
+
   async run<T>(
     key: string,
     fn: () => Promise<T>,

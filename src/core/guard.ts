@@ -216,8 +216,11 @@ const RULES: Rule[] = [
     kind: 'history_rewrite',
     reason:
       'push 済みの履歴の書き換えやブランチの削除はしません。直すときはコミットを足してください',
+    // --force-with-lease / --force-if-includes は --force\b に当たる。+ の refspec は --force と同じ働きで、フラグが無い。
+    // 送り元が空の refspec（:branch）と -d はブランチの削除。git と push のあいだには -C dir などが入りうる。
+    // 引数は、行の終わりか、コメントの始まり（空白のあとの #）まで。ブランチ名の中の # では切らない（切ると、そのあとの --force を見落とす）
     test: (cmd) =>
-      /\bgit\s+push\b[^;&|]*\s(?:--force\b|-f\b|--mirror\b|--delete\b)/.test(
+      /\bgit(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+push\b(?:[^;&|\n#]|(?<!\s)#)*\s(?:--force\b|-f\b|--mirror\b|--delete\b|-d\b|["']?[+:])/.test(
         cmd,
       ),
   },

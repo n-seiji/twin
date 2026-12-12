@@ -475,6 +475,31 @@ export class Tracker {
   }
 
   /**
+   * 2 つのコミットの関係（GitHub が数えたもの）。`head` が `base` の子孫なら ahead。
+   * 作業用のコピーの参照は、エージェントが書き換えられるので、祖先かどうかはこちらで確かめる
+   */
+  async compareCommits(
+    repo: string,
+    base: string,
+    head: string,
+  ): Promise<'ahead' | 'identical' | 'behind' | 'diverged'> {
+    const cmp = (await this.gh(
+      'GET',
+      `repos/${repo}/compare/${base}...${head}`,
+    )) as { status?: unknown };
+    if (
+      cmp.status !== 'ahead' &&
+      cmp.status !== 'identical' &&
+      cmp.status !== 'behind' &&
+      cmp.status !== 'diverged'
+    )
+      throw new Error(
+        `${repo} の ${base}...${head} を比べられませんでした（応答の形が違います）`,
+      );
+    return cmp.status;
+  }
+
+  /**
    * draft の PR を作る。head は同じ repo の作業ブランチ（owner を付けないので、fork や別の repo にはならない）。
    * この Tracker の gh の身元（本人か、分身用の GitHub App）で作られる
    */

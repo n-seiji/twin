@@ -99,6 +99,19 @@ describe('supervised の文: PR を出すまで聞かずに進み、マージの
   it('文が言っていること', () => {
     expect(sentence).toContain('PR にして出すところまで、聞かずに進めます');
     expect(sentence).toContain('マージするかを毎回あなたに聞きます');
+    // 例外の条件を、言い漏らさない
+    for (const condition of [
+      'アプリで「マージする」と答えたあと',
+      '分身が自分でコンフリクトを直した',
+      'それ以上何も書かず',
+      '人の確認は不要と承認し',
+      '変更の大きさが基準内',
+      'チェックと確認が通り',
+      '72 時間以内',
+      '3 回まで',
+      '1 つでも外れたら聞きます',
+    ])
+      expect(sentence).toContain(condition);
     // 回数は test/landing-flow.test.ts の「PR がベースブランチとコンフリクトしているとき」が確かめている
     expect(sentence).toContain(
       'ベースブランチの状態ごとに 1 回、1 つの PR で最大 3 回まで',

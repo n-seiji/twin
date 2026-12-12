@@ -469,7 +469,7 @@ describe('PR がベースブランチとコンフリクトしているとき', (
     expect(labels(g)).toContain('twin:implementation');
   });
 
-  it('「マージする」と答えたあとにコンフリクトが見つかったら、その答えでは進めず、実装に戻る。答えはあとで使い回さない', async () => {
+  it('「マージする」と答えたあとにコンフリクトが見つかったら、その答えでは進めず、実装に戻る。答えそのものは新しい先頭に使い回さない（人が見るべきと言われれば聞く。基準が通れば持ち越す: test/landing-carryover.test.ts）', async () => {
     setAutonomy('supervised');
     const g = atLanding();
     g.openPull();
@@ -487,7 +487,7 @@ describe('PR がベースブランチとコンフリクトしているとき', (
         return { output: advance('ベースを取り込んだ') };
       },
       advance('テスト OK'),
-      approve,
+      approveNeedsHuman,
       advance('まとめ'),
     ]);
     // 直したあとの着地では、前の「マージする」を使わず、新しい先頭についてもう一度聞く
