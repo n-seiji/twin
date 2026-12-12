@@ -954,6 +954,10 @@ ol {
   gap: 8px;
 }
 
+.cv-wait {
+  align-self: center;
+}
+
 .cv-gate-foot {
   justify-content: flex-end;
   margin-top: 8px;

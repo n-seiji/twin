@@ -223,8 +223,10 @@ export function mountTickets(
     leaveOut: (ts) => {
       queueMemory = separateTickets(queueMemory, ts);
     },
+    // 答えが終わったとき、ダイヤで別のチケットを開いていれば、その面の相談も描き直す（押せなくしたボタンを戻す）
     redraw: () => {
       if (view === 'home') renderHome();
+      else pane?.consult?.redraw();
     },
     apply: applyDeps,
     reread: (t) => window.twin.getTicket(t.id),

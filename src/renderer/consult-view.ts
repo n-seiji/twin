@@ -409,7 +409,8 @@ function confirmButtons(
 ): HTMLElement[] {
   const n = c.tickets.filter((t) => !view.unchecked.has(t.id)).length;
   const count = c.tickets.length > 1 ? `（${n} 件）` : '';
-  const busy = deps.flow.state().phase.kind !== 'idle';
+  // 前の答えを分身が進めているあいだは、押しても送らない（answerWith）。押せる見た目のまま黙って何もしない、にしない
+  const busy = deps.flow.state().phase.kind !== 'idle' || isApplying();
   return buttons.map((o) =>
     el(
       'button',
@@ -618,10 +619,23 @@ function footButtons(
           c.tickets[0]!.id,
           deps.refresh,
           first.canOpenPullRequest,
-          deps.flow.state().phase.kind !== 'idle',
+          deps.flow.state().phase.kind !== 'idle' || isApplying(),
         )
       : null;
-  return [openPr, ...confirm].filter((n): n is HTMLElement => n !== null);
+  const waiting =
+    applying && confirm.length
+      ? el(
+          'span',
+          { class: 'cv-wait muted' },
+          `分身が ${applying
+            .filter((p) => p.state === 'running' || p.state === 'waiting')
+            .map((p) => `${repoName(p.ticket.repo)}#${p.ticket.number}`)
+            .join('、')} を進めています。終わると押せます`,
+        )
+      : null;
+  return [waiting, openPr, ...confirm].filter(
+    (n): n is HTMLElement => n !== null,
+  );
 }
 
 /** 決めるのに要ること: 選択肢。関所でなければ、決める材料と確定のボタンもここ（関所は、背景のあとの枠に置く） */

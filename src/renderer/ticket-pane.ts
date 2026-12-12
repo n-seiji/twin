@@ -304,7 +304,11 @@ function consultSection(
     ...args.consult,
     detailOf: (x) => (x.id === t.id ? read : args.consult.detailOf(x)),
     reasonOf: () => reason,
-    redraw: () => redraw(),
+    // 答えたあとに別のチケットを開いていると、この面はもう画面に無い。いま出ている面も描き直す
+    redraw: () => {
+      redraw();
+      args.consult.redraw();
+    },
   };
   const target = replyTarget(c, deps);
   const slot = el('div', { class: 'consult-slot' });
