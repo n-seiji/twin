@@ -427,6 +427,36 @@ const CLOSE_OPTION: Escalation['options'][number] = {
   consequence: 'PR は開いたままで、チケットを完了にします。',
 };
 
+/** 同じ PR で、分身が自分でコンフリクトを直しに戻る回数の上限。ベースブランチが進むたびに試せるが、際限なく繰り返さない */
+export const MAX_CONFLICT_ATTEMPTS = 3;
+
+/**
+ * コンフリクトを自分で直しに戻るときの指示。履歴を書き換えない（rebase、force push をしない）よう、ベースブランチを取り込むマージにする。
+ * エージェントは remote の参照を更新できないので fetch はさせず、着地が取り込んだ origin/<base> の sha を名指しする
+ */
+function conflictDirection(
+  pr: Pick<PullRequest, 'number'>,
+  base: string,
+  baseSha: string,
+) {
+  return `PR #${pr.number} がベースブランチ（${base}）とコンフリクトしていて、マージできません。次の手順で直してください。
+1. 作業ブランチに origin/${base}（${short(baseSha)}）を **マージ**する（\`git merge origin/${base}\`）。rebase はしない。force push もしない（push 済みの履歴は書き換えない）
+2. コンフリクトは、両側（このブランチとベースブランチ）の変更の意図を残して解消する。どちらかを黙って捨てない
+3. このリポジトリの確認（テスト、型、lint など）を動かして通す
+4. マージのコミットを普通にコミットして push する
+解消できないときだけ、先に \`git merge --abort\` で作業用のコピーをマージの途中のままにしないようにしてから、outcome を "escalate" にして、何が食い違っているかを書く`;
+}
+
+/** 試した記録を兼ねる（印の pr と base が、どのコンフリクトを試したかを表す。着地が読む） */
+function conflictComment(
+  pr: Pick<PullRequest, 'number'>,
+  baseBranch: string,
+  baseSha: string,
+): string {
+  return `${marker('conflict', { pr: pr.number, base: baseSha })}
+PR #${pr.number} がベースブランチ（${baseBranch}）とコンフリクトしているので、分身が自分で直します。ベースブランチを作業ブランチにマージして解消し、AI レビューをやり直します。${FOOTER}`;
+}
+
 export function blockedConsult(
   repo: string,
   pr: Pick<PullRequest, 'number'>,
@@ -681,14 +711,54 @@ export async function landPullRequest(
       'コミットしていない変更がある',
       `作業用のコピーに、コミットしていない変更があります（${dirty.slice(0, 10).join('、')}${dirty.length > 10 ? ' など' : ''}）。承認した内容と違うものが混ざっているかもしれないので、マージしません。`,
     );
+  if (status.mergeable === false) {
+    const conflictBlocked = (background: string) =>
+      blockedConsult(
+        ref.repo,
+        pr,
+        'マージできない状態',
+        `PR #${pr.number} は、ベースブランチとコンフリクトしているなどで、そのままではマージできません。${background}`,
+      );
+    // assist は PR を出さない任せ方で、PR があるのは本人が作らせたときだけ。本人の知らないところでコードを動かさない
+    if (c.autonomy === 'assist') return conflictBlocked('');
+    const attempts = c.comments.filter(
+      (m) =>
+        m.byTwin &&
+        m.marker?.kind === 'conflict' &&
+        m.marker.attrs.pr === String(pr.number),
+    );
+    if (attempts.length >= MAX_CONFLICT_ATTEMPTS)
+      return conflictBlocked(
+        `分身は、この PR のコンフリクトを自分で直しに ${MAX_CONFLICT_ATTEMPTS} 回戻りましたが、まだ直っていません。`,
+      );
+    const base = await tracker.getBranchSha(ref.repo, c.baseBranch);
+    if (attempts.some((m) => m.marker?.attrs.base === base))
+      return conflictBlocked(
+        '分身は一度、自分で直すために実装へ戻りましたが、まだコンフリクトが残っています。',
+      );
+    // エージェントは remote の参照を更新できない。こちらで取り込んでおかないと、古い origin/<base> をマージして試行が無駄になる
+    await c.git
+      .root(['fetch', 'origin', c.baseBranch])
+      .catch((error: unknown) =>
+        log('error', `fetch できませんでした: ${String(error)}`),
+      );
+    const have = (
+      await c.git.root(['rev-parse', `origin/${c.baseBranch}`]).catch(() => '')
+    ).trim();
+    if (have !== base)
+      return conflictBlocked(
+        `ベースブランチ（${c.baseBranch}）の最新（${short(base)}）を作業用のコピーに取り込めなかったので、分身は直しに戻っていません。`,
+      );
+    // 試した記録は、直す前に書く。書けなければここで落ちるので、記録なしに何度も試すことはない
+    await tracker.comment(ref, conflictComment(pr, c.baseBranch, base));
+    return { kind: 'fix', note: conflictDirection(pr, c.baseBranch, base) };
+  }
   if (status.mergeable !== true)
     return blockedConsult(
       ref.repo,
       pr,
-      status.mergeable === false ? 'マージできない状態' : 'マージできるか不明',
-      status.mergeable === false
-        ? `PR #${pr.number} は、ベースブランチとコンフリクトしているなどで、そのままではマージできません。`
-        : `PR #${pr.number} がマージできるか、GitHub がまだ判定していません。`,
+      'マージできるか不明',
+      `PR #${pr.number} がマージできるか、GitHub がまだ判定していません。`,
     );
 
   const verify = workflow.merge.verify;

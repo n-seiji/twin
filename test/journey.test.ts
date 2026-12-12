@@ -134,6 +134,15 @@ describe('summarizeJourney', () => {
     ]);
   });
 
+  it('PR のコンフリクトを自分で直しに戻ったことを書く', () => {
+    const lines = summarizeJourney(
+      ticket({ needsHuman: false }),
+      [comment('conflict', { pr: '5', base: 'a'.repeat(40) })],
+      [pr()],
+    );
+    expect(lines).toContain('PR のコンフリクトを、分身が自分で直しに戻った');
+  });
+
   it('6 行を超えない', () => {
     expect(summarizeJourney(ticket(), [], [pr()]).length).toBeLessThanOrEqual(
       6,

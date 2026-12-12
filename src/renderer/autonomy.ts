@@ -52,9 +52,9 @@ export function autonomyMeaning(autonomy: Autonomy): string {
     case 'assist':
       return `${station('implementation')}の変更はブランチの中に作るだけで、PR は出さず、マージもしません。分身が PR を出そうとしたら止めて、あなたに聞きます。`;
     case 'supervised':
-      return `${station('implementation')}の変更を PR にして出すところまで、聞かずに進めます。${station('report')}の終わりで、マージするかを毎回あなたに聞きます。`;
+      return `${station('implementation')}の変更を PR にして出すところまで、聞かずに進めます。${station('report')}の終わりで、マージするかを毎回あなたに聞きます。PR がベースブランチとコンフリクトしたときは、聞かずに分身が自分で直しに戻ります（ベースブランチの状態ごとに 1 回、1 つの PR で最大 3 回まで）。それでも直らなければ聞きます。`;
     case 'dark':
-      return `${station('report')}の終わりのマージまで、聞かずに進めます。AI レビュアーが人の確認を求めたとき、変更が WORKFLOW.md の merge の基準（行数、ファイル数、守るパス）を超えたとき、確かめる手段が無いとき、チェックの失敗やコンフリクトがあるときは、マージせずに聞きます。`;
+      return `${station('report')}の終わりのマージまで、聞かずに進めます。AI レビュアーが人の確認を求めたとき、変更が WORKFLOW.md の merge の基準（行数、ファイル数、守るパス）を超えたとき、確かめる手段が無いとき、チェックの失敗があるときは、マージせずに聞きます。PR がコンフリクトしたときは、聞かずに分身が自分で直しに戻ります（ベースブランチの状態ごとに 1 回、1 つの PR で最大 3 回まで）。それでも直らなければ聞きます。`;
   }
 }
 

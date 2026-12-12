@@ -3,6 +3,7 @@ import { reviewComment, stageComment } from '../src/core/prompts';
 import type { GhApi } from '../src/core/tracker';
 import type { RunEvent } from '../src/shared/types';
 import {
+  BASE_SHA,
   HEAD_SHA,
   advance,
   approve,
@@ -147,15 +148,6 @@ describe('マージしないで本人に聞くとき', () => {
     expect(lastBody(g)).toContain('reason=merge_blocked');
     expect(lastBody(g)).toContain('テスト 3 件が失敗');
     expect(events.map((e) => e.text).join('\n')).toContain('テスト 3 件が失敗');
-  });
-
-  it('コンフリクトしているときは聞く', async () => {
-    setAutonomy('dark');
-    const g = atLanding();
-    g.openPull({ mergeable: false });
-    expect(await run(g.gh)).toBe('escalated');
-    expect(g.merges).toHaveLength(0);
-    expect(lastBody(g)).toContain('reason=merge_blocked');
   });
 
   it('GitHub のチェックが失敗しているときは聞く', async () => {
@@ -393,5 +385,236 @@ describe('着地しない手順', () => {
     expect(events.at(-1)?.text).toBe(
       '完了しました（PR が無いので、マージはしていません）',
     );
+  });
+});
+
+describe('PR がベースブランチとコンフリクトしているとき', () => {
+  const CONFLICT_MARK = (base = BASE_SHA) =>
+    `<!-- twin:conflict pr=7 base=${base} -->\n分身が自分で直しに戻りました`;
+  const stop = () => scriptedAgent([() => ({ ok: false, error: 'stop' })]);
+
+  it.each(['supervised', 'dark'] as const)(
+    '%s: 聞かずに、ベースブランチをマージして直す指示を持って実装に戻り、Issue に書く',
+    async (autonomy) => {
+      setAutonomy(autonomy);
+      const g = atLanding();
+      g.openPull({ mergeable: false });
+      const { agent, calls } = stop();
+      await run(g.gh, agent);
+      expect(g.merges).toHaveLength(0);
+      expect(labels(g)).toContain('twin:implementation');
+      expect(g.comments.map((c) => c.body).join('\n')).not.toContain(
+        'twin:escalation',
+      );
+      expect(g.comments.map((c) => c.body).join('\n')).toContain(
+        `<!-- twin:conflict pr=7 base=${BASE_SHA} -->`,
+      );
+      const prompt = calls[0]?.prompt ?? '';
+      expect(prompt).toContain('コンフリクト');
+      expect(prompt).toContain('マージ');
+      expect(prompt).toContain('rebase');
+      expect(prompt).toContain('force push');
+      // エージェントは remote の参照を更新できないので、fetch はさせず、着地が取り込んだコミットを名指しする
+      expect(prompt).not.toContain('git fetch');
+      expect(prompt).toContain(`origin/main（${BASE_SHA.slice(0, 7)}）`);
+      expect(prompt).toContain('git merge --abort');
+    },
+  );
+
+  it('直そうとしたあともコンフリクトしていたら、同じ形では繰り返さず、聞く', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    g.reply(CONFLICT_MARK());
+    g.openPull({ mergeable: false });
+    const { agent, calls } = stop();
+    expect(await run(g.gh, agent)).toBe('escalated');
+    expect(calls).toHaveLength(0);
+    expect(lastBody(g)).toContain('reason=merge_blocked');
+    expect(lastBody(g)).toContain('自分で直すために実装へ戻りましたが');
+  });
+
+  it('ベースブランチがさらに進んだ別の状態のコンフリクトは、もう 1 回自分で直す', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    g.reply(CONFLICT_MARK('7'.repeat(40)));
+    g.openPull({ mergeable: false });
+    const { agent, calls } = stop();
+    await run(g.gh, agent);
+    expect(labels(g)).toContain('twin:implementation');
+    expect(calls[0]?.prompt).toContain('コンフリクト');
+  });
+
+  it('同じ PR で 3 回戻ったら、ベースブランチが進んでいても、3 回戻ったと書いて聞く', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    for (const n of [1, 2, 3]) g.reply(CONFLICT_MARK(String(n).repeat(40)));
+    g.openPull({ mergeable: false });
+    const { agent, calls } = stop();
+    expect(await run(g.gh, agent)).toBe('escalated');
+    expect(calls).toHaveLength(0);
+    expect(lastBody(g)).toContain('reason=merge_blocked');
+    expect(lastBody(g)).toContain('3 回戻りましたが、まだ直っていません');
+  });
+
+  it('別の PR の印は、回数に数えない', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    for (const n of [1, 2, 3])
+      g.reply(
+        `<!-- twin:conflict pr=6 base=${String(n).repeat(40)} -->\n別の PR`,
+      );
+    g.openPull({ mergeable: false });
+    const { agent } = stop();
+    await run(g.gh, agent);
+    expect(labels(g)).toContain('twin:implementation');
+  });
+
+  it('「マージする」と答えたあとにコンフリクトが見つかったら、その答えでは進めず、実装に戻る。答えはあとで使い回さない', async () => {
+    setAutonomy('supervised');
+    const g = atLanding();
+    g.openPull();
+    const ex = env.exec();
+    expect(await run(g.gh, undefined, ex.exec)).toBe('escalated');
+    env.answer(g, '1. マージする');
+    g.pulls[0]!.mergeable = false;
+    const NEW_HEAD = '3'.repeat(40);
+    g.runsBySha.set(NEW_HEAD, [{ status: 'completed', conclusion: 'success' }]);
+    const { agent, calls } = scriptedAgent([
+      () => {
+        g.pulls[0]!.head.sha = NEW_HEAD;
+        g.pulls[0]!.mergeable = true;
+        ex.state.head = NEW_HEAD;
+        return { output: advance('ベースを取り込んだ') };
+      },
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    // 直したあとの着地では、前の「マージする」を使わず、新しい先頭についてもう一度聞く
+    expect(await run(g.gh, agent, ex.exec)).toBe('escalated');
+    expect(calls[0]?.prompt).toContain('コンフリクト');
+    expect(g.merges).toHaveLength(0);
+    expect(lastBody(g)).toContain(`head=${NEW_HEAD}`);
+  });
+
+  it('Issue に印を書けなければ、実装に戻らず、実行が失敗する', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    g.openPull({ mergeable: false });
+    const gh: GhApi = async (method, p, body) => {
+      if (
+        method === 'POST' &&
+        p.endsWith('/issues/1/comments') &&
+        String((body as { body?: string }).body).includes('twin:conflict')
+      )
+        throw new Error('HTTP 500');
+      return g.gh(method, p, body);
+    };
+    const { agent, calls } = stop();
+    expect(await run(gh, agent)).toBe('failed');
+    expect(calls).toHaveLength(0);
+    expect(labels(g)).toContain('twin:report');
+    expect(labels(g)).not.toContain('twin:implementation');
+    expect(g.merges).toHaveLength(0);
+  });
+
+  it('fetch しても origin/<base> が GitHub と違うなら、直しに戻らず、印も書かずに聞く', async () => {
+    const state = { originBase: '5'.repeat(40) };
+    setAutonomy('dark');
+    const g = atLanding();
+    g.openPull({ mergeable: false });
+    const ex = env.exec(state);
+    const { agent, calls } = stop();
+    expect(await run(g.gh, agent, ex.exec)).toBe('escalated');
+    expect(calls).toHaveLength(0);
+    expect(ex.calls).toContain('git fetch origin main');
+    expect(lastBody(g)).toContain('reason=merge_blocked');
+    expect(lastBody(g)).toContain('作業用のコピーに取り込めなかった');
+    expect(g.comments.map((c) => c.body).join('\n')).not.toContain(
+      'twin:conflict',
+    );
+  });
+
+  it('fetch が失敗して origin/<base> が古いままなら、直しに戻らず聞く', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    g.openPull({ mergeable: false });
+    const ex = env.exec({ originBase: '5'.repeat(40) });
+    const failing = async (...a: Parameters<typeof ex.exec>) => {
+      if (a[0] === 'git' && a[1].includes('fetch')) throw new Error('network');
+      return ex.exec(...a);
+    };
+    const { agent, calls } = stop();
+    expect(await run(g.gh, agent, failing)).toBe('escalated');
+    expect(calls).toHaveLength(0);
+    expect(lastBody(g)).toContain('作業用のコピーに取り込めなかった');
+    expect(g.comments.map((c) => c.body).join('\n')).not.toContain(
+      'twin:conflict',
+    );
+  });
+
+  it('fetch で origin/<base> が追いつけば、直しに戻る', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    g.openPull({ mergeable: false });
+    const ex = env.exec({
+      originBase: '5'.repeat(40),
+      afterFetchBase: BASE_SHA,
+    });
+    const { agent, calls } = stop();
+    await run(g.gh, agent, ex.exec);
+    expect(labels(g)).toContain('twin:implementation');
+    expect(calls[0]?.prompt).toContain(BASE_SHA.slice(0, 7));
+  });
+
+  it('コンフリクト → 実装（新しい head を push）→ レビューのやり直し → マージ、まで通る', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    g.openPull({ mergeable: false });
+    const NEW_HEAD = '3'.repeat(40);
+    g.runsBySha.set(NEW_HEAD, [{ status: 'completed', conclusion: 'success' }]);
+    const ex = env.exec();
+    const { agent, calls } = scriptedAgent([
+      // 実装: ベースを取り込んで push した。PR の先頭が進み、コンフリクトが消える
+      () => {
+        g.pulls[0]!.head.sha = NEW_HEAD;
+        g.pulls[0]!.mergeable = true;
+        ex.state.head = NEW_HEAD;
+        return { output: advance('ベースを取り込んだ') };
+      },
+      advance('テスト OK'),
+      approve,
+      advance('まとめ'),
+    ]);
+    expect(await run(g.gh, agent, ex.exec)).toBe('done');
+    expect(calls[0]?.prompt).toContain('コンフリクト');
+    expect(g.merges).toEqual([
+      {
+        number: 7,
+        body: { merge_method: 'squash', sha: NEW_HEAD },
+      },
+    ]);
+  });
+
+  it('assist: 自分では直さず、これまで通り聞く', async () => {
+    setAutonomy('assist');
+    const g = atLanding();
+    g.openPull({ mergeable: false });
+    const { agent, calls } = stop();
+    expect(await run(g.gh, agent)).toBe('escalated');
+    expect(calls).toHaveLength(0);
+    expect(lastBody(g)).toContain('reason=merge_blocked');
+    expect(lastBody(g)).not.toContain('twin:conflict');
+    expect(lastBody(g)).not.toContain('一度、自分で');
+  });
+
+  it('GitHub がまだ判定していないとき（mergeable が null）は、直さず、これまで通り聞く', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    g.openPull({ mergeable: null });
+    const { agent, calls } = stop();
+    expect(await run(g.gh, agent)).toBe('escalated');
+    expect(calls).toHaveLength(0);
+    expect(lastBody(g)).toContain('GitHub がまだ判定していません');
   });
 });

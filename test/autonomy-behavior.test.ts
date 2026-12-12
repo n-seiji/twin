@@ -99,6 +99,10 @@ describe('supervised の文: PR を出すまで聞かずに進み、マージの
   it('文が言っていること', () => {
     expect(sentence).toContain('PR にして出すところまで、聞かずに進めます');
     expect(sentence).toContain('マージするかを毎回あなたに聞きます');
+    // 回数は test/landing-flow.test.ts の「PR がベースブランチとコンフリクトしているとき」が確かめている
+    expect(sentence).toContain(
+      'ベースブランチの状態ごとに 1 回、1 つの PR で最大 3 回まで',
+    );
   });
 
   it('PR は聞かずに作られ、マージの前に 1 回だけ聞かれ、マージはされない', async () => {
@@ -117,6 +121,9 @@ describe('dark の文: マージまで聞かずに進む。人が見るべきと
   it('文が言っていること', () => {
     expect(sentence).toContain('マージまで、聞かずに進めます');
     expect(sentence).toContain('AI レビュアーが人の確認を求めたとき');
+    expect(sentence).toContain(
+      'ベースブランチの状態ごとに 1 回、1 つの PR で最大 3 回まで',
+    );
   });
 
   it('人の確認が要らないと判断されたら、聞かずにマージする', async () => {

@@ -30,6 +30,7 @@ const KIND_LABEL: Record<string, string> = {
   escalation: '相談',
   triage: '振り分け',
   route: '経路の変更',
+  conflict: 'コンフリクトの解消',
 };
 const MAX_LINES = 6;
 
@@ -92,6 +93,9 @@ export function summarizeJourney(
         )
         .join('、')}${pullRequests.length === 1 ? 'を作成' : ''}`,
     );
+
+  if (markers('conflict').length)
+    lines.push('PR のコンフリクトを、分身が自分で直しに戻った');
 
   const reported = markers('stage').some(
     (c) =>
