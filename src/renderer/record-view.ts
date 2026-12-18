@@ -37,7 +37,7 @@ function eventBody(
   keyBase: string,
 ): Node[] {
   const nodes: Node[] = [];
-  for (let i = 0; i < entries.length; ) {
+  for (let i = 0; i < entries.length;) {
     const e = entries[i]!;
     if (e.kind === 'agent') {
       nodes.push(el('p', { class: 'thought' }, e.text));

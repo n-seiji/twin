@@ -422,7 +422,7 @@ function classifyMcpTool(toolName: string): 'read' | 'write' | 'unknown' {
  */
 function realPath(target: string): string | undefined {
   const rest: string[] = [];
-  for (let cur = target; ; ) {
+  for (let cur = target; ;) {
     try {
       return path.join(fs.realpathSync(cur), ...rest);
     } catch {

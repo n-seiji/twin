@@ -7,3 +7,11 @@ minimumReleaseAge: 4320
 nodeLinker: hoisted
 # グローバル仮想ストアは使わない（CVE-2026-145650 はこの機能が有効なときに影響する）
 enableGlobalVirtualStore: false
+# 直依存を上げても落ちない推移依存の修正版。pnpm 12 は package.json の pnpm.overrides を読まない
+overrides:
+  # @anthropic-ai/sdk 1.16.0 は standardwebhooks 1.4.1 → @stablelib/ed25519 1.0.3（GHSA-x3ff-w252-2g7j）
+  # 1.18+ は standardwebhooks を <1.4.0 に制限する。1.22.0 は minimumReleaseAge 未満
+  '@anthropic-ai/sdk': 1.21.0
+  # node-gyp 12（@electron/rebuild）は tar ^7。tar 7.x に修正版は無く、Forge / rebuild もまだ node-gyp 12
+  # tar 8.1.8 は 7 系の major 越えだが extract API は node-gyp 12/13 が使う形のまま。8.1.9 は minimumReleaseAge 未満
+  tar: 8.1.8

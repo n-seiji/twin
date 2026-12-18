@@ -1056,8 +1056,8 @@ Symphony SPEC 13 章に準じ、構造化ログ（JSON Lines）を `$TWIN_HOME/l
 
 ```toml
 [tools]
-node = "26.15.1"                    # LTS（Lithium）。26.15.0 以下には CVE-2026-143945 がある
-"github:cli/cli" = "latest"        # gh（mise のレジストリ名 "gh" でもよい）
+node = "26.15.1" # LTS（Lithium）。26.15.0 以下には CVE-2026-143945 がある
+"github:cli/cli" = "latest" # gh（mise のレジストリ名 "gh" でもよい）
 ghq = "latest"
 "github:n-seiji/hop" = "latest"
 # "github:entireio/cli" = "latest" # 任意。導入方法は要確認

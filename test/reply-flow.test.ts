@@ -44,13 +44,11 @@ function setup(
     }),
     sendTypedReply: vi.fn(async () => ({})),
     cancelTypedReply: vi.fn(async () => undefined),
-    askTwin: vi.fn(
-      async (q: string): Promise<ChatMessage> => ({
-        role: 'assistant',
-        text: `答え: ${q}`,
-        at: '2026-12-09T00:00:00.000Z',
-      }),
-    ),
+    askTwin: vi.fn(async (q: string): Promise<ChatMessage> => ({
+      role: 'assistant',
+      text: `答え: ${q}`,
+      at: '2026-12-09T00:00:00.000Z',
+    })),
   };
   const host = {
     isShown: vi.fn(over.shown ?? (() => true)),
