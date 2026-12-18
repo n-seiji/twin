@@ -308,12 +308,10 @@ export class Tracker {
             .map((i) => toTicket(repo, i, kinds)),
           ...closed
             .filter((i) => !i.pull_request)
-            .map(
-              (i): Ticket => ({
-                ...toTicket(repo, i, kinds),
-                stage: 'done',
-              }),
-            ),
+            .map((i): Ticket => ({
+              ...toTicket(repo, i, kinds),
+              stage: 'done',
+            })),
         ];
       }),
     );

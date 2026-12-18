@@ -277,15 +277,13 @@ export function permitOfferFor(
   return {
     commentId: record.commentId,
     option: record.permitOption,
-    calls: record.calls.map(
-      (c): PermitCall => ({
-        n: c.n,
-        tool: c.tool,
-        display: callDisplay(c.tool, c.input),
-        length: c.input.length,
-        sha256: c.sha256,
-      }),
-    ),
+    calls: record.calls.map((c): PermitCall => ({
+      n: c.n,
+      tool: c.tool,
+      display: callDisplay(c.tool, c.input),
+      length: c.input.length,
+      sha256: c.sha256,
+    })),
   };
 }
 

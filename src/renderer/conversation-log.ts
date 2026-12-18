@@ -134,13 +134,11 @@ export function createConversationLog(now: () => Date): ConversationLog {
       for (const [k, v] of anchors) anchors.set(k, v + saved.length);
       set(
         [
-          ...saved.map(
-            (m): Entry => ({
-              kind: 'chat',
-              message: m,
-              local: false,
-            }),
-          ),
+          ...saved.map((m): Entry => ({
+            kind: 'chat',
+            message: m,
+            local: false,
+          })),
           ...entries,
         ],
         'history',
