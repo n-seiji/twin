@@ -177,7 +177,7 @@ mise run spike        # = pnpm spike。結果は標準出力と userData の spi
 
 ```sh
 mise run check        # 型チェック、lint（oxlint と oxfmt の整形チェック）、テスト
-TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で ① を 1 回動かす（費用がかかる）
+TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で 3 件確かめる: 課題を 1 回進める、シェルが TWIN_HOME に書けない、サンドボックスの中で gh が動く（費用がかかる）
 ```
 
 `TWIN_CDP_PORT=<ポート> pnpm dev` は、テストからアプリの画面を操作するときだけ使います。普段は、画面を外から操作できる入口（Chromium のデバッグポート）を開けません。
