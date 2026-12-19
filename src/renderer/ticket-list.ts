@@ -184,17 +184,30 @@ export interface Counts {
 const sameDay = (iso: string, now: number): boolean =>
   new Date(iso).toDateString() === new Date(now).toDateString();
 
+export const rowsOfGroup = (
+  groups: readonly ListGroup[],
+  id: GroupId,
+): ListRow[] => groups.find((g) => g.id === id)?.rows ?? [];
+
+/**
+ * 今日終わった行（完了の組のうち、今日閉じたもの。新しい順）。
+ * 更新ではなく閉じた日で数える（古い Issue へのコメントで今日に入らない）。開いたままの完了は数えない
+ */
+export const doneTodayRows = (
+  groups: readonly ListGroup[],
+  now: number,
+): ListRow[] =>
+  rowsOfGroup(groups, 'done').filter(
+    (r) => r.ticket.closedAt && sameDay(r.ticket.closedAt, now),
+  );
+
 /** ホームの上の帯に出す件数。組と同じ数え方（一覧と食い違わない） */
 export function countsOf(tickets: readonly Ticket[], ctx: ListContext): Counts {
   const groups = buildTicketList(tickets, ctx);
-  const rowsOf = (id: GroupId) => groups.find((g) => g.id === id)?.rows ?? [];
   return {
-    owner: rowsOf('owner').length,
-    active: rowsOf('active').length,
-    // 更新ではなく閉じた日で数える（古い Issue へのコメントで今日に入らない）。開いたままの完了は数えない
-    doneToday: rowsOf('done').filter(
-      (r) => r.ticket.closedAt && sameDay(r.ticket.closedAt, ctx.now),
-    ).length,
+    owner: rowsOfGroup(groups, 'owner').length,
+    active: rowsOfGroup(groups, 'active').length,
+    doneToday: doneTodayRows(groups, ctx.now).length,
   };
 }
 

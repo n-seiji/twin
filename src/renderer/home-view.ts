@@ -1,5 +1,10 @@
 import type { RunEvent, RunState, Ticket } from '../shared/types';
-import { entryViews, type ConversationDeps } from './conversation-view';
+import type { Briefing } from './briefing';
+import {
+  entryViews,
+  refButton,
+  type ConversationDeps,
+} from './conversation-view';
 import {
   applyingView,
   consultationView,
@@ -25,7 +30,7 @@ import { liveLine } from './run-view';
 import { barParts, type Counts } from './ticket-list';
 
 /**
- * ホームは 1 本の会話。一番上に、あなたの番・動いている・今日終わった件数の帯、会話の履歴、いまの相談、相談が無いときは分身がいま進めているもの、一番下に 1 つの入力欄。
+ * ホームは 1 本の会話。一番上に、あなたの番・動いている・今日終わった件数の帯、その下に分身がいまの状況を言う 1 段落、会話の履歴、いまの相談、相談が無いときは分身がいま進めているもの、一番下に 1 つの入力欄。
  * 入力欄と会話の外枠は 1 度だけ作り、一覧の読み直しや実行の知らせで描き直すのは会話の中身だけ
  * （入力の文字、フォーカス、スクロールの位置を、描き直しで失わない）
  */
@@ -55,6 +60,8 @@ export interface HomeArgs {
   resume: (id: string) => void;
   /** 上の帯の件数（モデルを呼ばず、読み込み済みのチケットから数える） */
   counts: Counts;
+  /** 件数の帯の下で、分身が言ういまの状況（モデルを呼ばず、読み込み済みのチケットから組み立てる）。最初の読み込みが済むまでは無い */
+  briefing: Briefing | undefined;
   /** 帯の「あなたの番」から、あなたの番のチケットだけの一覧を開く */
   showOwnerTurn: () => void;
   /** 相談の列（先頭が、いま本人に来ている 1 つ） */
@@ -191,10 +198,13 @@ export function mountHome(
   const scroll = el('div', { class: 'conv-scroll' }, col);
   const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
   const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
+  // 件数の帯と同じく、会話のスクロールの外に固定する（履歴が長くても、いつも見える）。読み上げの対象にはしない（帯が role="status" で、同じ件数を読む）
+  const note = el('div', { class: 'conv-briefing' });
   const root = el(
     'div',
     { class: 'conv' },
     bar,
+    note,
     scroll,
     el(
       'div',
@@ -234,8 +244,32 @@ export function mountHome(
     );
   }
 
+  /** 文が変わったときだけ差し替える（60 秒ごとの読み直しで、読んでいる途中の文を作り直さない） */
+  function renderBriefing(args: HomeArgs): void {
+    const key = JSON.stringify(args.briefing ?? null);
+    if (note.dataset.key === key) return;
+    note.dataset.key = key;
+    note.hidden = !args.briefing;
+    if (!args.briefing) return;
+    clear(
+      note,
+      el(
+        'div',
+        { class: 'conv-col' },
+        el(
+          'p',
+          {},
+          ...args.briefing.map((s) =>
+            'ref' in s ? refButton(s, args.open) : s.text,
+          ),
+        ),
+      ),
+    );
+  }
+
   function render(args: HomeArgs, change?: FlowChange): void {
     renderBar(args);
+    renderBriefing(args);
     const { entries } = flow.state();
     // 答えている最中は、先頭の相談は画面に出ていないので、打った文を向けない
     const applying = isApplying();

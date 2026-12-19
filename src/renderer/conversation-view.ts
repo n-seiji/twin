@@ -86,6 +86,17 @@ function userBody(e: ChatEntry): HTMLElement {
   return body;
 }
 
+/** チケットへの参照（番号）。押すとそのチケットを開く */
+export const refButton = (
+  s: { ref: string; id: string },
+  open: (id: string) => void,
+): HTMLElement =>
+  el(
+    'button',
+    { type: 'button', class: 'chat-ref', onclick: () => open(s.id) },
+    s.ref,
+  );
+
 function messageBody(e: ChatEntry, deps: ConversationDeps): HTMLElement {
   const m = e.message;
   if (m.role !== 'assistant') return userBody(e);
@@ -95,17 +106,7 @@ function messageBody(e: ChatEntry, deps: ConversationDeps): HTMLElement {
     { class: 'msg-text md' },
     commentBody(m.text, (text) =>
       splitTicketRefs(text, deps.tickets()).map((s) =>
-        'ref' in s
-          ? el(
-              'button',
-              {
-                type: 'button',
-                class: 'chat-ref',
-                onclick: () => deps.open(s.id),
-              },
-              s.ref,
-            )
-          : document.createTextNode(s.text),
+        'ref' in s ? refButton(s, deps.open) : document.createTextNode(s.text),
       ),
     ),
   );
