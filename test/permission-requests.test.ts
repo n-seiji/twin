@@ -680,7 +680,8 @@ describe('同じステージのやり直しと、配送しないステージ', (
       lead(asking(request('ls -la'))),
     ]);
     expect(await run(g, agent)).toBe('escalated');
-    expect(calls).toHaveLength(2);
+    // 相談の前の検討（道具なしの呼び出し）は数えない
+    expect(calls.filter((c) => !c.noTools)).toHaveLength(2);
     expect(calls[1]!.prompt).toContain('許可は要りません');
     // 許可の相談は出ない。止まったのは、分身の escalate（理由 agent など）
     expect(escalations(g).every((c) => !c.body.includes('requested=1'))).toBe(

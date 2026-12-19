@@ -35,6 +35,8 @@ export interface Escalation {
     command: string;
     operations?: OperationSummary[];
   };
+  /** 相談の前の検討（R-28）での、視点ごとの要約。無い相談もある */
+  perspectives?: { role: string; summary: string }[];
   /** 「## 背景」などの見出しを持つ、いまの形のコメントか（古い形式や手書きの確認は false） */
   structured: boolean;
   /** 分身の説明。止めた操作ごとに、何をしたかったか・代わりにしたこと・（要るなら）無しで進めると何が起きるか。古いコメントには無い */
@@ -49,12 +51,13 @@ export interface Escalation {
 }
 
 const SECTION =
-  /^#### (背景|質問|分身の説明|選択肢|推奨の理由|見てほしいもの)\s*$/;
+  /^#### (背景|質問|分身の説明|選択肢|推奨の理由|事前の検討|見てほしいもの)\s*$/;
 const OPTION = /^(\d+)\.\s+(.*)$/;
 const CONSEQUENCE = /^\s+-\s+選ぶと:\s*(.*)$/;
 const INPUT_NEEDED = /^\s+-\s+入力が必要:\s*(.*)$/;
 const HEADLINE = /^\*\*(.+)\*\*$/;
 const LINK = /^- \[(.*)\]\((\S+)\)$/;
+const PERSPECTIVE = /^- ([^:]+):\s*(.+)$/;
 const EXPLAIN_ITEM = /^- (.+)$/;
 const EXPLAIN_FIELD =
   /^\s+-\s+(したかったこと|代わりにしたこと|操作なしで進めると|分身の文):\s*(.*)$/;
@@ -155,6 +158,11 @@ export function parseEscalation(body: string): Escalation {
     return m ? [{ title: m[1]!, url: m[2]! }] : [];
   });
 
+  const perspectives = (sections['事前の検討'] ?? []).flatMap((l) => {
+    const m = PERSPECTIVE.exec(l.trim());
+    return m ? [{ role: m[1]!.trim(), summary: m[2]!.trim() }] : [];
+  });
+
   const explanations: NonNullable<Escalation['explanations']> = [];
   for (const line of sections['分身の説明'] ?? []) {
     const f = EXPLAIN_FIELD.exec(line);
@@ -185,6 +193,7 @@ export function parseEscalation(body: string): Escalation {
     options,
     recommendedReason: text('推奨の理由'),
     lookAt,
+    ...(perspectives.length ? { perspectives } : {}),
     ...(explanations.some((x) => x.purpose || x.note)
       ? { explanations: explanations.filter((x) => x.purpose || x.note) }
       : {}),
