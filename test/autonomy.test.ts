@@ -56,8 +56,8 @@ describe('autonomy の言い方', () => {
   });
 });
 
-describe('任せ方の意味（駅の言葉で）', () => {
-  it('どの任せ方も、聞く場所を駅の名前で言い、3 つとも違う文になる', () => {
+describe('任せ方の意味（段階の言葉で）', () => {
+  it('どの任せ方も、聞く場所を段階の名前で言い、3 つとも違う文になる', () => {
     const text = (['assist', 'supervised', 'dark'] as const).map(
       autonomyMeaning,
     );

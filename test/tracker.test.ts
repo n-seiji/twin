@@ -254,6 +254,26 @@ describe('Tracker.listTickets', () => {
     ]);
   });
 
+  it('closed_at を closedAt に写す。開いている Issue には付けない', async () => {
+    const gh: GhApi = async (_m, path) =>
+      path.includes('state=closed')
+        ? [
+            {
+              ...issue(2, 'closed', ['twin'], '2026-12-06T00:00:00Z'),
+              closed_at: '2026-12-05T00:00:00Z',
+            },
+          ]
+        : [issue(1, 'open', ['twin'], '2026-12-02T00:00:00Z')];
+    const tickets = await new Tracker(gh).listTickets(
+      ['me/app'],
+      new Date('2026-12-07T00:00:00Z'),
+    );
+    expect(tickets.map((t) => [t.number, t.closedAt])).toEqual([
+      [2, '2026-12-05T00:00:00Z'],
+      [1, undefined],
+    ]);
+  });
+
   it('やらない（not_planned）で閉じた Issue は返さない。完了（completed）で閉じたものは返す', async () => {
     const gh: GhApi = async (_m, path) =>
       path.includes('state=closed')

@@ -84,7 +84,7 @@ export function newTaskForm(deps: {
             type: 'button',
             class: 'secondary',
             onclick: () => {
-              formStatus.textContent = 'ラベルを付けています…';
+              formStatus.textContent = '分身に任せる準備をしています…';
               void window.twin
                 .adoptTicket(adoptInput.value)
                 .then((t) => {

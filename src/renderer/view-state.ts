@@ -1,57 +1,14 @@
-/** 画面（ホームかダイヤ）と、ダイヤで選んだチケットの覚え方。画面は localStorage（twin.view）、選んだチケットは URL のハッシュ */
+/** 画面（ホームかチケット）と、チケットの一覧で選んだチケットの覚え方。画面は localStorage（twin.view）、選んだチケットは URL のハッシュ */
 
-export type ViewId = 'home' | 'diagram';
+export type ViewId = 'home' | 'tickets';
 
 export const VIEW_KEY = 'twin.view';
 
-/** 前の版が覚えた 'board'（全チケットを見る画面）は、ダイヤで開く */
+/** 前の版が覚えた 'diagram'（チケット）と 'board' は、同じく全チケットを見る画面（チケット）で開く */
 export const normalizeView = (raw: string | null): ViewId =>
-  raw === 'diagram' || raw === 'board' ? 'diagram' : 'home';
-
-/** 路線図の組の軸。種類（既定）か、急ぎ × 大事 */
-export type RouteOrder = 'kind' | 'priority';
-export const ROUTE_ORDER_KEY = 'twin.route.order';
-
-export function loadRouteOrder(): RouteOrder {
-  try {
-    return localStorage.getItem(ROUTE_ORDER_KEY) === 'priority'
-      ? 'priority'
-      : 'kind';
-  } catch {
-    return 'kind';
-  }
-}
-export function saveRouteOrder(o: RouteOrder): void {
-  try {
-    localStorage.setItem(ROUTE_ORDER_KEY, o);
-  } catch {
-    // 覚えられなくても、画面は動く
-  }
-}
-
-export const ROUTE_COLLAPSED_KEY = 'twin.route.collapsed';
-
-export function loadRouteCollapsed(): Set<string> {
-  try {
-    const v: unknown = JSON.parse(
-      localStorage.getItem(ROUTE_COLLAPSED_KEY) ?? '[]',
-    );
-    return new Set(
-      Array.isArray(v)
-        ? v.filter((x): x is string => typeof x === 'string')
-        : [],
-    );
-  } catch {
-    return new Set();
-  }
-}
-export function saveRouteCollapsed(keys: ReadonlySet<string>): void {
-  try {
-    localStorage.setItem(ROUTE_COLLAPSED_KEY, JSON.stringify([...keys]));
-  } catch {
-    // 覚えられなくても、画面は動く
-  }
-}
+  raw === 'tickets' || raw === 'diagram' || raw === 'board'
+    ? 'tickets'
+    : 'home';
 
 /** 「PR を見る」画面を開いているときは、チケットの id のあとに &review を付ける（id の中の & は encode されるので、混ざらない） */
 export const ticketHash = (id: string | undefined, review = false): string =>

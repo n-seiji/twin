@@ -14,17 +14,17 @@ import {
 import type { ReviewConsult, ReviewDeps, ReviewView } from './review-view';
 
 /**
- * 「PR を見る」画面を、ダイヤの下の全面に出し入れする。画面は開くたびに 1 つ作り、閉じるまで作り直さない。
- * 開いているあいだは、ダイヤの路線図と右の面を隠すだけで、そのまま残す（戻ると、見ていた通りに戻る）。
+ * 「PR を見る」画面を、チケットの一覧の下の全面に出し入れする。画面は開くたびに 1 つ作り、閉じるまで作り直さない。
+ * 開いているあいだは、チケットの一覧と右の面を隠すだけで、そのまま残す（戻ると、見ていた通りに戻る）。
  * 指摘を渡す流れ（数える、取り消す、渡す）は、打った場所（この画面）の入力の真上だけで進む。この画面を離れたら、その場で取り消す
  */
 
 export interface ReviewHostDeps {
   detailRoot: HTMLElement;
-  /** 隠す（ダイヤの路線図と右の面） */
-  diagramRoot: HTMLElement;
+  /** 隠す（チケットの一覧と右の面） */
+  listRoot: HTMLElement;
   tickets: () => Ticket[];
-  /** ダイヤで選んでいるチケット（開くのを待っているあいだに、別のチケットが選ばれたら、開かない） */
+  /** 一覧で選んでいるチケット（開くのを待っているあいだに、別のチケットが選ばれたら、開かない） */
   selected: () => string | undefined;
   consultFor: (t: Ticket) => ReviewConsult | undefined;
   flow: ReplyFlow;
@@ -40,7 +40,7 @@ export interface ReviewHostDeps {
   onScreen: (node: HTMLElement | undefined) => boolean;
   /** 開いた・閉じた（URL のハッシュを直す） */
   changed: () => void;
-  /** 相談の面へ戻る（ダイヤのチケットの面） */
+  /** 相談の面へ戻る（チケットの面） */
   toConsult: (id: string) => void;
 }
 
@@ -76,7 +76,7 @@ export const prToReview = (
   prs.find((p) => p.state === 'open' || p.state === 'draft') ?? prs[0];
 
 export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
-  const { detailRoot, diagramRoot, flow, store } = deps;
+  const { detailRoot, listRoot, flow, store } = deps;
   let current: { id: string; view: ReviewView } | undefined;
   let opening: string | undefined;
   const surfaced = new Set<string>();
@@ -125,7 +125,7 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
       openGitHub: deps.openGitHub,
     });
     current = { id, view };
-    diagramRoot.hidden = true;
+    listRoot.hidden = true;
     detailRoot.append(view.root);
     deps.changed();
   }
@@ -138,7 +138,7 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
     current.view.dispose();
     current.view.root.remove();
     current = undefined;
-    diagramRoot.hidden = false;
+    listRoot.hidden = false;
     deps.changed();
   }
 

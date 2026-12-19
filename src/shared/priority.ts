@@ -15,7 +15,7 @@ export interface TicketPriority {
 
 export type Quadrant = 'both' | 'important' | 'urgent' | 'neither';
 
-/** 並べる順。未設定は最後。優先度の画面と路線図が同じ順を使う */
+/** 並べる順。未設定は最後。優先度の画面と、トリアージの並べ替えが同じ順を使う */
 export const QUADRANT_ORDER: readonly (Quadrant | 'unset')[] = [
   'both',
   'important',
@@ -52,22 +52,6 @@ export const byPriority = (
   a: { priority?: TicketPriority },
   b: { priority?: TicketPriority },
 ): number => priorityRank(a.priority) - priorityRank(b.priority);
-
-/** 路線図を優先度で組に分けるときの 4 象限と、まだ付いていないもの。各組の中は、渡された順のまま */
-export function groupByQuadrant<T extends { priority?: TicketPriority }>(
-  tickets: readonly T[],
-): Record<Quadrant | 'unset', T[]> {
-  const groups: Record<Quadrant | 'unset', T[]> = {
-    both: [],
-    important: [],
-    urgent: [],
-    neither: [],
-    unset: [],
-  };
-  for (const t of tickets)
-    groups[t.priority ? quadrantOf(t.priority) : 'unset'].push(t);
-  return groups;
-}
 
 /** 「急ぎ・大事」のような、いまの象限の呼び名。未設定は「未設定」 */
 export const quadrantLabel = (p: TicketPriority | undefined): string =>

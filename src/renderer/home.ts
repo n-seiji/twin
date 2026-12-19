@@ -37,7 +37,7 @@ const REPORT_ONLY_STATION: Partial<
   report: { verb: '報告する', noun: '報告' },
 };
 
-/** 駅の名前（見出しや一覧用。id は変えない） */
+/** 段階の名前（見出しや一覧用。id は変えない） */
 export const stationName = (
   s: Stage,
   kind?: TicketKind,
@@ -45,7 +45,7 @@ export const stationName = (
 ): string =>
   (reportsOnly(kinds, kind) && REPORT_ONLY_STATION[s]?.verb) || stageLabel(s);
 
-/** 「いまは<駅>の駅で」のように文に入れるときの駅の名前 */
+/** 「いまは<段階>の段階で」のように文に入れるときの段階の名前 */
 export const stationNoun = (
   s: Stage,
   kind?: TicketKind,

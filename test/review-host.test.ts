@@ -54,7 +54,7 @@ const memory = () => {
 function setup(over: Partial<ReviewHostDeps> = {}) {
   const store = memory();
   const detailRoot = { append: vi.fn() };
-  const diagramRoot = { hidden: false };
+  const listRoot = { hidden: false };
   const flow = {
     leave: vi.fn(),
     draft: vi.fn(() => ''),
@@ -84,7 +84,7 @@ function setup(over: Partial<ReviewHostDeps> = {}) {
   let visible = true;
   const deps: ReviewHostDeps = {
     detailRoot: detailRoot as unknown as HTMLElement,
-    diagramRoot: diagramRoot as unknown as HTMLElement,
+    listRoot: listRoot as unknown as HTMLElement,
     tickets: () => [{ id: ID } as Ticket],
     selected: () => selected,
     consultFor: () =>
@@ -108,7 +108,7 @@ function setup(over: Partial<ReviewHostDeps> = {}) {
     flow,
     store,
     views,
-    diagramRoot,
+    listRoot,
     select: (id: string | undefined) => (selected = id),
     setConsult: (c: typeof consult) => (consult = c),
     setVisible: (v: boolean) => (visible = v),
@@ -116,12 +116,12 @@ function setup(over: Partial<ReviewHostDeps> = {}) {
 }
 
 describe('画面を開く', () => {
-  it('開くと、ほかの場所で数えていた返答を取り消してから、画面を作り、ダイヤを隠す', async () => {
+  it('開くと、ほかの場所で数えていた返答を取り消してから、画面を作り、一覧を隠す', async () => {
     const t = setup();
     await t.host.open(ID);
     expect(t.flow.leave).toHaveBeenCalled();
     expect(t.deps.createView).toHaveBeenCalledTimes(1);
-    expect(t.diagramRoot.hidden).toBe(true);
+    expect(t.listRoot.hidden).toBe(true);
     expect(t.host.isOpen()).toBe(true);
     expect(t.deps.changed).toHaveBeenCalled();
   });
@@ -139,7 +139,7 @@ describe('画面を開く', () => {
     await opening;
     expect(t.deps.createView).not.toHaveBeenCalled();
     expect(t.host.isOpen()).toBe(false);
-    expect(t.diagramRoot.hidden).toBe(false);
+    expect(t.listRoot.hidden).toBe(false);
   });
 
   it('PR を読んでいるあいだに閉じたら（選び直しで閉じる）、開かない', async () => {
@@ -169,7 +169,7 @@ describe('画面を開く', () => {
 });
 
 describe('閉じる', () => {
-  it('閉じると、数えている返答を取り消し、画面を捨て、ダイヤを戻す', async () => {
+  it('閉じると、数えている返答を取り消し、画面を捨て、一覧を戻す', async () => {
     const t = setup();
     await t.host.open(ID);
     t.flow.leave.mockClear();
@@ -177,7 +177,7 @@ describe('閉じる', () => {
     expect(t.flow.leave).toHaveBeenCalledTimes(1);
     expect(t.views[0]!.dispose).toHaveBeenCalled();
     expect(t.views[0]!.root.remove).toHaveBeenCalled();
-    expect(t.diagramRoot.hidden).toBe(false);
+    expect(t.listRoot.hidden).toBe(false);
     expect(t.host.isOpen()).toBe(false);
   });
 
