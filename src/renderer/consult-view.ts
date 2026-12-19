@@ -27,6 +27,7 @@ import {
   offeredOptions,
   operationBlock,
   operationMode,
+  perspectivesBlock,
 } from './consult-parts';
 import type { Consultation } from './consultation-queue';
 import {
@@ -553,7 +554,7 @@ function explanationRows(
   );
 }
 
-/** 背景: 分身の説明、背景の文、おすすめの理由、見てほしいもの。無ければ出さない */
+/** 背景: 分身の説明、背景の文、おすすめの理由、事前の検討、見てほしいもの。無ければ出さない */
 function backgroundSection(
   c: Consultation,
   details: (ConsultDetail | undefined)[],
@@ -586,6 +587,7 @@ function backgroundSection(
           ` ${reason}`,
         )
       : null,
+    c.tickets.length === 1 && d ? perspectivesBlock(d.parsed) : null,
     lookAt.length ? lookAtList(lookAt, d?.pullRequests ?? []) : null,
   ].filter((n): n is HTMLElement => n !== null);
   return rows.length ? section('背景', ...rows) : null;

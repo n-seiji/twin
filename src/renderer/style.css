@@ -906,6 +906,17 @@ ol {
   color: var(--faint);
 }
 
+.cv-perspectives summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cv-perspectives ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
 .cv-text {
   margin: 0;
   font-size: 13.5px;
