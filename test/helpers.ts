@@ -154,8 +154,8 @@ export function fakeGitHub() {
       return c;
     }
     if (method === 'PUT' && p === 'repos/me/app/issues/1/labels') {
-      issue.labels = (b?.labels as string[]).map((name) => ({ name }));
-      labelHistory.push(b?.labels as string[]);
+      issue.labels = (b!.labels as string[]).map((name) => ({ name }));
+      labelHistory.push(b!.labels as string[]);
       return issue.labels;
     }
     if (method === 'GET' && p === 'user') return { login: 'me' };

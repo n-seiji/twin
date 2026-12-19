@@ -1,6 +1,30 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "categories": {
-    "correctness": "warn"
-  }
+    "correctness": "error"
+  },
+  "overrides": [
+    {
+      "files": ["src/core/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "electron",
+                "message": "src/core は Electron に依存させない"
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["electron/*"],
+                "message": "src/core は Electron に依存させない"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
 }
