@@ -445,3 +445,73 @@ describe('TwinService.adoptTicket', () => {
     expect(adopted).toHaveLength(1);
   });
 });
+
+describe('TwinService.closeTicket / releaseTicket', () => {
+  /** 閉じる・やめるが tracker に渡したものを記録する */
+  const lifecycleTracker = () => {
+    const log = { closed: [] as string[], released: 0 };
+    const tracker = {
+      ...fakeTracker().tracker,
+      getTicket: async () => ({ id: 'me/app#1', labels: [] }),
+      closeIssue: async (_t: unknown, reason: string) => {
+        log.closed.push(reason);
+        return { state: 'closed' };
+      },
+      release: async () => {
+        log.released++;
+        return { labels: [] };
+      },
+    } as unknown as Tracker;
+    return { tracker, log };
+  };
+
+  it('実行していなければ、理由をつけて閉じる', async () => {
+    const { tracker, log } = lifecycleTracker();
+    await make(tracker).closeTicket('me/app#1', 'not_planned');
+    expect(log.closed).toEqual(['not_planned']);
+  });
+
+  it('知らない理由では閉じない', async () => {
+    const { tracker, log } = lifecycleTracker();
+    await expect(
+      make(tracker).closeTicket('me/app#1', 'duplicate' as never),
+    ).rejects.toThrow('理由');
+    expect(log.closed).toEqual([]);
+  });
+
+  it('実行していなければ、任せるのをやめる', async () => {
+    const { tracker, log } = lifecycleTracker();
+    await make(tracker).releaseTicket('me/app#1');
+    expect(log.released).toBe(1);
+  });
+
+  it('実行中のチケットは、閉じることも任せるのをやめることもできない', async () => {
+    const { tracker, log } = lifecycleTracker();
+    // 実行が途中で落ちて枠が空かないよう、実行は最初の読み込みで止まったままにする
+    const stuck = { getTicket: never } as unknown as Tracker;
+    const service = make({
+      ...tracker,
+      getTicket: never,
+      withKinds: () => stuck,
+    } as unknown as Tracker);
+    await service.runTicket('me/app#1', auth);
+    await expect(service.closeTicket('me/app#1', 'completed')).rejects.toThrow(
+      '実行中か順番待ち',
+    );
+    await expect(service.releaseTicket('me/app#1')).rejects.toThrow(
+      '実行中か順番待ち',
+    );
+    expect(log).toEqual({ closed: [], released: 0 });
+  });
+
+  it('設定に無い repo は触らない', async () => {
+    const { tracker, log } = lifecycleTracker();
+    await expect(
+      make(tracker).closeTicket('other/repo#1', 'completed'),
+    ).rejects.toThrow('設定の repos にありません');
+    await expect(make(tracker).releaseTicket('other/repo#1')).rejects.toThrow(
+      '設定の repos にありません',
+    );
+    expect(log).toEqual({ closed: [], released: 0 });
+  });
+});

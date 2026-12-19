@@ -6,6 +6,7 @@ import {
 } from '../shared/definitions';
 import {
   type AuthCredentials,
+  type CloseReason,
   type CoreRpc,
   type McpAddRequest,
   type McpServer,
@@ -549,6 +550,30 @@ export class TwinService implements CoreRpc {
     ]);
     if (ticket.author !== owner) throw new Error(NOT_OWNER_ISSUE);
     return this.tracker.adopt(ref);
+  }
+
+  /** 閉じる・任せるのをやめるは、止まりかけの実行がステージのラベルを書き戻しうるので、実行中と順番待ちには触らない */
+  private assertIdle(id: string, key: string): void {
+    if (this.runs.has(key))
+      throw new Error(`${id} は実行中か順番待ちです。先に止めてください`);
+  }
+
+  /** 理由をつけて Issue を閉じる。相談の印も外す */
+  async closeTicket(id: string, reason: CloseReason): Promise<Ticket> {
+    if (reason !== 'completed' && reason !== 'not_planned')
+      throw new Error(`知らない理由です: ${String(reason)}`);
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    this.assertIdle(id, ticketId(ref));
+    return this.tracker.closeIssue(await this.tracker.getTicket(ref), reason);
+  }
+
+  /** 分身に任せるのをやめる（`twin` と `twin:*` のラベルを外す）。Issue は開いたまま */
+  async releaseTicket(id: string): Promise<Ticket> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    this.assertIdle(id, ticketId(ref));
+    return this.tracker.release(await this.tracker.getTicket(ref));
   }
 
   /** 種類を変える。実行中のチケットは、実行が種類のラベルを読み書きしているので触らない */

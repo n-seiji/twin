@@ -253,6 +253,27 @@ describe('Tracker.listTickets', () => {
       [1, 'open', 'review'],
     ]);
   });
+
+  it('やらない（not_planned）で閉じた Issue は返さない。完了（completed）で閉じたものは返す', async () => {
+    const gh: GhApi = async (_m, path) =>
+      path.includes('state=closed')
+        ? [
+            {
+              ...issue(2, 'closed', ['twin'], '2026-12-05T00:00:00Z'),
+              state_reason: 'completed',
+            },
+            {
+              ...issue(3, 'closed', ['twin'], '2026-12-04T00:00:00Z'),
+              state_reason: 'not_planned',
+            },
+          ]
+        : [];
+    const tickets = await new Tracker(gh).listTickets(
+      ['me/app'],
+      new Date('2026-12-07T00:00:00Z'),
+    );
+    expect(tickets.map((t) => t.number)).toEqual([2]);
+  });
 });
 
 describe('Tracker.listTickets: 種類の定義は 1 回だけ読む', () => {
@@ -697,5 +718,99 @@ describe('retryTransient: GitHub 側の一時的な失敗', () => {
       '502',
     );
     expect(f.calls()).toBe(1);
+  });
+});
+
+describe('Tracker: 閉じる・任せるのをやめる', () => {
+  const ticket = {
+    id: 'me/app#1',
+    repo: 'me/app',
+    number: 1,
+    title: 't',
+    body: '',
+    url: 'u',
+    state: 'open' as const,
+    labels: [],
+    stage: 'review' as const,
+    needsHuman: true,
+    updatedAt: '',
+    kind: 'bug' as const,
+    route: [],
+  };
+  /** GitHub 側のラベルを持ち、PATCH と PUT を記録する */
+  const github = (labels: string[]) => {
+    const state = { labels, patches: [] as unknown[], order: [] as string[] };
+    const gh: GhApi = async (method, path, body) => {
+      if (method === 'GET' && path.endsWith('/issues/1'))
+        return { labels: state.labels.map((name) => ({ name })) };
+      if (method === 'GET') return [];
+      if (method === 'PATCH') {
+        state.order.push('patch');
+        state.patches.push(body);
+      }
+      if (method === 'PUT') {
+        state.order.push('put');
+        state.labels = (body as { labels: string[] }).labels;
+      }
+      return {};
+    };
+    return { state, gh };
+  };
+
+  it.each(['completed', 'not_planned'] as const)(
+    'closeIssue は state_reason %s で閉じ、twin:needs-human だけを外す',
+    async (reason) => {
+      const { state, gh } = github([
+        'twin',
+        'twin:kind/bug',
+        'twin:review',
+        'twin:needs-human',
+        'bug',
+      ]);
+      const closed = await new Tracker(gh).closeIssue(ticket, reason);
+      expect(state.patches).toEqual([
+        { state: 'closed', state_reason: reason },
+      ]);
+      expect(state.labels).toEqual([
+        'twin',
+        'twin:kind/bug',
+        'twin:review',
+        'bug',
+      ]);
+      expect([closed.state, closed.needsHuman]).toEqual(['closed', false]);
+    },
+  );
+
+  it('closeIssue は、閉じるのに失敗したらラベルに触らない', async () => {
+    const { state, gh } = github(['twin', 'twin:needs-human']);
+    const failing: GhApi = async (method, path, body) => {
+      if (method === 'PATCH') throw new Error('HTTP 403');
+      return gh(method, path, body);
+    };
+    await expect(
+      new Tracker(failing).closeIssue(ticket, 'completed'),
+    ).rejects.toThrow('HTTP 403');
+    expect(state.labels).toEqual(['twin', 'twin:needs-human']);
+  });
+
+  it('release は twin と twin:* をすべて外し、他のラベルは残す。Issue は閉じない', async () => {
+    const { state, gh } = github([
+      'bug',
+      'twin',
+      'twin:kind/bug',
+      'twin:review',
+      'twin:needs-human',
+      'twin:wontdo',
+      'twinkle',
+      'good first issue',
+    ]);
+    const released = await new Tracker(gh).release(ticket);
+    expect(state.labels).toEqual(['bug', 'twinkle', 'good first issue']);
+    expect(state.patches).toEqual([]);
+    expect([released.labels, released.state, released.needsHuman]).toEqual([
+      ['bug', 'twinkle', 'good first issue'],
+      'open',
+      false,
+    ]);
   });
 });
