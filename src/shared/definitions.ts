@@ -76,8 +76,7 @@ export const DEFAULT_DEFINITIONS: Definitions = {
     {
       id: 'feature',
       name: '機能',
-      definition:
-        'ほかのどれでもないもの。迷ったらこれにする（全ステージを通る）',
+      definition: 'ほかのどれでもないもの。迷ったらこれにする（全段階を通る）',
       icon: 'sparkle',
       color: 'blue',
       route: [
