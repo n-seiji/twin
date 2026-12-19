@@ -75,7 +75,7 @@ describe('validateProposal', () => {
   it('知らないステージは断る（新しいステージは作れない）', () => {
     expect(check({ stages: ['problem', 'deploy', 'done'] })).toEqual({
       ok: false,
-      reason: '未知のステージ: deploy',
+      reason: '未知の段階: deploy',
     });
   });
 

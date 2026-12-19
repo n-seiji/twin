@@ -115,7 +115,7 @@ describe('parseDefinitions（読み込みと保存の境界）', () => {
     ['icon が一覧に無い', { icon: 'rocket' }, /icon/],
     ['color が一覧に無い', { color: 'pink' }, /color/],
     ['changes が none 以外', { changes: 'maybe' }, /changes/],
-    ['未知のステージ', { route: ['problem', 'x', 'done'] }, /ステージ/],
+    ['未知の段階', { route: ['problem', 'x', 'done'] }, /段階/],
     ['順序違い', { route: ['report', 'problem', 'done'] }, /順/],
     ['実装があるのにレビューが無い', { route: ['implementation'] }, /review/],
   ])('%s は理由つきで断る', (_n, over, pattern) => {
