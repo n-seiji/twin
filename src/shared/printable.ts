@@ -27,7 +27,7 @@ const hex = (ch: string): string =>
  * 普通でない空白（見た目が空白と区別できない）、対にならないサロゲート
  */
 export const HIDDEN_CHARS =
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex, no-misleading-character-class -- 制御文字も結合文字も意図して照合する
   /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00A0\u00AD\u034F\u061C\u115F\u1160\u1680\u180B-\u180F\u2000-\u200F\u2028-\u202F\u205F-\u206F\u3000\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\uD800-\uDFFF\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
 
 /**
