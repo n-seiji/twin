@@ -228,7 +228,7 @@ describe('disagreement: 指摘の回数は、選択肢を選んだ返信のあ�
     ]);
     expect(await env.run(g.gh, agent)).toBe('escalated');
     // 分身は返信を読んで 1 回動くが、レビュアーは回さず、上限の確認がまた出る
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => !c.noTools)).toHaveLength(1);
     expect(asks(g, 'disagreement')).toBe(2);
   });
 
@@ -240,7 +240,7 @@ describe('disagreement: 指摘の回数は、選択肢を選んだ返信のあ�
       approve,
     ]);
     expect(await env.run(g.gh, agent)).toBe('escalated');
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => !c.noTools)).toHaveLength(1);
     expect(asks(g, 'disagreement')).toBe(2);
   });
 

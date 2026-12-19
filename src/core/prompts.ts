@@ -653,6 +653,8 @@ export interface Escalation {
   recommended_by?: 'twin';
   recommended_reason?: string;
   look_at: { title: string; url: string }[];
+  /** 相談の前の検討（panel.ts）での、視点ごとの要約。role は panel.ts の名前で、モデルは決めない */
+  perspectives?: { role: string; summary: string }[];
   /** 止めた操作ごとの、したかったことと代わりにしたこと（アプリが組み立てる確認だけが付ける。本文は分身の文章を 1 行に整えたもの） */
   explanations?: {
     action: string;
@@ -694,6 +696,14 @@ export function sanitizeEscalation(e: Escalation, repo?: string): Escalation {
     look_at: e.look_at
       .filter((l) => isSameRepoUrl(l.url, repo))
       .map((l) => ({ ...l, title: line(l.title.replace(/[[\]]/g, '')) })),
+    ...(e.perspectives
+      ? {
+          perspectives: e.perspectives.map((p) => ({
+            role: line(p.role),
+            summary: line(p.summary),
+          })),
+        }
+      : {}),
     ...(e.explanations
       ? {
           explanations: e.explanations.map((x) => ({
@@ -1144,6 +1154,12 @@ function detailsBlock(d: { summary: string; body: string }): string {
   return `\n<details><summary>${d.summary}</summary>\n\n${fence}\n${safe}\n${fence}\n\n</details>\n`;
 }
 
+/** 相談の前の検討の要約。アプリが読み戻す（shared/escalation.ts の PERSPECTIVE）ので、形を変えるときは両方を直す */
+const perspectives = (e: Escalation): string =>
+  e.perspectives?.length
+    ? `\n#### 事前の検討\n${e.perspectives.map((p) => `- ${oneLine(p.role)}: ${oneLine(p.summary)}`).join('\n')}\n`
+    : '';
+
 /** 止めた操作ごとの説明。アプリが読み戻す（shared/escalation.ts の EXPLAIN_*）ので、形を変えるときは両方を直す */
 function explanations(e: Escalation): string {
   if (!e.explanations?.length) return '';
@@ -1203,6 +1219,6 @@ export function escalationComment(
 ${e.background.trim() ? `#### 背景\n${e.background.trim()}\n\n` : ''}${e.question.trim() ? `#### 質問\n${e.question.trim()}\n` : ''}${explanations(e)}
 #### 選択肢
 ${opts}
-${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}${links ? `\n#### 見てほしいもの\n${links}\n` : ''}${details ? detailsBlock(details) : ''}
+${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}${perspectives(e)}${links ? `\n#### 見てほしいもの\n${links}\n` : ''}${details ? detailsBlock(details) : ''}
 アプリで答えると、続きから進みます。${FOOTER}`;
 }

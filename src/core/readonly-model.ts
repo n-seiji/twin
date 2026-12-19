@@ -81,7 +81,9 @@ export interface ReadOnlyModelCall {
   /** この呼び出しの上限。省くと CHAT_MAX_BUDGET_USD。予算の残りが小さければ、残りまで */
   maxBudgetUsd?: number;
   /** runs.jsonl に残す呼び出しの種類。省くと chat */
-  role?: 'chat' | 'priority';
+  role?: 'chat' | 'priority' | 'panel';
+  /** 呼ぶ側の中止（本人が実行を止めた）。中止されたら、モデルの呼び出しも止める */
+  signal?: AbortSignal;
 }
 
 /**
@@ -95,6 +97,8 @@ export async function runReadOnlyModel(
   // 道具が無いので作業用のコピーは要らない。空の一時ディレクトリを、cwd として渡すだけ
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-chat-'));
   const abort = new AbortController();
+  if (c.signal?.aborted) abort.abort();
+  c.signal?.addEventListener('abort', () => abort.abort(), { once: true });
   let timedOut = false;
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<'timeout'>((resolve) => {
