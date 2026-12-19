@@ -8,7 +8,7 @@ import { proposalCard } from './proposal-card';
 import type { ChatEntry, Entry, Place, ReplyFlow } from './reply-flow';
 
 /**
- * 会話の描画（ホームと、ダイヤの右の面で共有）。値は必ず textContent で入れる。
+ * 会話の描画（ホームと、チケットの右の面で共有）。値は必ず textContent で入れる。
  * 分身の答えはモデルの出力なので、答えの中の `#12` は、知っているチケットに 1 つだけ当たるときだけ、そのチケットを開くボタンにする。
  * 手順の変更のカードのボタンは、これまでどおり core が検証した値だけで動く
  */

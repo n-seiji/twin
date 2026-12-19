@@ -206,7 +206,7 @@ describe('振り分けのプロンプトと答えの検証', () => {
 });
 
 describe('画面の言い方（変更を作らない種類）', () => {
-  it('駅の名前は、種類の名前か、中立の言い方。「調査」を決め打ちしない', () => {
+  it('段階の名前は、種類の名前か、中立の言い方。「調査」を決め打ちしない', () => {
     expect(stationName('problem', 'research', kinds)).toBe('調べる');
     expect(stationNoun('problem', 'research', kinds)).toBe('リサーチ');
     expect(stationNoun('report', 'research', kinds)).toBe('報告');

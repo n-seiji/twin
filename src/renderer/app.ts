@@ -14,7 +14,7 @@ import type {
   LoginEvent,
 } from '../shared/types';
 
-// 画面の枠: 左のサイドバーに、ホーム・ダイヤ・手順と任せ方の 3 つの行き先と道具、右に選んだ画面。
+// 画面の枠: 左のサイドバーに、ホーム・チケット・手順と任せ方の 3 つの行き先と道具、右に選んだ画面。
 
 const CHECKS: { id: CheckId; title: string }[] = [
   { id: 'tools', title: 'mise で入れたツールを見つけられるか' },
@@ -39,7 +39,7 @@ const NAV_ICON = {
   home: icon(
     '<path d="M2.5 7 8 2.5 13.5 7v6a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5Z" stroke-linejoin="round"/><path d="M6.5 13.5v-4h3v4"/>',
   ),
-  diagram: icon(
+  tickets: icon(
     '<path d="M2 5h12M2 11h12"/><circle cx="5" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="10" cy="11" r="1.6" fill="currentColor" stroke="none"/>',
   ),
   trust: icon(
@@ -54,7 +54,7 @@ app.innerHTML = `
     <span class="brand">twin</span>
     <nav class="nav" aria-label="画面">
       <button type="button" id="homeButton" class="nav-item">${NAV_ICON.home}ホーム<b id="waitingCount" class="waiting-count" aria-hidden="true" hidden></b></button>
-      <button type="button" id="diagramButton" class="nav-item">${NAV_ICON.diagram}ダイヤ</button>
+      <button type="button" id="ticketsButton" class="nav-item">${NAV_ICON.tickets}チケット</button>
       <button type="button" id="trustButton" class="nav-item">${NAV_ICON.trust}手順と任せ方</button>
     </nav>
     <div class="side-tools" id="tools"></div>
@@ -140,17 +140,17 @@ const readinessText = document.getElementById(
 ) as HTMLSpanElement;
 const settings = document.getElementById('settings') as HTMLDivElement;
 const homeButton = document.getElementById('homeButton') as HTMLButtonElement;
-const diagramButton = document.getElementById(
-  'diagramButton',
+const ticketsButton = document.getElementById(
+  'ticketsButton',
 ) as HTMLButtonElement;
 const trustButton = document.getElementById('trustButton') as HTMLButtonElement;
 // 3 つの行き先のうち、いま出している 1 つに選んだ印を付ける。設定の画面（手順と任せ方）を開いているときは、それだけ
-let view: 'home' | 'diagram' = 'home';
+let view: 'home' | 'tickets' = 'home';
 function markNav(): void {
   const open = settings.hidden ? view : 'trust';
   for (const [button, id] of [
     [homeButton, 'home'],
-    [diagramButton, 'diagram'],
+    [ticketsButton, 'tickets'],
     [trustButton, 'trust'],
   ] as const) {
     const on = open === id;
@@ -169,7 +169,7 @@ function showSettings(on: boolean): void {
 }
 trustButton.addEventListener('click', () => showSettings(true));
 window.addEventListener('twin:view', (event) => {
-  view = (event as CustomEvent<{ view: 'home' | 'diagram' }>).detail.view;
+  view = (event as CustomEvent<{ view: 'home' | 'tickets' }>).detail.view;
   showSettings(false);
 });
 // 返事を待っている相談の数。「ホーム」の横に、朱の札で数を出す（無いときは出さない）
@@ -180,16 +180,16 @@ window.addEventListener('twin:waiting', (event) => {
   waitingCount.textContent = String(count);
   homeButton.setAttribute(
     'aria-label',
-    count === 0 ? 'ホーム' : `ホーム、返事待ち ${count} 件`,
+    count === 0 ? 'ホーム' : `ホーム、あなたの番 ${count} 件`,
   );
 });
 homeButton.addEventListener('click', () =>
   window.dispatchEvent(new CustomEvent('twin:go-home')),
 );
-// ダイヤにいるときに押すと、選んだチケットを外す。設定の画面からは、選びを残したままダイヤへ戻る
-diagramButton.addEventListener('click', () =>
+// チケットにいるときに押すと、選んだチケットを外す。設定の画面からは、選びを残したままチケットへ戻る
+ticketsButton.addEventListener('click', () =>
   window.dispatchEvent(
-    new CustomEvent('twin:go-diagram', { detail: { reset: settings.hidden } }),
+    new CustomEvent('twin:go-tickets', { detail: { reset: settings.hidden } }),
   ),
 );
 markNav();

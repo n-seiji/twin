@@ -22,9 +22,10 @@ import {
   activeTickets,
 } from './run-state';
 import { liveLine } from './run-view';
+import { barParts, type Counts } from './ticket-list';
 
 /**
- * ホームは 1 本の会話。会話の履歴、いまの相談、相談が無いときは分身がいま進めているもの、一番下に 1 つの入力欄。
+ * ホームは 1 本の会話。一番上に、あなたの番・動いている・今日終わった件数の帯、会話の履歴、いまの相談、相談が無いときは分身がいま進めているもの、一番下に 1 つの入力欄。
  * 入力欄と会話の外枠は 1 度だけ作り、一覧の読み直しや実行の知らせで描き直すのは会話の中身だけ
  * （入力の文字、フォーカス、スクロールの位置を、描き直しで失わない）
  */
@@ -52,6 +53,10 @@ export interface HomeArgs {
   answeredStopped: Ticket[];
   /** そのチケットを、投稿済みの答えから続ける */
   resume: (id: string) => void;
+  /** 上の帯の件数（モデルを呼ばず、読み込み済みのチケットから数える） */
+  counts: Counts;
+  /** 帯の「あなたの番」から、あなたの番のチケットだけの一覧を開く */
+  showOwnerTurn: () => void;
   /** 相談の列（先頭が、いま本人に来ている 1 つ） */
   queue: Consultation[];
   consult: ConsultDeps;
@@ -59,7 +64,7 @@ export interface HomeArgs {
   defer: (c: Consultation) => void;
 }
 
-/** 1 チケット 1 行。名前の部分が、そのチケットをダイヤで開くボタン。右の操作は、行の種類ごと */
+/** 1 チケット 1 行。名前の部分が、そのチケットを開くボタン。右の操作は、行の種類ごと */
 function workingItem(
   args: HomeArgs,
   t: Ticket,
@@ -185,9 +190,11 @@ export function mountHome(
   const col = el('div', { class: 'conv-col' });
   const scroll = el('div', { class: 'conv-scroll' }, col);
   const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
+  const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
   const root = el(
     'div',
     { class: 'conv' },
+    bar,
     scroll,
     el(
       'div',
@@ -197,7 +204,38 @@ export function mountHome(
   );
   let last: ScrollMemory = { key: undefined, end: undefined };
 
+  /** 会話の上に固定する件数の帯。全部 0 件なら隠す。「あなたの番」だけ、押すと一覧が開く */
+  function renderBar(args: HomeArgs): void {
+    const parts = barParts(args.counts);
+    bar.hidden = parts.length === 0;
+    // 60 秒ごとの読み直しで作り直すと、role="status" が毎回読み上げられる。文が変わったときだけ差し替える
+    const key = parts.map((p) => p.text).join('|');
+    if (bar.dataset.key === key) return;
+    bar.dataset.key = key;
+    clear(
+      bar,
+      el(
+        'div',
+        { class: 'conv-col conv-status-row' },
+        ...parts.map((p) =>
+          p.id === 'owner'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  class: 'conv-status-owner',
+                  onclick: args.showOwnerTurn,
+                },
+                p.text,
+              )
+            : el('span', {}, p.text),
+        ),
+      ),
+    );
+  }
+
   function render(args: HomeArgs, change?: FlowChange): void {
+    renderBar(args);
     const { entries } = flow.state();
     // 答えている最中は、先頭の相談は画面に出ていないので、打った文を向けない
     const applying = isApplying();
