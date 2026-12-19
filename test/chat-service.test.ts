@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
 import { monthSpend } from '../src/core/orchestrator';
 import { TwinHome } from '../src/core/home';
@@ -155,6 +155,10 @@ function setup(
 }
 
 describe('askTwin（分身に聞く）', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('道具を一切渡さず 1 回だけ呼び、答えを返して会話に残す', async () => {
     const { service, calls, home } = setup();
     const reply = await service.askTwin('#1 はなぜ止まった？', [], auth);
@@ -343,6 +347,10 @@ describe('askTwin（分身に聞く）', () => {
   });
 
   it('止めた操作（denied）の記録は、生のコマンドを含むので材料に入れない', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date'],
+      now: new Date('2026-12-08T00:00:00Z'),
+    });
     const { service, calls, home } = setup();
     home.appendJsonl('logs/2026-12-07.jsonl', {
       ticket: 'me/app#2',
@@ -391,6 +399,10 @@ describe('askTwin（分身に聞く）', () => {
   });
 
   it('実行の記録は、チケットの数によらず logs を 1 度だけ読む', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date'],
+      now: new Date('2026-12-08T00:00:00Z'),
+    });
     const { service, home } = setup();
     home.appendJsonl('logs/2026-12-07.jsonl', {
       ticket: 'me/app#2',
