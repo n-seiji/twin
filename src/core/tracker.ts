@@ -342,26 +342,29 @@ export class Tracker {
           const listed = (await this.gh(
             'GET',
             `repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=100`,
-          )) as { number: number }[];
-          const details = await Promise.all(
-            listed.map(
-              async ({ number }) =>
-                (await this.gh(
-                  'GET',
-                  `repos/${repo}/pulls/${number}`,
-                )) as RawPull,
-            ),
-          );
+          )) as {
+            number: number;
+            head: {
+              sha: string;
+              ref: string;
+              repo: { full_name: string } | null;
+            };
+          }[];
           // head で絞れていない応答でも、別のブランチ・別の repo（fork）の PR を自分の PR にしない
-          const own = details.filter(
+          const own = listed.filter(
             (pr) => pr.head.ref === branch && pr.head.repo?.full_name === repo,
           );
           const pulls = await Promise.all(
-            own.map(async (pr): Promise<PullRequest> => {
+            own.map(async ({ number, head }): Promise<PullRequest> => {
+              // 詳細（additions などは一覧に無い）と checks は、一覧の head の sha で同時に読む。
               // checks が読めない（権限など）PR 1 件のために、repo の他の PR まで落とさない
-              const checks = await this.getChecks(repo, pr.head.sha).catch(
-                () => 'none' as const,
-              );
+              const [pr, checks] = await Promise.all([
+                this.gh(
+                  'GET',
+                  `repos/${repo}/pulls/${number}`,
+                ) as Promise<RawPull>,
+                this.getChecks(repo, head.sha).catch(() => 'none' as const),
+              ]);
               return {
                 repo,
                 number: pr.number,
@@ -596,6 +599,8 @@ export class Tracker {
         `repos/${repo}/contents/${file}?ref=${ref}`,
       )) as typeof raw;
     } catch (error) {
+      // ブランチが無い（改名、打ち間違い）ときも 404 が返る。ファイルが無いと読むと、黙って既定に戻る
+      if (/No commit found for the ref/i.test(String(error))) throw error;
       if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
       throw error;
     }
@@ -653,17 +658,13 @@ export class Tracker {
     repo: string,
     sha: string,
   ): Promise<{ checks: PullRequest['checks']; seen: boolean }> {
-    const runs = (await this.gh(
-      'GET',
-      `repos/${repo}/commits/${sha}/check-runs?per_page=100`,
-    )) as { total_count?: number; check_runs: RawCheckRun[] };
-    const status = (await this.gh(
-      'GET',
-      `repos/${repo}/commits/${sha}/status`,
-    )) as {
-      state: string;
-      statuses: { state: string }[];
-    };
+    const [runs, status] = (await Promise.all([
+      this.gh('GET', `repos/${repo}/commits/${sha}/check-runs?per_page=100`),
+      this.gh('GET', `repos/${repo}/commits/${sha}/status`),
+    ])) as [
+      { total_count?: number; check_runs: RawCheckRun[] },
+      { state: string; statuses: { state: string }[] },
+    ];
     const checks = combineChecks(
       checksOf(runs.check_runs),
       // 100 件に収まらないときは、見ていない分があるので終わっていない扱い
@@ -706,14 +707,22 @@ export class Tracker {
   }
 
   async getComments(ref: TicketRef): Promise<TicketComment[]> {
-    const viewer = await this.viewer();
-    const all: TicketComment[] = [];
+    // 本人の名前はコメントを読んだあとに使うだけなので、同時に引く
+    const [viewer, raw] = await Promise.all([
+      this.viewer(),
+      this.readComments(ref),
+    ]);
+    return raw.map((c) => toComment(c, viewer));
+  }
+
+  private async readComments(ref: TicketRef): Promise<RawComment[]> {
+    const all: RawComment[] = [];
     for (let page = 1; page <= 10; page++) {
       const batch = (await this.gh(
         'GET',
         `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100&page=${page}`,
       )) as RawComment[];
-      all.push(...batch.map((c) => toComment(c, viewer)));
+      all.push(...batch);
       if (batch.length < 100) break;
     }
     return all;

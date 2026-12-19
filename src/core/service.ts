@@ -230,7 +230,8 @@ export class TwinService implements CoreRpc {
       attachPriorities(
         this.home,
         await this.ticketRoutes.apply(
-          await this.tracker.listTickets(repos),
+          this.tracker.listTickets(repos),
+          repos,
           defaults.base_branch,
         ),
       ),
@@ -295,14 +296,17 @@ export class TwinService implements CoreRpc {
     this.assertRepo(ref.repo);
     const { repos, defaults } = this.home.loadConfig();
     const [ticket, comments, prs, owner] = await Promise.all([
-      this.tracker
-        .getTicket(ref)
-        .then((t) => this.ticketRoutes.applyOne(t, defaults.base_branch))
+      this.ticketRoutes
+        .apply(
+          this.tracker.getTicket(ref).then((t) => [t]),
+          [ref.repo],
+          defaults.base_branch,
+        )
         .then(
-          (t) =>
+          ([t]) =>
             attachAnswered(
               this.home,
-              attachPriorities(this.home, [t]),
+              attachPriorities(this.home, [t as Ticket]),
             )[0] as Ticket,
         ),
       this.tracker.getComments(ref),
