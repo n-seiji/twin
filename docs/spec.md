@@ -312,6 +312,7 @@ GitHub Issue には open / closed しかないので、ステージはラベル�
 | `twin:wontdo`         | 「やらない」と結論した（本人の確認後）                                                                 |
 
 - ステージラベルは同時に 1 つだけ付けなければならない（MUST）
+- 本人は、ダイヤの右の面から Issue を片付けられる（RPC `closeTicket` / `releaseTicket`。どちらも確認のうえで行い、実行中と順番待ちのチケットには使えない。止まりかけの実行がラベルを書き戻しうるため）。「完了にして閉じる」「やらないで閉じる」は、`state_reason` を `completed` / `not_planned` にして Issue を閉じ、`twin:needs-human` を外す（Issue の閉じ方を先にし、失敗してもラベルは触らない）。「任せるのをやめる」は、`twin` と `twin:*` をすべて外す（Issue は開いたまま。他のラベルは残す）。やり直しの操作は無い（GitHub で開き直す、ラベルを付け直す）
 - 種類のラベルも同時に 1 つだけ。本人やアプリが付けてよく、付いていれば振り分け（7.2）は行わない。route は、これからだけ決める（一覧は種類のラベルだけで route を求められるので、コメントを読まない）
 - ラベルが無ければ、コアは初回に作成する
 
@@ -451,7 +452,7 @@ AI レビューの上限（`review.max_rounds`、10.3）に達してエスカレ
 
 ### 7.6 ホームに出すチケット
 
-一覧には、`twin` ラベルの付いた open の Issue に加えて、直近 14 日に更新された closed の Issue を出す。closed の Issue は `done` として扱う（PR のマージ（`Closes #N`）で閉じたものが、ホームの「完了」から消えないようにする）。
+一覧には、`twin` ラベルの付いた open の Issue に加えて、直近 14 日に更新された closed の Issue を出す。closed の Issue は `done` として扱う。「やらない」（`state_reason` が `not_planned`）で閉じたものは出さない（PR のマージ（`Closes #N`）で閉じたものが、ホームの「完了」から消えないようにする）。
 
 ### 7.7 着地（マージ）
 
@@ -913,6 +914,8 @@ Issue に次の形式のコメントを書き、`twin:needs-human` を付ける�
 | POST     | `/api/tickets`             | 課題から Issue を作る（`twin new`）                         |
 | POST     | `/api/tickets/:id/run`     | 実行を始める                                                |
 | POST     | `/api/tickets/:id/stop`    | 実行を止める                                                |
+| POST     | `/api/tickets/:id/close`   | 理由（完了 / やらない）をつけて Issue を閉じる              |
+| POST     | `/api/tickets/:id/release` | 任せるのをやめる（`twin` と `twin:*` のラベルを外す）       |
 | GET      | `/api/tickets/:id/preview` | プレビューの状態と URL                                      |
 | POST     | `/api/tickets/:id/preview` | プレビューを起動する（他は止める）                          |
 | GET      | `/api/escalations`         | 本人の判断待ちの一覧                                        |

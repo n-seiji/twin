@@ -148,6 +148,9 @@ export interface TicketAsk {
 /** チケットの種類の id。種類は definitions.yaml で本人が定義する（shared/definitions.ts）。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
 export type TicketKind = string;
 
+/** Issue を閉じる理由（GitHub の state_reason）。完了、またはやらない */
+export type CloseReason = 'completed' | 'not_planned';
+
 export interface Ticket {
   /** owner/repo#number */
   id: string;
@@ -364,6 +367,8 @@ export interface CoreRpc {
   cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
+  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  releaseTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   setTicketPriority(
     id: string,
@@ -494,6 +499,10 @@ export interface TwinApi {
   cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
+  /** 理由（完了、またはやらない）をつけて Issue を閉じ、相談の印を外す。実行中・順番待ちのチケットは不可 */
+  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  /** 任せるのをやめる。`twin` と `twin:*` のラベルを外す。Issue は開いたまま。実行中・順番待ちのチケットは不可 */
+  releaseTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   /** 急ぎ・大事を本人の判断として変える。分身は、あとから書き換えない */

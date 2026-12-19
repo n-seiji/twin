@@ -2826,6 +2826,13 @@ button.chat-example {
   margin-left: auto;
 }
 
+.pane-tidy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
 .pane-head .ticket-title {
   margin: 8px 0 4px;
 }
