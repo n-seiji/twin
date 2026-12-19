@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { escalationComment, type Escalation } from '../src/core/prompts';
+import {
+  escalationComment,
+  sanitizeEscalation,
+  type Escalation,
+} from '../src/core/prompts';
 import {
   answerText,
   consultTitle,
@@ -587,5 +591,35 @@ describe('withoutRestated', () => {
         '分身は、人が見たほうがよいと判断しました。変更が 201 行あります',
       ),
     ).toEqual([li('PR の変更')]);
+  });
+});
+
+describe('parseEscalation: 公開用に変えた文字を戻して読む', () => {
+  it('背景・問い・選んだ結果・推奨の理由の &amp; と &lt; は、元の & と < として読む', () => {
+    const body = escalationComment(
+      'e-1',
+      'agent',
+      sanitizeEscalation(
+        {
+          headline: 'a && b の確認',
+          background: '確認（pnpm typecheck && pnpm lint）は a < b のときだけ',
+          question: 'x && y で進めますか？',
+          options: [{ label: '進める', consequence: 'a && b を実行します' }],
+          recommended: 1,
+          recommended_reason: 'c < d なので',
+          look_at: [],
+        },
+        'me/app',
+      ),
+    );
+    expect(body).toContain('&amp;&amp;');
+    const e = parseEscalation(body);
+    expect(e.headline).toBe('a && b の確認');
+    expect(e.background).toBe(
+      '確認（pnpm typecheck && pnpm lint）は a < b のときだけ',
+    );
+    expect(e.question).toBe('x && y で進めますか？');
+    expect(e.options[0]!.consequence).toBe('a && b を実行します');
+    expect(e.recommendedReason).toBe('c < d なので');
   });
 });
