@@ -79,17 +79,18 @@ function fakePulls(
     if (!m || !repo) throw new Error(`unexpected ${path}`);
     if (repo instanceof Error) throw repo;
     const rest = m[2] as string;
-    // 本物の GitHub は head で絞るが、絞れていない応答でも取り違えないことを確かめるため、ここでは絞らない
+    const headOf = (p: ReturnType<typeof rawPr>) => ({
+      repo: { full_name: m[1] },
+      ...p.head,
+    });
+    // 本物の GitHub は head で絞るが、絞れていない応答でも取り違えないことを確かめるため、ここでは絞らない。
+    // 一覧の各件には head があり、checks はその sha で読む
     if (rest.startsWith('pulls?'))
-      return repo.prs.map((p) => ({ number: p.number }));
+      return repo.prs.map((p) => ({ number: p.number, head: headOf(p) }));
     const detail = /^pulls\/(\d+)$/.exec(rest);
     const found =
       detail && repo.prs.find((p) => p.number === Number(detail[1]));
-    if (found)
-      return {
-        ...found,
-        head: { repo: { full_name: m[1] }, ...found.head },
-      };
+    if (found) return { ...found, head: headOf(found) };
     const checks = /^commits\/(\w+)\/check-runs/.exec(rest);
     if (checks) return { check_runs: repo.runs?.[checks[1] as string] ?? [] };
     if (/^commits\/(\w+)\/status$/.test(rest))
@@ -811,6 +812,109 @@ describe('Tracker: 閉じる・任せるのをやめる', () => {
       ['bug', 'twinkle', 'good first issue'],
       'open',
       false,
+    ]);
+  });
+});
+
+/**
+ * 読み取りは、互いに待たなくてよいものを同時に始める（GitHub への 1 回が 450〜650 ms なので、待ち合わせの数がそのまま遅さになる）。
+ * 応答を止めたまま、いくつの読み取りが始まったかで確かめる
+ */
+function gated(
+  answer: (path: string) => unknown,
+  /** 止めずに返す読み取り（あとの読み取りを始めるのに要る一覧など） */
+  free: (path: string) => boolean = () => false,
+) {
+  const started: string[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const gh: GhApi = async (_m, path) => {
+    started.push(path);
+    if (!free(path)) await gate;
+    return answer(path);
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  return { gh, started, open, settle };
+}
+
+describe('Tracker: 待たなくてよい読み取りは同時に始める', () => {
+  it('getCheckState: check-runs と commit status は同時に読む', async () => {
+    const g = gated((p) =>
+      p.endsWith('/status')
+        ? { state: 'pending', statuses: [] }
+        : { total_count: 0, check_runs: [] },
+    );
+    const done = new Tracker(g.gh).getCheckState('me/app', 's');
+    await g.settle();
+    expect(g.started).toEqual([
+      'repos/me/app/commits/s/check-runs?per_page=100',
+      'repos/me/app/commits/s/status',
+    ]);
+    g.open();
+    expect(await done).toEqual({ checks: 'none', seen: false });
+  });
+
+  it('getCheckState: 片方が失敗したら、none にせず失敗にする', async () => {
+    const gh: GhApi = async (_m, path) => {
+      if (path.endsWith('/status')) throw new Error('HTTP 500');
+      return { total_count: 0, check_runs: [] };
+    };
+    await expect(new Tracker(gh).getCheckState('me/app', 's')).rejects.toThrow(
+      'HTTP 500',
+    );
+  });
+
+  it('getComments: 本人の名前とコメントは同時に読む', async () => {
+    const g = gated((p) => (p === 'user' ? { login: 'me' } : []));
+    const done = new Tracker(g.gh).getComments({ repo: 'me/app', number: 1 });
+    await g.settle();
+    expect(g.started.sort()).toEqual([
+      'repos/me/app/issues/1/comments?per_page=100&page=1',
+      'user',
+    ]);
+    g.open();
+    expect(await done).toEqual([]);
+  });
+
+  it('listPullRequests: PR の詳細と checks は、一覧の head の sha で、互いを待たずに始める', async () => {
+    const g = gated(
+      (p) => {
+        const rest = p.replace('repos/me/app/', '');
+        if (rest.startsWith('pulls?'))
+          return [
+            {
+              number: 7,
+              head: {
+                sha: 'sha7',
+                ref: 'twin/app-1',
+                repo: { full_name: 'me/app' },
+              },
+            },
+          ];
+        if (rest === 'pulls/7')
+          return {
+            ...rawPr(7),
+            head: { ...rawPr(7).head, repo: { full_name: 'me/app' } },
+          };
+        if (rest.includes('/check-runs'))
+          return {
+            check_runs: [{ status: 'completed', conclusion: 'success' }],
+          };
+        return { state: 'success', statuses: [] };
+      },
+      (p) => p.includes('pulls?'),
+    );
+    const done = new Tracker(g.gh).listPullRequests(['me/app'], 'twin/app-1');
+    await g.settle();
+    // 詳細が返る前に、checks の 2 つも始まっている（段は、一覧のあとの 1 つだけ）
+    expect(g.started.slice(1).sort()).toEqual([
+      'repos/me/app/commits/sha7/check-runs?per_page=100',
+      'repos/me/app/commits/sha7/status',
+      'repos/me/app/pulls/7',
+    ]);
+    g.open();
+    expect((await done).pullRequests.map((p) => [p.number, p.checks])).toEqual([
+      [7, 'passing'],
     ]);
   });
 });
