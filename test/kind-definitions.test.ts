@@ -416,7 +416,7 @@ describe('実行（orchestrator）', () => {
       'twin:implementation',
       'twin:kind/refactor',
     ]);
-    expect(calls[1]?.prompt).toContain('今のステージ: ④ 実装');
+    expect(calls[1]?.prompt).toContain('今の段階: ④ 実装');
   });
 
   it('定義から消した種類のラベルが付いたチケットが、もう進んでいれば（ステージのコメントがある）、振り分け直さず、本人に種類を選んでもらう', async () => {

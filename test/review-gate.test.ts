@@ -103,7 +103,7 @@ describe('I1: レビューを飛ばせない', () => {
     const { agent, calls } = scriptedAgent([advance('報告')]);
     expect(await run(g.gh, agent)).toBe('done');
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.prompt).toContain('今のステージ: ⑥ 結果共有');
+    expect(calls[0]?.prompt).toContain('今の段階: ⑥ 結果共有');
   });
 
   it('作業用コピーに書かれた WORKFLOW.md は読まず、ベースブランチのものを使う', async () => {
@@ -254,7 +254,7 @@ describe('I4 / M6: 戻り先が無いときに同じステージを繰り返さ�
     await run(g.gh, agent);
     expect(labels(g)).toContain('twin:kind/bug');
     expect(labels(g)).toContain('twin:problem');
-    expect(calls[1]?.prompt).toContain('今のステージ: ① 課題の深掘り');
+    expect(calls[1]?.prompt).toContain('今の段階: ① 課題の深掘り');
   });
 
   it('広げても戻れないなら、14 回繰り返さず本人に聞く', async () => {
@@ -323,7 +323,7 @@ describe('I5: 振り分けは二度しない', () => {
     ).toHaveLength(0);
     expect(kinds(g).filter((k) => k === 'triage')).toHaveLength(1);
     expect(labels(g)).toContain('twin:kind/bug');
-    expect(second.calls[0]?.prompt).toContain('今のステージ: ① 課題の深掘り');
+    expect(second.calls[0]?.prompt).toContain('今の段階: ① 課題の深掘り');
   });
 });
 
