@@ -220,7 +220,7 @@ export function mountHome(
   const voiceButton = el(
     'button',
     { type: 'button', class: 'voice-toggle', 'aria-pressed': 'false' },
-    '声',
+    '声で聞く',
   );
   const syncVoice = () =>
     voiceButton.setAttribute('aria-pressed', String(voice.on()));
@@ -247,10 +247,11 @@ export function mountHome(
   const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
   // 件数の帯と同じく、会話のスクロールの外に固定する（履歴が長くても、いつも見える）。読み上げの対象にはしない（帯が role="status" で、同じ件数を読む）
   const note = el('div', { class: 'conv-briefing' });
+  // 読み上げるのは状況の文なので、ボタンはその横に置く（文を差し替えても同じ要素を付け直す）
+  const voiceBox = el('div', { class: 'voice' }, voiceNote, voiceButton);
   const root = el(
     'div',
     { class: 'conv' },
-    el('div', { class: 'voice' }, voiceNote, voiceButton),
     bar,
     note,
     scroll,
@@ -304,7 +305,7 @@ export function mountHome(
       note,
       el(
         'div',
-        { class: 'conv-col' },
+        { class: 'conv-col conv-briefing-row' },
         el(
           'p',
           {},
@@ -312,6 +313,7 @@ export function mountHome(
             'ref' in s ? refButton(s, args.open) : s.text,
           ),
         ),
+        voiceBox,
       ),
     );
   }

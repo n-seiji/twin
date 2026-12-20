@@ -34,7 +34,8 @@ export async function fetchVoiceModels(dir = VOICE_MODELS_DIR) {
     if (!url)
       throw new Error(`${name} は catalog に revision が無く、取れません`);
     console.log(`voice-models: ${url}`);
-    const response = await fetch(url);
+    // 応答が無いまま start や package が止まらないように
+    const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
     if (!response.ok)
       throw new Error(
         `voice-models: ${url} が ${response.status} ${response.statusText} を返しました`,

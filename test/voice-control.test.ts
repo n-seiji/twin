@@ -95,3 +95,35 @@ describe('briefingText', () => {
     ).toBe('あなたの返事を待っているのは、#40 です。');
   });
 });
+
+describe('返事は状況の文より先', () => {
+  it('返事を読んでいるあいだに状況の文が変わっても、返事を止めない', async () => {
+    const { deps, voice } = setup(true);
+    voice.reply('調べ終わりました。');
+    await flush();
+    voice.briefing('いま 1 件を進めています。');
+    await flush();
+    expect(deps.stop).toHaveBeenCalledTimes(1);
+    expect(deps.speak).toHaveBeenCalledTimes(1);
+  });
+
+  it('返事を読み終えたあとなら、変わった状況の文を読む', async () => {
+    const { deps, voice } = setup(true);
+    voice.reply('調べ終わりました。');
+    await flush();
+    const ended = deps.play.mock.calls[0]![1] as () => void;
+    ended();
+    voice.briefing('いま 1 件を進めています。');
+    await flush();
+    expect(deps.speak).toHaveBeenLastCalledWith('いま 1 件を進めています。');
+  });
+
+  it('日本語の残らない返事は、鳴っているものを止めない', async () => {
+    const { deps, voice } = setup(true);
+    voice.briefing('おかえりなさい。');
+    await flush();
+    voice.reply('OK');
+    await flush();
+    expect(deps.stop).toHaveBeenCalledTimes(1);
+  });
+});

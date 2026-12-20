@@ -765,11 +765,18 @@ ol {
 }
 
 /* 声の入り切り。会話の右上に重ねる（件数の帯や状況の文が無いあいだも、いつも同じ所にある） */
+.conv-briefing-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.conv-briefing-row p {
+  flex: 1;
+}
+
 .voice {
-  position: absolute;
-  top: 4px;
-  right: 12px;
-  z-index: 2;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
