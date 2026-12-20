@@ -143,6 +143,7 @@ import {
   type DeniedCall,
   type DenialRecord,
 } from './grants';
+import { panelApplies, refineEscalation } from './panel';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { WRITE as WRITE_LABEL } from '../shared/reply-policy';
 import {
@@ -204,8 +205,8 @@ export type RunRecord = {
   at: string;
 } & (
   | { stage: Stage; role: 'lead' | 'reviewer' | 'triage' }
-  /** 「分身に聞く」の質問と、優先度の補完（4.8）。チケットの実行ではないので、段階が無い */
-  | { stage?: undefined; role: 'chat' | 'priority' }
+  /** 「分身に聞く」の質問、優先度の補完（4.8）、相談の前の検討（11.4）。チケットの実行ではないので、段階が無い */
+  | { stage?: undefined; role: 'chat' | 'priority' | 'panel' }
 );
 
 const MAX_STEPS = 14;
@@ -895,8 +896,25 @@ async function runTicketOnce(
       | 'kinds'
     >,
   ) => {
+    // 判断を聞く相談は、出す直前に 3 つの視点で検討して磨く（11.4）。失敗しても、元の確認をそのまま出す
+    const drafted =
+      !signal.aborted && panelApplies(reason, permit, details)
+        ? await refineEscalation({
+            home,
+            auth: deps.auth,
+            agent,
+            now: () => new Date(),
+            reason,
+            ticket: ticket as Ticket,
+            escalation: raw,
+            log: (kind, text) => log(kind, text),
+            signal,
+          })
+        : raw;
+    // 検討のあいだに本人が止めたら、相談は出さない
+    if (signal.aborted) return 'canceled' as const;
     // 確認の文は、分身が書いたものも、分身の文を引用して組んだものも、公開の場に書く前に無害化する
-    const e = sanitizeEscalation(raw, ref.repo);
+    const e = sanitizeEscalation(drafted, ref.repo);
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
     const escalationId = `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`;

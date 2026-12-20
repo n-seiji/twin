@@ -11,6 +11,7 @@ import {
   isPermitOption,
   isOpenableUrl,
   lookAtTitle,
+  perspectiveRows,
   type Escalation,
 } from './escalation-view';
 
@@ -38,6 +39,18 @@ export function explanationBlock(
     items.some((x) => !x.note)
       ? el('p', { class: 'muted' }, EXPLAIN_CAVEAT)
       : null,
+  );
+}
+
+/** 事前の検討（3 つの視点）。長いので、閉じたまま出す。検討していない相談では出さない */
+export function perspectivesBlock(e: Escalation): HTMLElement | null {
+  const rows = perspectiveRows(e);
+  if (!rows.length) return null;
+  return el(
+    'details',
+    { class: 'cv-perspectives' },
+    el('summary', {}, '事前の検討'),
+    el('ul', { class: 'cv-text' }, ...rows.map((r) => el('li', {}, r))),
   );
 }
 
