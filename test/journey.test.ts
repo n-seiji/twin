@@ -129,10 +129,18 @@ describe('summarizeJourney', () => {
     expect(lines).toEqual([
       '機能として受けた',
       '種類を「機能」に広げた',
-      '実装: PR #7（レビュー待ち、+1 −0）、PR #8（マージ済み、+10 −2）',
+      '実装: PR #7（開いている、+1 −0）、PR #8（マージ済み、+10 −2）',
       'AI レビュー: 要修正 → 承認 → 要修正',
-      '完了',
     ]);
+  });
+
+  it('PR のコンフリクトを自分で直しに戻ったことを書く', () => {
+    const lines = summarizeJourney(
+      ticket({ needsHuman: false }),
+      [comment('conflict', { pr: '5', base: 'a'.repeat(40) })],
+      [pr()],
+    );
+    expect(lines).toContain('PR のコンフリクトを、分身が自分で直しに戻った');
   });
 
   it('6 行を超えない', () => {
@@ -197,18 +205,16 @@ describe('summarizeJourney の言い方', () => {
     expect(done).toEqual([
       '調査として受けた（コードは変えず、報告だけする）',
       '調査の報告を Issue にコメントした',
-      '完了',
     ]);
   });
-  it('マージの確認で止まっているときは「マージ待ち」と言う。マージしたら、どの PR かを言う', () => {
+  it('マージの確認で止まっているときの「マージ待ち」は、頭の状況の文が言うので並べない。マージしたら、どの PR かを言う', () => {
     const route = ['implementation', 'review', 'report', 'done'] as const;
     const waiting = summarizeJourney(
       ticket({ route: [...route], stage: 'report', needsHuman: true }),
       [comment('escalation', { id: 'e', reason: 'merge', head: 'abc' })],
       [],
     );
-    expect(waiting.at(-1)).toBe('マージ待ち: あなたの判断待ち');
-    expect(waiting.join('\n')).not.toContain('共有で止まっています');
+    expect(waiting).toEqual(['記載の修正として受けた']);
     const merged = summarizeJourney(
       ticket({ route: [...route], stage: 'done', needsHuman: false }),
       [comment('merged', { pr: '7', sha: 'abc' })],
@@ -217,19 +223,30 @@ describe('summarizeJourney の言い方', () => {
     expect(merged.at(-1)).toBe('マージ: PR #7 をマージしました');
     expect(merged.join('\n')).not.toContain('マージはあなたが行います');
   });
-  it('CI の結果を待っているときは、あなたの判断待ちとは言わず、CI を待っていると言う', () => {
+  it('マージの選択肢が無い merge_blocked は、マージ待ちとは言わず、止まっていると言う', () => {
     const lines = summarizeJourney(
       ticket({
         route: ['implementation', 'review', 'report', 'done'],
         stage: 'report',
-        needsHuman: false,
+        needsHuman: true,
       }),
+      [comment('escalation', { id: 'e', reason: 'merge_blocked' })],
       [],
-      [],
-      true,
     );
-    expect(lines.at(-1)).toBe('マージ待ち: CI の結果を待っています');
-    expect(lines.join('\n')).not.toContain('あなたの判断待ち');
+    expect(lines.join('\n')).not.toContain('マージ待ち');
+    expect(lines.at(-1)).toContain('共有で止まっています');
+  });
+  it('完了と、CI の結果待ちは、頭の状況の文が言うので、この一覧には並べない', () => {
+    const t = ticket({
+      kind: undefined,
+      route: ['implementation', 'report', 'done'],
+    });
+    expect(
+      summarizeJourney({ ...t, stage: 'done', needsHuman: false }, [], []),
+    ).toEqual([]);
+    expect(
+      summarizeJourney({ ...t, stage: 'report', needsHuman: false }, [], []),
+    ).toEqual([]);
   });
   it('どの行にも円数字と内部の用語を出さない', () => {
     const lines = summarizeJourney(

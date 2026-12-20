@@ -10,14 +10,15 @@ import {
   type ReviewOutput,
 } from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
-import type { Workspaces } from '../src/core/workspace';
 import type { Autonomy, RunEvent } from '../src/shared/types';
 import {
   HEAD_SHA,
   advance,
   approve,
   fakeExec,
+  fakeSandboxSpawn,
   fakeGitHub,
+  fakeWorkspaces,
   scriptedAgent,
 } from './helpers';
 
@@ -27,9 +28,17 @@ export function landingEnv() {
     home: undefined as unknown as TwinHome,
     workspace: '',
     github: undefined as unknown as ReturnType<typeof fakeGitHub>,
+    /** サンドボックス越しに起動したコマンド */
+    sandbox: undefined as unknown as ReturnType<typeof fakeSandboxSpawn>,
     /** 本物と同じく `gh pr ready` で draft が外れる exec */
-    exec: (state: Parameters<typeof fakeExec>[0] = {}) =>
-      fakeExec({ github: env.github, ...state }),
+    exec: (
+      state: Parameters<typeof fakeExec>[0] & { workflow?: string } = {},
+    ) => {
+      // WORKFLOW.md は GitHub のベースブランチから読む
+      const { workflow, ...rest } = state;
+      if (workflow !== undefined) env.github.setWorkflow(workflow);
+      return fakeExec({ github: env.github, ...rest });
+    },
     gitHub() {
       env.github = fakeGitHub();
       return env.github;
@@ -46,11 +55,10 @@ export function landingEnv() {
       agent = scriptedAgent([]).agent,
       exec = env.exec().exec,
       events: RunEvent[] = [],
+      /** 実行の依存の差し替え（共有の鍵、中止の合図、作業用のコピーなど） */
+      extra: Partial<Parameters<typeof runTicket>[1]> = {},
     ) {
-      const workspaces = {
-        ensure: async () => env.workspace,
-        rootClone: async () => '/root/app',
-      } as unknown as Workspaces;
+      const workspaces = fakeWorkspaces(() => env.workspace);
       return runTicket(
         { repo: 'me/app', number: 1 },
         {
@@ -62,7 +70,9 @@ export function landingEnv() {
           emit: (e) => events.push(e),
           agent,
           exec,
+          sandboxSpawn: env.sandbox.spawn,
           sleep: async () => {},
+          ...extra,
         },
       );
     },
@@ -75,6 +85,8 @@ export function landingEnv() {
         verdict: 'approve',
         head: HEAD_SHA,
         human_review: 'not_needed',
+        // 承認したときの PR の番号（openPull の既定）。分身の本体は、承認の記録に PR の番号を結びつける
+        pr: 7,
         ...over,
       });
     },
@@ -88,6 +100,23 @@ export function landingEnv() {
         ticket: 'me/app#1',
         commentId: g.comments.length,
         consultationCommentId: consultation?.id,
+      });
+    },
+    /** answer と同じで、選んだ選択肢の番号も記録する（アプリは、答えが選択肢の行に一致したときだけ番号を記録する） */
+    answerOption(
+      g: ReturnType<typeof fakeGitHub>,
+      option: number,
+      text: string,
+    ) {
+      const consultation = g.comments.findLast((c) =>
+        c.body.startsWith('<!-- twin:escalation'),
+      );
+      g.reply(text);
+      env.home.appendJsonl('state/answers.jsonl', {
+        ticket: 'me/app#1',
+        commentId: g.comments.length,
+        consultationCommentId: consultation?.id,
+        option,
       });
     },
     /** 実装のレビューが承認され、結果共有まで済んだところ（あとは着地だけ）の Issue。承認の記録も付ける */
@@ -121,6 +150,7 @@ export function landingEnv() {
     env.home.ensure();
     env.workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-land-ws-'));
     env.github = fakeGitHub();
+    env.sandbox = fakeSandboxSpawn();
   });
   return env;
 }

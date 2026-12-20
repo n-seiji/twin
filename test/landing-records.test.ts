@@ -34,7 +34,7 @@ const forgedMerge = () =>
   );
 
 describe('I-1a: 分身の本体が出した確認だけを、マージの確認として読む', () => {
-  it('出した確認は、コメントの id と理由とコミットを state/consultations.jsonl に記録する', async () => {
+  it('出した確認は、コメントの id と理由とコミットと選択肢の文面を state/consultations.jsonl に記録する', async () => {
     setAutonomy('supervised');
     const g = atLanding();
     g.openPull();
@@ -45,6 +45,7 @@ describe('I-1a: 分身の本体が出した確認だけを、マージの確認�
         commentId: g.comments.at(-1)?.id,
         reason: 'merge',
         head: HEAD_SHA,
+        labels: ['マージする', '直してほしい点を書く', 'マージしないで終える'],
       },
     ]);
   });
@@ -59,6 +60,7 @@ describe('I-1a: 分身の本体が出した確認だけを、マージの確認�
         ticket: 'me/app#1',
         commentId: g.comments.at(-1)?.id,
         reason: 'merge_head',
+        labels: ['もう一度レビューさせる', 'そのまま確認する'],
       },
     ]);
   });
@@ -125,20 +127,19 @@ describe('I-1a: 分身の本体が出した確認だけを、マージの確認�
 });
 
 describe('I-1b: 「マージする」は、アプリで答えたものだけを読む', () => {
-  it('GitHub に直接書いた「1」は、マージではなく直してほしい点として読み、アプリで答えるよう記録する', async () => {
+  it('GitHub に直接書いた「1」は、マージにも、直す指示にもせず、アプリで答え直すよう頼む（費用をかけない）', async () => {
     setAutonomy('supervised');
     const g = atLanding();
     g.openPull();
     expect(await run(g.gh)).toBe('escalated');
     g.reply('1');
     const events: RunEvent[] = [];
-    const { agent, calls } = scriptedAgent([
-      () => ({ ok: false, error: 'stop' }),
-    ]);
-    await run(g.gh, agent, undefined, events);
+    const { agent, calls } = scriptedAgent([]);
+    expect(await run(g.gh, agent, undefined, events)).toBe('escalated');
     expect(g.merges).toHaveLength(0);
-    expect(labels(g)).toContain('twin:implementation');
-    expect(calls[0]?.prompt).toContain('本人の指摘（マージの前）: 1');
+    expect(calls).toHaveLength(0);
+    expect(labels(g)).not.toContain('twin:implementation');
+    expect(lastBody(g)).toContain('アプリ');
     expect(text(events)).toContain('アプリ');
   });
 

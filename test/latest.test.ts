@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { RunState } from '../src/shared/types';
 import { latestWins, shouldRedrawDetail } from '../src/renderer/latest';
 
 describe('latestWins', () => {
@@ -18,20 +19,36 @@ describe('latestWins', () => {
   });
 });
 
+const state = (active: Record<string, 'queued' | 'running'>): RunState => ({
+  active: Object.entries(active).map(([ticket, phase]) => ({ ticket, phase })),
+  last: {},
+});
+
 describe('shouldRedrawDetail', () => {
   it('選んだ課題の実行の状態が変わらなければ描き直さない', () => {
-    expect(shouldRedrawDetail('a', { running: 'b' }, { running: 'c' })).toBe(
+    expect(
+      shouldRedrawDetail('a', state({ b: 'running' }), state({ c: 'running' })),
+    ).toBe(false);
+    expect(shouldRedrawDetail('a', state({}), state({ b: 'running' }))).toBe(
       false,
     );
-    expect(shouldRedrawDetail('a', {}, { running: 'b' })).toBe(false);
   });
 
-  it('選んだ課題が動き始めた・止まったときは描き直す', () => {
-    expect(shouldRedrawDetail('a', {}, { running: 'a' })).toBe(true);
-    expect(shouldRedrawDetail('a', { running: 'a' }, {})).toBe(true);
+  it('選んだ課題が順番に入った・動き始めた・止まったときは描き直す', () => {
+    expect(shouldRedrawDetail('a', state({}), state({ a: 'queued' }))).toBe(
+      true,
+    );
+    expect(
+      shouldRedrawDetail('a', state({ a: 'queued' }), state({ a: 'running' })),
+    ).toBe(true);
+    expect(shouldRedrawDetail('a', state({ a: 'running' }), state({}))).toBe(
+      true,
+    );
   });
 
   it('何も選んでいなければ描き直さない', () => {
-    expect(shouldRedrawDetail(undefined, {}, { running: 'a' })).toBe(false);
+    expect(
+      shouldRedrawDetail(undefined, state({}), state({ a: 'running' })),
+    ).toBe(false);
   });
 });

@@ -115,14 +115,14 @@ describe('調査（届けない）', () => {
     expect(d.behavior).toBe('deny');
     expect(d).not.toHaveProperty('escalation');
   });
-  it('断る理由は、止めている理由（調査か、結果共有か）に合わせて言う', () => {
+  it('断る理由は、止めている理由（変更を作らない種類か、結果共有か）に合わせて言う', () => {
     const investigation = bash('git commit -am wip', inv);
     const report = bash('git commit -am wip', {
       ...inv,
       noDeliveryReason: 'report',
     });
-    expect(JSON.stringify(investigation)).toContain('調査のチケット');
-    expect(JSON.stringify(report)).not.toContain('調査のチケット');
+    expect(JSON.stringify(investigation)).toContain('変更を作らない');
+    expect(JSON.stringify(report)).not.toContain('変更を作らない');
     expect(JSON.stringify(report)).toContain('結果共有');
   });
   it('調査でなければ、コミットと push は止めない', () => {
@@ -136,7 +136,21 @@ describe('履歴の書き換え', () => {
   it.each([
     'git push --force origin twin/app-1',
     'git push --force-with-lease=twin/app-1:abc origin twin/app-1',
+    'git push --force-if-includes origin twin/app-1',
     'git push origin --delete twin/app-1',
+    // refspec の先頭の + は --force と同じ（履歴の差し替え。持ち越しの前提が崩れる）
+    'git push origin +HEAD:twin/app-1',
+    'git push origin +twin/app-1',
+    `git push origin "+HEAD:refs/heads/twin/app-1"`,
+    `git push -u origin twin/app-1 '+HEAD:twin/app-1'`,
+    // git と push のあいだに、git 全体のオプションが入る書き方
+    'git -C /tmp/x push origin +twin/app-1',
+    'git -C /tmp/x push --force origin twin/app-1',
+    'git -c user.name=x push origin +twin/app-1',
+    // ブランチの削除（--delete の短い形と、空の送り元）
+    'git push origin -d twin/app-1',
+    'git push origin :twin/app-1',
+    'git push origin :refs/heads/twin/app-1',
   ])(
     '%s は断るが、本人には回さない（コミットを足せば済むので実行を止めない）',
     (command) => {
@@ -145,6 +159,21 @@ describe('履歴の書き換え', () => {
       expect(d).not.toHaveProperty('escalation');
     },
   );
+  it.each([
+    'git push origin HEAD:twin/app-1',
+    'git push origin twin/app-1',
+    'git push -u origin twin/app-1',
+    'git push origin HEAD:twin/a+b',
+    'git -C /tmp/x push origin twin/app-1',
+    // コメントや次の行の + は、push の引数ではない
+    'git push origin twin/app-1 # +1',
+    'git push origin twin/app-1\necho 1 +2',
+  ])('通常の push は止めない: %s', (command) => {
+    expect(bash(command).behavior).toBe('allow');
+  });
+  it('ブランチ名の中の # はコメントではない（そのあとの --force を見落とさない）', () => {
+    expect(bash('git push origin twin/a#b --force').behavior).toBe('deny');
+  });
 });
 
 describe('Issue への書き込み', () => {
@@ -275,6 +304,20 @@ describe('MCP の道具', () => {
       'toolu_1',
     );
     expect(r.blocked[0]?.command).toContain('a@example.com');
+  });
+
+  it('確認に回す拒否には 1 から番号を振り、同じ tool_use id は同じ番号。確認に回さない拒否と許可には振らない', () => {
+    const r = createDenialRecorder(ctx, () => {});
+    r.check('mcp__gmail__send_message', { to: 'a@example.com' }, 'toolu_1');
+    r.check('mcp__gmail__send_message', { to: 'b@example.com' }, 'toolu_2');
+    r.check('mcp__gmail__send_message', { to: 'a@example.com' }, 'toolu_1');
+    r.check('Read', { file_path: ctx.workspace + '/x' }, 'toolu_3');
+    expect(r.blocked).toHaveLength(2);
+    expect([1, 2, 3].map((n) => r.numberOf(`toolu_${n}`))).toEqual([
+      1,
+      2,
+      undefined,
+    ]);
   });
 
   it('レビュアーは読み取りだけ通し、書き込みは確認に回さず断る', () => {

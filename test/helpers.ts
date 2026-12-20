@@ -5,7 +5,12 @@ import type {
   TriageOutput,
 } from '../src/core/prompts';
 import type { GhApi } from '../src/core/tracker';
-import type { Exec } from '../src/core/workspace';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { SandboxSpawn } from '../src/core/sandboxed-command';
+import type { Exec, GitTrust, Workspaces } from '../src/core/workspace';
 
 /** 作業用のコピーの HEAD、レビューが承認したコミット、PR の先頭（既定は全部同じ） */
 export const HEAD_SHA = '1111111111111111111111111111111111111111';
@@ -52,7 +57,30 @@ export function fakeGitHub() {
   /** 従来の commit status API。GitHub と同じく、1 件も無ければ state は pending */
   const statusesBySha = new Map<string, { state: string }[]>();
   const readyHooks: ((pull: FakePull) => void)[] = [];
-  const state = { baseSha: BASE_SHA };
+  const state = {
+    baseSha: BASE_SHA,
+    putError: undefined as string | undefined,
+    /** 作業ブランチ（twin/app-1）が GitHub にあるとき、ベースより先のコミット数。undefined なら、ブランチが GitHub に無い */
+    branchAhead: undefined as number | undefined,
+    /** コミットどうしの比較（compare/<base>...<head>）の status。既定は head が先（ahead）。投げれば、GitHub の失敗になる */
+    compare: undefined as ((base: string, head: string) => string) | undefined,
+    /** 比較を頼まれた順の `<base>...<head>` */
+    compares: [] as string[],
+    /** POST pulls を断る（先頭から数えて、この回数だけ。メッセージは GitHub のエラーに似せる） */
+    createErrors: [] as string[],
+  };
+  /** POST pulls の記録（作った PR のリクエストの本文、作った身元のトークン） */
+  const created: { body: Record<string, unknown> }[] = [];
+  /** PATCH pulls/{n}（タイトルと本文の更新）の記録 */
+  const patches: { number: number; body: Record<string, unknown> }[] = [];
+  /** PUT contents/{path}（ベースブランチへのコミット）の記録 */
+  const puts: { path: string; body: Record<string, unknown> }[] = [];
+  const blobSha = (text: string) =>
+    createHash('sha1').update(text).digest('hex');
+  /** GET contents/{path}?ref=<sha> が返すファイル。無ければ 404 */
+  const files = new Map<string, string>();
+  /** contents を読んだときの ref（GitHub のベースブランチの先頭で読んでいるかの確認用） */
+  const contentRefs: string[] = [];
   const openPull = (
     o: Partial<Omit<FakePull, 'files'>> & {
       files?: (string | { filename: string; previous_filename?: string })[];
@@ -90,6 +118,7 @@ export function fakeGitHub() {
     html_url: 'https://github.com/me/app/issues/1',
     state: 'open',
     updated_at: '2026-12-01T00:00:00Z',
+    user: { login: 'me' },
     // 既定は種類が決まっているチケット（振り分けは各テストで確かめる）
     labels: [{ name: 'twin' }, { name: 'twin:kind/feature' }] as {
       name: string;
@@ -125,8 +154,8 @@ export function fakeGitHub() {
       return c;
     }
     if (method === 'PUT' && p === 'repos/me/app/issues/1/labels') {
-      issue.labels = (b?.labels as string[]).map((name) => ({ name }));
-      labelHistory.push(b?.labels as string[]);
+      issue.labels = (b!.labels as string[]).map((name) => ({ name }));
+      labelHistory.push(b!.labels as string[]);
       return issue.labels;
     }
     if (method === 'GET' && p === 'user') return { login: 'me' };
@@ -138,7 +167,7 @@ export function fakeGitHub() {
             x.head.ref === listed[2] &&
             (x.head.repo?.full_name ?? '').split('/')[0] === listed[1],
         )
-        .map((x) => ({ number: x.number }));
+        .map((x) => ({ number: x.number, head: x.head }));
     const pull = pulls.find((x) =>
       p.startsWith(`repos/me/app/pulls/${x.number}`),
     );
@@ -174,9 +203,91 @@ export function fakeGitHub() {
         statuses: list,
       };
     }
+    const content = /^repos\/me\/app\/contents\/([^?]+)\?ref=(\w+)$/.exec(p);
+    if (method === 'GET' && content) {
+      contentRefs.push(content[2] as string);
+      const text = files.get(content[1] as string);
+      if (text === undefined)
+        throw new Error(`gh api GET ${p}: gh: Not Found (HTTP 404)`);
+      return {
+        type: 'file',
+        encoding: 'base64',
+        sha: blobSha(text),
+        content: Buffer.from(text).toString('base64'),
+      };
+    }
+    const put = /^repos\/me\/app\/contents\/([^?]+)$/.exec(p);
+    if (method === 'PUT' && put) {
+      const path = put[1] as string;
+      if (state.putError) throw new Error(`gh api PUT ${p}: ${state.putError}`);
+      const current = files.get(path);
+      // GitHub と同じく、ファイルがあるのに sha が無い、sha が今のファイルと違う、は断る
+      if (current !== undefined && b?.sha === undefined)
+        throw new Error(`gh api PUT ${p}: "sha" wasn't supplied. (HTTP 422)`);
+      if (current !== undefined && b?.sha !== blobSha(current))
+        throw new Error(
+          `gh api PUT ${p}: ${path} does not match ${String(b?.sha)} (HTTP 409)`,
+        );
+      puts.push({ path, body: b ?? {} });
+      files.set(
+        path,
+        Buffer.from(String(b?.content), 'base64').toString('utf8'),
+      );
+      return {
+        commit: {
+          sha: 'c0ffee',
+          html_url: 'https://github.com/me/app/commit/c0ffee',
+        },
+      };
+    }
     const branch = /^repos\/me\/app\/branches\/([^?]+)$/.exec(p);
-    if (method === 'GET' && branch)
+    if (method === 'GET' && branch) {
+      if (branch[1] === BRANCH && state.branchAhead === undefined)
+        throw new Error(`gh api GET ${p}: gh: Branch not found (HTTP 404)`);
       return { name: branch[1], commit: { sha: state.baseSha } };
+    }
+    const compare = /^repos\/me\/app\/compare\/main\.\.\.(.+)$/.exec(p);
+    if (method === 'GET' && compare)
+      return { ahead_by: state.branchAhead ?? 0, status: 'ahead' };
+    const commits = /^repos\/me\/app\/compare\/(\w+)\.\.\.(\w+)$/.exec(p);
+    if (method === 'GET' && commits) {
+      state.compares.push(`${commits[1]}...${commits[2]}`);
+      return {
+        status: (state.compare ?? (() => 'ahead'))(
+          commits[1] as string,
+          commits[2] as string,
+        ),
+      };
+    }
+    if (
+      method === 'PATCH' &&
+      pull &&
+      p === `repos/me/app/pulls/${pull.number}`
+    ) {
+      if (typeof b?.title === 'string') pull.title = b.title;
+      if (typeof b?.body === 'string') pull.body = b.body;
+      patches.push({ number: pull.number, body: b ?? {} });
+      return pull;
+    }
+    if (method === 'POST' && p === 'repos/me/app/pulls') {
+      const failure = state.createErrors.shift();
+      if (failure) throw new Error(`gh api POST ${p}: ${failure}`);
+      created.push({ body: b ?? {} });
+      return {
+        ...openPull({
+          number: 100 + created.length,
+          title: String(b?.title),
+          body: String(b?.body),
+          html_url: `https://github.com/me/app/pull/${100 + created.length}`,
+          head: {
+            sha: HEAD_SHA,
+            ref: String(b?.head),
+            repo: { full_name: 'me/app' },
+          },
+          base: { ref: String(b?.base) },
+        }),
+      };
+    }
     if (
       method === 'PUT' &&
       pull &&
@@ -212,6 +323,8 @@ export function fakeGitHub() {
     reply,
     pulls,
     openPull,
+    created,
+    patches,
     merges,
     checkRuns,
     runsBySha,
@@ -219,6 +332,14 @@ export function fakeGitHub() {
     /** `gh pr ready` が動いたとき（draft が外れたあと）に呼ばれる。CI が走り出すところを真似るのに使う */
     readyHooks,
     state,
+    files,
+    contentRefs,
+    puts,
+    /** ベースブランチの WORKFLOW.md（GitHub にあるもの） */
+    setWorkflow: (text: string | undefined) => {
+      if (text === undefined) files.delete('WORKFLOW.md');
+      else files.set('WORKFLOW.md', text);
+    },
   };
 }
 
@@ -273,7 +394,6 @@ export const approveNeedsHuman: ReviewOutput = {
  */
 export function fakeExec(
   state: {
-    workflow?: string;
     ahead?: number;
     pushed?: string;
     head?: string;
@@ -288,17 +408,15 @@ export function fakeExec(
 ) {
   const calls: string[] = [];
   const cwds: (string | undefined)[] = [];
+  const envs: (Record<string, string> | undefined)[] = [];
   const exec: Exec = async (cmd, args, opts) => {
-    const line = `${cmd} ${args.join(' ')}`;
+    // 分身の本体の git は、危ない設定を無効にする -c を先頭に付けて動く。場面の判定には、その後ろだけを使う
+    let rest = args;
+    while (cmd === 'git' && rest[0] === '-c') rest = rest.slice(2);
+    const line = `${cmd} ${rest.join(' ')}`;
     calls.push(line);
     cwds.push(opts.cwd);
-    if (line.startsWith('git show ') && line.endsWith(':WORKFLOW.md')) {
-      if (state.workflow === undefined)
-        throw new Error(
-          "fatal: path 'WORKFLOW.md' does not exist in 'origin/main'",
-        );
-      return state.workflow;
-    }
+    envs.push(opts.env);
     if (line.startsWith('git rev-list --count')) return `${state.ahead ?? 0}\n`;
     if (line.startsWith('git ls-remote --heads')) return state.pushed ?? '';
     if (line === 'git rev-parse HEAD') return `${state.head ?? HEAD_SHA}\n`;
@@ -308,7 +426,10 @@ export function fakeExec(
       if (state.afterFetchBase) state.originBase = state.afterFetchBase;
       return '';
     }
-    if (line === 'git status --porcelain --untracked-files=all')
+    if (
+      line ===
+      'git status --porcelain --untracked-files=all --ignore-submodules=all'
+    )
       return state.dirty ?? '';
     if (line.startsWith('git worktree ')) return '';
     if (line.startsWith('gh pr ready ')) {
@@ -324,5 +445,80 @@ export function fakeExec(
     if (line.startsWith('hop rm ')) return '';
     throw new Error(`unexpected ${line}`);
   };
-  return { exec, calls, cwds, state };
+  return { exec, calls, cwds, envs, state };
+}
+
+/**
+ * Workspaces の代わり。ensure は作業用のコピーを返し、gitTrust は、その .git ファイルを想定どおりに書いたうえで、行き先を返す
+ * （本物の git での確かめは workspace-git のテスト）
+ */
+export const fakeWorkspaces = (workspace: () => string) =>
+  ({
+    ensure: async () => workspace(),
+    rootClone: async () => '/root/app',
+    gitTrust: async (
+      _repo: string,
+      ws: string,
+      _branch: string,
+    ): Promise<GitTrust> => {
+      const gitDir = `/root/app/.git/worktrees/${path.basename(ws)}`;
+      fs.writeFileSync(path.join(ws, '.git'), `gitdir: ${gitDir}\n`);
+      return {
+        workspace: ws,
+        root: '/root/app',
+        commonDir: '/root/app/.git',
+        gitDir,
+      };
+    },
+  }) as unknown as Workspaces;
+
+/**
+ * サンドボックス越しの起動の代わり。sandbox-exec の呼び出しを記録し、中のコマンド（/bin/sh -c ...）だけを
+ * サンドボックスなしで動かす（本物の sandbox-exec は test/sandboxed-command.test.ts で確かめる。入れ子では動かない）
+ */
+export function fakeSandboxSpawn() {
+  const calls: {
+    file: string;
+    args: string[];
+    cwd: string;
+    env: Record<string, string>;
+  }[] = [];
+  const spawn: SandboxSpawn = (file, args, o) => {
+    // 起動前の確かめ（/usr/bin/true）は、コマンドの呼び出しに数えない
+    if (args.slice(2).join(' ') === '/usr/bin/true') return Promise.resolve('');
+    calls.push({ file, args, cwd: o.cwd, env: o.env });
+    const [cmd, ...rest] = args.slice(2);
+    return new Promise((resolve, reject) =>
+      execFile(
+        cmd as string,
+        rest,
+        { cwd: o.cwd, env: o.env },
+        (error, stdout, stderr) =>
+          error ? reject(new Error(stderr || error.message)) : resolve(stdout),
+      ),
+    );
+  };
+  return { spawn, calls };
+}
+
+/**
+ * 本人がアプリで選んだ答え。Issue に返信を書き、分身の本体が残す答えの記録（選んだ番号つき）も残す。
+ * アプリを通さない確認用で、アプリの経路そのもの（TwinService.answerTicket）は test/reply-option-service.test.ts で通す
+ */
+export function appAnswer(
+  home: { appendJsonl(file: string, record: unknown): void },
+  g: { comments: { id: number; body: string }[]; reply(text: string): unknown },
+  option: number,
+  text: string,
+): void {
+  const consultation = g.comments.findLast((c) =>
+    c.body.startsWith('<!-- twin:escalation'),
+  );
+  g.reply(text);
+  home.appendJsonl('state/answers.jsonl', {
+    ticket: 'me/app#1',
+    commentId: g.comments.length,
+    consultationCommentId: consultation?.id,
+    option,
+  });
 }

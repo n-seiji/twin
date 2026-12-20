@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { AuthCredentials, CheckResult } from '../../shared/types';
+import { claudeBinaryPath } from '../claude-auth';
 import { buildAgentEnv } from '../env';
 
 const TITLE = 'Agent SDK が動くか';
@@ -31,6 +32,7 @@ export async function checkAgent(
       prompt: 'Reply with exactly the two letters OK and nothing else.',
       options: {
         abortController,
+        pathToClaudeCodeExecutable: claudeBinaryPath(),
         cwd: os.tmpdir(),
         env: buildAgentEnv(auth),
         maxTurns: 1,

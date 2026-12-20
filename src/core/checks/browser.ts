@@ -17,8 +17,9 @@ export async function checkBrowser(
     return {
       id: 'browser',
       title: TITLE,
-      status: 'fail',
-      summary: 'CDP のアドレスが分かりません（remote debugging が無効）',
+      status: 'skipped',
+      summary:
+        'TWIN_CDP_PORT を付けて起動したときだけ確かめられます（画面内のブラウザを外から操作する入口を、普段は開けません）',
     };
   }
   let browser;

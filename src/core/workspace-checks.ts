@@ -1,6 +1,6 @@
 import type { Tracker } from './tracker';
 import type { Escalation } from './prompts';
-import type { Exec } from './workspace';
+import type { Gits } from './workspace';
 
 /**
  * 作業用のコピーが、レビューとマージの前提を満たしているかの確認。
@@ -9,17 +9,14 @@ import type { Exec } from './workspace';
  */
 
 /** コミットしていない変更（無視する設定のファイルは出ない。出たものを除外はしない） */
-export async function uncommittedPaths(
-  exec: Exec,
-  cwd: string,
-): Promise<string[]> {
-  const out = await exec(
-    'git',
-    ['status', '--porcelain', '--untracked-files=all'],
-    {
-      cwd,
-    },
-  );
+export async function uncommittedPaths(git: Gits): Promise<string[]> {
+  // サブモジュールの中は見ない（その git ディレクトリの設定は、エージェントが書き換えられる）
+  const out = await git.ticket([
+    'status',
+    '--porcelain',
+    '--untracked-files=all',
+    '--ignore-submodules=all',
+  ]);
   return out
     .split('\n')
     .filter(Boolean)
@@ -63,29 +60,36 @@ export function dirtyEscalation(paths: string[]): Escalation {
   };
 }
 
+export function mismatchEscalation(
+  headline: string,
+  background: string,
+): Escalation {
+  return {
+    headline,
+    background,
+    question: 'どうしますか？',
+    options: [
+      {
+        label: '確かめたので、もう一度実行する',
+        consequence: '同じ段階から、レビューをやり直します。',
+      },
+      {
+        label: '直してほしい点を書く',
+        consequence: '書いた内容を持って、同じ段階をやり直します。',
+        needs_input: true,
+        input_hint: '直してほしい点',
+      },
+    ],
+    recommended_reason:
+      '原因によって対応が変わるので、勧める案はありません。作業用のコピーを確かめてください。',
+    look_at: [],
+  };
+}
+
 function mismatch(headline: string, background: string): ReviewBaseCheck {
   return {
     kind: 'consult',
-    escalation: {
-      headline,
-      background,
-      question: 'どうしますか？',
-      options: [
-        {
-          label: '確かめたので、もう一度実行する',
-          consequence: '同じ段階から、レビューをやり直します。',
-        },
-        {
-          label: '直してほしい点を書く',
-          consequence: '書いた内容を持って、同じ段階をやり直します。',
-          needs_input: true,
-          input_hint: '直してほしい点',
-        },
-      ],
-      recommended_reason:
-        '原因によって対応が変わるので、勧める案はありません。作業用のコピーを確かめてください。',
-      look_at: [],
-    },
+    escalation: mismatchEscalation(headline, background),
   };
 }
 
@@ -96,15 +100,16 @@ function mismatch(headline: string, background: string): ReviewBaseCheck {
  */
 export async function checkReviewBase(c: {
   tracker: Tracker;
-  exec: Exec;
-  workspace: string;
+  git: Gits;
+  /** 共有クローンへの fetch を、同じ repo の別の実行の git 操作と重ねないための鍵 */
+  gitLock: <T>(fn: () => Promise<T>) => Promise<T>;
   repo: string;
   branch: string;
   baseBranch: string;
   localHead: string;
   log: (kind: 'info' | 'error', text: string) => void;
 }): Promise<ReviewBaseCheck> {
-  const dirty = await uncommittedPaths(c.exec, c.workspace);
+  const dirty = await uncommittedPaths(c.git);
   if (dirty.length) return { kind: 'dirty', paths: dirty };
 
   const { pullRequests, errors } = await c.tracker.listPullRequests(
@@ -136,11 +141,7 @@ export async function checkReviewBase(c: {
 
   const remote = await c.tracker.getBranchSha(c.repo, c.baseBranch);
   const local = async () =>
-    (
-      await c.exec('git', ['rev-parse', `origin/${c.baseBranch}`], {
-        cwd: c.workspace,
-      })
-    ).trim();
+    (await c.git.root(['rev-parse', `origin/${c.baseBranch}`])).trim();
   let have = await local();
   if (have !== remote) {
     c.log(
@@ -148,9 +149,7 @@ export async function checkReviewBase(c: {
       `origin/${c.baseBranch}（${short(have)}）が GitHub（${short(remote)}）と違うので、fetch して確かめ直します`,
     );
     await c
-      .exec('git', ['fetch', 'origin', c.baseBranch], {
-        cwd: c.workspace,
-      })
+      .gitLock(() => c.git.root(['fetch', 'origin', c.baseBranch]))
       .catch((error: unknown) =>
         c.log('error', `fetch できませんでした: ${String(error)}`),
       );
