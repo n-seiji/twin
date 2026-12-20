@@ -70,6 +70,17 @@ describe('C-2: WORKFLOW.md は GitHub のベースブランチから読む', () 
     expect(await t.getFile('me/app', 'NOPE.md', BASE_SHA)).toBeUndefined();
   });
 
+  it('ブランチが無い 404 は「ファイルが無い」と読まずに投げる（ブランチの改名や打ち間違いで、黙って既定の手順に戻さない）', async () => {
+    const t = new Tracker(async () => {
+      throw new Error(
+        'gh api GET x: gh: No commit found for the ref refs/heads/mian (HTTP 404)',
+      );
+    });
+    await expect(
+      t.getFileWithSha('me/app', 'WORKFLOW.md', 'refs/heads/mian'),
+    ).rejects.toThrow('No commit found');
+  });
+
   it('404 以外の失敗は投げる（読めなかったのに「無い」とすると、設定が黙って既定に戻る）', async () => {
     const t = new Tracker(async () => {
       throw new Error('gh api GET x: HTTP 502 Bad Gateway');
