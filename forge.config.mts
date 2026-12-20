@@ -53,9 +53,17 @@ const config: ForgeConfig = {
     appBundleId: 'io.github.n-seiji.twin',
     // 拡張子は付けない（Mac では assets/icon.icns を使う）
     icon: 'assets/icon',
+    // 声のモデル（R-31）。asar の外の Contents/Resources/voice-models に置く（chibi-runtime が file:// で読む）
+    extraResource: ['assets/voice-models'],
   },
   rebuildConfig: {},
   hooks: {
+    // start と package の前に、声のモデルを置く（置いてあって合うものは取り直さない）
+    generateAssets: async () => {
+      const { fetchVoiceModels } =
+        await import('./scripts/fetch-voice-models.mjs');
+      await fetchVoiceModels();
+    },
     packageAfterCopy: async (
       _config,
       buildPath,

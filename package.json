@@ -39,6 +39,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.335",
+    "chibi-runtime": "0.1.0",
     "liquidjs": "^10.31.0",
     "playwright-core": "^1.65.2",
     "yaml": "^2.9.1"

@@ -68,6 +68,9 @@ function startCore(): void {
     env: {
       ...process.env,
       TWIN_HOME: process.env.TWIN_HOME ?? app.getPath('userData'),
+      TWIN_VOICE_MODELS: app.isPackaged
+        ? path.join(process.resourcesPath, 'voice-models')
+        : path.join(app.getAppPath(), 'assets/voice-models'),
     },
   });
   coreReady = new Promise((resolve) => {
@@ -406,6 +409,7 @@ ipcMain.handle('twin:openPullRequestAndContinue', async (_e, id: string) =>
 ipcMain.handle('twin:stopRun', (_e, id: string) => rpc('stopRun', String(id)));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));
+ipcMain.handle('twin:speak', (_e, text: string) => rpc('speak', String(text)));
 ipcMain.handle('twin:addMcp', (_e, request: McpAddRequest) =>
   rpc('addMcp', request),
 );

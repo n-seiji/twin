@@ -27,6 +27,8 @@ import {
   activeTickets,
 } from './run-state';
 import { liveLine } from './run-view';
+import { loadVoiceOn, saveVoiceOn } from './view-state';
+import { briefingText, createVoice, webAudioPlayer } from './voice';
 import { barParts, type Counts } from './ticket-list';
 
 /**
@@ -190,16 +192,63 @@ function placeScroll(
   else scroll.scrollTop = now.top;
 }
 
+/** 会話の中の、分身の一番新しい返事（画面にだけある一言は除く）。履歴と区別するための印（時刻と文）も返す */
+function lastReply(flow: ReplyFlow): { key: string; text: string } | undefined {
+  for (const e of flow.state().entries.toReversed())
+    if (e.kind === 'chat' && e.message.role === 'assistant' && !e.local)
+      return { key: `${e.message.at}|${e.message.text}`, text: e.message.text };
+  return undefined;
+}
+
 export function mountHome(
   flow: ReplyFlow,
   conversation: ConversationDeps,
 ): Home {
+  // ---- 声（R-31）。切が既定。失敗しても画面は壊さず、1 行だけ静かに知らせる ----
+  const voiceNote = el('span', { class: 'voice-note', role: 'status' });
+  const voice = createVoice(
+    {
+      speak: (text) => window.twin.speak(text),
+      ...webAudioPlayer(),
+      fail: (error) => {
+        console.error('voice:', error);
+        voiceNote.textContent = '声を出せませんでした';
+      },
+    },
+    loadVoiceOn(),
+  );
+  const voiceButton = el(
+    'button',
+    { type: 'button', class: 'voice-toggle', 'aria-pressed': 'false' },
+    '声で聞く',
+  );
+  const syncVoice = () =>
+    voiceButton.setAttribute('aria-pressed', String(voice.on()));
+  voiceButton.addEventListener('click', () => {
+    voiceNote.textContent = '';
+    voice.set(!voice.on());
+    saveVoiceOn(voice.on());
+    syncVoice();
+  });
+  syncVoice();
+  // 声に出すのは、いま来た返事だけ。履歴の読み込み（'history'）では読まず、読み込んだ分も「読んだあと」として覚える
+  let heard = lastReply(flow)?.key;
+  flow.subscribe((change) => {
+    if (change !== 'entries' && change !== 'history') return;
+    const reply = lastReply(flow);
+    const fresh = change === 'entries' && reply && reply.key !== heard;
+    heard = reply?.key;
+    if (fresh) voice.reply(reply.text);
+  });
+
   const col = el('div', { class: 'conv-col' });
   const scroll = el('div', { class: 'conv-scroll' }, col);
   const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
   const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
   // 件数の帯と同じく、会話のスクロールの外に固定する（履歴が長くても、いつも見える）。読み上げの対象にはしない（帯が role="status" で、同じ件数を読む）
   const note = el('div', { class: 'conv-briefing' });
+  // 読み上げるのは状況の文なので、ボタンはその横に置く（文を差し替えても同じ要素を付け直す）
+  const voiceBox = el('div', { class: 'voice' }, voiceNote, voiceButton);
   const root = el(
     'div',
     { class: 'conv' },
@@ -251,11 +300,12 @@ export function mountHome(
     note.dataset.key = key;
     note.hidden = !args.briefing;
     if (!args.briefing) return;
+    voice.briefing(briefingText(args.briefing));
     clear(
       note,
       el(
         'div',
-        { class: 'conv-col' },
+        { class: 'conv-col conv-briefing-row' },
         el(
           'p',
           {},
@@ -263,6 +313,7 @@ export function mountHome(
             'ref' in s ? refButton(s, args.open) : s.text,
           ),
         ),
+        voiceBox,
       ),
     );
   }

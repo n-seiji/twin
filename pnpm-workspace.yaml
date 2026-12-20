@@ -3,6 +3,9 @@
 allowBuilds: {}
 # 公開から 3 日（分単位）経っていないパッケージは入れない（乗っ取られたリリースへの備え）
 minimumReleaseAge: 4320
+# 本人が 2026-12-20 に特例で認めた版だけを外す（chibi-runtime 0.1.0 は 2026-12-19 公開。12-22 を過ぎたら消す）
+minimumReleaseAgeExclude:
+  - chibi-runtime@0.1.0
 # Electron Forge は node_modules を平らに置く構成を前提にしている
 nodeLinker: hoisted
 # グローバル仮想ストアは使わない（CVE-2026-145650 はこの機能が有効なときに影響する）
