@@ -105,6 +105,13 @@ export function blockedSentence(
     : blocked.summary;
 }
 
+/**
+ * 公開の場に書くとき、文の `&` と `<` は文字参照にしている（core/public-text.ts）。アプリで読むときは元の文字に戻す。
+ * 選択肢の文面は戻さない: 返信の読み取りが、記録した文面（書いたときのまま）と突き合わせるため
+ */
+const readable = (text: string): string =>
+  text.replace(/&lt;/g, '<').replace(/&amp;/g, '&');
+
 export function parseEscalation(body: string): Escalation {
   const stripped = body
     .replace(/<!--[\s\S]*?-->/g, '')
@@ -145,7 +152,8 @@ export function parseEscalation(body: string): Escalation {
       continue;
     }
     const c = CONSEQUENCE.exec(line);
-    if (c && options.length) options.at(-1)!.consequence = c[1]!.trim();
+    if (c && options.length)
+      options.at(-1)!.consequence = readable(c[1]!.trim());
     const input = INPUT_NEEDED.exec(line);
     if (input && options.length) {
       options.at(-1)!.needsInput = true;
@@ -187,11 +195,11 @@ export function parseEscalation(body: string): Escalation {
     .map((l) => HEADLINE.exec(l.trim())?.[1])
     .find((h) => h !== undefined);
   return {
-    headline: written?.trim() || headlineFromQuestion(question),
-    background: text('背景'),
-    question,
+    headline: readable(written?.trim() || headlineFromQuestion(question)),
+    background: readable(text('背景')),
+    question: readable(question),
     options,
-    recommendedReason: text('推奨の理由'),
+    recommendedReason: readable(text('推奨の理由')),
     lookAt,
     ...(perspectives.length ? { perspectives } : {}),
     ...(explanations.some((x) => x.purpose || x.note)
