@@ -1,5 +1,6 @@
 import { withPriority, type TicketPriority } from '../shared/priority';
 import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
+import { briefingOf } from './briefing';
 import { mountHome } from './home-view';
 import { answeredFor, isWaiting, needsOwner } from './home';
 import {
@@ -102,6 +103,8 @@ export function mountTickets(
   let renderedId: string | undefined;
   let pane: Pane | undefined;
   let tickets: Ticket[] = [];
+  // 最初の読み込みが成功するまで、一覧は空。空の一覧から事実を言わないための印（読み込めなかったときは、最後に読めた一覧のまま）
+  let ticketsLoaded = false;
   const detailReq = latestWins();
   const listReq = latestWins();
   // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
@@ -373,6 +376,7 @@ export function mountTickets(
     if (o) newTask.setAutonomy(o.config.autonomy);
     if (!repos.length) {
       tickets = [];
+      ticketsLoaded = Boolean(o);
       drawList();
       listStatus.textContent =
         '「手順と任せ方」で扱うリポジトリを追加してください';
@@ -387,6 +391,7 @@ export function mountTickets(
       ]);
       if (!listReq.isLatest(seq)) return;
       tickets = fetched;
+      ticketsLoaded = true;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
       if (selected && !tickets.some((t) => t.id === selected)) {
         selected = undefined;
@@ -513,6 +518,7 @@ export function mountTickets(
     detailRoot.classList.remove('tickets-mode');
     detailRoot.classList.add('home-mode');
     if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
+    const queue = homeQueue();
     home.render(
       {
         tickets,
@@ -526,8 +532,11 @@ export function mountTickets(
         ),
         resume: (id) => resumeRun(id),
         counts: countsOf(tickets, listContext()),
+        briefing: ticketsLoaded
+          ? briefingOf(tickets, listContext(), queue[0])
+          : undefined,
         showOwnerTurn,
-        queue: homeQueue(),
+        queue,
         consult: consultDeps,
         defer: (c) => {
           flow.leave();

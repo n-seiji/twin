@@ -803,6 +803,21 @@ ol {
   padding-bottom: 6px;
 }
 
+/* 分身が言ういまの状況。件数の帯の下に固定する */
+.conv-briefing {
+  flex: none;
+  max-height: 9em;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.conv-briefing p {
+  margin: 0;
+  padding: 10px 0;
+}
+
 button.conv-status-owner {
   height: 24px;
   padding: 0 8px;
