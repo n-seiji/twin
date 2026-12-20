@@ -206,7 +206,7 @@ describe('振り分けのプロンプトと答えの検証', () => {
 });
 
 describe('画面の言い方（変更を作らない種類）', () => {
-  it('駅の名前は、種類の名前か、中立の言い方。「調査」を決め打ちしない', () => {
+  it('段階の名前は、種類の名前か、中立の言い方。「調査」を決め打ちしない', () => {
     expect(stationName('problem', 'research', kinds)).toBe('調べる');
     expect(stationNoun('problem', 'research', kinds)).toBe('リサーチ');
     expect(stationNoun('report', 'research', kinds)).toBe('報告');
@@ -416,7 +416,7 @@ describe('実行（orchestrator）', () => {
       'twin:implementation',
       'twin:kind/refactor',
     ]);
-    expect(calls[1]?.prompt).toContain('今のステージ: ④ 実装');
+    expect(calls[1]?.prompt).toContain('今の段階: ④ 実装');
   });
 
   it('定義から消した種類のラベルが付いたチケットが、もう進んでいれば（ステージのコメントがある）、振り分け直さず、本人に種類を選んでもらう', async () => {

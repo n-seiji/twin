@@ -65,6 +65,9 @@ const api: TwinApi = {
   createTicket: (repo, title, body) =>
     ipcRenderer.invoke('twin:createTicket', repo, title, body),
   adoptTicket: (id) => ipcRenderer.invoke('twin:adoptTicket', id),
+  closeTicket: (id, reason) =>
+    ipcRenderer.invoke('twin:closeTicket', id, reason),
+  releaseTicket: (id) => ipcRenderer.invoke('twin:releaseTicket', id),
   setTicketKind: (id, kind) =>
     ipcRenderer.invoke('twin:setTicketKind', id, kind),
   setTicketPriority: (id, priority) =>
@@ -80,7 +83,7 @@ const api: TwinApi = {
     ),
   openPullRequestAndContinue: (id) =>
     ipcRenderer.invoke('twin:openPullRequestAndContinue', id),
-  stopRun: () => ipcRenderer.invoke('twin:stopRun'),
+  stopRun: (id) => ipcRenderer.invoke('twin:stopRun', id),
   runState: () => ipcRenderer.invoke('twin:runState'),
   onRunEvent: (listener) => {
     const handler = (_event: IpcRendererEvent, e: RunEvent) => listener(e);
@@ -97,6 +100,7 @@ const api: TwinApi = {
   addMcp: (request) => ipcRenderer.invoke('twin:addMcp', request),
   removeMcp: (name) => ipcRenderer.invoke('twin:removeMcp', name),
   loginMcp: (name) => ipcRenderer.invoke('twin:loginMcp', name),
+  speak: (text) => ipcRenderer.invoke('twin:speak', text),
 };
 
 contextBridge.exposeInMainWorld('twin', api);

@@ -62,7 +62,7 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - まず「ほんとにいまやる？」を考える。やらない・後回しが最善なら outcome を "wontdo" にする（本人に確認する）
 - 誰がどんな場面で使うのかを想定し、どこで困っているのかを考える
 - 解けたら「誰のどんな行動がどう変わるか」と、それをどう確かめるか（測り方）を書く。書けないなら作らない方向で考える
-- goal に「本人が望む状態」を 1 文で、smallest_change に「それを満たす最小の変更」と「やらないこと」を書く。以降のステージとレビュアーはこの 2 つを基準にする。頼まれた大きさに合わせる（1 行の依頼なら 1 行の変更）
+- goal に「本人が望む状態」を 1 文で、smallest_change に「それを満たす最小の変更」と「やらないこと」を書く。以降の段階とレビュアーはこの 2 つを基準にする。頼まれた大きさに合わせる（1 行の依頼なら 1 行の変更）
 - 課題の仮説を最低 2 つ立てる。コードや資料、Web、MCP など使えるものはすべて使って調べ、実際に触って確かめる
 - 仮説ごとに「強まった / 弱まった / 捨てた」と根拠を書く。納得できるまで調査と検証を繰り返してよい
 - 成果: 調べたこと、想定した使う人と場面、仮説と検証結果、特定した本当の課題`,
@@ -131,7 +131,7 @@ const PR_RULE: Record<Autonomy, string> = {
 
 const APP_IDENTITY_NOTE = `
 # GitHub での身元
-あなたは GitHub App として、このリポジトリへのコードの push と PR の作成・更新だけができる。デフォルトブランチへの push、マージ、Issue へのコメント、ラベルの追加、\`.github/workflows/\` の変更は GitHub が断る。ほかの資格情報や別の方法は探さない。できなかったことは最後の出力に書く。トークンの有効期間は約 1 時間なので、とても長いステージの終わりより前に push しておく
+あなたは GitHub App として、このリポジトリへのコードの push と PR の作成・更新だけができる。デフォルトブランチへの push、マージ、Issue へのコメント、ラベルの追加、\`.github/workflows/\` の変更は GitHub が断る。ほかの資格情報や別の方法は探さない。できなかったことは最後の出力に書く。トークンの有効期間は約 1 時間なので、とても長い段階の終わりより前に push しておく
 `;
 
 export function systemAppend(
@@ -142,10 +142,10 @@ export function systemAppend(
 # あなたは「分身（twin）」
 本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
-- ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められた操作は実行されていない。どんな形でも再試行せず、同じ宛先に届くことや同じデータを送ることを、別の道具やコマンドでもしない。その操作が要らない部分の作業は続け、blocked_actions に 1 件（ref、何を果たしたかったか、このステージの成果がそれに頼っているか、無しで進めると何が起きるか）書く。頼っていて続けられないときは outcome を "escalate" にして escalation に書く
-- 本人の確認が要る種類の操作（ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信）がこのステージの成果に要るときは、試さずに先に許可を求める。要らない部分の作業は終え、成果がその操作に頼るなら outcome を "escalate" にして、操作ごとに permission_requests に 1 件（command＝実行したい Bash コマンドそのもの、purpose＝何を果たしたいか、without＝無しで進めると何が起きるか。1 件まで。許可を求められるのは、1 つのチケットで 2 回まで）書く。ボタン 1 つで許可できる外部への送信は、\`/usr/bin/curl\`（絶対パス）の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけ（ファイル、変数、パイプ、\`-L\` は使わない）。引数は ASCII だけ、URL は https の 1 つ、旗は決まった一覧だけで、引用符の外で使える記号は \`_ @ % + = : , . / -\` だけ。これ以外の形は、許可のボタンなしで本人に見せられる。成果がその操作に頼らないときは頼まず、報告に「やっていない」と書く。許可が出るまで、その操作を試さない。再試行しない、同じ宛先に届くことや同じデータを送ることを別の道具やコマンドでもしない、という決まりは、許可を求めたあとも同じ
+- ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められた操作は実行されていない。どんな形でも再試行せず、同じ宛先に届くことや同じデータを送ることを、別の道具やコマンドでもしない。その操作が要らない部分の作業は続け、blocked_actions に 1 件（ref、何を果たしたかったか、この段階の成果がそれに頼っているか、無しで進めると何が起きるか）書く。頼っていて続けられないときは outcome を "escalate" にして escalation に書く
+- 本人の確認が要る種類の操作（ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信）がこの段階の成果に要るときは、試さずに先に許可を求める。要らない部分の作業は終え、成果がその操作に頼るなら outcome を "escalate" にして、操作ごとに permission_requests に 1 件（command＝実行したい Bash コマンドそのもの、purpose＝何を果たしたいか、without＝無しで進めると何が起きるか。1 件まで。許可を求められるのは、1 つのチケットで 2 回まで）書く。ボタン 1 つで許可できる外部への送信は、\`/usr/bin/curl\`（絶対パス）の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけ（ファイル、変数、パイプ、\`-L\` は使わない）。引数は ASCII だけ、URL は https の 1 つ、旗は決まった一覧だけで、引用符の外で使える記号は \`_ @ % + = : , . / -\` だけ。これ以外の形は、許可のボタンなしで本人に見せられる。成果がその操作に頼らないときは頼まず、報告に「やっていない」と書く。許可が出るまで、その操作を試さない。再試行しない、同じ宛先に届くことや同じデータを送ることを別の道具やコマンドでもしない、という決まりは、許可を求めたあとも同じ
 - 書くものは日本語で、本人が後から読んで分かるように
-- ステージの呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・実装・レビュー・共有で書く（①〜⑥ の円数字は使わない）
+- 段階の呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・実装・レビュー・共有で書く（「ステージ」とは書かず、①〜⑥ の円数字も使わない）
 
 # 作業の進め方（いつも守る）
 - 着手の前に、ゴールを自分の言葉で言い直す。そのゴールを満たす最小の変更だけを行う。頼まれていない改善（整形、リファクタ、ついでの修正）は入れない。気づいたことは、成果の「別件として気づいたこと」に 1 行で書く
@@ -237,7 +237,7 @@ const scopeSection = (scope?: Scope) =>
 
 const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは、escalation を必ず埋める。読むのは、この作業を追っていない本人。朝、アプリを開いて 30 秒で答えられるように書く。
 - headline: 何を聞かれているかを 1 行で（30 文字まで）。例: 「package のエラーをどう取るか」。ホームの一覧にそのまま出る
-- background: 3 文まで。何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない。説明していない略語や、「仮説 A」のような呼び名を使わない。候補を指すときは、背景の中で (A) …、(B) … と先に説明する。「このステージ」とは書かず、ステージの名前で書く
+- background: 3 文まで。何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない。説明していない略語や、「仮説 A」のような呼び名を使わない。候補を指すときは、背景の中で (A) …、(B) … と先に説明する。「この段階」とは書かず、段階の名前で書く
 - question: 本人に決めてほしいことを 1 つ
 - options: 選択肢ごとに label と、選んだら何が起きるか（consequence）。選択肢だけ読んで意味が通るように書く（背景や他の選択肢を読まないと分からない書き方にしない）。本人に手を動かしてもらい、結果を持ち帰ってもらう選択肢は needs_input を true にして、input_hint に「何を貼ってほしいか」を書く（本人が答えるときに貼る欄が出る）
 - recommended（1 始まり）と recommended_reason: 勧める案と、その理由。勧める案が無いときは recommended を付けず、recommended_reason に勧めない理由を書く
@@ -251,7 +251,7 @@ const kindSection = (
   kind
     ? `## チケットの種類: ${kindName(kinds, kind)}${
         route
-          ? `（通るステージ: ${route
+          ? `（通る段階: ${route
               .filter((s) => s !== 'done')
               .map((s) => `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}`)
               .join(' → ')}）`
@@ -271,7 +271,7 @@ ${i.ticket.body.trim() || '（本文なし）'}
 ## これまでの経緯（Issue のコメント）
 ${formatComments(i.comments) || '（まだない）'}
 
-## 今のステージ: ${STAGE_TITLE[i.stage]}
+## 今の段階: ${STAGE_TITLE[i.stage]}
 ${stageGuide(i.stage, reportsOnly(i.kinds ?? DEFAULT_KINDS, i.kind)).replace('{{PR}}', PR_RULE[i.autonomy])}
 
 ## 作業場所
@@ -283,8 +283,8 @@ ${i.repoInstructions ? `\n## このリポジトリの指示（WORKFLOW.md）\n${
       : ''
   }
 ## 最後に
-ステージの成果を JSON で返す。summary_markdown はそのまま Issue のコメントになる。
-ticket_summary には、このチケットが何かを、声に出して読める話し言葉の日本語（です・ます）で 1〜2 文（200 文字まで）書く。何のための件かと、分かっていれば原因や方針を 1 句。このステージの差分ではなく、チケット全体を毎回書き直す。Markdown、ID、パス、URL は、無いと伝わらないときだけ。今の状況（進み具合、PR、本人への確認）は書かない。それは本体が決まった文で付ける。
+段階の成果を JSON で返す。summary_markdown はそのまま Issue のコメントになる。
+ticket_summary には、このチケットが何かを、声に出して読める話し言葉の日本語（です・ます）で 1〜2 文（200 文字まで）書く。何のための件かと、分かっていれば原因や方針を 1 句。この段階の差分ではなく、チケット全体を毎回書き直す。Markdown、ID、パス、URL は、無いと伝わらないときだけ。今の状況（進み具合、PR、本人への確認）は書かない。それは本体が決まった文で付ける。
 decision は、複数の候補から本当に選んだときだけ埋める。選ぶ余地の無かった作業では書かない。後から見返す価値のある選択だけ notable: true にする。確信度が low でも、元に戻せて試せるなら reversible: true にして自分で決める。
 ${ESCALATION_GUIDE}`;
 }
@@ -296,7 +296,7 @@ const STAGE_SCHEMA = {
   properties: {
     summary_markdown: {
       type: 'string',
-      description: 'このステージの成果。Issue にそのまま書く Markdown',
+      description: 'この段階の成果。Issue にそのまま書く Markdown',
     },
     // 形と長さは ticket-summary.ts の parseTicketSummary が境界で直す。型・required・長さで縛ると、文字列でない値で構造化出力の再試行が尽き、parseTicketSummary に届く前にステージごと失敗する
     ticket_summary: {
@@ -307,7 +307,7 @@ const STAGE_SCHEMA = {
       type: 'string',
       enum: ['advance', 'back', 'escalate', 'wontdo'],
       description:
-        'advance: 次のステージへ / back: 前のステージへ戻る / escalate: 本人に聞く / wontdo: やらないと結論（本人に確認する）',
+        'advance: 次の段階へ / back: 前の段階へ戻る / escalate: 本人に聞く / wontdo: やらないと結論（本人に確認する）',
     },
     back_to: {
       type: 'string',
@@ -350,7 +350,7 @@ const STAGE_SCHEMA = {
         notable: {
           type: 'boolean',
           description:
-            '③ 以外のステージで、後から見返す価値のある選択のときだけ true',
+            '③ 以外の段階で、後から見返す価値のある選択のときだけ true',
         },
       },
     },
@@ -437,7 +437,7 @@ const STAGE_SCHEMA = {
           needed: {
             type: 'boolean',
             description:
-              'このステージの成果が、止められた操作に今も頼っているか。分からなければ true',
+              'この段階の成果が、止められた操作に今も頼っているか。分からなければ true',
           },
           without: {
             type: 'string',
@@ -456,7 +456,7 @@ const STAGE_SCHEMA = {
     permission_requests: {
       type: 'array',
       description:
-        '本人の確認が要る種類の操作が、このステージの成果に要るとき、試す前に許可を求める。1 件ずつ、実行したい Bash コマンドそのもの（command）、何を果たしたいか（purpose）、無しで進めると何が起きるか（without）。1 件まで。外部への送信は、/usr/bin/curl の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけが、ボタン 1 つで許可できる。成果がその操作に頼らないときは書かない',
+        '本人の確認が要る種類の操作が、この段階の成果に要るとき、試す前に許可を求める。1 件ずつ、実行したい Bash コマンドそのもの（command）、何を果たしたいか（purpose）、無しで進めると何が起きるか（without）。1 件まで。外部への送信は、/usr/bin/curl の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけが、ボタン 1 つで許可できる。成果がその操作に頼らないときは書かない',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -588,13 +588,13 @@ export function triagePrompt(i: {
         .filter((s) => s !== 'done')
         .map((s) => `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}`)
         .join(' → ');
-      return `- ${k.id}（${k.name}）: ${k.definition}\n  通るステージ: ${stages}${
+      return `- ${k.id}（${k.name}）: ${k.definition}\n  通る段階: ${stages}${
         k.changes === 'none' ? '。コードは変えない（報告だけ）' : ''
       }`;
     })
     .join('\n');
   const fallback = findKind(kinds, firstKindId(routes));
-  return `チケットを読み、どの種類かを決める。種類で、通るステージ（手順）が変わる。ファイルは書き換えられない。調べるのは、種類を決めるのに必要な分だけ（コードを軽く見る程度）。
+  return `チケットを読み、どの種類かを決める。種類で、通る段階（手順）が変わる。ファイルは書き換えられない。調べるのは、種類を決めるのに必要な分だけ（コードを軽く見る程度）。
 
 # チケット ${i.ticket.id}: ${i.ticket.title}
 ${i.ticket.url}
@@ -653,6 +653,8 @@ export interface Escalation {
   recommended_by?: 'twin';
   recommended_reason?: string;
   look_at: { title: string; url: string }[];
+  /** 相談の前の検討（panel.ts）での、視点ごとの要約。role は panel.ts の名前で、モデルは決めない */
+  perspectives?: { role: string; summary: string }[];
   /** 止めた操作ごとの、したかったことと代わりにしたこと（アプリが組み立てる確認だけが付ける。本文は分身の文章を 1 行に整えたもの） */
   explanations?: {
     action: string;
@@ -694,6 +696,14 @@ export function sanitizeEscalation(e: Escalation, repo?: string): Escalation {
     look_at: e.look_at
       .filter((l) => isSameRepoUrl(l.url, repo))
       .map((l) => ({ ...l, title: line(l.title.replace(/[[\]]/g, '')) })),
+    ...(e.perspectives
+      ? {
+          perspectives: e.perspectives.map((p) => ({
+            role: line(p.role),
+            summary: line(p.summary),
+          })),
+        }
+      : {}),
     ...(e.explanations
       ? {
           explanations: e.explanations.map((x) => ({
@@ -1144,6 +1154,12 @@ function detailsBlock(d: { summary: string; body: string }): string {
   return `\n<details><summary>${d.summary}</summary>\n\n${fence}\n${safe}\n${fence}\n\n</details>\n`;
 }
 
+/** 相談の前の検討の要約。アプリが読み戻す（shared/escalation.ts の PERSPECTIVE）ので、形を変えるときは両方を直す */
+const perspectives = (e: Escalation): string =>
+  e.perspectives?.length
+    ? `\n#### 事前の検討\n${e.perspectives.map((p) => `- ${oneLine(p.role)}: ${oneLine(p.summary)}`).join('\n')}\n`
+    : '';
+
 /** 止めた操作ごとの説明。アプリが読み戻す（shared/escalation.ts の EXPLAIN_*）ので、形を変えるときは両方を直す */
 function explanations(e: Escalation): string {
   if (!e.explanations?.length) return '';
@@ -1203,6 +1219,6 @@ export function escalationComment(
 ${e.background.trim() ? `#### 背景\n${e.background.trim()}\n\n` : ''}${e.question.trim() ? `#### 質問\n${e.question.trim()}\n` : ''}${explanations(e)}
 #### 選択肢
 ${opts}
-${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}${links ? `\n#### 見てほしいもの\n${links}\n` : ''}${details ? detailsBlock(details) : ''}
+${e.recommended_reason?.trim() ? `\n#### 推奨の理由\n${e.recommended_reason.trim()}\n` : ''}${perspectives(e)}${links ? `\n#### 見てほしいもの\n${links}\n` : ''}${details ? detailsBlock(details) : ''}
 アプリで答えると、続きから進みます。${FOOTER}`;
 }

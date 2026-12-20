@@ -1,7 +1,8 @@
 import { withPriority, type TicketPriority } from '../shared/priority';
 import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
+import { briefingOf } from './briefing';
 import { mountHome } from './home-view';
-import { isWaiting } from './home';
+import { answeredFor, isWaiting, needsOwner } from './home';
 import {
   createReplyFlow,
   type FlowChange,
@@ -11,6 +12,7 @@ import {
 import type { ConversationDeps } from './conversation-view';
 import {
   isApplying,
+  reportFailure,
   replyTarget,
   ticketKey,
   type ConsultDeps,
@@ -24,78 +26,93 @@ import {
   type QueueEntry,
 } from './consultation-queue';
 import { createConsultLoader } from './consult-loader';
-import { waitForRun, type ApplyDeps } from './bundle-apply';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { clear, el, errorText, restoreFocus, type OpenState } from './dom';
 import { permitSignature } from '../shared/permit';
-import { CI_GIVE_UP_TEXT, ciWaitStep, type CiWatch } from './ci-wait';
+import {
+  AUTO_WAIT_TEXT,
+  autoWaitOf,
+  ciWaitStep,
+  type AutoWait,
+  type CiWatch,
+} from './ci-wait';
 import { latestWins, shouldRedrawDetail } from './latest';
 import { newTaskForm } from './new-task-form';
-import { buildDiagram, rowFor, type DiagramContext } from './diagram';
-import { diagramMap, idlePane } from './diagram-view';
+import {
+  buildTicketList,
+  countsOf,
+  rowStateOf,
+  type ListContext,
+} from './ticket-list';
+import { createTicketListView } from './ticket-list-view';
 import { paneResizeHandle } from './pane-resize';
 import { ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
 import { createReviewWiring } from './review-wiring';
+import {
+  NO_RUNS,
+  QUEUED_TEXT,
+  isActive,
+  isRunning,
+  phaseOf,
+  stoppedBetween,
+} from './run-state';
 import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
-  loadRouteCollapsed,
-  loadRouteOrder,
   loadView,
   reviewFromHash,
-  saveRouteCollapsed,
-  saveRouteOrder,
   saveView,
   ticketFromHash,
   ticketHash,
   type ViewId,
 } from './view-state';
 
-/** チケットの一覧と、ホーム・ダイヤの画面（仕様書 15 章）。データは GitHub Issue からだけ得る */
+/** チケットの一覧と、ホーム・チケットの画面（仕様書 15 章）。データは GitHub Issue からだけ得る */
 
 const AUTO_REFRESH_MS = 60_000;
-/** 何も選んでいないときの右の面に出す、最近動いたチケットの数 */
-const RECENT_MAX = 6;
 const events = new Map<string, RunEvent[]>();
-let runState: RunState = {};
+let runState: RunState = NO_RUNS;
 /** 実行中のチケットを画面が見始めた時刻（ISO）。アプリを開く前から動いていたものは、見始めた時刻になる */
 const runningSince = new Map<string, string>();
 const noteRunning = (s: RunState): void => {
   for (const id of runningSince.keys())
-    if (id !== s.running) runningSince.delete(id);
-  if (s.running && !runningSince.has(s.running))
-    runningSince.set(s.running, new Date().toISOString());
+    if (!isRunning(s, id)) runningSince.delete(id);
+  for (const { ticket, phase } of s.active)
+    if (phase === 'running' && !runningSince.has(ticket))
+      runningSince.set(ticket, new Date().toISOString());
 };
 /** CI 待ちを自動で続けている課題（待ち始めと、直近に動かした時刻）。あきらめた課題は ciGaveUp に入れ、手で動かすまで続けない */
 const ciWatches = new Map<string, CiWatch>();
 const ciGaveUp = new Set<string>();
 
 /**
- * ホームとダイヤの 2 つの画面（detailRoot に出す）と、上の帯に置く道具（tools）。
- * 画面は、ホーム（相談を 1 つずつ）かダイヤ（全チケットの路線図と、選んだ 1 件の面）。最後に見た方を覚える
+ * ホームとチケットの 2 つの画面（detailRoot に出す）と、上の帯に置く道具（tools）。
+ * 画面は、ホーム（会話と、いまの相談）かチケット（全チケットの一覧と、選んだ 1 件の面）。最後に見た方を覚える
  */
 export function mountTickets(
   tools: HTMLElement,
   detailRoot: HTMLElement,
 ): void {
-  // ダイヤで選んだチケットは URL のハッシュに持つ（開き直しても同じチケットが選ばれている）
+  // 一覧で選んだチケットは URL のハッシュに持つ（開き直しても同じチケットが選ばれている）
   let selected: string | undefined = ticketFromHash(location.hash);
   // 「PR を見る」画面を開いたまま閉じた場合の URL。一覧を読んでから、そのチケットがあれば開く
   let reviewAtStart = reviewFromHash(location.hash);
-  let view: ViewId = selected ? 'diagram' : loadView();
+  let view: ViewId = selected ? 'tickets' : loadView();
   let renderedId: string | undefined;
   let pane: Pane | undefined;
   let tickets: Ticket[] = [];
+  // 最初の読み込みが成功するまで、一覧は空。空の一覧から事実を言わないための印（読み込めなかったときは、最後に読めた一覧のまま）
+  let ticketsLoaded = false;
   const detailReq = latestWins();
   const listReq = latestWins();
-  // 開いた駅や全文など、開閉の記憶（描き直しても保つ）
+  // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
   const openState: OpenState = new Map();
-  // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームとダイヤに出す
+  // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームと一覧に出す
   const loader = createConsultLoader({
     tickets: () => tickets,
-    running: () => runState.running,
+    runState: () => runState,
     changed: () => drawList(),
     // 渡せなかった指摘があれば、この相談への返答の下書きに入れる
     loaded: (t, escalation) =>
@@ -112,13 +129,18 @@ export function mountTickets(
   let queueMemory = EMPTY_MEMORY;
   // 答えを渡した相談の鍵。一覧を読み直すまでの間、答えたばかりの相談を、また出さない
   const answeredKeys = new Set<string>();
+  /** 相談のコメントを読めたチケットの、いまの相談の id（答えた相談と突き合わせる。読めていなければ undefined） */
+  const escalationIdOf = (t: Ticket): number | undefined =>
+    detailOf(t)?.escalation.id;
   const answeredAlready = (t: Ticket): boolean => {
     const d = loader.lastDetailOf(t);
     return Boolean(d && answeredKeys.has(ticketKey(t, d.escalation)));
   };
   const queueNow = () => {
     const entries: QueueEntry[] = tickets
-      .filter((t) => isWaiting(t, runState.running) && !answeredAlready(t))
+      .filter(
+        (t) => isWaiting(t, runState, escalationIdOf(t)) && !answeredAlready(t),
+      )
       .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
       .map((ticket) => {
         const d = detailOf(ticket);
@@ -141,17 +163,6 @@ export function mountTickets(
         };
       });
     return buildQueue(entries, queueMemory);
-  };
-  // 答えると続けて実行が始まり、同時に動かせるのは 1 つだけなので、終わるまで待ってから次を答える
-  const applyDeps: ApplyDeps = {
-    runningNow: async () => (await window.twin.runState()).running,
-    waitRun: (id) =>
-      waitForRun(id, {
-        subscribe: (l) => window.twin.onRunState(l),
-        read: () => window.twin.runState(),
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-        now: Date.now,
-      }),
   };
   const ticketsOf = (key: string): Ticket[] =>
     key
@@ -191,7 +202,7 @@ export function mountTickets(
     );
   const reloadAfter = () => {
     void renderList(true);
-    if (view === 'diagram') void renderPane();
+    if (view === 'tickets') void renderPane();
   };
   const flow: ReplyFlow = createReplyFlow(window.twin, {
     isShown,
@@ -223,10 +234,12 @@ export function mountTickets(
     leaveOut: (ts) => {
       queueMemory = separateTickets(queueMemory, ts);
     },
+    // 答えが終わったとき、一覧で別のチケットを開いていれば、その面の相談も描き直す（押せなくしたボタンを戻す）
     redraw: () => {
       if (view === 'home') renderHome();
+      else pane?.consult?.redraw();
     },
-    apply: applyDeps,
+    answered: (key) => answeredKeys.add(key),
     reread: (t) => window.twin.getTicket(t.id),
     errorOf: loader.errorOf,
     refresh: () => void renderList(true),
@@ -249,7 +262,7 @@ export function mountTickets(
   // ---- 画面の切り替え ----
   const syncHash = () => {
     const hash =
-      view === 'diagram' ? ticketHash(selected, review.isOpen()) : '';
+      view === 'tickets' ? ticketHash(selected, review.isOpen()) : '';
     // 戻る操作の履歴は増やさない（選び直すたびに戻る先が増えても、アプリの中で戻る意味が無い）
     if (location.hash === hash) return;
     try {
@@ -268,7 +281,7 @@ export function mountTickets(
     syncHash();
     window.dispatchEvent(new CustomEvent('twin:view', { detail: { view } }));
     if (view === 'home') renderHome();
-    else renderDiagram();
+    else renderTickets();
     flow.recheck();
   };
   const go = (next: ViewId) => {
@@ -278,7 +291,7 @@ export function mountTickets(
     saveView(next);
     showView();
   };
-  /** ダイヤで 1 件を選ぶ（選び直すと切り替わり、undefined で選びを外す） */
+  /** 一覧で 1 件を選ぶ（選び直すと切り替わり、undefined で選びを外す） */
   const select = (id: string | undefined) => {
     // 別のチケットに移る（開きかけの「PR を見る」も含めて）。数えていた返答は取り消し、開きかけは開かない
     if (id !== selected) {
@@ -287,8 +300,8 @@ export function mountTickets(
     }
     selected = id;
     syncHash();
-    diagramRoot.classList.toggle('has-sel', Boolean(id));
-    drawMap();
+    listRoot.classList.toggle('has-sel', Boolean(id));
+    drawRows();
     void renderPane();
     // 別のチケットの面になったら、数えている返答は、見えない所で渡さない
     flow.recheck();
@@ -297,14 +310,14 @@ export function mountTickets(
   const openTicket = (id: string) => {
     review.close();
     selected = id;
-    go('diagram');
+    go('tickets');
   };
-  /** 「PR を見る」画面を開く。ホームの相談からでも、そのチケットのダイヤに移ってから開く */
+  /** 「PR を見る」画面を開く。ホームの相談からでも、そのチケットの面に移ってから開く */
   const openReview = async (id: string) => {
-    if (view !== 'diagram' || selected !== id) {
+    if (view !== 'tickets' || selected !== id) {
       review.close();
       selected = id;
-      go('diagram');
+      go('tickets');
     }
     await review.open(id);
   };
@@ -314,14 +327,17 @@ export function mountTickets(
     go('home');
     home.prefill((e as CustomEvent<{ text: string }>).detail.text);
   });
-  window.addEventListener('twin:go-diagram', (e) => {
-    // 帯の「ダイヤ」を押したら（設定の画面から戻るときは除く）、「PR を見る」を閉じてチケットの面に戻る。選びは外さない
+  window.addEventListener('twin:go-tickets', (e) => {
+    // 帯の「チケット」を押したら（設定の画面から戻るときは除く）、「PR を見る」を閉じてチケットの面に戻る。選びは外さない
     const reset = (e as CustomEvent<{ reset?: boolean }>).detail?.reset;
     const reviewing = review.isOpen();
-    if (reset) review.close();
-    // ダイヤにいるときにもう一度押すと、選びを外す（狭い窓で一覧に戻る道）
-    if (reset && !reviewing && view === 'diagram') selected = undefined;
-    go('diagram');
+    if (reset) {
+      review.close();
+      listView.filterOwner(false);
+    }
+    // チケットにいるときにもう一度押すと、選びを外す（狭い窓で一覧に戻る道）
+    if (reset && !reviewing && view === 'tickets') selected = undefined;
+    go('tickets');
   });
 
   // ---- 上の帯の道具 ----
@@ -360,6 +376,7 @@ export function mountTickets(
     if (o) newTask.setAutonomy(o.config.autonomy);
     if (!repos.length) {
       tickets = [];
+      ticketsLoaded = Boolean(o);
       drawList();
       listStatus.textContent =
         '「手順と任せ方」で扱うリポジトリを追加してください';
@@ -374,14 +391,15 @@ export function mountTickets(
       ]);
       if (!listReq.isLatest(seq)) return;
       tickets = fetched;
+      ticketsLoaded = true;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
       if (selected && !tickets.some((t) => t.id === selected)) {
         selected = undefined;
         review.close();
         reviewAtStart = false;
         syncHash();
-        diagramRoot.classList.remove('has-sel');
-        if (view === 'diagram') void renderPane();
+        listRoot.classList.remove('has-sel');
+        if (view === 'tickets') void renderPane();
       }
       drawList();
       loadHeadlines();
@@ -393,7 +411,7 @@ export function mountTickets(
       refreshButton.title = `最後に読み直した時刻: ${new Date().toLocaleTimeString()}`;
       listStatus.textContent = tickets.length
         ? ''
-        : '分身に任せた Issue（twin ラベル付き）はまだありません';
+        : '分身に任せた Issue はまだありません';
     } catch (error) {
       if (!listReq.isLatest(seq)) return;
       listStatus.textContent = `読み込めませんでした: ${errorText(error)}`;
@@ -402,8 +420,8 @@ export function mountTickets(
 
   let waitingShown = -1;
   const drawList = () => {
-    // 上の帯の「ホーム」の横に出す、返事を待っている相談の数（まとめた相談は 1 つ）
-    const waiting = queueNow().length;
+    // 上の帯の「ホーム」の横に出す、あなたの番のチケットの数（ホームの上の帯、一覧の「あなたの番」と同じ数え方）
+    const waiting = countsOf(tickets, listContext()).owner;
     if (waiting !== waitingShown) {
       waitingShown = waiting;
       window.dispatchEvent(
@@ -413,10 +431,7 @@ export function mountTickets(
     flow.recheck();
     review.refresh();
     if (view === 'home') renderHome();
-    else {
-      drawMap();
-      if (!selected) renderIdle();
-    }
+    else drawRows();
   };
 
   clear(tools, listStatus, refreshButton, newTask.root);
@@ -429,62 +444,67 @@ export function mountTickets(
   };
   // CI の結果待ちは、本人の返答待ちではなく、終われば進める。アプリを開いているあいだ、一定の間隔で続きを実行する
   const continueCiWait = () => {
-    const last = runState.lastStatus;
+    const { last } = runState;
     // 直近の実行が CI 待ちでなくなった課題の記録は捨てる（あとで CI 待ちになったとき、古い待ち始めから数えない）
     for (const id of [...ciWatches.keys(), ...ciGaveUp])
-      if (id !== last?.ticket || last.status !== 'waiting_ci') {
+      if (!autoWaitOf(last[id])) {
         ciWatches.delete(id);
         ciGaveUp.delete(id);
       }
-    const step = ciWaitStep({
-      last,
-      running: runState.running,
-      watch: last ? ciWatches.get(last.ticket) : undefined,
-      now: Date.now(),
-    });
-    if (!last) return;
-    if (step.watch) ciWatches.set(last.ticket, step.watch);
-    else ciWatches.delete(last.ticket);
-    if (step.action === 'give_up' && !ciGaveUp.has(last.ticket)) {
-      ciGaveUp.add(last.ticket);
-      drawList();
-      refreshRunRow();
-    } else if (step.action === 'run') {
-      // 記録は消さず、続きを足す
-      void window.twin.runTicket(last.ticket).catch(() => undefined);
+    for (const [ticket, status] of Object.entries(last)) {
+      const step = ciWaitStep({
+        last: status,
+        running: isActive(runState, ticket),
+        watch: ciWatches.get(ticket),
+        now: Date.now(),
+      });
+      if (step.watch) ciWatches.set(ticket, step.watch);
+      else ciWatches.delete(ticket);
+      if (step.action === 'give_up' && !ciGaveUp.has(ticket)) {
+        ciGaveUp.add(ticket);
+        drawList();
+        refreshRunRow();
+      } else if (step.action === 'run') {
+        // 記録は消さず、続きを足す
+        void window.twin.runTicket(ticket).catch(() => undefined);
+      }
     }
   };
   window.addEventListener('focus', autoRefresh);
   setInterval(autoRefresh, AUTO_REFRESH_MS);
 
   /** CI の結果待ちで止まっている課題（あきらめたものは除く） */
-  const ciWaitingId = () =>
-    runState.lastStatus?.status === 'waiting_ci' &&
-    !ciGaveUp.has(runState.lastStatus.ticket)
-      ? runState.lastStatus.ticket
-      : undefined;
+  const autoWaitingIds = (): Map<string, AutoWait> =>
+    new Map(
+      Object.entries(runState.last).flatMap(([id, s]) => {
+        const wait = autoWaitOf(s);
+        return wait && !ciGaveUp.has(id) ? [[id, wait] as const] : [];
+      }),
+    );
 
   const liveLineOf = (id: string) => liveLine(events.get(id) ?? []);
-  const diagramContext = (): DiagramContext => ({
-    runningId: runState.running,
+  const listContext = (): ListContext => ({
+    runState,
     askOf,
-    ciWaitingId: ciWaitingId(),
+    autoWaiting: autoWaitingIds(),
+    escalationIdOf,
+    answeredNow: answeredAlready,
     now: Date.now(),
     kinds: currentKinds(),
   });
 
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
   const runNoteText = (id: string) => {
-    if (runState.running === id) return '実行中…';
-    if (runState.running) return `${runState.running} を実行中`;
-    if (ciGaveUp.has(id)) return CI_GIVE_UP_TEXT;
-    return runState.lastStatus?.ticket === id
-      ? (RUN_STATUS_TEXT[runState.lastStatus.status] ?? '')
-      : '';
+    const phase = phaseOf(runState, id);
+    if (phase === 'running') return '実行中…';
+    if (phase === 'queued') return QUEUED_TEXT;
+    if (ciGaveUp.has(id))
+      return AUTO_WAIT_TEXT[autoWaitOf(runState.last[id]) ?? 'ci'].giveUp;
+    const status = runState.last[id];
+    return status ? (RUN_STATUS_TEXT[status] ?? '') : '';
   };
   const refreshRunRow = () => {
     if (!selected || !pane) return;
-    if (pane.runButton) pane.runButton.disabled = Boolean(runState.running);
     pane.runNote.textContent = runNoteText(selected);
   };
 
@@ -495,16 +515,28 @@ export function mountTickets(
   const renderHome = (change?: FlowChange) => {
     renderedId = undefined;
     pane = undefined;
-    detailRoot.classList.remove('diagram-mode');
+    detailRoot.classList.remove('tickets-mode');
     detailRoot.classList.add('home-mode');
     if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
+    const queue = homeQueue();
     home.render(
       {
         tickets,
-        runningId: runState.running,
+        runState,
         eventsOf: (id) => events.get(id) ?? [],
         open: openTicket,
-        queue: homeQueue(),
+        stop: (id) => stopRun(id),
+        // 答えは投稿済みなのに、実行が動いていないもの（本人が止めた、または失われた）
+        answeredStopped: tickets.filter(
+          (t) => needsOwner(t, runState) && answeredFor(t, escalationIdOf(t)),
+        ),
+        resume: (id) => resumeRun(id),
+        counts: countsOf(tickets, listContext()),
+        briefing: ticketsLoaded
+          ? briefingOf(tickets, listContext(), queue[0])
+          : undefined,
+        showOwnerTurn,
+        queue,
         consult: consultDeps,
         defer: (c) => {
           flow.leave();
@@ -526,27 +558,46 @@ export function mountTickets(
       flow.say(`これまでの会話を読めませんでした: ${errorText(e)}`),
   );
 
-  // ---- ダイヤ ----
-  // 左の路線図と右の面は、別々に描き直す（路線図は一覧や実行が変わるたびに、右の面は選び直したときなどだけ）
-  const mapBox = el('div', { class: 'diagram-map' });
+  // ---- チケット ----
+  // 左の一覧と右の面は、別々に描き直す（一覧は一覧や実行が変わるたびに、右の面は選び直したときなどだけ）
+  const listView = createTicketListView({
+    select: (id) => select(id),
+    start: (id) => resumeRun(id),
+    stop: (id) => stopRun(id),
+    refresh: () => {
+      void renderList(true);
+      void renderPane();
+    },
+    liveLine: (id) => liveLineOf(id),
+  });
+  const listBox = el('div', { class: 'tickets-list' }, listView.root);
   const paneBox = el('aside', {
-    class: 'diagram-pane',
+    class: 'tickets-pane',
     'aria-label': '選んだチケット',
   });
-  const diagramRoot = el(
+  const listRoot = el(
     'div',
-    { class: 'diagram' },
-    mapBox,
+    { class: 'tickets' },
+    listBox,
     paneResizeHandle(),
     paneBox,
   );
 
+  /** ホームの上の帯の「あなたの番」から。一覧を、あなたの番だけに絞って開く */
+  const showOwnerTurn = () => {
+    review.close();
+    selected = undefined;
+    listView.filterOwner(true);
+    go('tickets');
+  };
+
   const review = createReviewWiring({
     detailRoot,
-    diagramRoot,
+    listRoot,
     tickets: () => tickets,
     selected: () => selected,
-    waiting: (t) => isWaiting(t, runState.running) && !answeredAlready(t),
+    waiting: (t) =>
+      isWaiting(t, runState, escalationIdOf(t)) && !answeredAlready(t),
     detailOf,
     consult: consultDeps,
     flow,
@@ -562,87 +613,32 @@ export function mountTickets(
       }),
   });
 
-  let routeOrder = loadRouteOrder();
-  const collapsed = loadRouteCollapsed();
-  const orderSwitch = () =>
-    el(
-      'div',
-      { class: 'map-mode', role: 'group', 'aria-label': '並び' },
-      ...(
-        [
-          ['kind', '種類'],
-          ['priority', '優先度'],
-        ] as const
-      ).map(([id, label]) =>
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'map-mode-btn',
-            'aria-pressed': String(routeOrder === id),
-            'data-order': id,
-            onclick: () => {
-              if (routeOrder === id) return;
-              routeOrder = id;
-              saveRouteOrder(id);
-              drawMap();
-            },
-          },
-          label,
-        ),
-      ),
-    );
-  const toggleGroup = (key: string) => {
-    if (!collapsed.delete(key)) collapsed.add(key);
-    saveRouteCollapsed(collapsed);
-    drawMap();
-  };
   const applyPriority = (id: string, priority: TicketPriority) => {
     tickets = withPriority(tickets, id, priority);
     drawList();
   };
-  const drawMap = () => {
-    // ボタンごと作り直すので、キーボードで押したあとのフォーカスは同じボタン（組の見出し、並びの切り替え）に戻す。
-    // マウスで押したあとは戻さない（プログラムからの focus() で、キーボード用の輪が出てしまう）
-    const focused = mapBox.querySelector<HTMLElement>(':focus-visible');
-    const again = focused?.hasAttribute('data-group')
-      ? `[data-group="${CSS.escape(focused.getAttribute('data-group') ?? '')}"]`
-      : focused?.hasAttribute('data-order')
-        ? `[data-order="${focused.getAttribute('data-order')}"]`
-        : undefined;
-    clear(
-      mapBox,
-      orderSwitch(),
-      diagramMap({
-        diagram: buildDiagram(tickets, {
-          ...diagramContext(),
-          groupBy: routeOrder,
-        }),
-        selected,
-        liveLine: liveLineOf,
-        select,
-        collapsed,
-        toggle: toggleGroup,
-      }),
-    );
-    if (again) mapBox.querySelector<HTMLElement>(again)?.focus();
+  const drawRows = () => {
+    listView.render({
+      groups: buildTicketList(tickets, listContext()),
+      selected,
+    });
   };
 
-  const renderDiagram = () => {
-    // 「PR を見る」を開いているあいだは、その画面が全面を持つ（下に残したダイヤは、そのまま）
+  const renderTickets = () => {
+    // 「PR を見る」を開いているあいだは、その画面が全面を持つ（下に残した一覧は、そのまま）
     if (review.isOpen()) return;
     detailRoot.classList.remove('home-mode');
-    detailRoot.classList.add('diagram-mode');
-    diagramRoot.classList.toggle('has-sel', Boolean(selected));
+    detailRoot.classList.add('tickets-mode');
+    listRoot.classList.toggle('has-sel', Boolean(selected));
     // 設定の画面から戻ったときは、描いてある面がそのまま残っている。選びが同じなら作り直さない
     // （書きかけの返答と、スクロールの位置を壊さない）
-    const shown = diagramRoot.parentElement === detailRoot;
+    const shown = listRoot.parentElement === detailRoot;
     if (!shown) {
       renderedId = undefined;
       pane = undefined;
-      clear(detailRoot, diagramRoot);
+      clear(detailRoot, listRoot);
     }
-    drawMap();
+    drawRows();
     if (selected !== renderedId || !selected) void renderPane();
   };
 
@@ -650,28 +646,14 @@ export function mountTickets(
   const renderIdle = () => {
     pane = undefined;
     renderedId = undefined;
-    // 60 秒ごとの読み直しで、読んでいる位置を失わない
-    const keep = paneBox.querySelector('.pane-idle')?.scrollTop ?? 0;
-    const recent = buildDiagram(tickets, diagramContext())
-      .groups.flatMap((g) => g.rows)
-      .filter((r) => r.state !== 'running')
-      .sort(
-        (a, b) =>
-          Date.parse(b.ticket.updatedAt) - Date.parse(a.ticket.updatedAt),
-      )
-      .slice(0, RECENT_MAX);
     clear(
       paneBox,
-      idlePane({
-        running: tickets.find((t) => t.id === runState.running),
-        liveLine: liveLineOf,
-        recent,
-        open: select,
-        stop: () => void window.twin.stopRun(),
-      }),
+      el(
+        'p',
+        { class: 'muted pane-loading' },
+        'チケットを選ぶと、ここに詳細が出ます',
+      ),
     );
-    const idle = paneBox.querySelector('.pane-idle');
-    if (idle) idle.scrollTop = keep;
   };
 
   /** チケットの詳細を読む。アプリを起動し直すと画面の記録は空になるので、無いときだけ、保存したログから読み戻す */
@@ -698,20 +680,20 @@ export function mountTickets(
         parseEscalation(escalation.body).options,
         reason,
       );
-    const row = rowFor(t, {
-      ...diagramContext(),
-      askOf: (x) =>
-        x.id === id && reason ? { headline: '', reason } : askOf(x),
+    const state = rowStateOf(t, {
+      runState,
+      // 開いたチケットは、いま読んだコメントから、いまの相談の id が分かる
+      escalationIdOf: (x) => (x.id === id ? escalation?.id : escalationIdOf(x)),
+      answeredNow: answeredAlready,
     });
     return ticketPane({
       detail,
-      row,
+      state,
       events: () => events.get(id) ?? [],
-      busy: Boolean(runState.running) && runState.running !== id,
       started,
-      running: runState.running === id,
+      phase: phaseOf(runState, id),
       runNote: runNoteText(id),
-      ciWaiting: ciWaitingId() === id,
+      autoWait: autoWaitingIds().get(id),
       openState,
       answered: (key) => answeredKeys.has(key),
       previousConsult:
@@ -719,18 +701,9 @@ export function mountTickets(
       consult: consultDeps,
       conversation,
       close: () => select(undefined),
-      start: () =>
-        void startRun(id).catch((e: unknown) =>
-          addEvent({
-            ticket: id,
-            kind: 'error',
-            text: errorText(e),
-            at: new Date().toISOString(),
-          }),
-        ),
-      stop: () => void window.twin.stopRun(),
+      start: () => resumeRun(id),
+      stop: () => stopRun(id),
       openReview: () => void openReview(id),
-      // 種類が変わると、路線図の組も変わる
       refresh: () => {
         void renderList(true);
         void renderPane();
@@ -760,7 +733,7 @@ export function mountTickets(
         );
       return;
     }
-    if (!detailReq.isLatest(seq) || view !== 'diagram') return;
+    if (!detailReq.isLatest(seq) || view !== 'tickets') return;
     // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
     const reopened = renderedId !== id;
     const keep =
@@ -793,11 +766,28 @@ export function mountTickets(
     return window.twin.runTicket(id);
   };
 
+  /** 始める、止めるの失敗を、そのチケットの実行の記録に出す（握りつぶさない） */
+  const showRunError = (id: string, e: unknown) => {
+    addEvent({
+      ticket: id,
+      kind: 'error',
+      text: errorText(e),
+      at: new Date().toISOString(),
+    });
+    // ホームには、そのチケットの記録が見えない。答えの結果と同じ欄に出す
+    if (view === 'home')
+      reportFailure(id, `${id}: ${errorText(e)}`, consultDeps.redraw);
+  };
+  const stopRun = (id: string) =>
+    void window.twin.stopRun(id).catch((e: unknown) => showRunError(id, e));
+  const resumeRun = (id: string) =>
+    void startRun(id).catch((e: unknown) => showRunError(id, e));
+
   const addEvent = (e: RunEvent) => {
     const list = events.get(e.ticket) ?? [];
     list.push(e);
     events.set(e.ticket, list.slice(-500));
-    if (view === 'diagram' && selected === e.ticket && pane) {
+    if (view === 'tickets' && selected === e.ticket && pane) {
       // 読み返している最中は一番下へ飛ばさない
       const body = pane.body;
       const atBottom =
@@ -806,12 +796,12 @@ export function mountTickets(
       if (atBottom) body.scrollTop = body.scrollHeight;
     }
     // 行の「いま何をしているか」は、描き直さず文だけ差し替える（畳んだ記録の開閉を保つ）
-    if (runState.running === e.ticket)
+    if (isRunning(runState, e.ticket))
       for (const n of detailRoot.querySelectorAll<HTMLElement>('.live-line'))
         if (n.dataset.ticket === e.ticket) n.textContent = liveLine(list);
     // ステージが変わったら Issue を読み直す
     if (
-      view === 'diagram' &&
+      view === 'tickets' &&
       selected === e.ticket &&
       (e.kind === 'stage' || e.kind === 'escalated') &&
       /進めています|戻ります|広げます|本人に確認/.test(e.text)
@@ -826,12 +816,12 @@ export function mountTickets(
     runState = s;
     noteRunning(s);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
-    if (prev.running && prev.running !== s.running) review.ran(prev.running);
+    for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
-    if (s.lastStatus?.status === 'waiting_ci') continueCiWait();
+    if (Object.values(s.last).some(autoWaitOf)) continueCiWait();
     void renderList(true);
     // 選んでいる課題の動き始め・止まりだけが面を変える。他の課題の実行で書きかけの返答を消さない
-    if (view === 'diagram' && shouldRedrawDetail(selected, prev, s))
+    if (view === 'tickets' && shouldRedrawDetail(selected, prev, s))
       void renderPane();
     else refreshRunRow();
   });

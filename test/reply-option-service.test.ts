@@ -50,8 +50,8 @@ const serviceFor = (
 const finished = () =>
   vi.waitFor(() => {
     const last = states.at(-1);
-    expect(last?.running).toBeUndefined();
-    expect(last?.lastStatus).toBeDefined();
+    expect(last?.active).toEqual([]);
+    expect(Object.keys(last?.last ?? {})).toEqual(['me/app#1']);
   });
 const asks = (g: ReturnType<typeof fakeGitHub>, reason: string) =>
   g.comments.filter((c) => c.body.includes(`reason=${reason} `));
@@ -160,7 +160,7 @@ describe('review_gap: アプリの答えで、レビューを飛ばして報告�
       lastAsk(g).id,
     );
     await finished();
-    expect(calls[0]!.prompt).toContain('今のステージ: ⑥ 結果共有');
+    expect(calls[0]!.prompt).toContain('今の段階: ⑥ 結果共有');
     expect(asks(g, 'review_gap')).toHaveLength(1);
   });
 });
@@ -239,7 +239,7 @@ describe('PR の確認: アプリの答えで、PR を作り直す・閉じた P
     );
     await finished();
     expect(g.created).toHaveLength(1);
-    expect(calls[0]!.prompt).toContain('今のステージ: ⑤ レビュー');
+    expect(calls[0]!.prompt).toContain('今の段階: ⑤ レビュー');
   });
 
   it('「閉じた PR がある」に、書いた方針（answerTicket）で答えると、実装をやり直す', async () => {
@@ -259,7 +259,7 @@ describe('PR の確認: アプリの答えで、PR を作り直す・閉じた P
       lastAsk(g).id,
     );
     await finished();
-    expect(calls[0]!.prompt).toContain('今のステージ: ④ 実装');
+    expect(calls[0]!.prompt).toContain('今の段階: ④ 実装');
     expect(calls[0]!.prompt).toContain('テストを足してから');
     // 方針で実装をやり直したあと、また閉じた PR を聞く
     expect(asks(g, 'pr_closed')).toHaveLength(2);

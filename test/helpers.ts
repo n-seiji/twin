@@ -62,6 +62,10 @@ export function fakeGitHub() {
     putError: undefined as string | undefined,
     /** 作業ブランチ（twin/app-1）が GitHub にあるとき、ベースより先のコミット数。undefined なら、ブランチが GitHub に無い */
     branchAhead: undefined as number | undefined,
+    /** コミットどうしの比較（compare/<base>...<head>）の status。既定は head が先（ahead）。投げれば、GitHub の失敗になる */
+    compare: undefined as ((base: string, head: string) => string) | undefined,
+    /** 比較を頼まれた順の `<base>...<head>` */
+    compares: [] as string[],
     /** POST pulls を断る（先頭から数えて、この回数だけ。メッセージは GitHub のエラーに似せる） */
     createErrors: [] as string[],
   };
@@ -150,8 +154,8 @@ export function fakeGitHub() {
       return c;
     }
     if (method === 'PUT' && p === 'repos/me/app/issues/1/labels') {
-      issue.labels = (b?.labels as string[]).map((name) => ({ name }));
-      labelHistory.push(b?.labels as string[]);
+      issue.labels = (b!.labels as string[]).map((name) => ({ name }));
+      labelHistory.push(b!.labels as string[]);
       return issue.labels;
     }
     if (method === 'GET' && p === 'user') return { login: 'me' };
@@ -163,7 +167,7 @@ export function fakeGitHub() {
             x.head.ref === listed[2] &&
             (x.head.repo?.full_name ?? '').split('/')[0] === listed[1],
         )
-        .map((x) => ({ number: x.number }));
+        .map((x) => ({ number: x.number, head: x.head }));
     const pull = pulls.find((x) =>
       p.startsWith(`repos/me/app/pulls/${x.number}`),
     );
@@ -245,6 +249,16 @@ export function fakeGitHub() {
     const compare = /^repos\/me\/app\/compare\/main\.\.\.(.+)$/.exec(p);
     if (method === 'GET' && compare)
       return { ahead_by: state.branchAhead ?? 0, status: 'ahead' };
+    const commits = /^repos\/me\/app\/compare\/(\w+)\.\.\.(\w+)$/.exec(p);
+    if (method === 'GET' && commits) {
+      state.compares.push(`${commits[1]}...${commits[2]}`);
+      return {
+        status: (state.compare ?? (() => 'ahead'))(
+          commits[1] as string,
+          commits[2] as string,
+        ),
+      };
+    }
     if (
       method === 'PATCH' &&
       pull &&

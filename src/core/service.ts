@@ -6,12 +6,15 @@ import {
 } from '../shared/definitions';
 import {
   type AuthCredentials,
+  type CloseReason,
   type CoreRpc,
+  type Speech,
   type McpAddRequest,
   type McpServer,
   type Overview,
   type RunEvent,
   type RunState,
+  type RunStatus,
   type Ticket,
   type TicketAsk,
   type TicketDetail,
@@ -41,6 +44,12 @@ import { DefinitionsStore } from './definitions';
 import { readRepoRoutes } from './chat-routes';
 import { TicketRoutes } from './ticket-routes';
 import type { TicketPriority } from '../shared/priority';
+import {
+  attachAnswered,
+  recordStarted,
+  recordStopped,
+  startedForAnswer,
+} from './ticket-answered';
 import { attachPriorities, recordOwnerPriority } from './ticket-priority';
 import type { RepoRoutes } from '../shared/repo-routes';
 import { loadChat } from './chat-store';
@@ -69,6 +78,7 @@ import {
 } from './grants';
 import { mintAgentToken } from './agent-identity';
 import { monthSpend, runTicket, type OrchestratorDeps } from './orchestrator';
+import { KeyedLock } from './keyed-lock';
 import {
   ensurePullRequestWithRetry,
   plainGitHubError,
@@ -89,6 +99,21 @@ import { computeTicketDiff } from './ticket-diff';
 import { Tracker, ghCli } from './tracker';
 import { execTool, Workspaces } from './workspace';
 
+/** 同時に動かすチケットの数。ほかは順番を待つ（Claude の利用枠と CPU・メモリが、これ以上は見合わない） */
+export const MAX_PARALLEL_RUNS = 3;
+
+/**
+ * 実行の名簿の 1 行。
+ * preparing: 本人の返答の投稿や PR の作成の途中（まだ順番には入らない）、queued: 始められるが空きを待っている
+ */
+interface RunEntry {
+  abort: AbortController;
+  phase: 'preparing' | 'queued' | 'running';
+  start?: () => void;
+  /** この実行が答えている相談のコメント id（返答の投稿から始めたもの。止めた記録に残す） */
+  consultation?: number;
+}
+
 /**
  * コアの操作をまとめたもの。Electron に依存しない（将来 CLI からも使う）。
  * クライアント（画面）はこれを経由してだけ操作する。
@@ -96,8 +121,13 @@ import { execTool, Workspaces } from './workspace';
 export class TwinService implements CoreRpc {
   private readonly tracker: Tracker;
   private readonly workspaces: Workspaces;
-  private current?: { ticket: string; abort: AbortController };
-  private lastStatus?: RunState['lastStatus'];
+  /** チケットごとの実行。並びは順番待ちの順（先に始められるようになったものが先） */
+  private readonly runs = new Map<string, RunEntry>();
+  private last: RunState['last'] = {};
+  /** アプリを開いてから、自動で始め直した「チケット@相談」。同じ相談を、死に続ける実行のために毎回始め直さない */
+  private readonly restarted = new Set<string>();
+  /** 同じ repo の共有クローンへの git 操作と、マージを、チケットをまたいで 1 つずつにする */
+  private readonly locks = new KeyedLock();
   private viewerLogin?: string;
   /** 読むだけのモデル呼び出し（分身に聞く、返答の振り分け）を、同時に 1 つにする */
   private readonly modelLock = new ModelLock();
@@ -110,6 +140,7 @@ export class TwinService implements CoreRpc {
   private readonly ticketRoutes: TicketRoutes;
   private readonly definitionsStore: DefinitionsStore;
   private readonly agent?: typeof runAgent;
+  private readonly voice?: { speak(text: string): Promise<Speech | null> };
   /** テスト用に差し替えられる、チケットの実行のエージェントと外部コマンド */
   private readonly runDeps: Partial<
     Pick<
@@ -129,6 +160,8 @@ export class TwinService implements CoreRpc {
       workspaces?: Workspaces;
       /** テスト用に差し替えられる、「分身に聞く」のエージェント */
       agent?: typeof runAgent;
+      /** 声（R-31）。無ければ speak は断る */
+      voice?: { speak(text: string): Promise<Speech | null> };
       run?: Partial<
         Pick<
           OrchestratorDeps,
@@ -139,6 +172,7 @@ export class TwinService implements CoreRpc {
   ) {
     home.ensure();
     this.agent = deps?.agent;
+    this.voice = deps?.voice;
     this.runDeps = deps?.run ?? {};
     this.definitionsStore = new DefinitionsStore(home);
     const kinds = () => this.definitionsStore.state().definitions.kinds;
@@ -196,11 +230,15 @@ export class TwinService implements CoreRpc {
   /** auth を渡すと、優先度が未設定のチケットを背景で補完する（一覧は待たせず、失敗しても返す） */
   async listTickets(auth?: AuthCredentials): Promise<Ticket[]> {
     const { repos, defaults } = this.home.loadConfig();
-    const tickets = attachPriorities(
+    const tickets = attachAnswered(
       this.home,
-      await this.ticketRoutes.apply(
-        await this.tracker.listTickets(repos),
-        defaults.base_branch,
+      attachPriorities(
+        this.home,
+        await this.ticketRoutes.apply(
+          this.tracker.listTickets(repos),
+          repos,
+          defaults.base_branch,
+        ),
       ),
     );
     if (auth)
@@ -209,7 +247,53 @@ export class TwinService implements CoreRpc {
         this.definitionsStore.state().definitions.priority,
         auth,
       );
+    if (auth) this.restartLostRuns(tickets, auth);
     return tickets;
+  }
+
+  /**
+   * 本人がアプリで答えたのに、実行が始まらなかった・失われた（アプリを閉じた、順番待ちのまま終わった、実行が答えを読む前に死んだ）チケットを、
+   * 本人の手を借りずに、通常の始め方（空きが無ければ順番待ち）で始める。
+   * 始める条件は、返答の投稿のあとに新しいコードが書いた started（その相談の id つき）が最後の印であること（startedForAnswer）。
+   * 印が無い答え（更新前のもの、印のファイルを失ったもの）は、止めたものかもしれないので始めない。手で始めた実行も始め直さない。
+   * 閉じたチケットと完了の駅のチケット（画面に出ない）、このアプリを開いてからもう 1 回始め直した相談（死に続ける実行を 60 秒ごとに始めない）も始めない。
+   * 一覧を返すことを優先し、失敗は記録に残すだけで投げない
+   */
+  private restartLostRuns(tickets: Ticket[], auth: AuthCredentials): void {
+    for (const t of tickets) {
+      const consultation = t.answeredConsultation;
+      if (
+        consultation === undefined ||
+        t.state === 'closed' ||
+        t.stage === 'done'
+      )
+        continue;
+      const mark = `${t.id}@${consultation}`;
+      if (this.restarted.has(mark)) continue;
+      try {
+        const ref = this.ref(t.id);
+        this.assertRepo(ref.repo);
+        const key = ticketId(ref);
+        if (
+          this.runs.has(key) ||
+          !startedForAnswer(this.home, key, consultation)
+        )
+          continue;
+        this.restarted.add(mark);
+        const entry = this.reserve(key);
+        entry.consultation = consultation;
+        this.launch(ref, key, entry, auth);
+        this.logInfo(
+          key,
+          '本人の返答が実行に渡っていないので、自動で続きを始めます',
+        );
+      } catch (error) {
+        this.logInfo(
+          t.id,
+          `本人の返答のあとの実行を始め直せません: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
   }
 
   async getTicket(id: string): Promise<TicketDetail> {
@@ -217,10 +301,19 @@ export class TwinService implements CoreRpc {
     this.assertRepo(ref.repo);
     const { repos, defaults } = this.home.loadConfig();
     const [ticket, comments, prs, owner] = await Promise.all([
-      this.tracker
-        .getTicket(ref)
-        .then((t) => this.ticketRoutes.applyOne(t, defaults.base_branch))
-        .then((t) => attachPriorities(this.home, [t])[0] as Ticket),
+      this.ticketRoutes
+        .apply(
+          this.tracker.getTicket(ref).then((t) => [t]),
+          [ref.repo],
+          defaults.base_branch,
+        )
+        .then(
+          ([t]) =>
+            attachAnswered(
+              this.home,
+              attachPriorities(this.home, [t as Ticket]),
+            )[0] as Ticket,
+        ),
       this.tracker.getComments(ref),
       this.tracker.listPullRequests(
         repos,
@@ -283,29 +376,34 @@ export class TwinService implements CoreRpc {
    * 「PR を作って続ける」。実装の段階で本人の返答待ちのチケットに、分身の本体が draft の PR を作り（orchestrator の実装の終わりと同じ手順）、
    * 作れたら、本人の返答として PR を知らせて続ける。受け取るのはチケットの id だけで、チケットの状態、いまの相談の種類、作業ブランチ、PR は、
    * すべて GitHub と core の記録から確かめる。
-   * 実行の枠（this.current）を先に取り、PR を作る間も持つ（二重に押しても、別の実行が走っていても、PR の作成と実行が交ざらない）。
-   * 作れたら枠を空けてすぐに answerTicket を呼ぶ（同じ tick のうちに枠を取り直すので、間に別の実行は入らない）
+   * このチケットの枠を先に取り、PR を作る間も、返答を送って実行が始まる（または順番を待つ）まで持ち続ける
+   * （二重に押しても、PR の作成と実行が交ざらない。枠を空けて取り直す間に、別の操作が入ることもない）
    */
   async openPullRequestAndContinue(
     id: string,
     auth: AuthCredentials,
   ): Promise<RunState> {
-    if (this.current)
-      throw new Error(
-        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
-      );
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    this.current = { ticket: id, abort: new AbortController() };
+    const key = ticketId(ref);
+    const entry = this.reserve(key);
     let answer: { text: string; consultationId: number };
     try {
       answer = await this.openPullRequest(id, ref, auth);
     } catch (error) {
-      this.current = undefined;
+      this.release(key, entry);
       throw error;
     }
-    this.current = undefined;
-    return this.answerTicket(id, answer.text, auth, answer.consultationId);
+    // PR は作ってしまったが、止められたあとに返答は書かず、実行も始めない
+    if (entry.abort.signal.aborted) return this.cancelPreparing(key, entry);
+    return this.answer(
+      ref,
+      key,
+      entry,
+      answer.text,
+      auth,
+      answer.consultationId,
+    );
   }
 
   /** 枠を持ったまま、条件を確かめて PR を作る。作れたら、本人の返答として書く文と、答える相談の id を返す */
@@ -335,10 +433,14 @@ export class TwinService implements CoreRpc {
         'PR を作って続けられません: 本人への確認が見つかりません',
       );
     const secrets = [auth.apiKey].filter((v): v is string => Boolean(v));
-    this.tracker.setSecrets(secrets);
+    // 秘密の登録は Tracker ごと。共有の Tracker に登録すると、同時に PR を作る別のチケットの登録を上書きする
+    const tracker = this.tracker.withKinds(
+      this.definitionsStore.state().definitions.kinds,
+    );
+    tracker.setSecrets(secrets);
     const result = await ensurePullRequestWithRetry(
       {
-        tracker: this.tracker,
+        tracker,
         repo: ref.repo,
         branch: branchName(ref, config.defaults.branch_prefix),
         baseBranch: config.defaults.base_branch,
@@ -349,7 +451,7 @@ export class TwinService implements CoreRpc {
         },
         secrets,
         creators: pullCreators({
-          owner: this.tracker,
+          owner: tracker,
           appId: config.agentApp?.appId,
           agentAppKey: auth.agentAppKey,
           repo: ref.repo,
@@ -359,7 +461,7 @@ export class TwinService implements CoreRpc {
             ((token) => ghCli({ ...process.env, GH_TOKEN: token })),
           onToken: (token) => {
             secrets.push(token);
-            this.tracker.setSecrets(secrets);
+            tracker.setSecrets(secrets);
           },
         }),
       },
@@ -459,14 +561,38 @@ export class TwinService implements CoreRpc {
     return this.tracker.adopt(ref);
   }
 
+  /** 閉じる・任せるのをやめるは、止まりかけの実行がステージのラベルを書き戻しうるので、実行中と順番待ちには触らない */
+  private assertIdle(id: string, key: string): void {
+    if (this.runs.has(key))
+      throw new Error(`${id} は実行中か順番待ちです。先に止めてください`);
+  }
+
+  /** 理由をつけて Issue を閉じる。相談の印も外す */
+  async closeTicket(id: string, reason: CloseReason): Promise<Ticket> {
+    if (reason !== 'completed' && reason !== 'not_planned')
+      throw new Error(`知らない理由です: ${String(reason)}`);
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    this.assertIdle(id, ticketId(ref));
+    return this.tracker.closeIssue(await this.tracker.getTicket(ref), reason);
+  }
+
+  /** 分身に任せるのをやめる（`twin` と `twin:*` のラベルを外す）。Issue は開いたまま */
+  async releaseTicket(id: string): Promise<Ticket> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    this.assertIdle(id, ticketId(ref));
+    return this.tracker.release(await this.tracker.getTicket(ref));
+  }
+
   /** 種類を変える。実行中のチケットは、実行が種類のラベルを読み書きしているので触らない */
   async setTicketKind(id: string, kind: TicketKind): Promise<Ticket> {
     if (!findKind(this.definitionsStore.state().definitions.kinds, kind))
       throw new Error(`知らない種類です: ${String(kind)}`);
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    if (this.current?.ticket === id)
-      throw new Error(`${id} は実行中なので、種類は変えられません`);
+    if (this.runs.has(ticketId(ref)))
+      throw new Error(`${id} は実行中か順番待ちなので、種類は変えられません`);
     const ticket = await this.tracker.getTicket(ref);
     const stale =
       !ticket.kind &&
@@ -493,33 +619,92 @@ export class TwinService implements CoreRpc {
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
-    if (this.current)
-      throw new Error(
-        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
-      );
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    const abort = new AbortController();
-    this.current = { ticket: id, abort };
-    return this.launch(ref, id, auth, abort);
+    const key = ticketId(ref);
+    const entry = this.reserve(key);
+    // 手で始めたものは、相談の id を持たせない。自動の始め直しの証拠にしない（startedForAnswer）
+    recordStarted(this.home, key);
+    return this.launch(ref, key, entry, auth);
   }
 
-  /** 枠（this.current）を取った後の実行。終わったら枠を空ける */
+  /** このチケットの枠を取る。同じチケットがもう動いている、または順番を待っているなら断る */
+  private reserve(key: string): RunEntry {
+    if (this.runs.has(key))
+      throw new Error(`${key} はすでに実行中か、順番を待っています`);
+    const entry: RunEntry = {
+      abort: new AbortController(),
+      phase: 'preparing',
+    };
+    this.runs.set(key, entry);
+    return entry;
+  }
+
+  /** 始めずに枠を返し、画面へ知らせる。止められて名簿から外れたあとの枠は、触らない */
+  private release(key: string, entry: RunEntry): void {
+    if (this.runs.get(key) !== entry) return;
+    this.runs.delete(key);
+    this.hooks.onRunState(this.state());
+  }
+
+  /** 準備の途中で止められたものを、始めずに枠を返して終える（止める側は枠を外さない。準備の非同期処理がまだ続いているため） */
+  private cancelPreparing(key: string, entry: RunEntry): RunState {
+    this.last = { ...this.last, [key]: 'canceled' };
+    this.release(key, entry);
+    return this.state();
+  }
+
+  /** 実行を始められる状態にして、空きがあればすぐ始める。空きが無ければ、順番を待つ */
   private launch(
     ref: TicketRef,
-    id: string,
+    key: string,
+    entry: RunEntry,
     auth: AuthCredentials,
-    abort: AbortController,
   ): RunState {
+    entry.start = () => this.execute(ref, key, entry, auth);
+    entry.phase = 'queued';
+    // 並びは、始められるようになった順にする
+    this.runs.delete(key);
+    this.runs.set(key, entry);
+    this.pump();
+    return this.state();
+  }
+
+  /** 空きの数だけ、順番待ちの先頭から始める。名簿が変わるたびに画面へ知らせる */
+  private pump(): void {
+    let running = [...this.runs.values()].filter(
+      (e) => e.phase === 'running',
+    ).length;
+    for (const entry of this.runs.values()) {
+      if (running >= MAX_PARALLEL_RUNS) break;
+      if (entry.phase !== 'queued') continue;
+      entry.phase = 'running';
+      running++;
+      entry.start?.();
+    }
     this.hooks.onRunState(this.state());
+  }
+
+  /** 終わった結果を残す */
+  private finish(key: string, status: RunStatus): void {
+    this.last = { ...this.last, [key]: status };
+  }
+
+  private execute(
+    ref: TicketRef,
+    id: string,
+    entry: RunEntry,
+    auth: AuthCredentials,
+  ): void {
     void runTicket(ref, {
       tracker: this.tracker,
       workspaces: this.workspaces,
       home: this.home,
       auth,
-      signal: abort.signal,
+      signal: entry.abort.signal,
       emit: (e) => this.hooks.onRunEvent(e),
       definitions: this.definitionsStore.state().definitions,
+      locks: this.locks,
       ...this.runDeps,
     })
       .catch((error: unknown) => {
@@ -539,11 +724,10 @@ export class TwinService implements CoreRpc {
         return 'failed' as const;
       })
       .then((status) => {
-        this.current = undefined;
-        this.lastStatus = { ticket: id, status };
-        this.hooks.onRunState(this.state());
+        this.finish(id, status);
+        this.release(id, entry);
+        this.pump();
       });
-    return this.state();
   }
 
   /**
@@ -558,14 +742,36 @@ export class TwinService implements CoreRpc {
     /** 許可の選択肢を選んだときの、その番号（許可の中身は、コアの記録から作る。画面が送った値は使わない） */
     permitOption?: number,
   ): Promise<RunState> {
-    const answer = text.trim();
-    if (!answer) throw new Error('返答を入力してください');
-    this.assertIdle();
+    if (!text.trim()) throw new Error('返答を入力してください');
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    // 投稿の待ち中に別の実行が始まると、コメントだけ書かれて実行が断られ、再送で二重になる。先に枠を取る
-    const abort = new AbortController();
-    this.current = { ticket: id, abort };
+    const key = ticketId(ref);
+    // 投稿の待ち中に同じチケットの実行が始まると、コメントだけ書かれて実行が断られ、再送で二重になる。先に枠を取る
+    return this.answer(
+      ref,
+      key,
+      this.reserve(key),
+      text,
+      auth,
+      consultationId,
+      permitOption,
+    );
+  }
+
+  /**
+   * 枠を取ったあとの、返答の投稿と実行。返答は順番待ちでも、すぐ投稿して記録する
+   * （待っている間も、確認は消え、返答は失われない。止められても、返答は GitHub に残り、続きを進めるで拾われる）
+   */
+  private async answer(
+    ref: TicketRef,
+    id: string,
+    entry: RunEntry,
+    text: string,
+    auth: AuthCredentials,
+    consultationId?: number,
+    permitOption?: number,
+  ): Promise<RunState> {
+    const answer = text.trim();
     let grantId: string | undefined;
     try {
       // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
@@ -623,6 +829,14 @@ export class TwinService implements CoreRpc {
           `許可を作りました（確認 ${denial.escalationId}、操作 ${denial.calls.length} 件: ${[...new Set(denial.calls.map((c) => c.tool))].join('、')}）`,
         );
       }
+      // 投稿の前に止められていたら、何も書かない
+      if (entry.abort.signal.aborted) {
+        if (grantId)
+          expireGrants(this.home, id, 'answer_failed', (t) =>
+            this.logInfo(id, t),
+          );
+        return this.cancelPreparing(id, entry);
+      }
       const escalation = lastTrustedEscalation(comments, owner, {
         ticket: id,
         consultations: this.home.readJsonl<ConsultationRecord>(
@@ -640,6 +854,7 @@ export class TwinService implements CoreRpc {
               answer.startsWith(`${o.number}. ${o.text}\n`),
           )?.number
         : undefined;
+      entry.consultation = escalation?.id;
       const consultation = escalation
         ? {
             consultationCommentId: escalation.id,
@@ -662,22 +877,24 @@ export class TwinService implements CoreRpc {
         pendingId,
         ...consultation,
       } satisfies AnswerRecord);
+      // 投稿まで済んでから書く。送れなかった答えが、前の止めた記録を取り消さないように
+      recordStarted(this.home, id, escalation?.id);
     } catch (error) {
       if (grantId)
         expireGrants(this.home, id, 'answer_failed', (t) =>
           this.logInfo(id, t),
         );
-      this.current = undefined;
+      this.release(id, entry);
       throw error;
     }
-    return this.launch(ref, id, auth, abort);
+    // 投稿の間に止められたら、実行は始めない
+    if (entry.abort.signal.aborted) return this.cancelPreparing(id, entry);
+    return this.launch(ref, id, entry, auth);
   }
 
-  private assertIdle(): void {
-    if (this.current)
-      throw new Error(
-        `${this.current.ticket} を実行中です（MVP は同時に 1 つ）`,
-      );
+  private assertNotActive(key: string): void {
+    if (this.runs.has(key))
+      throw new Error(`${key} はすでに実行中か、順番を待っています`);
   }
 
   /** 実行の記録（画面とログ）に、1 行足す。許可の作成と失効など、実行の外で起きることに使う。秘密は伏せる */
@@ -717,7 +934,7 @@ export class TwinService implements CoreRpc {
           tracker: this.tracker,
           home: this.home,
           auth,
-          runningId: this.current?.ticket,
+          active: this.state().active,
           agent: this.agent,
           kinds: this.definitionsStore.state().definitions.kinds,
         },
@@ -771,8 +988,8 @@ export class TwinService implements CoreRpc {
     const req = parseTypedReplyRequest(id, interpretationId);
     const ref = this.ref(req.ticket);
     this.assertRepo(ref.repo);
-    // 実行中は、預かった返答を使い切らずに断る（実行が終われば、同じ返答をまた送れる）
-    this.assertIdle();
+    // 実行中か順番待ちなら、預かった返答を使い切らずに断る（実行が終われば、同じ返答をまた送れる）
+    this.assertNotActive(ticketId(ref));
     const reply = this.typedReplies.take(req.interpretationId, ticketId(ref));
     await recheckTypedReply(
       { tracker: this.tracker, home: this.home },
@@ -826,8 +1043,26 @@ export class TwinService implements CoreRpc {
     return run;
   }
 
-  async stopRun(): Promise<RunState> {
-    this.current?.abort.abort();
+  /**
+   * そのチケットの実行を止める。動いていれば中止（結果は実行の終わりで決まる）、始まっていなければ名簿から外す。
+   * 外したものに送り済みの返答は、GitHub に残っている。チケットは返答待ちのままなので、「続きを進める」で、その返答から続けられる
+   */
+  async stopRun(id: string): Promise<RunState> {
+    const ref = this.ref(id);
+    this.assertRepo(ref.repo);
+    const key = ticketId(ref);
+    const entry = this.runs.get(key);
+    if (!entry) return this.state();
+    // 本人が止めたことを残す。アプリを開き直したときの自動の始め直しが、止めたものを動かさないように
+    recordStopped(this.home, key, entry.consultation);
+    entry.abort.abort();
+    // 準備の途中（返答の投稿、PR の作成）は、その処理が止められたことに気づいて枠を返す。
+    // ここで外すと、処理が続いているうちに同じチケットの枠が取り直され、二重に動く
+    if (entry.phase === 'queued') {
+      this.runs.delete(key);
+      this.finish(key, 'canceled');
+      this.hooks.onRunState(this.state());
+    }
     return this.state();
   }
 
@@ -836,7 +1071,14 @@ export class TwinService implements CoreRpc {
   }
 
   private state(): RunState {
-    return { running: this.current?.ticket, lastStatus: this.lastStatus };
+    return {
+      // 返答の投稿や PR の作成の途中は、本人の操作が実行に入っているところなので、動いているものとして見せる
+      active: [...this.runs].map(([ticket, e]) => ({
+        ticket,
+        phase: e.phase === 'queued' ? 'queued' : 'running',
+      })),
+      last: this.last,
+    };
   }
 
   async listMcp(): Promise<McpServer[]> {
@@ -851,6 +1093,11 @@ export class TwinService implements CoreRpc {
   async removeMcp(name: string): Promise<McpServer[]> {
     await removeMcp(buildAgentEnv({ mode: 'subscription' }), name);
     return this.listMcp();
+  }
+
+  async speak(text: string): Promise<Speech | null> {
+    if (!this.voice) throw new Error('声は使えません');
+    return this.voice.speak(text);
   }
 
   private ref(id: string) {

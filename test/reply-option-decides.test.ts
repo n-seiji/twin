@@ -49,7 +49,7 @@ describe('investigation_widen: 「機能として進める」を選んだとき�
     const { agent, calls } = scriptedAgent([advance('報告')]);
     expect(await env.run(g.gh, agent)).toBe('done');
     expect(widened(g)).toBe(false);
-    expect(calls[0]!.prompt).toContain('今のステージ: ⑥ 結果共有');
+    expect(calls[0]!.prompt).toContain('今の段階: ⑥ 結果共有');
     expect(asks(g, 'investigation_widen')).toBe(1);
   });
 
@@ -88,7 +88,7 @@ describe('investigation_widen: 「機能として進める」を選んだとき�
     g.setWorkflow(undefined);
     const { agent, calls } = scriptedAgent([advance('報告')]);
     expect(await env.run(g.gh, agent)).toBe('done');
-    expect(calls[0]!.prompt).toContain('今のステージ: ⑥ 結果共有');
+    expect(calls[0]!.prompt).toContain('今の段階: ⑥ 結果共有');
   });
 
   it('調査ではない種類のチケットでは、「報告だけで終える」の答えを読まない', async () => {
@@ -101,7 +101,7 @@ describe('investigation_widen: 「機能として進める」を選んだとき�
     ];
     const { agent, calls } = scriptedAgent([advance('課題')]);
     await env.run(g.gh, agent);
-    expect(calls[0]!.prompt).not.toContain('今のステージ: ⑥ 結果共有');
+    expect(calls[0]!.prompt).not.toContain('今の段階: ⑥ 結果共有');
   });
 
   it('Issue に直接書いた「2. 報告だけで終える」も、報告に進む（広げない側なので、アプリの記録は要らない）', async () => {
@@ -110,7 +110,7 @@ describe('investigation_widen: 「機能として進める」を選んだとき�
     const { agent, calls } = scriptedAgent([advance('報告')]);
     expect(await env.run(g.gh, agent)).toBe('done');
     expect(widened(g)).toBe(false);
-    expect(calls[0]!.prompt).toContain('今のステージ: ⑥ 結果共有');
+    expect(calls[0]!.prompt).toContain('今の段階: ⑥ 結果共有');
   });
 
   it('文で「広げないで」と書いても、広げない。選択肢ではないので、もう一度聞く', async () => {
@@ -160,7 +160,7 @@ describe('review_gap: 「変更を捨てて調査として報告する」を選�
     env.answerOption(g, 2, '2. 変更を捨てて調査として報告する');
     const { agent, calls } = scriptedAgent([advance('まとめ')]);
     expect(await env.run(g.gh, agent)).toBe('done');
-    expect(calls[0]!.prompt).toContain('今のステージ: ⑥ 結果共有');
+    expect(calls[0]!.prompt).toContain('今の段階: ⑥ 結果共有');
     expect(asks(g, 'review_gap')).toBe(1);
   });
 
@@ -228,7 +228,7 @@ describe('disagreement: 指摘の回数は、選択肢を選んだ返信のあ�
     ]);
     expect(await env.run(g.gh, agent)).toBe('escalated');
     // 分身は返信を読んで 1 回動くが、レビュアーは回さず、上限の確認がまた出る
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => !c.noTools)).toHaveLength(1);
     expect(asks(g, 'disagreement')).toBe(2);
   });
 
@@ -240,7 +240,7 @@ describe('disagreement: 指摘の回数は、選択肢を選んだ返信のあ�
       approve,
     ]);
     expect(await env.run(g.gh, agent)).toBe('escalated');
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => !c.noTools)).toHaveLength(1);
     expect(asks(g, 'disagreement')).toBe(2);
   });
 

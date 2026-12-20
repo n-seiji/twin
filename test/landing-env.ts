@@ -55,6 +55,8 @@ export function landingEnv() {
       agent = scriptedAgent([]).agent,
       exec = env.exec().exec,
       events: RunEvent[] = [],
+      /** 実行の依存の差し替え（共有の鍵、中止の合図、作業用のコピーなど） */
+      extra: Partial<Parameters<typeof runTicket>[1]> = {},
     ) {
       const workspaces = fakeWorkspaces(() => env.workspace);
       return runTicket(
@@ -70,6 +72,7 @@ export function landingEnv() {
           exec,
           sandboxSpawn: env.sandbox.spawn,
           sleep: async () => {},
+          ...extra,
         },
       );
     },

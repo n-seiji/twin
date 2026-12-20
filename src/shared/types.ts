@@ -130,7 +130,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   done: '完了',
 };
 
-/** 相談の見出し（何を聞かれているか）の最大文字数。ホームの一覧とダイヤの行に 1〜2 行で収まる長さ */
+/** 相談の見出し（何を聞かれているか）の最大文字数。ホームの一覧と一覧の行に 1〜2 行で収まる長さ */
 export const HEADLINE_MAX = 30;
 
 /** いまの相談の要約。ホームの判断待ちに出す */
@@ -147,6 +147,9 @@ export interface TicketAsk {
 
 /** チケットの種類の id。種類は definitions.yaml で本人が定義する（shared/definitions.ts）。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
 export type TicketKind = string;
+
+/** Issue を閉じる理由（GitHub の state_reason）。完了、またはやらない */
+export type CloseReason = 'completed' | 'not_planned';
 
 export interface Ticket {
   /** owner/repo#number */
@@ -166,7 +169,11 @@ export interface Ticket {
   /** 通るステージ。一覧では、その repo の WORKFLOW.md の手順（読めなければ既定）。種類が無ければ機能の手順。done で終わる */
   route: Stage[];
   needsHuman: boolean;
+  /** 返答待ちで、本人の答えを Issue に投稿済みで、実行がまだ読んでいない相談のコメント id（実行がまだ始まっていない、または失われた）。アプリの記録から */
+  answeredConsultation?: number;
   updatedAt: string;
+  /** Issue を閉じた時刻（GitHub の closed_at）。開いている間は無い。「今日終わった」の数え方に使う */
+  closedAt?: string;
   /** 急ぎ・大事（アプリの記録から）。まだ付いていなければ未設定 */
   priority?: TicketPriority;
 }
@@ -265,6 +272,8 @@ export type RunStatus =
   | 'waiting'
   /** CI の結果待ち。本人の返答待ちではなく、終われば自動で続けられる */
   | 'waiting_ci'
+  /** GitHub が PR をマージできるかをまだ判定していない。waiting_ci と同じく、本人の返答待ちではなく、自動で続けられる */
+  | 'waiting_mergeable'
   | 'failed'
   | 'budget'
   | 'canceled'
@@ -288,9 +297,10 @@ export interface RunEvent {
 }
 
 export interface RunState {
-  /** 実行中のチケット（MVP は同時に 1 つ） */
-  running?: string;
-  lastStatus?: { ticket: string; status: RunStatus };
+  /** 動いている、または順番を待っている実行。待ちは並びの順（先頭が次に始まる） */
+  active: { ticket: string; phase: 'queued' | 'running' }[];
+  /** チケットごとの、直近に終わった実行の結果 */
+  last: Record<string, RunStatus>;
 }
 
 export interface Overview {
@@ -359,6 +369,8 @@ export interface CoreRpc {
   cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
+  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  releaseTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   setTicketPriority(
     id: string,
@@ -379,11 +391,20 @@ export interface CoreRpc {
     id: string,
     auth: AuthCredentials,
   ): Promise<RunState>;
-  stopRun(): Promise<RunState>;
+  /** そのチケットの実行を止める（動いていれば中止、順番待ちなら外す） */
+  stopRun(id: string): Promise<RunState>;
   runState(): Promise<RunState>;
   listMcp(): Promise<McpServer[]>;
   addMcp(request: McpAddRequest): Promise<McpServer[]>;
   removeMcp(name: string): Promise<McpServer[]>;
+  /** 日本語の文を声にする（R-31）。日本語が無い文は null */
+  speak(text: string): Promise<Speech | null>;
+}
+
+/** 声の音（モノラル、-1〜1 の波形） */
+export interface Speech {
+  samples: Float32Array;
+  sampleRate: number;
 }
 
 export type CoreRpcMethod = keyof CoreRpc;
@@ -488,6 +509,10 @@ export interface TwinApi {
   cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
+  /** 理由（完了、またはやらない）をつけて Issue を閉じ、相談の印を外す。実行中・順番待ちのチケットは不可 */
+  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  /** 任せるのをやめる。`twin` と `twin:*` のラベルを外す。Issue は開いたまま。実行中・順番待ちのチケットは不可 */
+  releaseTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   /** 急ぎ・大事を本人の判断として変える。分身は、あとから書き換えない */
@@ -504,7 +529,8 @@ export interface TwinApi {
   ): Promise<RunState>;
   /** 実装の段階で返答待ちのチケットに、分身の本体が draft の PR を作って、続きを進める */
   openPullRequestAndContinue(id: string): Promise<RunState>;
-  stopRun(): Promise<RunState>;
+  /** そのチケットの実行を止める（動いていれば中止、順番待ちなら外す） */
+  stopRun(id: string): Promise<RunState>;
   runState(): Promise<RunState>;
   onRunEvent(listener: (event: RunEvent) => void): () => void;
   onRunState(listener: (state: RunState) => void): () => void;
@@ -517,6 +543,8 @@ export interface TwinApi {
   removeMcp(name: string): Promise<McpServer[]>;
   /** MCP サーバーにブラウザでログインする。進み具合は onLoginEvent（target が名前）に届く */
   loginMcp(name: string): Promise<void>;
+  /** 日本語の文を声にする（この Mac の中で作る）。日本語が無い文は null */
+  speak(text: string): Promise<Speech | null>;
 }
 
 export const PREVIEW_TITLE = 'twin-preview-fixture';

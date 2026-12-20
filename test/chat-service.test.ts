@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
 import { monthSpend } from '../src/core/orchestrator';
 import { TwinHome } from '../src/core/home';
@@ -155,6 +155,10 @@ function setup(
 }
 
 describe('askTwin（分身に聞く）', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('道具を一切渡さず 1 回だけ呼び、答えを返して会話に残す', async () => {
     const { service, calls, home } = setup();
     const reply = await service.askTwin('#1 はなぜ止まった？', [], auth);
@@ -172,6 +176,23 @@ describe('askTwin（分身に聞く）', () => {
       ['assistant', '#1 はあなたの判断待ちです。'],
     ]);
     expect(fs.existsSync(home.file('chat.jsonl'))).toBe(true);
+  });
+
+  it('答えを投稿済みの返答待ちは、材料で判断待ちと言わない', async () => {
+    const { service, calls, home } = setup();
+    home.appendJsonl('state/consultations.jsonl', {
+      ticket: 'me/app#1',
+      commentId: 10,
+      reason: 'agent',
+    });
+    home.appendJsonl('state/answers.jsonl', {
+      ticket: 'me/app#1',
+      commentId: 100,
+      consultationCommentId: 10,
+    });
+    await service.askTwin('#1 はどうなった？', [], auth);
+    const material = calls[0]?.prompt ?? '';
+    expect(material).toMatch(/me\/app#1 .*状態: 返事済み・止まっている/);
   });
 
   it('質問は、聞いた時刻で保存する（答えが届いた時刻にしない）', async () => {
@@ -326,6 +347,10 @@ describe('askTwin（分身に聞く）', () => {
   });
 
   it('止めた操作（denied）の記録は、生のコマンドを含むので材料に入れない', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date'],
+      now: new Date('2026-12-08T00:00:00Z'),
+    });
     const { service, calls, home } = setup();
     home.appendJsonl('logs/2026-12-07.jsonl', {
       ticket: 'me/app#2',
@@ -374,6 +399,10 @@ describe('askTwin（分身に聞く）', () => {
   });
 
   it('実行の記録は、チケットの数によらず logs を 1 度だけ読む', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date'],
+      now: new Date('2026-12-08T00:00:00Z'),
+    });
     const { service, home } = setup();
     home.appendJsonl('logs/2026-12-07.jsonl', {
       ticket: 'me/app#2',
@@ -484,7 +513,7 @@ describe('askTwin: 手順の変更の提案', () => {
       'バグ(bug): 課題(problem) → 実装(implementation) → レビュー(review) → 共有(report) → 完了(done)',
     );
     expect(prompt).toContain('記載の修正(docs): 実装(implementation)');
-    expect(prompt).toContain('存在するステージ（この順）');
+    expect(prompt).toContain('存在する段階（この順）');
     expect(prompt).toContain('implementation を含む手順には review も要ります');
     expect(prompt).toContain('手順は done で終わります');
   });
@@ -598,7 +627,7 @@ describe('askTwin: 手順の変更の提案', () => {
       ],
       [
         BLOCK('{"repo":"me/app","kind":"bug","stages":["done"]}'),
-        'done のほかに、実行するステージが 1 つは要ります',
+        'done のほかに、実行する段階が 1 つは要ります',
       ],
     ];
     for (const [block, why] of cases) {

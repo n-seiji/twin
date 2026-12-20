@@ -27,6 +27,7 @@ import {
   type CheckResult,
   type ClaudeLoginStatus,
   type CoreEvent,
+  type CloseReason,
   type CoreRequest,
   type CoreRpc,
   type CoreRpcMethod,
@@ -67,6 +68,9 @@ function startCore(): void {
     env: {
       ...process.env,
       TWIN_HOME: process.env.TWIN_HOME ?? app.getPath('userData'),
+      TWIN_VOICE_MODELS: app.isPackaged
+        ? path.join(process.resourcesPath, 'voice-models')
+        : path.join(app.getAppPath(), 'assets/voice-models'),
     },
   });
   coreReady = new Promise((resolve) => {
@@ -215,6 +219,9 @@ function createWindow(): BrowserWindow {
     width: 1280,
     height: 800,
     title: 'twin',
+    // 上のバーは出さない。信号機のボタンは、左の帯の上の余白に重ねる（style.css の .side）
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 16 },
     show: !SPIKE_REPORT || process.env.TWIN_SHOW === '1',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -355,6 +362,12 @@ ipcMain.handle(
 ipcMain.handle('twin:adoptTicket', (_e, id: string) =>
   rpc('adoptTicket', String(id)),
 );
+ipcMain.handle('twin:closeTicket', (_e, id: string, reason: string) =>
+  rpc('closeTicket', String(id), reason as CloseReason),
+);
+ipcMain.handle('twin:releaseTicket', (_e, id: string) =>
+  rpc('releaseTicket', String(id)),
+);
 ipcMain.handle('twin:setTicketKind', (_e, id: string, kind: string) =>
   rpc('setTicketKind', String(id), kind as TicketKind),
 );
@@ -393,9 +406,10 @@ ipcMain.handle(
 ipcMain.handle('twin:openPullRequestAndContinue', async (_e, id: string) =>
   rpc('openPullRequestAndContinue', String(id), await getAuthCredentials()),
 );
-ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
+ipcMain.handle('twin:stopRun', (_e, id: string) => rpc('stopRun', String(id)));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));
+ipcMain.handle('twin:speak', (_e, text: string) => rpc('speak', String(text)));
 ipcMain.handle('twin:addMcp', (_e, request: McpAddRequest) =>
   rpc('addMcp', request),
 );
@@ -453,6 +467,10 @@ async function spikeReport(): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  // 開発の起動（electron-forge start）は Electron.app のまま動くので、Dock には Electron のアイコンが出る。
+  // アプリにしたものは bundle のアイコンを使うので、ここでは触らない。名前（Electron）は bundle の外からは変えられない
+  if (!app.isPackaged)
+    app.dock?.setIcon(path.join(app.getAppPath(), 'assets', 'icon.png'));
   startCore();
   mainWindow = createWindow();
   if (SPIKE_REPORT) void spikeReport();

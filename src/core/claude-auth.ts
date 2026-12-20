@@ -44,9 +44,13 @@ export function outsideAsar(file: string): string {
 
 /** ターミナル用の装飾（色、リンク）を取り除く */
 export function stripAnsi(text: string): string {
-  return text
-    .replace(/\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '') // OSC 8 のリンク
-    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+  return (
+    text
+      // eslint-disable-next-line no-control-regex -- ESC は意図して照合する
+      .replace(/\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '') // OSC 8 のリンク
+      // eslint-disable-next-line no-control-regex -- ESC は意図して照合する
+      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+  );
 }
 
 /** `claude auth login` の出力から、ブラウザで開くログインの URL を取り出す */

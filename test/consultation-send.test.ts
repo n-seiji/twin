@@ -47,8 +47,12 @@ const SHOWN: ShownOption = {
   needsInput: false,
 };
 
-const fresh = (comments: TicketComment[], needsHuman = true) => ({
-  ticket: { needsHuman },
+const fresh = (
+  comments: TicketComment[],
+  needsHuman = true,
+  answeredConsultation?: number,
+) => ({
+  ticket: { needsHuman, answeredConsultation },
   comments,
 });
 
@@ -64,6 +68,20 @@ describe('checkSend（送る直前の確かめ）', () => {
     const c = comment(10, body('PR をマージする。'));
     expect(checkSend(10, SHOWN, fresh([c], false))).toMatchObject({
       ok: false,
+    });
+  });
+
+  it('答えを投稿済みの相談（アプリを開き直したあと）には、二度目を送らない', () => {
+    const c = comment(10, body('PR をマージする。'));
+    const r = checkSend(10, SHOWN, fresh([c], true, 10));
+    expect(r).toMatchObject({ ok: false });
+    if (!r.ok) expect(r.reason).toContain('もう答えています');
+  });
+
+  it('答えたのは別の相談（別の Mac や、手で付けた返答待ちで出た相談とは別）なら、いまの相談には送れる', () => {
+    const c = comment(10, body('PR をマージする。'));
+    expect(checkSend(10, SHOWN, fresh([c], true, 7))).toMatchObject({
+      ok: true,
     });
   });
 

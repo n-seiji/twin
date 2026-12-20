@@ -11,10 +11,11 @@ import {
   isPermitOption,
   isOpenableUrl,
   lookAtTitle,
+  perspectiveRows,
   type Escalation,
 } from './escalation-view';
 
-/** 相談の中身の部品（分身の説明、操作の全文、許可の選択肢の裏付け、見てほしいもの）。ホームとダイヤの相談の表示（consult-view.ts）が使う */
+/** 相談の中身の部品（分身の説明、操作の全文、許可の選択肢の裏付け、見てほしいもの）。ホームとチケットの相談の表示（consult-view.ts）が使う */
 
 /**
  * 分身の説明: 操作ごとに、目的（したかったこと）と、無しで進めると何が起きるか（代わりにしたことは、報告があるときだけ）。
@@ -38,6 +39,18 @@ export function explanationBlock(
     items.some((x) => !x.note)
       ? el('p', { class: 'muted' }, EXPLAIN_CAVEAT)
       : null,
+  );
+}
+
+/** 事前の検討（3 つの視点）。長いので、閉じたまま出す。検討していない相談では出さない */
+export function perspectivesBlock(e: Escalation): HTMLElement | null {
+  const rows = perspectiveRows(e);
+  if (!rows.length) return null;
+  return el(
+    'details',
+    { class: 'cv-perspectives' },
+    el('summary', {}, '事前の検討'),
+    el('ul', { class: 'cv-text' }, ...rows.map((r) => el('li', {}, r))),
   );
 }
 

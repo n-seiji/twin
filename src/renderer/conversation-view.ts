@@ -8,7 +8,7 @@ import { proposalCard } from './proposal-card';
 import type { ChatEntry, Entry, Place, ReplyFlow } from './reply-flow';
 
 /**
- * 会話の描画（ホームと、ダイヤの右の面で共有）。値は必ず textContent で入れる。
+ * 会話の描画（ホームと、チケットの右の面で共有）。値は必ず textContent で入れる。
  * 分身の答えはモデルの出力なので、答えの中の `#12` は、知っているチケットに 1 つだけ当たるときだけ、そのチケットを開くボタンにする。
  * 手順の変更のカードのボタンは、これまでどおり core が検証した値だけで動く
  */
@@ -86,6 +86,17 @@ function userBody(e: ChatEntry): HTMLElement {
   return body;
 }
 
+/** チケットへの参照（番号）。押すとそのチケットを開く */
+export const refButton = (
+  s: { ref: string; id: string },
+  open: (id: string) => void,
+): HTMLElement =>
+  el(
+    'button',
+    { type: 'button', class: 'chat-ref', onclick: () => open(s.id) },
+    s.ref,
+  );
+
 function messageBody(e: ChatEntry, deps: ConversationDeps): HTMLElement {
   const m = e.message;
   if (m.role !== 'assistant') return userBody(e);
@@ -95,17 +106,7 @@ function messageBody(e: ChatEntry, deps: ConversationDeps): HTMLElement {
     { class: 'msg-text md' },
     commentBody(m.text, (text) =>
       splitTicketRefs(text, deps.tickets()).map((s) =>
-        'ref' in s
-          ? el(
-              'button',
-              {
-                type: 'button',
-                class: 'chat-ref',
-                onclick: () => deps.open(s.id),
-              },
-              s.ref,
-            )
-          : document.createTextNode(s.text),
+        'ref' in s ? refButton(s, deps.open) : document.createTextNode(s.text),
       ),
     ),
   );

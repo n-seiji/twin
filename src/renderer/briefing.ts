@@ -1,0 +1,167 @@
+import type { ChatSegment } from '../shared/chat';
+import type { Ticket } from '../shared/types';
+import type { Consultation } from './consultation-queue';
+import { stageLabel, stationName, stationNoun } from './home';
+import {
+  buildTicketList,
+  doneTodayRows,
+  rowsOfGroup,
+  ticketLabel,
+  type ListContext,
+  type ListRow,
+} from './ticket-list';
+
+// ホームの一番上で、分身が言う「いまの状況」。モデルは呼ばず、読み込み済みのチケットから組み立てる。
+// 音声で読み上げる文にもなるので、段階の id やラベルの名前は出さず、1 文ずつ、ふつうの話し言葉で書く。
+// DOM にも保存先にも触らない純粋な関数だけを置く。
+
+export type Briefing = ChatSegment[];
+
+const GREETING = 'おかえりなさい。';
+export const EMPTY_BRIEFING =
+  'いま進めているものはありません。新しい課題を渡すか、ほかに聞きたいことを書いてください。';
+
+/** 番号を名前で言うのは、1 文につきこの件数まで。残りは「ほか N 件」 */
+const NAMED_MAX = 3;
+
+type Piece = string | { ref: string; id: string };
+
+/** 並べた文字のかたまりを、隣り合う文字どうしつないだ 1 本の列にする */
+function segmentsOf(pieces: Piece[]): Briefing {
+  const out: Briefing = [];
+  for (const p of pieces) {
+    const last = out.at(-1);
+    if (typeof p !== 'string') out.push(p);
+    else if (last && 'text' in last) last.text += p;
+    else out.push({ text: p });
+  }
+  return out;
+}
+
+/** 「#31」のように番号で言う。ほかの repo に同じ番号があるときだけ、repo の名前を添える */
+const refOf =
+  (all: readonly Ticket[]) =>
+  (t: Ticket): Piece => ({
+    ref: all.some((o) => o.number === t.number && o.repo !== t.repo)
+      ? ticketLabel(t)
+      : `#${t.number}`,
+    id: t.id,
+  });
+
+/** 「A、B、ほか N 件」。名前を言うのは NAMED_MAX 件まで */
+function listed(items: Piece[][]): Piece[] {
+  const named = items.slice(0, NAMED_MAX);
+  const rest = items.length - named.length;
+  return [
+    ...named.flatMap((item, i) => (i ? ['、', ...item] : item)),
+    ...(rest > 0 ? [`、ほか ${rest} 件`] : []),
+  ];
+}
+
+function activeSentence(
+  rows: ListRow[],
+  ref: (t: Ticket) => Piece,
+  ctx: ListContext,
+): Piece[] {
+  // 実行中を先に、順番待ちはそのあとに
+  const sorted = [
+    ...rows.filter((r) => r.state === 'running'),
+    ...rows.filter((r) => r.state === 'queued'),
+  ];
+  // 順番待ちしかないときは、まだ進めてはいない
+  if (!sorted.some((r) => r.state === 'running'))
+    return [
+      `いま ${sorted.length} 件が順番を待っています（`,
+      ...listed(sorted.map((r) => [ref(r.ticket)])),
+      '）。',
+    ];
+  return [
+    `いま ${sorted.length} 件を進めています（`,
+    ...listed(
+      sorted.map((r) => [
+        ref(r.ticket),
+        r.state === 'running'
+          ? ` は${stationNoun(r.ticket.stage, r.ticket.kind, ctx.kinds)}の段階`
+          : ' は順番待ち',
+      ]),
+    ),
+    '）。',
+  ];
+}
+
+/** 見出しの頭の「実装: 」のような段階の名前は、声に出すと不自然なので外す */
+function spoken(t: Ticket, headline: string, ctx: ListContext): string {
+  const stage = [
+    stageLabel(t.stage),
+    stationName(t.stage, t.kind, ctx.kinds),
+    stationNoun(t.stage, t.kind, ctx.kinds),
+  ];
+  for (const name of stage) {
+    const rest = /^[:：]\s*(.+)$/s.exec(
+      headline.startsWith(name) ? headline.slice(name.length) : '',
+    );
+    if (rest?.[1]) return rest[1];
+  }
+  return headline;
+}
+
+/** 先に聞きたいのは、ホームの相談の列の先頭（カードに出ているもの）。列の並び方はここでは決めない */
+function ownerSentences(
+  rows: ListRow[],
+  ref: (t: Ticket) => Piece,
+  ctx: ListContext,
+  head: Consultation | undefined,
+): Piece[] {
+  if (!rows.length) return [];
+  const ticket = head?.tickets[0];
+  const headline = ticket && ctx.askOf(ticket)?.headline;
+  const which = ticket
+    ? [
+        ref(ticket),
+        headline ? ` の『${spoken(ticket, headline, ctx)}』です。` : ' です。',
+      ]
+    : [];
+  if (rows.length === 1)
+    return which.length
+      ? ['あなたの返事を待っているのは、', ...which]
+      : ['あなたの返事を待っているのが 1 件あります。'];
+  return [
+    `あなたの返事を待っているのが ${rows.length} 件あります。`,
+    ...(which.length ? ['先に聞きたいのは ', ...which] : []),
+  ];
+}
+
+function doneSentence(rows: ListRow[], ref: (t: Ticket) => Piece): Piece[] {
+  return rows.length
+    ? [
+        `今日は ${rows.length} 件終わりました（`,
+        ...listed(rows.map((r) => [ref(r.ticket)])),
+        '）。',
+      ]
+    : [];
+}
+
+/**
+ * いまの状況の文。上から、動いているもの、あなたの返事を待っているもの、今日終わったもの。空のところは言わない。
+ * 件数は、ホームの上の帯と同じ数え方（組分けは buildTicketList）。先に聞きたい 1 件は、head（相談の列の先頭。カードに出ているもの）。
+ * 何をしているかの言い方（実行の記録の 1 行）は、更新のたびに変わって、文が毎回変わるので、使わない。段階だけを言う
+ */
+export function briefingOf(
+  tickets: readonly Ticket[],
+  ctx: ListContext,
+  head: Consultation | undefined,
+): Briefing {
+  const groups = buildTicketList(tickets, ctx);
+  const ref = refOf(tickets);
+  const active = rowsOfGroup(groups, 'active');
+  const waiting = rowsOfGroup(groups, 'owner');
+  const done = doneTodayRows(groups, ctx.now);
+  const sentences = [
+    active.length ? activeSentence(active, ref, ctx) : [],
+    ownerSentences(waiting, ref, ctx, head),
+    doneSentence(done, ref),
+  ].flat();
+  return segmentsOf(
+    sentences.length ? [GREETING, ...sentences] : [EMPTY_BRIEFING],
+  );
+}

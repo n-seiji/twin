@@ -142,7 +142,9 @@ describe('振り分けと answerTicket', () => {
       scriptedAgent([advance('続き')]).agent,
     );
     await service.answerTicket(ID, '2. この操作なしで続ける', auth, comment.id);
-    await vi.waitFor(() => expect(states.at(-1)?.lastStatus).toBeDefined());
+    await vi.waitFor(() =>
+      expect(Object.keys(states.at(-1)?.last ?? {})).not.toEqual([]),
+    );
     const r = await service.interpretReply(ID, comment.id, 'はい', auth);
     expect(r).toEqual({ kind: 'stale' });
     expect(called).toBe(0);
@@ -171,7 +173,9 @@ describe('sendTypedReply', () => {
     const r = await answerFor(service, comment.id);
     expect(JSON.stringify(r)).not.toContain('それはやめて');
     await service.sendTypedReply(ID, r.interpretationId, auth);
-    await vi.waitFor(() => expect(states.at(-1)?.lastStatus).toBeDefined());
+    await vi.waitFor(() =>
+      expect(Object.keys(states.at(-1)?.last ?? {})).not.toEqual([]),
+    );
     expect(
       g.comments.some(
         (c) => c.body === '2. この操作なしで続ける\nそれはやめて',
@@ -195,7 +199,9 @@ describe('sendTypedReply', () => {
     );
     const r = await answerFor(service, comment.id);
     await service.sendTypedReply(ID, r.interpretationId, auth);
-    await vi.waitFor(() => expect(states.at(-1)?.lastStatus).toBeDefined());
+    await vi.waitFor(() =>
+      expect(Object.keys(states.at(-1)?.last ?? {})).not.toEqual([]),
+    );
     await expect(
       service.sendTypedReply(ID, r.interpretationId, auth),
     ).rejects.toMatchObject({ code: 'unavailable' });

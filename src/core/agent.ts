@@ -9,7 +9,8 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import type { AuthCredentials } from '../shared/types';
 import { claudeBinaryPath } from './claude-auth';
-import { buildAgentEnv } from './env';
+import { agentTmpDir, buildAgentEnv } from './env';
+import { pnpmLockPaths } from './sandboxed-command';
 import {
   createDenialRecorder,
   OWNER_CREDENTIAL_PATHS,
@@ -93,7 +94,7 @@ export function denialMessage(
 - どんな形でも再試行しないでください（コマンドの言い換えや引数の変更も含む）
 - 同じ宛先に届くことや同じデータを送ることを、別の道具やコマンドでしないでください
 - この操作が要らない部分の作業は続けてください
-- 最後の JSON の blocked_actions に、この操作を 1 件書いてください${n ? `（ref は ${n}）` : ''}。purpose: 何を果たしたかったか（平易な日本語で 1 文。コマンドは書かない）、needed: このステージの成果がこの操作に今も頼っているか、without: 操作なしで進めると何が起きるか
+- 最後の JSON の blocked_actions に、この操作を 1 件書いてください${n ? `（ref は ${n}）` : ''}。purpose: 何を果たしたかったか（平易な日本語で 1 文。コマンドは書かない）、needed: この段階の成果がこの操作に今も頼っているか、without: 操作なしで進めると何が起きるか
 - 成果がこの操作に頼っていて続けられないときは、できる作業を終えて outcome を "escalate" にし、escalation に書く。読むのはこの作業を追っていない本人です
   - background: 何をしようとしていたか、なぜその操作が要るのか（平易な日本語で。コマンドは書かない）
   - question と options: 本人に決めてほしいことと、選択肢ごとに選んだら何が起きるか
@@ -170,6 +171,8 @@ function gitPaths(g: GitWriteAccess): { allow: string[]; deny: string[] } {
 export function sandboxFor(
   workspace: string,
   twinHome: string,
+  /** この実行だけのディレクトリ（TMPDIR、パッケージのキャッシュ、gh の設定）。共有の一時ディレクトリは許さない */
+  runDir: string,
   git?: GitWriteAccess,
 ): SandboxSettings {
   const paths = git ? gitPaths(git) : { allow: [], deny: [] };
@@ -184,9 +187,12 @@ export function sandboxFor(
     filesystem: {
       allowWrite: [
         ...new Set(
-          [workspace, ...paths.allow, os.tmpdir(), '/tmp', '/var/tmp'].flatMap(
-            spellings,
-          ),
+          [
+            workspace,
+            ...paths.allow,
+            runDir,
+            ...pnpmLockPaths(process.getuid?.() ?? 0),
+          ].flatMap(spellings),
         ),
       ],
       // 承認の記録とデバッグポートの番号が TWIN_HOME にある。エージェントには読ませない
@@ -267,6 +273,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
 
   // この実行だけのキャッシュ、gh の設定の置き場。共有の場所に書かせないため（終わったら消す）
   const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-run-'));
+  fs.mkdirSync(agentTmpDir(runDir));
   const abortController = new AbortController();
   const onAbort = () => abortController.abort();
   o.signal.addEventListener('abort', onAbort);
@@ -289,7 +296,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
         maxTurns: o.maxTurns,
         maxBudgetUsd: o.maxBudgetUsd,
         permissionMode: 'default',
-        sandbox: sandboxFor(o.cwd, o.twinHome, o.git),
+        sandbox: sandboxFor(o.cwd, o.twinHome, runDir, o.git),
         canUseTool,
         hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
         ...(o.noTools

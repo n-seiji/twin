@@ -295,8 +295,8 @@ const serviceFor = (
 const finished = () =>
   vi.waitFor(() => {
     const last = states.at(-1);
-    expect(last?.running).toBeUndefined();
-    expect(last?.lastStatus).toBeDefined();
+    expect(last?.active).toEqual([]);
+    expect(Object.keys(last?.last ?? {})).toEqual(['me/app#1']);
   });
 
 describe('本人が許可を答える', () => {
@@ -367,7 +367,8 @@ describe('本人が許可を答える', () => {
       ),
     ).rejects.toThrow('補足');
     expect(readGrants(home)).toEqual([]);
-    expect(states).toEqual([]);
+    // 実行は始まらず、枠は返った（返したことは画面へ知らせる）
+    expect(states.every((s) => s.active.length === 0)).toBe(true);
   });
 
   it('コアに止めた操作の記録が無い確認への許可は、平易な言葉で断る（許可も、返答も、実行も作らない）', async () => {
@@ -379,7 +380,8 @@ describe('本人が許可を答える', () => {
     ).rejects.toThrow('許可して実行できる操作の記録がありません');
     expect(g.comments).toHaveLength(before);
     expect(readGrants(home)).toEqual([]);
-    expect(states).toEqual([]);
+    // 実行は始まらず、枠は返った（返したことは画面へ知らせる）
+    expect(states.every((s) => s.active.length === 0)).toBe(true);
     expect((await serviceFor(g).getTicket(ID)).permit).toBeUndefined();
   });
 

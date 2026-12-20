@@ -44,17 +44,17 @@ const station = (s: keyof typeof STAGE_LABEL): string =>
   `「${STAGE_LABEL[s]}」`;
 
 /**
- * 選んだ任せ方が、手順の駅のどこまでを聞かずに進めるか。マージの判断は共有の終わりに、手順に実装があるときだけ動く
- * （landing の `confirmed || (autonomy === 'dark' && !humanNeeded)`。docs/spec.md 7.4、7.7）
+ * 選んだ任せ方が、手順の段階のどこまでを聞かずに進めるか。マージの判断は共有の終わりに、手順に実装があるときだけ動く
+ * （landing の `confirmed || (!humanNeeded && (dark || 「マージする」の持ち越し))`。docs/spec.md 7.4、7.7）
  */
 export function autonomyMeaning(autonomy: Autonomy): string {
   switch (autonomy) {
     case 'assist':
       return `${station('implementation')}の変更はブランチの中に作るだけで、PR は出さず、マージもしません。分身が PR を出そうとしたら止めて、あなたに聞きます。`;
     case 'supervised':
-      return `${station('implementation')}の変更を PR にして出すところまで、聞かずに進めます。${station('report')}の終わりで、マージするかを毎回あなたに聞きます。`;
+      return `${station('implementation')}の変更を PR にして出すところまで、聞かずに進めます。${station('report')}の終わりで、マージするかを毎回あなたに聞きます。PR がベースブランチとコンフリクトしたときは、聞かずに分身が自分で直しに戻ります（ベースブランチの状態ごとに 1 回、1 つの PR で最大 3 回まで）。それでも直らなければ聞きます。ただし、アプリで「マージする」と答えたあとに分身が自分でコンフリクトを直した PR は、あなたがそれ以上何も書かず、AI レビュアーが人の確認は不要と承認し、変更の大きさが基準内で、チェックと確認が通り、最初のコンフリクトから 72 時間以内・直しが 3 回までなら、もう一度は聞かずにマージします。1 つでも外れたら聞きます。`;
     case 'dark':
-      return `${station('report')}の終わりのマージまで、聞かずに進めます。AI レビュアーが人の確認を求めたとき、変更が WORKFLOW.md の merge の基準（行数、ファイル数、守るパス）を超えたとき、確かめる手段が無いとき、チェックの失敗やコンフリクトがあるときは、マージせずに聞きます。`;
+      return `${station('report')}の終わりのマージまで、聞かずに進めます。AI レビュアーが人の確認を求めたとき、変更が WORKFLOW.md の merge の基準（行数、ファイル数、守るパス）を超えたとき、確かめる手段が無いとき、チェックの失敗があるときは、マージせずに聞きます。PR がコンフリクトしたときは、聞かずに分身が自分で直しに戻ります（ベースブランチの状態ごとに 1 回、1 つの PR で最大 3 回まで）。それでも直らなければ聞きます。`;
   }
 }
 

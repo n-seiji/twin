@@ -305,6 +305,6 @@ describe('routeConsequences（本体が手順の前後から作る文）', () =>
       ['implementation', 'review', 'report', 'done'],
       'supervised',
     );
-    expect(lines.at(-1)).toContain('手順の次のステージへ進みます');
+    expect(lines.at(-1)).toContain('手順の次の段階へ進みます');
   });
 });

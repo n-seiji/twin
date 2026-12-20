@@ -12,10 +12,10 @@ export interface Where {
   reviewOpen(): boolean;
   /** 「PR を見る」の、その相談の入力と数える行が見えているか */
   reviewShows(key: string): boolean;
-  view(): 'home' | 'diagram';
+  view(): 'home' | 'tickets';
   /** ホームの先頭の相談の鍵（答えている最中、相談が無いときは undefined） */
   homeKey(): string | undefined;
-  /** ダイヤの右の面の、いまの相談の鍵（面が選んだチケットで描き終わっていないときは undefined） */
+  /** チケットの右の面の、いまの相談の鍵（面が選んだチケットで描き終わっていないときは undefined） */
   paneKey(): string | undefined;
   /** その場所の入力と数える行が、画面の中に見えているか（ホーム、チケットの面） */
   inputVisible(place: 'home' | 'pane'): boolean;
@@ -28,6 +28,6 @@ export function isShownAt(w: Where, key: string, place: Place): boolean {
   if (place === 'home')
     return w.view() === 'home' && w.homeKey() === key && w.inputVisible('home');
   return (
-    w.view() === 'diagram' && w.paneKey() === key && w.inputVisible('pane')
+    w.view() === 'tickets' && w.paneKey() === key && w.inputVisible('pane')
   );
 }

@@ -133,7 +133,7 @@ const NO_DELIVERY_REASON: Record<
   report_only_kind:
     'このチケットの種類は変更を作らない（報告だけ）ので、コミット、push、PR を出しません。分かったことは最後の出力に書いてください',
   report:
-    '結果共有のステージではコミット、push、PR を出しません。承認のあとにコードを変えないため、要約だけを最後の出力に書いてください',
+    '結果共有の段階ではコミット、push、PR を出しません。承認のあとにコードを変えないため、要約だけを最後の出力に書いてください',
 };
 
 // コマンドの先頭に限らない: sudo / env / xargs / $( ) / 絶対パス の後ろにも現れる
@@ -216,8 +216,11 @@ const RULES: Rule[] = [
     kind: 'history_rewrite',
     reason:
       'push 済みの履歴の書き換えやブランチの削除はしません。直すときはコミットを足してください',
+    // --force-with-lease / --force-if-includes は --force\b に当たる。+ の refspec は --force と同じ働きで、フラグが無い。
+    // 送り元が空の refspec（:branch）と -d はブランチの削除。git と push のあいだには -C dir などが入りうる。
+    // 引数は、行の終わりか、コメントの始まり（空白のあとの #）まで。ブランチ名の中の # では切らない（切ると、そのあとの --force を見落とす）
     test: (cmd) =>
-      /\bgit\s+push\b[^;&|]*\s(?:--force\b|-f\b|--mirror\b|--delete\b)/.test(
+      /\bgit(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+push\b(?:[^;&|\n#]|(?<!\s)#)*\s(?:--force\b|-f\b|--mirror\b|--delete\b|-d\b|["']?[+:])/.test(
         cmd,
       ),
   },
@@ -419,7 +422,7 @@ function classifyMcpTool(toolName: string): 'read' | 'write' | 'unknown' {
  */
 function realPath(target: string): string | undefined {
   const rest: string[] = [];
-  for (let cur = target; ; ) {
+  for (let cur = target; ;) {
     try {
       return path.join(fs.realpathSync(cur), ...rest);
     } catch {

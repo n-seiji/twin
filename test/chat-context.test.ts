@@ -55,16 +55,38 @@ describe('buildChatContext: どのチケットのどの項目を渡すか', () =
       }),
     ];
     const text = buildChatContext(
-      base({ tickets, runningId: 'me/app#3', timeZone: 'Asia/Tokyo' }),
+      base({
+        tickets,
+        active: [
+          { ticket: 'me/app#3', phase: 'running' },
+          { ticket: 'me/app#4', phase: 'queued' },
+        ],
+        timeZone: 'Asia/Tokyo',
+      }),
     );
     expect(text).toContain(
       'me/app#12 / 「ログインを楽にする」 / 種類: 機能 / 段階: レビュー / 状態: あなたの判断待ち',
     );
     expect(text).toMatch(/me\/app#3 .*状態: 実行中/);
-    expect(text).toMatch(/me\/app#4 .*状態: 止まっている/);
+    expect(text).toMatch(/me\/app#4 .*状態: 順番待ち/);
+    expect(text).toContain('順番待ち（空きが出たら始まる）: me/app#4');
     expect(text).toMatch(/me\/app#5 .*段階: 完了 \/ 状態: 完了/);
     expect(text).toContain('現在時刻: 2026-12-07 18:00（Asia/Tokyo）');
     expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:/);
+  });
+
+  it('答えを投稿済みの返答待ちは、判断待ちと言わない（本人はもう答えている）。いまの相談が別の相談なら、判断待ち', () => {
+    const answered = { ...waiting, answeredConsultation: 5 };
+    const stateOf = (t: typeof answered, id: number) =>
+      buildChatContext(
+        base({
+          tickets: [t],
+          comments: new Map([[t.id, [escalation({ id })]]]),
+        }),
+      );
+    expect(stateOf(answered, 5)).toContain('状態: 返事済み・止まっている');
+    expect(stateOf(answered, 5)).not.toContain('あなたの判断待ち');
+    expect(stateOf(answered, 6)).toContain('状態: あなたの判断待ち');
   });
 
   it('判断待ちは、聞かれていること・おすすめ・相談の種類を添える', () => {

@@ -8,7 +8,6 @@ import {
 import { needsButton } from '../shared/reply-policy';
 import {
   type PullRequest,
-  type RunState,
   type Ticket,
   type TicketComment,
   type TicketDetail,
@@ -17,7 +16,6 @@ import {
   SkipSend,
   applyInOrder,
   summarizeApply,
-  type ApplyDeps,
   type ApplyProgress,
   type ItemState,
 } from './bundle-apply';
@@ -29,6 +27,7 @@ import {
   offeredOptions,
   operationBlock,
   operationMode,
+  perspectivesBlock,
 } from './consult-parts';
 import type { Consultation } from './consultation-queue';
 import {
@@ -55,8 +54,8 @@ import { stripMarkers } from './run-view';
 import { track } from './track-view';
 
 /**
- * 相談 1 つの表示。ホームの会話とダイヤの右の面で同じものを使う。
- * 上から: 印と種類とチケット、題、決めるのに要ること（選択肢を言える形で。関所は操作の全文か PR と、確定のボタン）、背景。
+ * 相談 1 つの表示。ホームの会話とチケットの右の面で同じものを使う。
+ * 上から: 印と種類とチケット、題、決めるのに要ること（選択肢を言える形で。マージと許可は操作の全文か PR と、確定のボタン）、背景。
  * 選択肢は文で選ぶので、ラジオもボタンも無い。ボタンが付くのは、言葉では実行しない選択肢（マージ、許可など）だけ。
  * まとめた相談の答えは、チケットごとに、そのチケット自身の確認へ 1 件ずつ送る。値は必ず textContent で入れる
  */
@@ -74,8 +73,8 @@ export interface ConsultDeps {
   leaveOut: (tickets: Ticket[]) => void;
   /** 状態が変わったので、描き直す */
   redraw: () => void;
-  /** 答えを送る順番と、答えが始めた実行を待つ道具 */
-  apply: ApplyDeps;
+  /** 答えを送ったので、その相談を（一覧を読み直すまで）また出さない */
+  answered: (key: string) => void;
   /** 送る直前に、そのチケットを読み直す */
   reread: (t: Ticket) => Promise<TicketDetail>;
   /** 相談の中身を読めなかった理由（読めていれば undefined） */
@@ -104,7 +103,7 @@ let report: { lines: string[]; ticketIds: Set<string> } | undefined;
 
 export const isApplying = (): boolean => applying !== undefined;
 
-/** 関所の印はマージと許可。分身の判断は、それ以外（路線図の印と同じ分け方） */
+/** 枠の印はマージと許可。分身の判断は、それ以外 */
 export const markOf = (group: AskGroup): Mark =>
   group === 'stuck' ? 'judgement' : 'gate';
 
@@ -125,12 +124,11 @@ const GROUP_TITLE: Record<AskGroup, (n: number) => string> = {
 };
 
 const ITEM_STATE_TEXT: Record<ItemState, string> = {
-  waiting: '順番を待っています',
-  running: '答えています',
+  waiting: 'これから送ります',
+  running: '送っています',
   done: '答えました',
   failed: '答えられませんでした',
   skipped: '答えませんでした（相談に残ります）',
-  timeout: '実行がまだ終わっていません',
   untried: 'まだ答えていません',
 };
 
@@ -201,18 +199,13 @@ function ticketLine(
   );
 }
 
-/** 答えている最中の表示。1 件ずつ送り、実行が終わるのを待つので、時間がかかることを言う */
+/** 答えを送っている最中の表示（数秒）。実行が終わるのは待たない */
 export function applyingView(): HTMLElement | null {
   if (!applying) return null;
   return el(
     'section',
     { class: 'cv', 'aria-live': 'polite' },
-    el('h3', { class: 'cv-title' }, '答えています'),
-    el(
-      'p',
-      { class: 'cv-text' },
-      '1 件ずつ答えて、分身の続きの作業が終わるのを待ってから、次に進みます。',
-    ),
+    el('h3', { class: 'cv-title' }, '答えを送っています'),
     el(
       'ul',
       { class: 'consult-tickets' },
@@ -223,7 +216,7 @@ export function applyingView(): HTMLElement | null {
   );
 }
 
-/** そのチケットは、いま答えている最中のものか（ほかのチケットの面には、進み具合を出さない） */
+/** そのチケットは、いま答えを送っている最中のものか（ほかのチケットの面には、進み具合を出さない） */
 export const isApplyingTicket = (id: string): boolean =>
   applying?.some((p) => p.ticket.id === id) ?? false;
 
@@ -253,7 +246,17 @@ export function reportNotice(
   );
 }
 
-/** 印、種類を言葉で、チケット（押すとダイヤでそのチケットを開く）、チケットの種類と駅 */
+/** 答え以外の操作（続きを進める・止める・順番から外す）の失敗を、答えの結果と同じ欄に出す。ホームには、そのチケットの実行の記録が見えないため */
+export function reportFailure(
+  ticketId: string,
+  text: string,
+  redraw: () => void,
+): void {
+  report = { lines: [text], ticketIds: new Set([ticketId]) };
+  redraw();
+}
+
+/** 印、種類を言葉で、チケット（押すとそのチケットを開く）、チケットの種類と段階 */
 function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
   const first = c.tickets[0]!;
   const sameStation = c.tickets.every((t) => t.stage === first.stage);
@@ -276,7 +279,7 @@ function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
     el('i', {
       class: `mk ${mark}`,
       role: 'img',
-      'aria-label': mark === 'gate' ? '関所' : '分身の判断',
+      'aria-label': mark === 'gate' ? 'マージ・許可の確認' : '分身の判断',
     }),
     el('span', { class: 'cv-kind' }, KIND_WORDS[c.group]),
     el(
@@ -341,19 +344,21 @@ function sendOne(
   pick: Escalation['options'][number],
   seen: string | undefined,
   deps: ConsultDeps,
-): () => Promise<RunState> {
+): () => Promise<void> {
   return async () => {
     const read = deps.detailOf(t);
     if (!read)
       throw new SkipSend('相談の中身を読めていないので、答えませんでした');
     const plan = planSend(pick, seen, read, await deps.reread(t));
     if (!plan.ok) throw new SkipSend(plan.reason);
-    return window.twin.answerTicket(
+    await window.twin.answerTicket(
       t.id,
       plan.text,
       plan.escalationId,
       plan.permitOption,
     );
+    // 一覧を読み直すまでの間、答えたばかりの相談を、また出さない
+    deps.answered(ticketKey(t, read.escalation));
   };
 }
 
@@ -364,7 +369,7 @@ function answerWith(
   pick: Escalation['options'][number],
   view: ConsultState,
 ): void {
-  // 答えている最中に、もう一度押されても、2 回目は送らない
+  // 送っている最中（数秒）に、もう一度押されても、2 回目は送らない
   if (applying) return;
   const first = deps.detailOf(c.tickets[0]!);
   const seen = first?.permit ? permitSignature(first.permit) : undefined;
@@ -378,7 +383,7 @@ function answerWith(
   applying = items.map((i) => ({ ticket: i.ticket, state: 'waiting' }));
   state = { key: '', unchecked: new Set() };
   deps.redraw();
-  void applyInOrder(items, deps.apply, (p) => {
+  void applyInOrder(items, (p) => {
     applying = p;
     deps.redraw();
   })
@@ -409,7 +414,8 @@ function confirmButtons(
 ): HTMLElement[] {
   const n = c.tickets.filter((t) => !view.unchecked.has(t.id)).length;
   const count = c.tickets.length > 1 ? `（${n} 件）` : '';
-  const busy = deps.flow.state().phase.kind !== 'idle';
+  // 前の答えを送っているあいだ（数秒）は、押しても送らない（answerWith）。押せる見た目のまま黙って何もしない、にしない
+  const busy = deps.flow.state().phase.kind !== 'idle' || isApplying();
   return buttons.map((o) =>
     el(
       'button',
@@ -548,7 +554,7 @@ function explanationRows(
   );
 }
 
-/** 背景: 分身の説明、背景の文、おすすめの理由、見てほしいもの。無ければ出さない */
+/** 背景: 分身の説明、背景の文、おすすめの理由、事前の検討、見てほしいもの。無ければ出さない */
 function backgroundSection(
   c: Consultation,
   details: (ConsultDetail | undefined)[],
@@ -581,6 +587,7 @@ function backgroundSection(
           ` ${reason}`,
         )
       : null,
+    c.tickets.length === 1 && d ? perspectivesBlock(d.parsed) : null,
     lookAt.length ? lookAtList(lookAt, d?.pullRequests ?? []) : null,
   ].filter((n): n is HTMLElement => n !== null);
   return rows.length ? section('背景', ...rows) : null;
@@ -618,13 +625,13 @@ function footButtons(
           c.tickets[0]!.id,
           deps.refresh,
           first.canOpenPullRequest,
-          deps.flow.state().phase.kind !== 'idle',
+          deps.flow.state().phase.kind !== 'idle' || isApplying(),
         )
       : null;
   return [openPr, ...confirm].filter((n): n is HTMLElement => n !== null);
 }
 
-/** 決めるのに要ること: 選択肢。関所でなければ、決める材料と確定のボタンもここ（関所は、背景のあとの枠に置く） */
+/** 決めるのに要ること: 選択肢。マージと許可でなければ、決める材料と確定のボタンもここ（マージと許可は、背景のあとの枠に置く） */
 function needSection(
   c: Consultation,
   first: ConsultDetail,
@@ -660,7 +667,7 @@ function needSection(
   );
 }
 
-/** 関所の枠: 決める材料（PR、操作の全文）と、確定のボタン。いちばん最後に置く */
+/** マージと許可の枠: 決める材料（PR、操作の全文）と、確定のボタン。いちばん最後に置く */
 function gateFrame(gate: {
   body: HTMLElement[];
   foot: HTMLElement[];

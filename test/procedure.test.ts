@@ -11,8 +11,8 @@ const ok = (repo: string, routes = DEFAULT_ROUTES): RepoRoutes => ({
 const stops = (line: { cells: { stage: string; stops: boolean }[] }) =>
   line.cells.filter((c) => c.stops).map((c) => c.stage);
 
-describe('手順（repo ごとの、種類ごとの駅）', () => {
-  it('既定の手順なら、4 つの種類が機能・バグ・記載の修正・調査の順に並び、駅は 7 つ', () => {
+describe('手順（repo ごとの、種類ごとの段階）', () => {
+  it('既定の手順なら、4 つの種類が機能・バグ・記載の修正・調査の順に並び、段階は 7 つ', () => {
     const p = buildProcedure([ok('a/one')]);
     expect(p.stations).toEqual([
       'problem',
@@ -32,7 +32,7 @@ describe('手順（repo ごとの、種類ごとの駅）', () => {
       '調査',
     ]);
     expect(stops(block.lines[3]!)).toEqual(['problem', 'report', 'done']);
-    // どの行も、駅の列は同じ（止まらない駅は stops: false で残る）
+    // どの行も、段階の列は同じ（止まらない段階は stops: false で残る）
     expect(block.lines.every((l) => l.cells.length === 7)).toBe(true);
   });
 
@@ -51,7 +51,7 @@ describe('手順（repo ごとの、種類ごとの駅）', () => {
     ]);
   });
 
-  it('止まる最初と最後の駅に印が付く（線はその外へ引かない）', () => {
+  it('止まる最初と最後の段階に印が付く（線はその外へ引かない）', () => {
     const [block] = buildProcedure([ok('a/one')]).repos;
     if (!block || !('lines' in block)) throw new Error('lines expected');
     const bug = block.lines[1]!.cells;
@@ -59,12 +59,12 @@ describe('手順（repo ごとの、種類ごとの駅）', () => {
     expect(bug.filter((c) => c.last).map((c) => c.stage)).toEqual(['done']);
   });
 
-  it('通らない駅は、止まる駅のあいだにあるときだけ線が通る', () => {
+  it('通らない段階は、止まる段階のあいだにあるときだけ線が通る', () => {
     const [block] = buildProcedure([ok('a/one')]).repos;
     if (!block || !('lines' in block)) throw new Error('lines expected');
     const through = (i: number) =>
       block.lines[i]!.cells.filter((c) => c.through).map((c) => c.stage);
-    // 調査: 課題と共有のあいだの 4 駅。記載の修正: 先頭の 3 駅は手順の外なので線も無い
+    // 調査: 課題と共有のあいだの 4 段階。記載の修正: 先頭の 3 段階は手順の外なので線も無い
     expect(through(3)).toEqual([
       'solutions',
       'selection',
@@ -75,7 +75,7 @@ describe('手順（repo ごとの、種類ごとの駅）', () => {
     expect(through(0)).toEqual([]);
   });
 
-  it('読めなかった repo は、行の代わりに理由を持ち、ほかの repo は出る。駅の列は読めた repo の和', () => {
+  it('読めなかった repo は、行の代わりに理由を持ち、ほかの repo は出る。段階の列は読めた repo の和', () => {
     const p = buildProcedure([
       { repo: 'a/one', error: 'YAML の形が不正です' },
       ok('a/two', { ...DEFAULT_ROUTES, feature: ['problem', 'done'] }),
@@ -85,11 +85,11 @@ describe('手順（repo ごとの、種類ごとの駅）', () => {
       problem: expect.stringContaining('YAML の形が不正です'),
     });
     expect('lines' in p.repos[1]!).toBe(true);
-    // 機能が 2 駅だけでも、バグ・記載の修正・調査の駅が列に残る
+    // 機能が 2 段階だけでも、バグ・記載の修正・調査の段階が列に残る
     expect(p.stations).toContain('implementation');
   });
 
-  it('1 つも読めなければ駅の列は空', () => {
+  it('1 つも読めなければ段階の列は空', () => {
     const p = buildProcedure([{ repo: 'a/one', error: 'x' }]);
     expect(p.stations).toEqual([]);
   });

@@ -15,6 +15,7 @@ import {
 } from '../shared/types';
 import { askGroupOf } from '../shared/ask-group';
 import { escalationHeadline } from './escalation-view';
+import { answeredFor } from './home';
 
 /** 「ここまでの流れ」と、経緯タブの見出し。コメントの目印と PR だけから作る純粋な関数（Node に依存しない） */
 
@@ -30,6 +31,7 @@ const KIND_LABEL: Record<string, string> = {
   escalation: '相談',
   triage: '振り分け',
   route: '経路の変更',
+  conflict: 'コンフリクトの解消',
 };
 const MAX_LINES = 6;
 
@@ -93,6 +95,9 @@ export function summarizeJourney(
         .join('、')}${pullRequests.length === 1 ? 'を作成' : ''}`,
     );
 
+  if (markers('conflict').length)
+    lines.push('PR のコンフリクトを、分身が自分で直しに戻った');
+
   const reported = markers('stage').some(
     (c) =>
       c.marker?.attrs.stage === 'report' &&
@@ -109,7 +114,7 @@ export function summarizeJourney(
   const escalated = markers('escalation').at(-1);
   const merged = markers('merged').at(-1);
   // 「マージ待ち」「CI を待っている」「完了」は、頭の「いまの状況」の文（ticket-status.ts）が言うので、ここには並べない
-  if (t.needsHuman && escalated) {
+  if (t.needsHuman && !answeredFor(t, escalated?.id) && escalated) {
     // マージの確認は、頭の文が「聞いているのは、マージしてよいかです」と言う
     if (askGroupOf(escalated.marker?.attrs.reason) !== 'merge') {
       const headline = escalationHeadline([escalated]);

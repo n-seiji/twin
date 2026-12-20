@@ -23,13 +23,16 @@ import {
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
 import { entryViews, type ConversationDeps } from './conversation-view';
-import { currentMark, type Row } from './diagram';
-import { markEl } from './diagram-view';
 import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
-import { stationName } from './home';
+import { answeredFor, stationName } from './home';
+import { currentMark, markEl, stageMarks } from './stage-mark';
+import { TIDY_ACTIONS, canTidy, type TidyAction } from './ticket-tidy';
+import { ticketLabel, type RowState } from './ticket-list';
 import { currentKinds } from './kinds';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
+import type { AutoWait } from './ci-wait';
 import { stationRecords } from './record';
+import { UNQUEUE_LABEL, type Phase } from './run-state';
 import { recordView } from './record-view';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { replyBox } from './reply-box';
@@ -38,10 +41,41 @@ import { stripMarkers } from './run-view';
 import { summaryBlock } from './summary-view';
 import { ticketStatus } from './ticket-status';
 
-/** ダイヤの右の面（選んだチケット 1 件）の描画。値は必ず textContent で入れる */
+/** チケットの一覧の右の面（選んだチケット 1 件）の描画。値は必ず textContent で入れる */
 
 const KIND_CHANGE_CONFIRM =
   '種類を変えると、段階を組み直して進め直します。変えますか？';
+
+/** 片付けの操作 1 つ。確かめてから行い、失敗したら理由を出す。成功したら読み直す */
+function tidyButton(action: TidyAction, ticketId: string, refresh: () => void) {
+  const button = el(
+    'button',
+    {
+      type: 'button',
+      class: 'secondary small',
+      onclick: () => {
+        if (!window.confirm(action.confirm)) return;
+        button.disabled = true;
+        action.run(ticketId).then(refresh, (e: unknown) => {
+          button.disabled = false;
+          window.alert(errorText(e));
+        });
+      },
+    },
+    action.label,
+  );
+  return button;
+}
+
+/** 閉じる 2 つと、任せるのをやめる（面の「閉じる」は面を閉じるだけ） */
+function tidySection(t: Ticket, running: boolean, refresh: () => void) {
+  if (!canTidy(t, running)) return null;
+  return el(
+    'section',
+    { class: 'pane-tidy' },
+    ...TIDY_ACTIONS.map((a) => tidyButton(a, t.id, refresh)),
+  );
+}
 
 /** 種類の選択。選び直すと手順が変わるので、確かめてから変える。実行中は変えられない。種類が無い（振り分け前の）チケットには出さない */
 function kindSelect(
@@ -157,39 +191,33 @@ const openLink = (label: string, url: string) =>
     label,
   );
 
-/** そのチケットの駅の線。通った駅は塗り、いまの駅は印が変わり、これからの駅は中空 */
-function stationLine(row: Row): HTMLElement {
-  const kind = row.ticket.kind;
+/** そのチケットの段階の線。通った段階は塗り、いまの段階は印が変わり、これからの段階は中空 */
+function stageLine(t: Ticket, state: RowState): HTMLElement {
   return el(
     'ol',
     { class: 'pane-line' },
-    ...row.cells
-      .filter((c) => c.mark)
-      .map((c) =>
-        el(
-          'li',
-          {
-            class:
-              c.mark === 'passed' ? 'done' : c.mark === 'todo' ? '' : 'cur',
-          },
-          markEl(c.mark!, c.stage),
-          stationName(c.stage, kind, currentKinds()),
-        ),
+    ...stageMarks(t, state).map(({ stage, mark }) =>
+      el(
+        'li',
+        { class: mark === 'passed' ? 'done' : mark === 'todo' ? '' : 'cur' },
+        markEl(mark, stage),
+        stationName(stage, t.kind, currentKinds()),
       ),
+    ),
   );
 }
 
 export interface PaneArgs {
   detail: TicketDetail;
-  row: Row;
+  /** 一覧と同じ読み方の、このチケットの状態 */
+  state: RowState;
   events: () => RunEvent[];
-  /** 他のチケットが実行中で、このチケットは動かせない */
-  busy: boolean;
   started: boolean;
   runNote: string;
-  ciWaiting: boolean;
-  /** 実行中か（実行の状態から。Issue を閉じたあとも動いていることがある） */
-  running: boolean;
+  /** CI の結果、またはマージできるかの判定を待って止まっているか */
+  autoWait: AutoWait | undefined;
+  /** 動いているか、順番を待っているか（実行の状態から。Issue を閉じたあとも動いていることがある） */
+  phase: Phase | undefined;
   /** 開閉の記憶（描き直しても保つ） */
   openState: OpenState;
   /** 答えを渡したばかりの相談か（一覧を読み直すまでのあいだ、また出さない） */
@@ -202,7 +230,7 @@ export interface PaneArgs {
   close: () => void;
   start: () => void;
   stop: () => void;
-  /** 種類を変えたあと、読み直す */
+  /** 種類を変えたあと、閉じたあと、任せるのをやめたあと、読み直す */
   refresh: () => void;
   /** 優先度を記録したあと。一覧の持っている値に当てる（読み直さない） */
   prioritySaved: (id: string, priority: TicketPriority) => void;
@@ -228,7 +256,7 @@ export interface Pane {
   consult: PaneConsult | undefined;
   runButton: HTMLButtonElement | undefined;
   runNote: HTMLElement;
-  /** 実行の記録が増えたので、駅の記録を作り直す */
+  /** 実行の記録が増えたので、段階の記録を作り直す */
   redrawRecord: () => void;
 }
 
@@ -304,7 +332,11 @@ function consultSection(
     ...args.consult,
     detailOf: (x) => (x.id === t.id ? read : args.consult.detailOf(x)),
     reasonOf: () => reason,
-    redraw: () => redraw(),
+    // 答えたあとに別のチケットを開いていると、この面はもう画面に無い。いま出ている面も描き直す
+    redraw: () => {
+      redraw();
+      args.consult.redraw();
+    },
   };
   const target = replyTarget(c, deps);
   const slot = el('div', { class: 'consult-slot' });
@@ -336,7 +368,8 @@ function paneHead(
   /** 本人の答えを渡した後で、まだ実行が始まっていない（相談は隠している） */
   answered: boolean,
 ): HTMLElement {
-  const { detail, row, running } = args;
+  const { detail } = args;
+  const running = args.phase !== undefined;
   const t = detail.ticket;
   return el(
     'header',
@@ -345,7 +378,7 @@ function paneHead(
       'div',
       { class: 'pane-meta' },
       kindMark(t.kind),
-      el('span', { class: 'pane-id' }, row.label),
+      el('span', { class: 'pane-id' }, ticketLabel(t)),
       kindSelect(t, running, args.refresh),
       openLink('Issue', t.url),
       ...detail.pullRequests.map((p) => openLink(`PR #${p.number}`, p.url)),
@@ -366,15 +399,15 @@ function paneHead(
       detail.summary,
       ticketStatus({
         ticket: t,
-        running,
-        ciWaiting: args.ciWaiting,
+        phase: args.phase,
+        autoWait: args.autoWait,
         pullRequests: detail.pullRequests,
         askReason: currentEscalation(detail.comments)?.marker?.attrs.reason,
         answered,
         kinds: currentKinds(),
       }),
     ),
-    stationLine(row),
+    stageLine(t, args.state),
     el('div', { class: 'row run-row' }, runControl, runNote),
   );
 }
@@ -427,17 +460,20 @@ function paneBody(
           el('ol', { class: 'comments' }, ...detail.comments.map(commentItem)),
         )
       : null,
+    tidySection(t, args.phase !== undefined, args.refresh),
   );
 }
 
 export function ticketPane(args: PaneArgs): Pane {
-  const { detail, row, events, running } = args;
+  const { detail, events } = args;
+  const running = args.phase !== undefined;
   const t = detail.ticket;
   const escalation = currentEscalation(detail.comments);
-  // 実行中は、Issue のラベルがまだ残っていても答えさせない。答えを渡した相談は、読み直すまでのあいだも出さない
+  // 実行中と順番待ちは、Issue のラベルがまだ残っていても答えさせない。答えを渡した相談は、読み直すまでのあいだも、アプリを開き直したあとも出さない
   const waitingForOwner = t.state === 'open' && t.needsHuman && !running;
   const answered = Boolean(
-    escalation && args.answered(ticketKey(t, escalation)),
+    answeredFor(t, escalation?.id) ||
+    (escalation && args.answered(ticketKey(t, escalation))),
   );
   const answering = waitingForOwner && !answered;
 
@@ -447,13 +483,15 @@ export function ticketPane(args: PaneArgs): Pane {
       ? undefined
       : el(
           'button',
-          { type: 'button', disabled: args.busy, onclick: args.start },
-          args.started ? '続きを進める' : '始める',
+          { type: 'button', onclick: args.start },
+          // 答えを投稿済みなら、まだ一度も動いていなくても、始めるのではなく、その答えから続ける
+          args.started || answered ? '続きを進める' : '始める',
         );
   const stopButton = el(
     'button',
     { type: 'button', class: 'danger', onclick: args.stop },
-    '中止',
+    // 順番待ちのものは、動いていないので「中止」ではなく、順番から外すと言う
+    args.phase === 'queued' ? UNQUEUE_LABEL : '中止',
   );
 
   const consult = consultSection(args, answering);
@@ -463,9 +501,9 @@ export function ticketPane(args: PaneArgs): Pane {
     kinds: currentKinds(),
     records: () => stationRecords(t, detail.comments, events()),
     markOf: (stage: Stage | undefined, current: boolean) =>
-      row.cells.find((c) => c.stage === stage)?.mark ??
-      (current ? currentMark(row.state) : 'passed'),
-    running: () => running,
+      stageMarks(t, args.state).find((m) => m.stage === stage)?.mark ??
+      (current ? currentMark(args.state) : 'passed'),
+    running: () => args.phase === 'running',
     // 相談を出していないのに畳むと、開いているものが 1 つも無くなる
     asking: Boolean(consult),
     started: args.started,

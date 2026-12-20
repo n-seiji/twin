@@ -136,7 +136,21 @@ describe('履歴の書き換え', () => {
   it.each([
     'git push --force origin twin/app-1',
     'git push --force-with-lease=twin/app-1:abc origin twin/app-1',
+    'git push --force-if-includes origin twin/app-1',
     'git push origin --delete twin/app-1',
+    // refspec の先頭の + は --force と同じ（履歴の差し替え。持ち越しの前提が崩れる）
+    'git push origin +HEAD:twin/app-1',
+    'git push origin +twin/app-1',
+    `git push origin "+HEAD:refs/heads/twin/app-1"`,
+    `git push -u origin twin/app-1 '+HEAD:twin/app-1'`,
+    // git と push のあいだに、git 全体のオプションが入る書き方
+    'git -C /tmp/x push origin +twin/app-1',
+    'git -C /tmp/x push --force origin twin/app-1',
+    'git -c user.name=x push origin +twin/app-1',
+    // ブランチの削除（--delete の短い形と、空の送り元）
+    'git push origin -d twin/app-1',
+    'git push origin :twin/app-1',
+    'git push origin :refs/heads/twin/app-1',
   ])(
     '%s は断るが、本人には回さない（コミットを足せば済むので実行を止めない）',
     (command) => {
@@ -145,6 +159,21 @@ describe('履歴の書き換え', () => {
       expect(d).not.toHaveProperty('escalation');
     },
   );
+  it.each([
+    'git push origin HEAD:twin/app-1',
+    'git push origin twin/app-1',
+    'git push -u origin twin/app-1',
+    'git push origin HEAD:twin/a+b',
+    'git -C /tmp/x push origin twin/app-1',
+    // コメントや次の行の + は、push の引数ではない
+    'git push origin twin/app-1 # +1',
+    'git push origin twin/app-1\necho 1 +2',
+  ])('通常の push は止めない: %s', (command) => {
+    expect(bash(command).behavior).toBe('allow');
+  });
+  it('ブランチ名の中の # はコメントではない（そのあとの --force を見落とさない）', () => {
+    expect(bash('git push origin twin/a#b --force').behavior).toBe('deny');
+  });
 });
 
 describe('Issue への書き込み', () => {

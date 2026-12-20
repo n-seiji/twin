@@ -6,12 +6,17 @@ import { defineConfig } from 'vite';
 export const coreExternals = [
   '@anthropic-ai/claude-agent-sdk',
   'playwright-core',
+  'chibi-runtime',
 ];
 
 export default defineConfig({
   build: {
     rollupOptions: {
-      external: coreExternals,
+      // サブパス（chibi-runtime/tts など）も外に置く
+      external: [
+        ...coreExternals,
+        ...coreExternals.map((name) => new RegExp(`^${name}/`)),
+      ],
     },
   },
 });

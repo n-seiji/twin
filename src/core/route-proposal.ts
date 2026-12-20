@@ -15,7 +15,7 @@ import { ownRoute, validateRoute, withDone, type Routes } from './domain';
 /** 変更を作らない種類（changes: none）は、コミット・push・PR を出さない決まりで動く（orchestrator の noDelivery、guard の delivery）。実装は、そのどれかをするステージ */
 export const reportOnlyNoImplementation = (name: string): string =>
   `${name}は変更を届けない（コミット、push、PR を出さない）決まりで動くので、実装（④）は入れられません。コードを書く手順にしたいときは、変更を作る種類にしてください`;
-export const NEEDS_A_STAGE = 'done のほかに、実行するステージが 1 つは要ります';
+export const NEEDS_A_STAGE = 'done のほかに、実行する段階が 1 つは要ります';
 
 export type ProposalCheck =
   | {

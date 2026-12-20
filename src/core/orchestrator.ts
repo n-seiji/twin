@@ -99,9 +99,12 @@ import {
   type VerifiedRecord,
 } from './landing';
 import { chosenOption, isOwnerReply } from './chosen-option';
+import { KeyedLock, LockAbortedError } from './keyed-lock';
+import type { ConflictRecord, UnpushedRecord } from './merge-carryover';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
 import { sanitizeLine, sanitizeProse } from './public-text';
 import { parseReviewGroups, saveReviewGroups } from './review-groups';
+import { readStops, recordConsumed } from './ticket-answered';
 import { recordTwinPriority } from './ticket-priority';
 import { parseTicketSummary, saveTicketSummary } from './ticket-summary';
 import { ghCli, type GhApi, type Tracker } from './tracker';
@@ -140,6 +143,7 @@ import {
   type DeniedCall,
   type DenialRecord,
 } from './grants';
+import { panelApplies, refineEscalation } from './panel';
 import { PERMIT_OPTION_TEXT } from '../shared/permit';
 import { WRITE as WRITE_LABEL } from '../shared/reply-policy';
 import {
@@ -186,6 +190,10 @@ export interface OrchestratorDeps {
   sandboxSpawn?: SandboxSpawn;
   /** テスト用に差し替えられる待ち（ready にしたあとの CI を待つ間など） */
   sleep?: (ms: number) => Promise<void>;
+  /** いまの時刻（ms）。持ち越しの期限の判定に使う。テストで差し替える */
+  now?: () => number;
+  /** 同じ repo の共有クローンへの git 操作とマージを、並んだ実行の間で 1 つずつにする鍵。省くと、この実行だけの鍵 */
+  locks?: KeyedLock;
 }
 
 /** runs.jsonl の 1 行。費用を数える monthSpend が読むのは at と costUsd だけ */
@@ -197,8 +205,8 @@ export type RunRecord = {
   at: string;
 } & (
   | { stage: Stage; role: 'lead' | 'reviewer' | 'triage' }
-  /** 「分身に聞く」の質問と、優先度の補完（4.8）。チケットの実行ではないので、段階が無い */
-  | { stage?: undefined; role: 'chat' | 'priority' }
+  /** 「分身に聞く」の質問、優先度の補完（4.8）、相談の前の検討（11.4）。チケットの実行ではないので、段階が無い */
+  | { stage?: undefined; role: 'chat' | 'priority' | 'panel' }
 );
 
 const MAX_STEPS = 14;
@@ -335,9 +343,13 @@ export async function runTicket(
   ref: TicketRef,
   deps: OrchestratorDeps,
 ): Promise<RunStatus> {
+  // repo の着地の順番（land:<repo>）。コンフリクトを直しに戻った実行は、実行が終わるまで持ち続ける。
+  // どの終わり方（マージ、本人に聞く、失敗、中止、例外）でも、ここで必ず手放す
+  const lane: Lane = {};
   try {
-    return await runTicketOnce(ref, deps);
+    return await runTicketOnce(ref, deps, lane);
   } finally {
+    lane.release?.();
     try {
       expireGrants(deps.home, ticketId(ref), 'run_ended', (text) =>
         deps.home.appendJsonl(
@@ -356,11 +368,18 @@ export async function runTicket(
   }
 }
 
+/** この実行が持っている repo の着地の順番（持っていなければ release が無い） */
+interface Lane {
+  release?: () => void;
+}
+
 async function runTicketOnce(
   ref: TicketRef,
   deps: OrchestratorDeps,
+  lane: Lane,
 ): Promise<RunStatus> {
   const { workspaces, home, signal } = deps;
+  const locks = deps.locks ?? new KeyedLock();
   const agent = deps.agent ?? runAgent;
   const { kinds, priority } = deps.definitions ?? DEFAULT_DEFINITIONS;
   // 種類はこの実行の開始時の定義で読む。途中で definitions.yaml が書き換わっても、ラベルから読む種類が途中で変わらないように
@@ -415,11 +434,14 @@ async function runTicketOnce(
       ...extra,
     });
   };
+  /** この実行が自分で使った費用。実行ごとの予算は、月の使用額の増え方ではなくこれで数える（同時に動く別の実行や質問の費用が混ざらないように） */
+  let runSpentUsd = 0;
   const record = (
     stage: Stage,
     role: 'lead' | 'reviewer' | 'triage',
     r: AgentRunResult,
-  ) =>
+  ) => {
+    runSpentUsd += r.costUsd || 0;
     home.appendJsonl('runs.jsonl', {
       ticket: id,
       stage,
@@ -429,6 +451,7 @@ async function runTicketOnce(
       turns: r.turns,
       at: new Date().toISOString(),
     } satisfies RunRecord);
+  };
 
   const config = home.loadConfig();
   if (!config.repos.includes(ref.repo)) {
@@ -526,6 +549,7 @@ async function runTicketOnce(
       comments: await getComments(),
       tracker,
       workspaces,
+      gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
       exec,
       approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
       consultations: home.readJsonl<ConsultationRecord>(
@@ -619,6 +643,8 @@ async function runTicketOnce(
       applied: false,
     });
     ticket = await tracker.setNeedsHuman(ticket, false);
+    // 返答待ちを解いたあとに書く（解く前に落ちたら、答えは「読んでいない」のままなので、続きを進めるで拾い直せる）
+    if (escalation) recordConsumed(home, id, escalation.id);
     log('info', '本人の返答を受け取りました。続きから進めます');
   }
   /**
@@ -634,12 +660,24 @@ async function runTicketOnce(
   const known = home.readJsonl<{ branch: string; path: string }>(
     'state/workspaces.jsonl',
   );
-  const workspace = await workspaces.ensure(
-    ref.repo,
-    branch,
-    config.defaults.base_branch,
-    (text) => log('error', text),
-  );
+  let workspace: string;
+  try {
+    workspace = await locks.run(
+      `git:${ref.repo}`,
+      () =>
+        workspaces.ensure(
+          ref.repo,
+          branch,
+          config.defaults.base_branch,
+          (text) => log('error', text),
+        ),
+      signal,
+    );
+  } catch (error) {
+    if (!(error instanceof LockAbortedError)) throw error;
+    log('info', '中止しました');
+    return 'canceled';
+  }
   let git: Gits;
   try {
     git = gitsFor(exec, await workspaces.gitTrust(ref.repo, workspace, branch));
@@ -719,7 +757,6 @@ async function runTicketOnce(
     escalateOn: workflow.escalation.always,
     autonomy: config.autonomy,
   };
-  const runStartSpend = monthSpend(home);
   // 再起動後も「実行の記録」を見せるため、画面に出すものは log に書く（readRunLog が読み戻す）
   const onAgentEvent = (e: AgentEvent) =>
     log(
@@ -859,8 +896,25 @@ async function runTicketOnce(
       | 'kinds'
     >,
   ) => {
+    // 判断を聞く相談は、出す直前に 3 つの視点で検討して磨く（11.4）。失敗しても、元の確認をそのまま出す
+    const drafted =
+      !signal.aborted && panelApplies(reason, permit, details)
+        ? await refineEscalation({
+            home,
+            auth: deps.auth,
+            agent,
+            now: () => new Date(),
+            reason,
+            ticket: ticket as Ticket,
+            escalation: raw,
+            log: (kind, text) => log(kind, text),
+            signal,
+          })
+        : raw;
+    // 検討のあいだに本人が止めたら、相談は出さない
+    if (signal.aborted) return 'canceled' as const;
     // 確認の文は、分身が書いたものも、分身の文を引用して組んだものも、公開の場に書く前に無害化する
-    const e = sanitizeEscalation(raw, ref.repo);
+    const e = sanitizeEscalation(drafted, ref.repo);
     const n =
       comments.filter((c) => c.marker?.kind === 'escalation').length + 1;
     const escalationId = `e-${ref.repo.replace('/', '-')}-${ref.number}-${n}`;
@@ -1122,7 +1176,7 @@ async function runTicketOnce(
       );
       return 'budget';
     }
-    const runSpent = spent - runStartSpend;
+    const runSpent = runSpentUsd;
     if (runSpent >= config.claude.run_budget_usd) {
       log(
         'error',
@@ -1187,19 +1241,23 @@ async function runTicketOnce(
     });
 
     // マージの確認に本人が答えたあとは、結果共有をやり直さず、答えに従って着地する
-    const landingRecords = {
-      ticket: id,
-      consultations: home.readJsonl<ConsultationRecord>(
-        'state/consultations.jsonl',
-      ),
-      answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+    const readLanding = (read: TicketComment[]) => {
+      const records = {
+        ticket: id,
+        consultations: home.readJsonl<ConsultationRecord>(
+          'state/consultations.jsonl',
+        ),
+        answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
+      };
+      return {
+        records,
+        reply: landingAnswer(read, owner, records, (kind, text) =>
+          log(kind, text),
+        ),
+      };
     };
     const landingReply =
-      stage === 'report'
-        ? landingAnswer(comments, owner, landingRecords, (kind, text) =>
-            log(kind, text),
-          )
-        : undefined;
+      stage === 'report' ? readLanding(comments).reply : undefined;
     // 前回、ステージのコメントを書いたあとで落ちていたら、リードはやり直さない（7.5）
     // 「PR を作れなかった」確認に「もう一度試す」と答えたときは、実装をやり直さず、PR を作る手順だけをやり直す（上で済んでいる）
     const resumed = landingReply
@@ -1577,6 +1635,7 @@ async function runTicketOnce(
           const base = await checkReviewBase({
             tracker,
             git,
+            gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
             repo: ref.repo,
             branch,
             baseBranch: config.defaults.base_branch,
@@ -1586,6 +1645,11 @@ async function runTicketOnce(
           if (base.kind === 'consult')
             return escalate('review_blocked', base.escalation);
           if (base.kind === 'unpushed') {
+            // ほかの人が積んだコミットを取り込んで push し直すことになるかもしれない。「マージする」の持ち越しは、これ以降使わない（merge-carryover.ts）
+            home.appendJsonl('state/unpushed.jsonl', {
+              ticket: id,
+              at: new Date().toISOString(),
+            } satisfies UnpushedRecord);
             if (unpushedSeen)
               return escalate('review_blocked', base.escalation);
             unpushedSeen = true;
@@ -1764,6 +1828,15 @@ async function runTicketOnce(
     ) {
       let landing: LandingResult;
       try {
+        // マージは repo ごとに 1 つずつ。マージの直後は、ほかの PR の mergeable やチェックの状態が GitHub 側でまだ古く、
+        // 2 つ同時にマージするとベースの上で競合する。merge.verify と依存の入れ直しの間も持つので、同じ repo の着地はその間待つ。
+        // コンフリクトを直しに戻ったときは、手放さずに持ち越す（下）。同じ実行の 2 回目の着地は、持っている順番をそのまま使う
+        // （もう一度取りに行くと、自分に待って動けなくなる）。順番はいつも land → git の順で取るので、git:<repo> とは行き違わない
+        lane.release ??= await locks.acquire(`land:${ref.repo}`, signal);
+        // 順番を待つあいだに（ほかの実行のコンフリクトの直しは長い）、本人が書いたことがある。待つ前に読んだ返答と記録で着地すると、取り消しを見ずにマージする。
+        // 順番を取ったあとに、コメントと、それに結びつく返答・記録をすべて読み直す
+        const fresh = await getComments();
+        const current = readLanding(fresh);
         landing = await landPullRequest({
           ref,
           branch,
@@ -1772,9 +1845,10 @@ async function runTicketOnce(
           workflow,
           workspace,
           owner,
-          comments,
+          comments: fresh,
           tracker,
           workspaces,
+          gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
           exec,
           git,
           runSandboxed: (steps, cwd) =>
@@ -1784,19 +1858,34 @@ async function runTicketOnce(
               signal,
             }),
           verifyRoot: home.file('state/verify'),
+          conflicts: home.readJsonl<ConflictRecord>('state/conflicts.jsonl'),
+          onConflict: (record) =>
+            home.appendJsonl('state/conflicts.jsonl', record),
+          unpushed: home.readJsonl<UnpushedRecord>('state/unpushed.jsonl'),
+          stops: readStops(home, id),
+          now: deps.now,
           verified: home.readJsonl<VerifiedRecord>('state/verified.jsonl'),
           onVerified: (record) =>
             home.appendJsonl('state/verified.jsonl', record),
           approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
-          consultations: landingRecords.consultations,
-          answers: landingRecords.answers,
+          consultations: current.records.consultations,
+          answers: current.records.answers,
           sleep: deps.sleep,
           log: (kind, text) => log(kind, text),
-          reply: landingReply,
+          reply: current.reply,
         });
       } catch (error) {
+        if (error instanceof LockAbortedError) {
+          log('info', '中止しました');
+          return 'canceled';
+        }
         log('error', `マージの判断に失敗しました: ${String(error)}`);
         return 'failed';
+      }
+      // 順番を持ち続けるのは、コンフリクトを直しに戻るときだけ。ほかは（本人の指摘で直すときも）、この着地で用が済んだ
+      if (!(landing.kind === 'fix' && landing.conflict)) {
+        lane.release?.();
+        lane.release = undefined;
       }
       if (landing.kind === 'consult')
         return escalate(
@@ -1805,8 +1894,9 @@ async function runTicketOnce(
           undefined,
           landing.head ? { head: landing.head } : undefined,
         );
-      // CI の結果待ち。聞かずに止まり、次の実行が同じ着地を最初から評価する
-      if (landing.kind === 'wait') return 'waiting_ci';
+      // CI の結果待ち、またはマージできるかの判定待ち。聞かずに止まり、次の実行が同じ着地を最初から評価する
+      if (landing.kind === 'wait')
+        return landing.waitFor === 'ci' ? 'waiting_ci' : 'waiting_mergeable';
       if (landing.kind === 'fix' || landing.kind === 'review') {
         const to: Stage = landing.kind === 'fix' ? 'implementation' : 'review';
         notes = [landing.note];

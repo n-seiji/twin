@@ -93,7 +93,7 @@ describe('openPullRequestAndContinue', () => {
     expect(reply.body).toContain('PR #101 を作成しました');
     // 本人の返答として読める（分身の署名が無い）
     expect(reply.body).not.toContain('分身（twin）が書きました');
-    expect(state.running).toBe('me/app#1');
+    expect(state.active).toEqual([{ ticket: 'me/app#1', phase: 'running' }]);
   });
 
   it.each([
@@ -276,7 +276,7 @@ describe('openPullRequestAndContinue の実行の枠', () => {
     await expect(
       service.openPullRequestAndContinue('me/app#1', auth),
     ).rejects.toThrow(/PR を作る権限がありません/);
-    expect(service.state().running).toBeUndefined();
+    expect(service.state().active).toEqual([]);
     await service.openPullRequestAndContinue('me/app#1', auth);
     expect(g.created).toHaveLength(1);
   });

@@ -67,6 +67,11 @@ export function explanationRows(
   ];
 }
 
+/** 事前の検討（3 つの視点）の行。「役割: 要約」。検討していない相談は空 */
+export const perspectiveRows = (
+  e: Pick<Escalation, 'perspectives'>,
+): string[] => (e.perspectives ?? []).map((p) => `${p.role}: ${p.summary}`);
+
 type Option = Escalation['options'][number];
 
 /** 送る返答。選んだ選択肢の行に、補足と、貼った文字（コードの囲み）を続ける。選んでいなければ、書いた方針だけ */
