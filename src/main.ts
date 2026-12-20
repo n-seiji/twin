@@ -4,14 +4,22 @@ import { randomUUID } from 'node:crypto';
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   shell,
   utilityProcess,
   WebContentsView,
   type UtilityProcess,
 } from 'electron';
-import { getAuthCredentials, getAuthView, updateAuth } from './main/secrets';
+import {
+  clearAgentAppKey,
+  getAuthCredentials,
+  getAuthView,
+  saveAgentAppKey,
+  updateAuth,
+} from './main/secrets';
 import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
+import type { Definitions } from './shared/definitions';
 import {
   PREVIEW_TITLE,
   type AuthSettingsUpdate,
@@ -19,6 +27,7 @@ import {
   type CheckResult,
   type ClaudeLoginStatus,
   type CoreEvent,
+  type CloseReason,
   type CoreRequest,
   type CoreRpc,
   type CoreRpcMethod,
@@ -59,6 +68,9 @@ function startCore(): void {
     env: {
       ...process.env,
       TWIN_HOME: process.env.TWIN_HOME ?? app.getPath('userData'),
+      TWIN_VOICE_MODELS: app.isPackaged
+        ? path.join(process.resourcesPath, 'voice-models')
+        : path.join(app.getAppPath(), 'assets/voice-models'),
     },
   });
   coreReady = new Promise((resolve) => {
@@ -207,6 +219,9 @@ function createWindow(): BrowserWindow {
     width: 1280,
     height: 800,
     title: 'twin',
+    // 上のバーは出さない。信号機のボタンは、左の帯の上の余白に重ねる（style.css の .side）
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 16 },
     show: !SPIKE_REPORT || process.env.TWIN_SHOW === '1',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -244,6 +259,21 @@ ipcMain.handle(
   'twin:updateAuthSettings',
   (_event, update: AuthSettingsUpdate) => updateAuth(update),
 );
+/** PEM の秘密鍵は 2 KB ほど。大きなファイルを読まないための上限 */
+const MAX_KEY_FILE_BYTES = 16 * 1024;
+ipcMain.handle('twin:loadAgentAppKey', async () => {
+  const picked = await dialog.showOpenDialog({
+    title: '分身用の GitHub App の秘密鍵（.pem）',
+    properties: ['openFile'],
+    filters: [{ name: '秘密鍵', extensions: ['pem'] }],
+  });
+  const file = picked.filePaths[0];
+  if (picked.canceled || !file) return undefined;
+  if (fs.statSync(file).size > MAX_KEY_FILE_BYTES)
+    throw new Error('秘密鍵のファイルとしては大きすぎます');
+  return saveAgentAppKey(fs.readFileSync(file, 'utf8'));
+});
+ipcMain.handle('twin:clearAgentAppKey', () => clearAgentAppKey());
 ipcMain.handle('twin:runChecks', (_event, only?: CheckId[]) => runChecks(only));
 ipcMain.handle('twin:getLoginStatus', () => requestLoginStatus('loginStatus'));
 ipcMain.handle('twin:startLogin', () => sendToCore({ type: 'loginStart' }));
@@ -253,17 +283,77 @@ ipcMain.handle('twin:submitLoginCode', (_event, code: string) =>
 ipcMain.handle('twin:cancelLogin', () => sendToCore({ type: 'loginCancel' }));
 ipcMain.handle('twin:logout', () => requestLoginStatus('logout'));
 ipcMain.handle('twin:overview', () => rpc('overview'));
+ipcMain.handle('twin:repoRoutes', () => rpc('repoRoutes'));
+ipcMain.handle('twin:definitions', () => rpc('definitions'));
+ipcMain.handle(
+  'twin:saveDefinitions',
+  (_e, definitions: Definitions, version: string | undefined) =>
+    rpc('saveDefinitions', definitions, version),
+);
 ipcMain.handle('twin:saveConfig', (_e, config: TwinConfig) =>
   rpc('saveConfig', config),
 );
-ipcMain.handle('twin:listTickets', () => rpc('listTickets'));
+// 優先度が未設定のチケットを分身が付けるために、認証情報を付ける（4.8）
+// 認証情報を読めなくても一覧は返す（補完だけ、しない）
+ipcMain.handle('twin:listTickets', async () =>
+  rpc(
+    'listTickets',
+    await getAuthCredentials().catch((error: unknown) => {
+      console.error('listTickets: could not read credentials', error);
+      return undefined;
+    }),
+  ),
+);
 ipcMain.handle('twin:getTicket', (_e, id: string) =>
   rpc('getTicket', String(id)),
 );
-ipcMain.handle('twin:ticketHeadline', (_e, id: string) =>
-  rpc('ticketHeadline', String(id)),
+ipcMain.handle('twin:ticketAsk', (_e, id: string) =>
+  rpc('ticketAsk', String(id)),
 );
 ipcMain.handle('twin:runLog', (_e, id: string) => rpc('runLog', String(id)));
+ipcMain.handle('twin:ticketDiff', (_e, id: string) =>
+  rpc('ticketDiff', String(id)),
+);
+// 質問と履歴の検証は core（境界）。ここでは認証情報を付けるだけ
+ipcMain.handle('twin:askTwin', async (_e, question: string, history: unknown) =>
+  rpc('askTwin', question, history as never, await getAuthCredentials()),
+);
+// 型と大きさの検証は core（境界）。ここでは認証情報を付けるだけ。cancelTypedReply はモデルを呼ばないので付けない
+ipcMain.handle(
+  'twin:interpretReply',
+  async (
+    _e,
+    id: string,
+    consultationId: number,
+    text: string,
+    direction?: boolean,
+  ) =>
+    rpc(
+      'interpretReply',
+      id,
+      consultationId,
+      text,
+      await getAuthCredentials(),
+      direction,
+    ),
+);
+ipcMain.handle(
+  'twin:sendTypedReply',
+  async (_e, id: string, interpretationId: string) =>
+    rpc('sendTypedReply', id, interpretationId, await getAuthCredentials()),
+);
+ipcMain.handle(
+  'twin:cancelTypedReply',
+  (_e, id: string, interpretationId: string) =>
+    rpc('cancelTypedReply', id, interpretationId),
+);
+ipcMain.handle('twin:chatHistory', () => rpc('chatHistory'));
+ipcMain.handle('twin:applyRouteProposal', (_e, id: string) =>
+  rpc('applyRouteProposal', String(id)),
+);
+ipcMain.handle('twin:cancelRouteProposal', (_e, id: string) =>
+  rpc('cancelRouteProposal', String(id)),
+);
 ipcMain.handle(
   'twin:createTicket',
   (_e, repo: string, title: string, body: string) =>
@@ -272,8 +362,23 @@ ipcMain.handle(
 ipcMain.handle('twin:adoptTicket', (_e, id: string) =>
   rpc('adoptTicket', String(id)),
 );
+ipcMain.handle('twin:closeTicket', (_e, id: string, reason: string) =>
+  rpc('closeTicket', String(id), reason as CloseReason),
+);
+ipcMain.handle('twin:releaseTicket', (_e, id: string) =>
+  rpc('releaseTicket', String(id)),
+);
 ipcMain.handle('twin:setTicketKind', (_e, id: string, kind: string) =>
   rpc('setTicketKind', String(id), kind as TicketKind),
+);
+ipcMain.handle(
+  'twin:setTicketPriority',
+  (_e, id: string, priority: { urgent: unknown; important: unknown }) =>
+    rpc('setTicketPriority', String(id), {
+      // 形は core が確かめる（真偽値でなければ断る）
+      urgent: priority?.urgent as boolean,
+      important: priority?.important as boolean,
+    }),
 );
 // 認証情報は main で付ける（renderer には渡さない）
 ipcMain.handle('twin:runTicket', async (_e, id: string) =>
@@ -281,18 +386,30 @@ ipcMain.handle('twin:runTicket', async (_e, id: string) =>
 );
 ipcMain.handle(
   'twin:answerTicket',
-  async (_e, id: string, text: string, consultationId?: number) =>
+  async (
+    _e,
+    id: string,
+    text: string,
+    consultationId?: number,
+    permitOption?: number,
+  ) =>
     rpc(
       'answerTicket',
       String(id),
       String(text ?? ''),
       await getAuthCredentials(),
       typeof consultationId === 'number' ? consultationId : undefined,
+      typeof permitOption === 'number' ? permitOption : undefined,
     ),
 );
-ipcMain.handle('twin:stopRun', () => rpc('stopRun'));
+// チケットの id だけを渡す。状態・ブランチ・PR は core が GitHub から確かめる
+ipcMain.handle('twin:openPullRequestAndContinue', async (_e, id: string) =>
+  rpc('openPullRequestAndContinue', String(id), await getAuthCredentials()),
+);
+ipcMain.handle('twin:stopRun', (_e, id: string) => rpc('stopRun', String(id)));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));
+ipcMain.handle('twin:speak', (_e, text: string) => rpc('speak', String(text)));
 ipcMain.handle('twin:addMcp', (_e, request: McpAddRequest) =>
   rpc('addMcp', request),
 );
@@ -350,6 +467,10 @@ async function spikeReport(): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  // 開発の起動（electron-forge start）は Electron.app のまま動くので、Dock には Electron のアイコンが出る。
+  // アプリにしたものは bundle のアイコンを使うので、ここでは触らない。名前（Electron）は bundle の外からは変えられない
+  if (!app.isPackaged)
+    app.dock?.setIcon(path.join(app.getAppPath(), 'assets', 'icon.png'));
   startCore();
   mainWindow = createWindow();
   if (SPIKE_REPORT) void spikeReport();

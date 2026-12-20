@@ -1,13 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Autonomy, PullRequest, TicketComment } from '../shared/types';
+import { isLandingReason, type LandingReason } from '../shared/ask-group';
+import { HUMAN_NEEDED_LEAD } from '../shared/escalation';
 import { marker, ticketId, type TicketRef } from './domain';
+import {
+  approvedMergeCarryover,
+  type Carryover,
+  type ConflictRecord,
+  type StopRecord,
+  type UnpushedRecord,
+} from './merge-carryover';
+import { sanitizeLine } from './public-text';
 import {
   FOOTER,
   parseReviewDetail,
   type Escalation,
   type LookAtPlace,
 } from './prompts';
+import type { SandboxedStep } from './sandboxed-command';
 import type { PullStatus, Tracker } from './tracker';
 import type { Workflow } from './workflow';
 import { uncommittedPaths } from './workspace-checks';
@@ -68,7 +79,6 @@ export function humanReviewFloor(
 
 // ---- 本人の返答 ----
 
-export type LandingReason = 'merge' | 'merge_head' | 'merge_blocked';
 type Choice = 'merge' | 'fix' | 'close' | 'review' | 'confirm';
 
 const OPTIONS: Record<LandingReason, { label: string; choice: Choice }[]> = {
@@ -93,9 +103,6 @@ const FALLBACK: Record<LandingReason, Choice> = {
   merge_head: 'review',
   merge_blocked: 'fix',
 };
-
-export const isLandingReason = (r: string | undefined): r is LandingReason =>
-  r === 'merge' || r === 'merge_head' || r === 'merge_blocked';
 
 /**
  * 返答の 1 行目が、アプリが送る「番号. 選択肢の名前」か、番号だけのときに、その選択肢。
@@ -138,10 +145,11 @@ export type LandingResult =
       /** 確認が見せたコミット。本人が「マージする」と答えたら、これにだけマージする */
       head?: string;
     }
-  | { kind: 'fix'; note: string }
+  /** conflict: コンフリクトを自分で直しに戻るとき（本人の指摘で直すときは無い）。この実行は、直し終わるまで repo の着地の順番を持ち続ける（仕様書 7.3） */
+  | { kind: 'fix'; note: string; conflict?: true }
   | { kind: 'review'; note: string }
-  /** CI が終わっていない。聞かずに、次の実行で続きから評価する */
-  | { kind: 'wait'; note: string };
+  /** CI が終わっていない、または GitHub がマージできるかをまだ判定していない。聞かずに、次の実行で続きから評価する。画面が待っている理由を言い分けるため、waitFor を持つ */
+  | { kind: 'wait'; note: string; waitFor: 'ci' | 'mergeable' };
 
 export interface LandingContext {
   ref: TicketRef;
@@ -154,11 +162,16 @@ export interface LandingContext {
   comments: TicketComment[];
   tracker: Tracker;
   workspaces: Pick<Workspaces, 'rootClone'>;
+  /** 同じ repo の共有クローンを触る git 操作（fetch、worktree の追加と削除、hop rm）を、ほかの実行と重ねないための鍵 */
+  gitLock: <T>(fn: () => Promise<T>) => Promise<T>;
   /** gh、hop を呼ぶ。git は git を通す */
   exec: Exec;
   git: Gits;
-  /** WORKFLOW.md の merge.verify を動かす（承認した sha をチェックアウトした、きれいな場所で） */
-  runScript: (script: string, cwd: string) => Promise<string>;
+  /**
+   * verify のチェックアウト（承認した sha、つまりエージェントが書いたコードが入っている）で、after_create と merge.verify を
+   * サンドボックスの中で順に動かす。同じ scratch を共有する
+   */
+  runSandboxed: (steps: SandboxedStep[], cwd: string) => Promise<string>;
   /** 確認用のコピーを作る親のディレクトリ（TWIN_HOME の下）。一時ディレクトリは、サンドボックスのエージェントも書ける */
   verifyRoot: string;
   /** 分身の本体が、レビューのコメントと一緒に残した承認の記録（TWIN_HOME の state/approvals.jsonl） */
@@ -166,6 +179,14 @@ export interface LandingContext {
   /** 分身の本体が出した確認の記録（state/consultations.jsonl）と、アプリで答えた返答の記録（state/answers.jsonl） */
   consultations: ConsultationRecord[];
   answers: AnswerRecord[];
+  /** 分身の本体が残した、コンフリクトを直しに戻った記録（state/conflicts.jsonl）と、作業用のコピーと PR がずれた記録（state/unpushed.jsonl）。「マージする」の持ち越しの証拠（core/merge-carryover.ts） */
+  conflicts: ConflictRecord[];
+  onConflict: (record: ConflictRecord) => void;
+  unpushed: UnpushedRecord[];
+  /** 本人が実行を止めた印（state/answer-marks.jsonl の stopped）。止めたあとは持ち越さない */
+  stops: StopRecord[];
+  /** いまの時刻（ms）。テストで差し替える */
+  now?: () => number;
   /** 確認コマンドが通ったコミット（state/verified.jsonl）。同じコミットでは、依存の入れ直しからやり直さない */
   verified: VerifiedRecord[];
   onVerified: (record: VerifiedRecord) => void;
@@ -178,6 +199,9 @@ export interface LandingContext {
     text: string;
     head?: string;
     fromApp: boolean;
+    /** 答えた確認と、本人の返答のコメントの id（持ち越しの証拠に残す） */
+    consultationId?: number;
+    answerId?: number;
   };
 }
 
@@ -194,6 +218,19 @@ export interface ConsultationRecord {
   commentId: number;
   reason: string;
   head?: string;
+  /** 分身が先に許可を求めた操作を含む確認のとき、そのステージと、依頼ごとの入力の SHA-256（core/permission-requests.ts） */
+  stage?: string;
+  requested?: string[];
+  /** 依頼の上限のため聞かなかった依頼の入力の SHA-256。「この操作なしで続ける」と答えたら、断った扱いにする */
+  skipped?: string[];
+  /** 「この操作なしで続ける」の選択肢の番号。本人の答え（AnswerRecord.option）がこの番号なら、断ったことになる */
+  declineOption?: number;
+  /** 相談が見せた操作の入力（正規化した JSON）。公開コメントにはコマンドの文字を書かないので、アプリは全文をここから出す */
+  operations?: { n: number; tool: string; input: string; sha256: string }[];
+  /** 書いた選択肢の文面（読み戻した順）。コメントが書き換えられていないかを、文での返答が確かめる（core/reply-routing.ts） */
+  labels?: string[];
+  /** 止めた操作の種類（ガードの判定。止めた操作を見せる相談だけ）。「PR を作って続ける」が、PR の作成だけの相談かを見分けるのに使う */
+  kinds?: string[];
 }
 
 /**
@@ -205,6 +242,8 @@ export interface AnswerRecord {
   ticket: string;
   commentId?: number;
   consultationCommentId?: number;
+  /** 本人が答えた選択肢の番号（その相談の選択肢の行に答えた文が一致したとき）。方針を書いた答えなどには無い */
+  option?: number;
   pendingId?: string;
   text?: string;
   at?: string;
@@ -228,7 +267,20 @@ export interface ApprovalRecord {
   verdict: string;
   head?: string;
   human_review?: string;
+  /** 承認したときにあった PR の番号。結びついた承認は、ほかの番号の PR には使わない（閉じた PR の承認が、同じコミットの新しい PR に移らない）。PR がまだ無かったときは無い */
+  pr?: number;
 }
+
+/**
+ * 承認の記録が、この PR に使えるか。PR の番号に結びついた記録は、同じ番号の PR にだけ使える。
+ * 結びついていない記録（承認のときに PR が無かった）は、assist だけ使える（assist は、承認のあとに PR を出すため）。
+ * assist 以外は、承認のときに PR があるので、結びついていない記録は使わない
+ */
+const approvalFitsPr = (
+  r: ApprovalRecord,
+  pr: number,
+  autonomy: Autonomy,
+): boolean => (r.pr === undefined ? autonomy === 'assist' : r.pr === pr);
 
 interface ReviewInfo {
   head?: string;
@@ -304,6 +356,8 @@ export function landingAnswer(
     reason,
     text,
     head: escalation.marker?.attrs.head,
+    consultationId: escalation.id,
+    answerId: last.id,
     fromApp: rec.answers.some(
       (a) =>
         a.ticket === rec.ticket &&
@@ -345,6 +399,8 @@ function approvedReview(
   approvals: ApprovalRecord[],
   ticket: string,
   log: LandingContext['log'],
+  pr: number,
+  autonomy: Autonomy,
 ): { review?: ReviewInfo; unrecorded: number } {
   const marked = comments.filter(
     (x) =>
@@ -353,7 +409,9 @@ function approvedReview(
       x.marker.attrs.gate === 'review',
   );
   const recorded = marked.filter((x) =>
-    approvals.some((r) => recordMatches(r, x, ticket)),
+    approvals.some(
+      (r) => recordMatches(r, x, ticket) && approvalFitsPr(r, pr, autonomy),
+    ),
   );
   const unrecorded = marked.length - recorded.length;
   for (const x of marked)
@@ -392,7 +450,37 @@ const CLOSE_OPTION: Escalation['options'][number] = {
   consequence: 'PR は開いたままで、チケットを完了にします。',
 };
 
-function blockedConsult(
+/** 同じ PR で、分身が自分でコンフリクトを直しに戻る回数の上限。ベースブランチが進むたびに試せるが、際限なく繰り返さない */
+export const MAX_CONFLICT_ATTEMPTS = 3;
+
+/**
+ * コンフリクトを自分で直しに戻るときの指示。履歴を書き換えない（rebase、force push をしない）よう、ベースブランチを取り込むマージにする。
+ * エージェントは remote の参照を更新できないので fetch はさせず、着地が取り込んだ origin/<base> の sha を名指しする
+ */
+function conflictDirection(
+  pr: Pick<PullRequest, 'number'>,
+  base: string,
+  baseSha: string,
+) {
+  return `PR #${pr.number} がベースブランチ（${base}）とコンフリクトしていて、マージできません。次の手順で直してください。
+1. 作業ブランチに origin/${base}（${short(baseSha)}）を **マージ**する（\`git merge origin/${base}\`）。rebase はしない。force push もしない（push 済みの履歴は書き換えない）
+2. コンフリクトは、両側（このブランチとベースブランチ）の変更の意図を残して解消する。どちらかを黙って捨てない
+3. このリポジトリの確認（テスト、型、lint など）を動かして通す
+4. マージのコミットを普通にコミットして push する
+解消できないときだけ、先に \`git merge --abort\` で作業用のコピーをマージの途中のままにしないようにしてから、outcome を "escalate" にして、何が食い違っているかを書く`;
+}
+
+/** 試した記録を兼ねる（印の pr と base が、どのコンフリクトを試したかを表す。着地が読む） */
+function conflictComment(
+  pr: Pick<PullRequest, 'number'>,
+  baseBranch: string,
+  baseSha: string,
+): string {
+  return `${marker('conflict', { pr: pr.number, base: baseSha })}
+PR #${pr.number} がベースブランチ（${baseBranch}）とコンフリクトしているので、分身が自分で直します。ベースブランチを作業ブランチにマージして解消し、AI レビューをやり直します。${FOOTER}`;
+}
+
+export function blockedConsult(
   repo: string,
   pr: Pick<PullRequest, 'number'>,
   headline: string,
@@ -413,8 +501,54 @@ function blockedConsult(
   };
 }
 
+/** 承認したコミットと PR の先頭が違う（承認のあとにコミットが増えた、または承認の記録が無い）ときの確認 */
+export function mergeHeadConsult(i: {
+  repo: string;
+  pr: Pick<PullRequest, 'number'>;
+  /** PR の先頭 */
+  head: string;
+  approved: string | undefined;
+  unrecorded: boolean;
+}): LandingResult {
+  const { repo, pr, head, approved, unrecorded } = i;
+  return {
+    kind: 'consult',
+    reason: 'merge_head',
+    escalation: {
+      headline: '承認のあとにコミットが増えています',
+      background: approved
+        ? `AI レビュアーが承認したのは ${short(approved)} ですが、PR の先頭は ${short(head)} に進んでいます。承認していない変更が入っているので、そのままはマージしません。`
+        : unrecorded
+          ? `承認の印はありますが、この端末の承認の記録に無いので、本物か確かめられません。PR の先頭（${short(head)}）は承認済みと言えないので、マージしません。`
+          : `AI レビュアーが承認したコミットが記録されていないので、PR の先頭（${short(head)}）が承認済みか確かめられません。`,
+      question: 'どうしますか？',
+      options: [
+        {
+          label: 'もう一度レビューさせる',
+          consequence: 'レビューからやり直し、今のコミットを承認し直します。',
+        },
+        {
+          label: 'そのまま確認する',
+          consequence: '今の PR の内容を、あなたが見てマージするかを決めます。',
+        },
+      ],
+      recommended: 1,
+      recommended_reason: '承認していない変更が入っているためです。',
+      look_at: [
+        {
+          title: `PR #${pr.number} のコミット`,
+          url: `https://github.com/${repo}/pull/${pr.number}/commits`,
+        },
+      ],
+    },
+  };
+}
+
 /** GitHub に書かれた「マージする」を、マージの許可として読めないとき。同じコミットについて、アプリで答え直してもらう */
-function askInApp(repo: string, head: string | undefined): LandingResult {
+export function askInApp(
+  repo: string,
+  head: string | undefined,
+): LandingResult {
   return {
     kind: 'consult',
     reason: 'merge',
@@ -454,14 +588,22 @@ async function verifyInCleanCheckout(
   fs.mkdirSync(c.verifyRoot, { recursive: true });
   const dir = fs.mkdtempSync(path.join(c.verifyRoot, 'v-'));
   try {
-    await c.git.root(['worktree', 'add', '--detach', dir, sha]);
-    // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）
-    if (c.workflow.hooks.after_create)
-      await c.runScript(c.workflow.hooks.after_create, dir);
-    return await c.runScript(verify, dir);
+    await c.gitLock(() =>
+      c.git.root(['worktree', 'add', '--detach', dir, sha]),
+    );
+    // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）。
+    // 承認したコミットの package.json などを読むので、verify と同じサンドボックスで動かす
+    const after = c.workflow.hooks.after_create;
+    return await c.runSandboxed(
+      [
+        ...(after ? [{ script: after, name: 'after_create' }] : []),
+        { script: verify },
+      ],
+      dir,
+    );
   } finally {
-    await c.git
-      .root(['worktree', 'remove', '--force', dir])
+    await c
+      .gitLock(() => c.git.root(['worktree', 'remove', '--force', dir]))
       .catch((error: unknown) =>
         c.log(
           'error',
@@ -563,43 +705,36 @@ export async function landPullRequest(
     c.approvals,
     ticketId(ref),
     log,
+    pr.number,
+    c.autonomy,
   );
   // 承認は、あのコミットに対するもの。確認で本人が「マージする」と答えたときは、確認が見せたコミットに対するもの
   const approved =
     c.reply?.head ?? (forceReasons.length ? status.head : review?.head);
   if (!approved || status.head !== approved)
-    return {
-      kind: 'consult',
-      reason: 'merge_head',
-      escalation: {
-        headline: '承認のあとにコミットが増えています',
-        background: approved
-          ? `AI レビュアーが承認したのは ${short(approved)} ですが、PR の先頭は ${short(status.head)} に進んでいます。承認していない変更が入っているので、そのままはマージしません。`
-          : unrecorded
-            ? `承認の印はありますが、この端末の承認の記録に無いので、本物か確かめられません。PR の先頭（${short(status.head)}）は承認済みと言えないので、マージしません。`
-            : `AI レビュアーが承認したコミットが記録されていないので、PR の先頭（${short(status.head)}）が承認済みか確かめられません。`,
-        question: 'どうしますか？',
-        options: [
-          {
-            label: 'もう一度レビューさせる',
-            consequence: 'レビューからやり直し、今のコミットを承認し直します。',
-          },
-          {
-            label: 'そのまま確認する',
-            consequence:
-              '今の PR の内容を、あなたが見てマージするかを決めます。',
-          },
-        ],
-        recommended: 1,
-        recommended_reason: '承認していない変更が入っているためです。',
-        look_at: [
-          {
-            title: `PR #${pr.number} のコミット`,
-            url: `https://github.com/${ref.repo}/pull/${pr.number}/commits`,
-          },
-        ],
-      },
-    };
+    return mergeHeadConsult({
+      repo: ref.repo,
+      pr,
+      head: status.head,
+      approved,
+      unrecorded: unrecorded > 0,
+    });
+
+  // 本人が先に「マージする」と答え、そのあと分身がコンフリクトを直しただけか（証拠は core/merge-carryover.ts）。
+  // 答えを今読んでいる（reply がある）ときは、答えそのものが許可なので、持ち越しは要らない
+  const carry: Carryover = c.reply
+    ? { applies: false, why: '本人の返答を今読んでいる' }
+    : await carryoverWithAncestry(c, ref, pr.number, approved);
+  // 持ち越しが効いているはずだった（本人の答えを引き継いだ記録がある）のに使わないときだけ、理由を残す。最初の到着では何も言わない
+  if (
+    !carry.applies &&
+    !c.reply &&
+    c.autonomy === 'supervised' &&
+    c.conflicts.some(
+      (r) => r.ticket === ticketId(ref) && r.pr === pr.number && r.approvedBy,
+    )
+  )
+    log('info', `「マージする」の持ち越しは使いません: ${carry.why}`);
 
   const local = (await c.git.ticket(['rev-parse', 'HEAD'])).trim();
   if (local !== approved)
@@ -617,15 +752,83 @@ export async function landPullRequest(
       'コミットしていない変更がある',
       `作業用のコピーに、コミットしていない変更があります（${dirty.slice(0, 10).join('、')}${dirty.length > 10 ? ' など' : ''}）。承認した内容と違うものが混ざっているかもしれないので、マージしません。`,
     );
-  if (status.mergeable !== true)
-    return blockedConsult(
-      ref.repo,
-      pr,
-      status.mergeable === false ? 'マージできない状態' : 'マージできるか不明',
-      status.mergeable === false
-        ? `PR #${pr.number} は、ベースブランチとコンフリクトしているなどで、そのままではマージできません。`
-        : `PR #${pr.number} がマージできるか、GitHub がまだ判定していません。`,
+  if (status.mergeable === false) {
+    const conflictBlocked = (background: string) =>
+      blockedConsult(
+        ref.repo,
+        pr,
+        'マージできない状態',
+        `PR #${pr.number} は、ベースブランチとコンフリクトしているなどで、そのままではマージできません。${background}`,
+      );
+    // assist は PR を出さない任せ方で、PR があるのは本人が作らせたときだけ。本人の知らないところでコードを動かさない
+    if (c.autonomy === 'assist') return conflictBlocked('');
+    const attempts = c.comments.filter(
+      (m) =>
+        m.byTwin &&
+        m.marker?.kind === 'conflict' &&
+        m.marker.attrs.pr === String(pr.number),
     );
+    if (attempts.length >= MAX_CONFLICT_ATTEMPTS)
+      return conflictBlocked(
+        `分身は、この PR のコンフリクトを自分で直しに ${MAX_CONFLICT_ATTEMPTS} 回戻りましたが、まだ直っていません。`,
+      );
+    const base = await tracker.getBranchSha(ref.repo, c.baseBranch);
+    if (attempts.some((m) => m.marker?.attrs.base === base))
+      return conflictBlocked(
+        '分身は一度、自分で直すために実装へ戻りましたが、まだコンフリクトが残っています。',
+      );
+    // エージェントは remote の参照を更新できない。こちらで取り込んでおかないと、古い origin/<base> をマージして試行が無駄になる
+    await c
+      .gitLock(() => c.git.root(['fetch', 'origin', c.baseBranch]))
+      .catch((error: unknown) =>
+        log('error', `fetch できませんでした: ${String(error)}`),
+      );
+    const have = (
+      await c.git.root(['rev-parse', `origin/${c.baseBranch}`]).catch(() => '')
+    ).trim();
+    if (have !== base)
+      return conflictBlocked(
+        `ベースブランチ（${c.baseBranch}）の最新（${short(base)}）を作業用のコピーに取り込めなかったので、分身は直しに戻っていません。`,
+      );
+    // 試した記録は、直す前に書く。書けなければここで落ちるので、記録なしに何度も試すことはない
+    const posted = await tracker.comment(
+      ref,
+      conflictComment(pr, c.baseBranch, base),
+    );
+    // 持ち越しの証拠。いま本人の「マージする」を読んでいるか、前のコンフリクトから持ち越しているときだけ、その返答を引き継ぐ
+    const approvedBy =
+      confirmed && c.reply?.consultationId && c.reply.answerId
+        ? { consultation: c.reply.consultationId, answer: c.reply.answerId }
+        : carry.applies
+          ? { consultation: carry.consultation, answer: carry.answer }
+          : undefined;
+    c.onConflict({
+      ticket: ticketId(ref),
+      pr: pr.number,
+      commentId: posted.id,
+      base,
+      head: status.head,
+      at: new Date((c.now ?? Date.now)()).toISOString(),
+      ...(approvedBy ? { approvedBy } : {}),
+    });
+    return {
+      kind: 'fix',
+      note: conflictDirection(pr, c.baseBranch, base),
+      conflict: true,
+    };
+  }
+  // 判定が終わっていないだけなので、本人には聞かない。同じ兄弟のマージのあとは毎回こうなる。CI 待ちと同じく、次の実行が最初から評価する
+  if (status.mergeable === null) {
+    log(
+      'info',
+      `PR #${pr.number} がマージできるか、GitHub がまだ判定していません。判定が終わるのを待っています`,
+    );
+    return {
+      kind: 'wait',
+      note: 'GitHub の判定を待っています',
+      waitFor: 'mergeable',
+    };
+  }
 
   const verify = workflow.merge.verify;
 
@@ -639,7 +842,7 @@ export async function landPullRequest(
     workflow,
   );
 
-  // 聞くときも、マージするときも ready にする（assist は PR を出す前に聞く決まりなので、本人が決めるまで ready にしない）。
+  // 聞くときも、マージするときも ready にする（assist は PR を出さない任せ方で、PR があるのは本人が作らせたときだけなので、本人が決めるまで ready にしない）。
   // draft の間は CI が飛ばされがちなので、チェックは ready にしたあとに読む
   let draft = status.draft;
   // ready の前に、チェックが 1 件でもあったか（skipped や neutral も）。draft のあいだに飛ばされたチェックの代わりに、ready のあとのチェックが走り出すのが遅れても、「無い」と読まないため
@@ -678,7 +881,7 @@ export async function landPullRequest(
         ? 'CI の結果を待っています。終わってから、もう一度実行してください'
         : 'チェックはありましたが、まだ結果が出ていません（飛ばされたものだけ）。CI が走り出すのを待っています',
     );
-    return { kind: 'wait', note: 'CI の結果を待っています' };
+    return { kind: 'wait', note: 'CI の結果を待っています', waitFor: 'ci' };
   }
 
   const soft = [
@@ -692,7 +895,9 @@ export async function landPullRequest(
   const reviewerNeeds = review?.humanReview !== 'not_needed';
   const humanNeeded = reviewerNeeds || floor.needed || soft.length > 0;
 
-  if (confirmed || (c.autonomy === 'dark' && !humanNeeded)) {
+  // dark の「人が見なくてよい」の判断を、持ち越しもそのまま使う（別の写しを持たない）
+  const byCriteria = !humanNeeded && (c.autonomy === 'dark' || carry.applies);
+  if (confirmed || byCriteria) {
     if (draft)
       return blockedConsult(
         ref.repo,
@@ -738,7 +943,12 @@ export async function landPullRequest(
     await tracker.comment(
       ref,
       mergedComment(pr, approved, {
-        byOwner: confirmed,
+        repo: ref.repo,
+        by: confirmed
+          ? 'owner'
+          : carry.applies
+            ? { approvedHead: carry.approvedHead, head: approved }
+            : 'criteria',
         reviewReason: review?.reason ?? '',
         stat: {
           lines: status.additions + status.deletions,
@@ -752,16 +962,113 @@ export async function landPullRequest(
   }
 
   // 本人に聞く
-  const url = filesUrl(ref.repo, pr.number);
+  return mergeConsult({
+    repo: ref.repo,
+    pr,
+    approved,
+    review,
+    reviewerNeeds,
+    floorReasons: floor.reasons,
+    soft,
+    sure: !humanNeeded,
+    verify,
+    carried: carry.applies,
+  });
+}
+
+/** 本人にマージしてよいかを聞く確認。「マージする」は、本人が答えたあとにだけ動く（shared/reply-policy.ts でも、言葉では選べない） */
+/**
+ * 持ち越しの証拠が揃っても、「本人が見た先頭 + ベースの取り込み」という前提は、履歴が差し替えられていないことに依る。
+ * 作業用のコピーの参照はエージェントが書き換えられるので、GitHub に、本人が見た先頭と取り込んだベースが、今の先頭の祖先かを確かめる。
+ * 比べられなければ（呼び出しの失敗を含む）使わない
+ */
+async function carryoverWithAncestry(
+  c: LandingContext,
+  ref: TicketRef,
+  pr: number,
+  head: string,
+): Promise<Carryover> {
+  const carry = approvedMergeCarryover({
+    autonomy: c.autonomy,
+    ticket: ticketId(ref),
+    pr,
+    owner: c.owner,
+    head,
+    comments: c.comments,
+    consultations: c.consultations,
+    answers: c.answers,
+    conflicts: c.conflicts,
+    approvals: c.approvals,
+    unpushed: c.unpushed,
+    stops: c.stops,
+    now: (c.now ?? Date.now)(),
+    maxAttempts: MAX_CONFLICT_ATTEMPTS,
+  });
+  if (!carry.applies) return carry;
+  try {
+    for (const [what, from] of [
+      ['本人が見た先頭', carry.approvedHead],
+      ...carry.bases.map((b) => ['取り込んだベース', b] as const),
+    ] as const)
+      if ((await c.tracker.compareCommits(ref.repo, from, head)) !== 'ahead')
+        return {
+          applies: false,
+          why: `${what}（${short(from)}）が、今の先頭（${short(head)}）の祖先ではない（履歴が差し替えられたかもしれない）`,
+        };
+  } catch (error) {
+    return {
+      applies: false,
+      why: `履歴のつながりを GitHub に確かめられなかった: ${String(error)}`,
+    };
+  }
+  return carry;
+}
+
+export function mergeConsult(i: {
+  repo: string;
+  pr: Pick<PullRequest, 'number'>;
+  approved: string;
+  review: ReviewInfo | undefined;
+  reviewerNeeds: boolean;
+  floorReasons: string[];
+  soft: string[];
+  /** 人が見なくてよいと、レビュアーも決まりも言っている */
+  sure: boolean;
+  verify: string | undefined;
+  /** 本人が先に「マージする」と答え、そのあと分身がコンフリクトを直した（持ち越しの証拠が揃っている）が、人が見る理由があるので聞く */
+  carried?: boolean;
+}): LandingResult {
+  const {
+    repo,
+    pr,
+    approved,
+    review,
+    reviewerNeeds,
+    floorReasons,
+    soft,
+    sure,
+    verify,
+    carried,
+  } = i;
+  const url = filesUrl(repo, pr.number);
   const reviewerReason = review
     ? review.reason || 'AI レビュアーが人の確認を求めました'
     : 'AI レビューの判定が見つかりません';
   const why = [
     ...(reviewerNeeds ? [reviewerReason] : []),
-    ...floor.reasons,
+    ...floorReasons,
     ...soft,
   ];
-  const sure = !humanNeeded;
+  const lookAt = [
+    ...(review?.lookAt ?? []).map((p) => ({
+      title: `${p.file}${p.lines ? `（${p.lines}）` : ''}: ${p.why}`,
+      url,
+    })),
+    // 背景が先頭の理由を書いているときは、残りだけ（同じ文を続けて出さない）
+    ...[...floorReasons, ...soft]
+      .slice(reviewerNeeds ? 0 : 1)
+      .map((title) => ({ title, url })),
+  ];
   return {
     kind: 'consult',
     reason: 'merge',
@@ -769,9 +1076,13 @@ export async function landPullRequest(
     escalation: {
       headline: `PR #${pr.number} をマージしてよいか`,
       background: `${
+        carried
+          ? '先に「マージする」と答えていただきましたが、そのあと分身がコンフリクトを解消して、PR の先頭が変わりました。新しい先頭は、もう一度確かめる必要があります。'
+          : ''
+      }${
         sure
           ? `AI レビュアーは「人が見なくてよい」と判断し（${review?.reason ?? ''}）、変更の大きさも基準内でした。任せ方の設定で、マージの前に聞くことになっています。`
-          : `分身は、人が見たほうがよいと判断しました。${why[0]}${why.length > 1 ? `。ほかの理由は、見てほしいものに書きました。` : ''}`
+          : `${HUMAN_NEEDED_LEAD}${why[0]}${why.length > 1 ? `。ほかの理由は、見てほしいものに書きました。` : ''}`
       }${verify ? `マージの前の確認（${verify}）は、PR のコードを動かすので、「マージする」と答えたあとに動かします。` : ''}`,
       question: 'この PR をマージしてよいですか？',
       options: [
@@ -792,16 +1103,10 @@ export async function landPullRequest(
             recommended_reason:
               '人が見るべき理由があるので、勧める案はありません。見てほしいところを開いて決めてください。',
           }),
-      look_at: [
-        ...(review?.lookAt ?? []).map((p) => ({
-          title: `${p.file}${p.lines ? `（${p.lines}）` : ''}: ${p.why}`,
-          url,
-        })),
-        ...[...floor.reasons, ...soft].map((title) => ({ title, url })),
-        ...(!sure || (review?.lookAt.length ?? 0) > 0
-          ? []
-          : [{ title: `PR #${pr.number} の変更`, url }]),
-      ],
+      // 理由が背景だけのときも、PR を開く入口は残す
+      look_at: lookAt.length
+        ? lookAt
+        : [{ title: `PR #${pr.number} の変更`, url }],
     },
   };
 }
@@ -810,15 +1115,22 @@ function mergedComment(
   pr: Pick<PullRequest, 'number' | 'url'>,
   sha: string,
   why: {
-    byOwner: boolean;
+    repo: string;
+    /** carried: 持ち越し。本人が承認した先頭と、マージする先頭（あとで差分を辿るため） */
+    by: 'owner' | 'criteria' | { approvedHead: string; head: string };
+    /** レビュアー（エージェント）が書いた理由。コメントの印から読み戻した、無害化していない値 */
     reviewReason: string;
     stat: DiffStat;
     verified: string;
   },
 ): string {
-  const reason = why.byOwner
-    ? 'あなたの返答（マージする）に従いました。'
-    : `人の確認は要らないと判断しました。AI レビュアー: ${why.reviewReason}。変更は ${why.stat.lines} 行・${why.stat.files} ファイルで、人が見る決まりのパスには当たりません。確認: ${why.verified}。`;
+  const criteria = `人の確認は要らないと判断しました。AI レビュアー: ${sanitizeLine(why.reviewReason, { repo: why.repo, max: 400 })}。変更は ${why.stat.lines} 行・${why.stat.files} ファイルで、人が見る決まりのパスには当たりません。確認: ${why.verified}。`;
+  const reason =
+    why.by === 'owner'
+      ? 'あなたの返答（マージする）に従いました。'
+      : why.by === 'criteria'
+        ? criteria
+        : `あなたが先に「マージする」と答え、そのあと分身がコンフリクトを解消しました。もう一度は聞かず、人が見なくてよいときと同じ基準で決めました。${criteria}\n- あなたが承認した先頭: ${short(why.by.approvedHead)}。そのあとの変更: https://github.com/${why.repo}/compare/${why.by.approvedHead}...${why.by.head}`;
   return `${marker('merged', { pr: pr.number, sha })}
 ### マージしました
 
@@ -828,11 +1140,14 @@ PR #${pr.number}（${pr.url}）を ${short(sha)} で squash マージしまし�
 
 /** マージ後に作業用のコピーを片付ける。失敗してもマージは済んでいるので、記録だけして続ける */
 async function cleanup(
-  c: Pick<LandingContext, 'ref' | 'branch' | 'workspaces' | 'exec' | 'log'>,
+  c: Pick<
+    LandingContext,
+    'ref' | 'branch' | 'workspaces' | 'gitLock' | 'exec' | 'log'
+  >,
 ): Promise<void> {
   try {
     const root = await c.workspaces.rootClone(c.ref.repo);
-    await c.exec('hop', ['rm', c.branch], { cwd: root });
+    await c.gitLock(() => c.exec('hop', ['rm', c.branch], { cwd: root }));
     c.log('info', '作業用のコピーを片付けました');
   } catch (error) {
     c.log('error', `作業用のコピーを片付けられませんでした: ${String(error)}`);
@@ -841,9 +1156,13 @@ async function cleanup(
 
 /** その sha のマージを、分身が本人の許可のもとで行ったと言える記録があるか。承認の記録か、アプリで答えたマージの確認 */
 function mergeRecorded(
-  c: Pick<LandingContext, 'approvals' | 'consultations' | 'answers'>,
+  c: Pick<
+    LandingContext,
+    'approvals' | 'consultations' | 'answers' | 'autonomy'
+  >,
   ticket: string,
   sha: string,
+  pr: number,
 ): boolean {
   if (
     c.approvals.some(
@@ -851,7 +1170,8 @@ function mergeRecorded(
         r.ticket === ticket &&
         r.gate === 'review' &&
         r.verdict === 'approve' &&
-        r.head === sha,
+        r.head === sha &&
+        approvalFitsPr(r, pr, c.autonomy),
     )
   )
     return true;
@@ -884,8 +1204,10 @@ export async function recordMergeIfMissed(
     | 'comments'
     | 'tracker'
     | 'workspaces'
+    | 'gitLock'
     | 'exec'
     | 'approvals'
+    | 'autonomy'
     | 'consultations'
     | 'answers'
     | 'log'
@@ -904,7 +1226,10 @@ export async function recordMergeIfMissed(
   const pr = pullRequests.find((p) => p.state === 'merged');
   if (!pr) return 'none';
   const { head, base } = await c.tracker.getPull(c.ref.repo, pr.number);
-  if (base !== c.baseBranch || !mergeRecorded(c, ticketId(c.ref), head)) {
+  if (
+    base !== c.baseBranch ||
+    !mergeRecorded(c, ticketId(c.ref), head, pr.number)
+  ) {
     c.log(
       'info',
       `PR #${pr.number} はマージ済みですが、分身のマージとは確かめられません（マージ先 ${base}、コミット ${short(head)}${base === c.baseBranch ? '、承認とマージの確認の記録が無い' : `、設定のベースブランチは ${c.baseBranch}`}）。人が別の場所でマージしたものとして、マージの印は書きません`,

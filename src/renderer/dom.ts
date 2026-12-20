@@ -44,25 +44,44 @@ export function errorText(error: unknown): string {
   );
 }
 
-/** 線のアイコン（16px、線の太さ 1.5、色は文字の色）。lucide の chevron-left */
-export function chevronLeft(): SVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  for (const [k, v] of Object.entries({
-    class: 'icon',
-    width: '16',
-    height: '16',
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '1.5',
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-    'aria-hidden': 'true',
-  }))
-    svg.setAttribute(k, v);
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'm15 18-6-6 6-6');
-  svg.append(path);
-  return svg;
+/** 開いているか・閉じているかの記憶。描き直しても、本人が開閉したものを保つ（キーは「チケット:場所」） */
+export type OpenState = Map<string, boolean>;
+
+/** `<details>`。本人が開閉したら state に残し、作り直したときはそれに合わせる。まだ触っていなければ initial */
+export function rememberedDetails(
+  state: OpenState,
+  key: string,
+  initial: boolean,
+  props: Partial<Record<string, string | boolean>>,
+  ...children: Parameters<typeof el>[2][]
+): HTMLDetailsElement {
+  const node = el(
+    'details',
+    {
+      ...props,
+      open: state.get(key) ?? initial,
+      // 作ったときに出る toggle は、記憶と同じなので何もしない
+      ontoggle: () => {
+        if (node.open !== (state.get(key) ?? initial))
+          state.set(key, node.open);
+      },
+    },
+    ...children,
+  );
+  return node;
+}
+
+/** 面を描き直したあと、触っていたものにフォーカスを戻す（使い回した欄はそのもの、作り直した見出しは同じキーのもの） */
+export function restoreFocus(
+  root: HTMLElement,
+  active: HTMLElement | undefined,
+) {
+  if (!active) return;
+  const key = active.dataset.key;
+  const target = active.isConnected
+    ? active
+    : key
+      ? root.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
+      : null;
+  target?.focus({ preventScroll: true });
 }

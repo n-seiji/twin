@@ -62,10 +62,10 @@ describe('TwinService.answerTicket', () => {
     expect(log.comments).toEqual([]);
   });
 
-  it('別のチケットを実行中なら、コメントを書く前に断る', async () => {
+  it('同じチケットが実行中なら、コメントを書く前に断る', async () => {
     const { tracker, log } = fakeTracker();
     const service = make(tracker);
-    await service.runTicket('me/app#2', auth);
+    await service.runTicket('me/app#1', auth);
     await expect(
       service.answerTicket('me/app#1', '2 で', auth),
     ).rejects.toThrow('実行中');
@@ -83,23 +83,25 @@ describe('TwinService.answerTicket', () => {
       service.answerTicket('me/app#1', '2 で', auth),
     ).rejects.toThrow('500');
     expect(log.started).toBe(0);
-    expect((await service.runState()).running).toBeUndefined();
+    expect((await service.runState()).active).toEqual([]);
     // 枠が空いているので、そのまま再送できる
     await expect(
       service.answerTicket('me/app#1', '2 で', auth),
     ).rejects.toThrow('500');
   });
 
-  it('投稿の待ち中に別の実行が割り込めない（コメントだけ書かれて実行が断られることがない）', async () => {
+  it('投稿の待ち中に同じチケットの実行が割り込めない（コメントだけ書かれて実行が断られることがない）', async () => {
     let release!: () => void;
     const { tracker, log } = fakeTracker({
       comment: () => new Promise((r) => (release = () => r({}))),
     });
     const service = make(tracker);
     const answering = service.answerTicket('me/app#1', '2 で', auth);
-    await expect(service.runTicket('me/app#2', auth)).rejects.toThrow('実行中');
+    await expect(service.runTicket('me/app#1', auth)).rejects.toThrow('実行中');
     release();
-    expect((await answering).running).toBe('me/app#1');
+    expect((await answering).active).toEqual([
+      { ticket: 'me/app#1', phase: 'running' },
+    ]);
     expect(log.comments).toEqual(['2 で']);
   });
 
@@ -108,8 +110,9 @@ describe('TwinService.answerTicket', () => {
     const service = make(tracker);
     const state = await service.answerTicket('me/app#1', ' 2 で ', auth);
     expect(log.comments).toEqual(['2 で']);
-    expect(state.running).toBe('me/app#1');
-    expect(states.at(-1)?.running).toBe('me/app#1');
+    const running = [{ ticket: 'me/app#1', phase: 'running' }];
+    expect(state.active).toEqual(running);
+    expect(states.at(-1)?.active).toEqual(running);
   });
 });
 
@@ -145,6 +148,7 @@ describe('TwinService.answerTicket の記録（I-1b）', () => {
           id: 55,
           author: 'me',
           byTwin: true,
+          body: '',
           marker: { kind: 'escalation', attrs: { reason: 'merge' } },
           createdAt: '2026-12-01T00:00:01Z',
         },
@@ -207,12 +211,14 @@ describe('TwinService.answerTicket は、最新でない確認への答えを断
       id: 55,
       author: 'me',
       byTwin: true,
+      body: '',
       marker: { kind: 'escalation', attrs: { reason: 'agent' } },
     },
     {
       id: 60,
       author: 'me',
       byTwin: true,
+      body: '',
       marker: { kind: 'escalation', attrs: { reason: 'merge' } },
     },
   ];
@@ -233,7 +239,7 @@ describe('TwinService.answerTicket は、最新でない確認への答えを断
       service.answerTicket('me/app#1', '1', auth, 55),
     ).rejects.toThrow('新しい確認');
     expect(log.comments).toEqual([]);
-    expect((await service.runState()).running).toBeUndefined();
+    expect((await service.runState()).active).toEqual([]);
   });
 
   it('最新の確認なら通す', async () => {
@@ -252,7 +258,7 @@ describe('TwinService.getTicket', () => {
   });
 });
 
-describe('TwinService.ticketHeadline', () => {
+describe('TwinService.ticketAsk', () => {
   const body = `<!-- twin:escalation id=e-1 reason=agent -->
 ### 判断をお願いします
 
@@ -262,10 +268,10 @@ describe('TwinService.ticketHeadline', () => {
 どちらにしますか？
 
 #### 選択肢
-1. セッション
+1. セッション（推奨）
 2. トークン`;
 
-  it('Issue のコメントだけを読み、いまの相談の見出しを返す（PR などは読まない）', async () => {
+  it('Issue のコメントだけを読み、いまの相談の見出しとおすすめを返す（PR などは読まない）', async () => {
     const calls: string[] = [];
     const { tracker } = fakeTracker();
     const service = make({
@@ -290,20 +296,23 @@ describe('TwinService.ticketHeadline', () => {
         return never();
       },
     } as unknown as Tracker);
-    await expect(service.ticketHeadline('me/app#1')).resolves.toBe(
-      '認証方式をどちらにするか',
-    );
+    await expect(service.ticketAsk('me/app#1')).resolves.toEqual({
+      headline: '認証方式をどちらにするか',
+      recommended: 'セッション',
+    });
     expect(calls).toEqual(['getComments']);
   });
 
   it('相談が無ければ空', async () => {
     const { tracker } = fakeTracker();
-    await expect(make(tracker).ticketHeadline('me/app#1')).resolves.toBe('');
+    await expect(make(tracker).ticketAsk('me/app#1')).resolves.toEqual({
+      headline: '',
+    });
   });
 
   it('設定に無い repo は読まない', async () => {
     const { tracker } = fakeTracker();
-    await expect(make(tracker).ticketHeadline('other/repo#1')).rejects.toThrow(
+    await expect(make(tracker).ticketAsk('other/repo#1')).rejects.toThrow(
       '設定の repos にありません',
     );
   });
@@ -332,11 +341,79 @@ describe('TwinService.setTicketKind', () => {
     const { tracker, log } = fakeTracker();
     const service = make({
       ...tracker,
-      getTicket: async () => ({ id: 'me/app#1' }),
+      getTicket: async () => ({ id: 'me/app#1', labels: [] }),
       setKind: tracker.setKind,
     } as unknown as Tracker);
     await service.setTicketKind('me/app#1', 'investigation');
     expect(log.kinds).toEqual(['investigation']);
+  });
+});
+
+describe('TwinService.setTicketPriority', () => {
+  const withTickets = () => {
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-pri-')),
+    );
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const tracker = {
+      listTickets: async () => [
+        { id: 'me/app#1', repo: 'me/app', kind: 'bug' },
+      ],
+      getTicket: async () => ({ id: 'me/app#1', repo: 'me/app' }),
+      getComments: async () => [],
+      listPullRequests: async () => ({ pullRequests: [], errors: [] }),
+      viewer: async () => 'me',
+      listBranchFiles: async () => [],
+    } as unknown as Tracker;
+    const service = new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      { tracker, workspaces: {} as Workspaces },
+    );
+    return service;
+  };
+
+  it('本人の変更を記録して、一覧のチケットに付く', async () => {
+    const service = withTickets();
+    const set = await service.setTicketPriority('me/app#1', {
+      urgent: true,
+      important: false,
+    });
+    expect(set).toMatchObject({ urgent: true, important: false, by: 'owner' });
+    expect((await service.listTickets())[0]?.priority).toMatchObject({
+      urgent: true,
+      by: 'owner',
+    });
+  });
+
+  it('Issue の URL で渡されても、owner/repo#番号の形で記録する', async () => {
+    const service = withTickets();
+    await service.setTicketPriority('https://github.com/me/app/issues/1', {
+      urgent: true,
+      important: true,
+    });
+    expect((await service.listTickets())[0]?.priority).toMatchObject({
+      urgent: true,
+      important: true,
+      by: 'owner',
+    });
+  });
+
+  it('真偽値でないもの、設定に無い repo は断る', async () => {
+    const service = withTickets();
+    await expect(
+      service.setTicketPriority('me/app#1', {
+        urgent: 'x',
+        important: true,
+      } as never),
+    ).rejects.toThrow('急ぎと大事');
+    await expect(
+      service.setTicketPriority('other/repo#1', {
+        urgent: true,
+        important: true,
+      }),
+    ).rejects.toThrow('設定の repos にありません');
   });
 });
 
@@ -366,5 +443,75 @@ describe('TwinService.adoptTicket', () => {
     const { service, adopted } = adoptWith('me');
     await service.adoptTicket('me/app#1');
     expect(adopted).toHaveLength(1);
+  });
+});
+
+describe('TwinService.closeTicket / releaseTicket', () => {
+  /** 閉じる・やめるが tracker に渡したものを記録する */
+  const lifecycleTracker = () => {
+    const log = { closed: [] as string[], released: 0 };
+    const tracker = {
+      ...fakeTracker().tracker,
+      getTicket: async () => ({ id: 'me/app#1', labels: [] }),
+      closeIssue: async (_t: unknown, reason: string) => {
+        log.closed.push(reason);
+        return { state: 'closed' };
+      },
+      release: async () => {
+        log.released++;
+        return { labels: [] };
+      },
+    } as unknown as Tracker;
+    return { tracker, log };
+  };
+
+  it('実行していなければ、理由をつけて閉じる', async () => {
+    const { tracker, log } = lifecycleTracker();
+    await make(tracker).closeTicket('me/app#1', 'not_planned');
+    expect(log.closed).toEqual(['not_planned']);
+  });
+
+  it('知らない理由では閉じない', async () => {
+    const { tracker, log } = lifecycleTracker();
+    await expect(
+      make(tracker).closeTicket('me/app#1', 'duplicate' as never),
+    ).rejects.toThrow('理由');
+    expect(log.closed).toEqual([]);
+  });
+
+  it('実行していなければ、任せるのをやめる', async () => {
+    const { tracker, log } = lifecycleTracker();
+    await make(tracker).releaseTicket('me/app#1');
+    expect(log.released).toBe(1);
+  });
+
+  it('実行中のチケットは、閉じることも任せるのをやめることもできない', async () => {
+    const { tracker, log } = lifecycleTracker();
+    // 実行が途中で落ちて枠が空かないよう、実行は最初の読み込みで止まったままにする
+    const stuck = { getTicket: never } as unknown as Tracker;
+    const service = make({
+      ...tracker,
+      getTicket: never,
+      withKinds: () => stuck,
+    } as unknown as Tracker);
+    await service.runTicket('me/app#1', auth);
+    await expect(service.closeTicket('me/app#1', 'completed')).rejects.toThrow(
+      '実行中か順番待ち',
+    );
+    await expect(service.releaseTicket('me/app#1')).rejects.toThrow(
+      '実行中か順番待ち',
+    );
+    expect(log).toEqual({ closed: [], released: 0 });
+  });
+
+  it('設定に無い repo は触らない', async () => {
+    const { tracker, log } = lifecycleTracker();
+    await expect(
+      make(tracker).closeTicket('other/repo#1', 'completed'),
+    ).rejects.toThrow('設定の repos にありません');
+    await expect(make(tracker).releaseTicket('other/repo#1')).rejects.toThrow(
+      '設定の repos にありません',
+    );
+    expect(log).toEqual({ closed: [], released: 0 });
   });
 });
