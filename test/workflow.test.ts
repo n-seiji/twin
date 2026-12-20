@@ -4,9 +4,22 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TwinHome, normalizeConfig } from '../src/core/home';
 import { DEFAULT_ROUTES } from '../src/core/domain';
-import { parseWorkflow, renderTemplate } from '../src/core/workflow';
+import { matchesGlob } from '../src/core/landing';
+import {
+  DEFAULT_SENSITIVE_PATHS,
+  parseWorkflow,
+  renderTemplate,
+} from '../src/core/workflow';
 
 describe('WORKFLOW.md', () => {
+  it('先頭に BOM があっても、front matter を読む', () => {
+    const wf = parseWorkflow(
+      '\uFEFF---\nhooks:\n  after_create: mise install\n---\n本文',
+      'WORKFLOW.md',
+    );
+    expect(wf.hooks.after_create).toBe('mise install');
+  });
+
   it('設定と本文を読み、未知のキーは無視する', () => {
     const wf = parseWorkflow(
       `---
@@ -73,6 +86,8 @@ routes:
     expect(wf.warnings).toHaveLength(2);
     expect(wf.warnings[0]).toContain('routes.bug');
     expect(wf.warnings[1]).toContain('routes.docs');
+    expect(wf.ignoredRoutes.map((i) => i.kind)).toEqual(['bug', 'docs']);
+    expect(wf.ignoredRoutes.every((i) => i.reason)).toBe(true);
   });
 
   it('テンプレートの未知の変数はエラー', async () => {
@@ -103,4 +118,85 @@ describe('TWIN_HOME', () => {
     expect(c.claude.monthly_budget_usd).toBe(100);
     expect(c.defaults.base_branch).toBe('develop');
   });
+});
+
+describe('WORKFLOW.md の merge', () => {
+  it('何も書かなければ、既定の上限と、触れたら人が見るパスの一覧になる', () => {
+    const { merge } = parseWorkflow('本文', 'x');
+    expect(merge.max_lines).toBe(200);
+    expect(merge.max_files).toBe(10);
+    expect(merge.verify).toBeUndefined();
+    expect(merge.sensitive_paths).toContain('src/core/guard.ts');
+    expect(merge.sensitive_paths).toContain('**/migrations/**');
+  });
+
+  it.each([
+    'src/core/tracker.ts',
+    'src/core/workspace-checks.ts',
+    'src/core/env.ts',
+    'src/core/home.ts',
+    'src/core/service.ts',
+    'src/core/redact.ts',
+    'src/main.ts',
+    'src/main/secrets.ts',
+    'src/preload.ts',
+    '.mise.toml',
+    'tools/mise.toml',
+    'tsconfig.json',
+    'tsconfig.build.json',
+    'vitest.config.mts',
+    'vite.renderer.config.mts',
+    'forge.config.mts',
+  ])('人が見る既定のパスに入っている: %s', (file) => {
+    const { merge } = parseWorkflow('', 'x');
+    expect(
+      merge.sensitive_paths.some((pattern) => matchesGlob(file, pattern)),
+    ).toBe(true);
+  });
+
+  it('上限、パスの一覧、確かめるコマンドを上書きできる。型が違うものは既定のまま', () => {
+    const wf = parseWorkflow(
+      `---
+merge:
+  max_lines: 50
+  max_files: oops
+  sensitive_paths: [infra/**]
+  verify: mise run check
+---
+`,
+      'x',
+    );
+    expect(wf.merge).toEqual({
+      max_lines: 50,
+      max_files: 10,
+      sensitive_paths: [...DEFAULT_SENSITIVE_PATHS, 'infra/**'],
+      verify: 'mise run check',
+    });
+  });
+
+  it('sensitive_paths は既定に足すだけで、置き換えない（空にしても既定は残る）', () => {
+    const add = parseWorkflow(
+      '---\nmerge:\n  sensitive_paths: [infra/**]\n---\n',
+      'x',
+    );
+    expect(add.merge.sensitive_paths).toContain('src/core/guard.ts');
+    expect(add.merge.sensitive_paths).toContain('infra/**');
+    const empty = parseWorkflow(
+      '---\nmerge:\n  sensitive_paths: []\n---\n',
+      'x',
+    );
+    expect(empty.merge.sensitive_paths).toEqual(DEFAULT_SENSITIVE_PATHS);
+  });
+
+  it.each(['.nan', '.inf', '-.inf', '0', '-5', '"200"'])(
+    'max_lines と max_files は有限の正の数だけ。%s は既定にする',
+    (v) => {
+      const wf = parseWorkflow(
+        `---\nmerge:\n  max_lines: ${v}\n  max_files: ${v}\n---\n`,
+        'x',
+      );
+      expect(wf.merge.max_lines).toBe(200);
+      expect(wf.merge.max_files).toBe(10);
+    },
+  );
 });

@@ -131,6 +131,48 @@ describe('調査（noDelivery）は、書き方を変えても届けられない
 
   it('調査でなければ、これらはこれまでどおり（delivery の規則は掛からない）', () => {
     expect(bash('git -C . commit -m x').behavior).toBe('allow');
-    expect(bash('gh pr comment 3 -b hi').behavior).toBe('allow');
+    expect(bash('gh pr edit 3 --title hi').behavior).toBe('allow');
+    // PR のコメントは Issue のコメントと同じで、分身の印を偽造できる。調査でなくても止める
+    expect(bash('gh pr comment 3 -b hi').behavior).toBe('deny');
+  });
+});
+
+describe('レビュアーが実際に使った読み取りの git', () => {
+  const ro: GuardContext = {
+    workspace: '/w/app',
+    baseBranch: 'main',
+    readOnly: true,
+  };
+  it.each([
+    'git fetch -q origin 2>&1 | tail -2; git log --oneline origin/main..HEAD; git diff origin/main...HEAD',
+    'git -C /w/app diff origin/main...HEAD',
+    'git fetch origin main',
+    'pnpm vitest run test/board.test.ts 2>&1 | tail -6',
+    'pnpm vitest',
+    'pnpm exec vitest run test/a.test.ts',
+  ])('通す: %s', (command) => {
+    expect(decide('Bash', { command }, ro).behavior).toBe('allow');
+  });
+  it.each([
+    'git -C /w/app commit -am x',
+    'git fetch origin main:main',
+    'git fetch origin +refs/heads/x:refs/remotes/origin/main',
+    'git -C /elsewhere diff',
+    'git fetch --upload-pack=./x origin',
+    // vitest の名前に似た別のパッケージ、npx（取得して動かす）、書き込みになる引数
+    'npx vitest run',
+    'npx vitest-evil',
+    'pnpm vitest-evil',
+    'pnpm vitest@1 run',
+    'pnpm exec vitest-evil',
+    'pnpm vitest run -u',
+    'pnpm vitest run --update',
+    'pnpm vitest run --outputFile=out.json',
+    'pnpm vitest run --reporter=junit --outputFile out.xml',
+    'pnpm vitest run --reporter ./evil.js',
+    'pnpm exec vitest run --config ./evil.config.ts',
+    'pnpm test -u',
+  ])('断る: %s', (command) => {
+    expect(decide('Bash', { command }, ro).behavior).toBe('deny');
   });
 });

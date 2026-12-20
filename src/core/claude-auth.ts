@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import type { ClaudeLoginStatus } from '../shared/types';
 
 /**
@@ -20,7 +21,7 @@ export function claudeBinaryPath(): string {
   const base = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
   for (const name of [base, `${base}-musl`]) {
     try {
-      return resolver.resolve(`${name}/claude`);
+      return outsideAsar(resolver.resolve(`${name}/claude`));
     } catch {
       // 次の候補へ
     }
@@ -30,11 +31,26 @@ export function claudeBinaryPath(): string {
   );
 }
 
+/**
+ * 配ったアプリでは node_modules が app.asar に入っている。実行ファイルは asar の中からは起動できないので、
+ * パッケージ時に app.asar.unpacked へ出してある（forge.config.mts の asar.unpack）。そちらを指す。
+ */
+export function outsideAsar(file: string): string {
+  return file.replace(
+    `${path.sep}app.asar${path.sep}`,
+    `${path.sep}app.asar.unpacked${path.sep}`,
+  );
+}
+
 /** ターミナル用の装飾（色、リンク）を取り除く */
 export function stripAnsi(text: string): string {
-  return text
-    .replace(/\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '') // OSC 8 のリンク
-    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+  return (
+    text
+      // eslint-disable-next-line no-control-regex -- ESC は意図して照合する
+      .replace(/\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '') // OSC 8 のリンク
+      // eslint-disable-next-line no-control-regex -- ESC は意図して照合する
+      .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+  );
 }
 
 /** `claude auth login` の出力から、ブラウザで開くログインの URL を取り出す */

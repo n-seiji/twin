@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened runtime で Electron が動くのに要る権利だけを付ける。
+  @electron/osx-sign 2.7.2 の既定（node_modules/@electron/osx-sign/entitlements/default.darwin.plist と、
+  Helper 用の default.darwin.gpu.plist、default.darwin.renderer.plist）にある、実行に関わる権利は allow-jit だけ。
+  同じ既定の camera / audio-input / location / photos-library は hardened runtime のリソースアクセス用、
+  bluetooth / usb / print は sandbox 用。twin はどれも使わないので付けない（使うようになったら足す）。
+  default.darwin.plugin.plist の allow-unsigned-executable-memory と disable-library-validation は
+  (Plugin) Helper だけの権利で、twin は plugin を使わないので付けない。
+-->
+<plist version="1.0">
+  <dict>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+  </dict>
+</plist>

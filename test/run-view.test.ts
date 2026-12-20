@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  liveLine,
   describeAction,
-  firstLines,
   parseCommentBody,
-  summarizeRun,
+  currentActivity,
 } from '../src/renderer/run-view';
 import type { RunEvent } from '../src/shared/types';
 
@@ -20,19 +20,19 @@ const ev = (
   at: new Date(2026, 0, 1, 0, 0, n++).toISOString(),
 });
 
-describe('summarizeRun', () => {
+describe('currentActivity', () => {
   it('イベントが無ければ何も返さない', () => {
-    expect(summarizeRun([])).toEqual({ current: undefined, stages: [] });
+    expect(currentActivity([])).toBeUndefined();
   });
 
   it('いま考えていることは最新の agent の文、直後の tool が操作になる', () => {
-    const r = summarizeRun([
+    const r = currentActivity([
       ev('agent', '最初の考え', 'problem'),
       ev('tool', 'Read a.ts', 'problem'),
       ev('agent', '次の考え', 'problem'),
       ev('tool', 'Bash pnpm test', 'problem'),
     ]);
-    expect(r.current).toEqual({
+    expect(r).toEqual({
       stage: 'problem',
       thought: '次の考え',
       action: 'Bash pnpm test',
@@ -40,41 +40,32 @@ describe('summarizeRun', () => {
   });
 
   it('考えの後に tool が無ければ操作は無い', () => {
-    const r = summarizeRun([
+    const r = currentActivity([
       ev('agent', '前の考え', 'problem'),
       ev('tool', 'Read a.ts', 'problem'),
       ev('agent', '今の考え', 'problem'),
     ]);
-    expect(r.current?.thought).toBe('今の考え');
-    expect(r.current?.action).toBeUndefined();
-  });
-
-  it('stage が同じ連続したイベントを順にまとめる', () => {
-    const r = summarizeRun([
-      ev('stage', 'problem を進めます', 'problem'),
-      ev('agent', 'a', 'problem'),
-      ev('stage', 'AI レビュー', 'selection'),
-      ev('tool', 'Read x', 'selection'),
-      ev('info', '再開', 'problem'),
-    ]);
-    expect(r.stages.map((g) => [g.stage, g.entries.length])).toEqual([
-      ['problem', 2],
-      ['selection', 2],
-      ['problem', 1],
-    ]);
-  });
-
-  it('stage が無いイベントも 1 つのまとまりになる', () => {
-    const r = summarizeRun([ev('info', 'はじめ'), ev('info', '続き')]);
-    expect(r.stages).toHaveLength(1);
-    expect(r.stages[0]?.stage).toBeUndefined();
+    expect(r?.thought).toBe('今の考え');
+    expect(r?.action).toBeUndefined();
   });
 
   it('入力の配列を書き換えない', () => {
     const input = [ev('agent', 'a', 'problem')];
     const copy = [...input];
-    summarizeRun(input);
+    currentActivity(input);
     expect(input).toEqual(copy);
+  });
+});
+
+describe('liveLine（いま何をしているか）', () => {
+  it('考えていることがあればそれ、無ければ操作の言い方、何も無ければ作業中', () => {
+    expect(liveLine([ev('agent', '設計を読んでいます', 'problem')])).toBe(
+      '設計を読んでいます',
+    );
+    expect(liveLine([ev('tool', 'Bash pnpm test', 'problem')])).toBe(
+      'コマンドを実行しています',
+    );
+    expect(liveLine([])).toBe('作業しています');
   });
 });
 
@@ -129,12 +120,16 @@ describe('parseCommentBody', () => {
     ]);
   });
 
-  it('# から #### までを見出しにする', () => {
-    expect(parseCommentBody('# a\n#### 背景\n##### x')).toEqual([
+  it('# から ###### までを見出しにする', () => {
+    expect(
+      parseCommentBody('# a\n#### 背景\n##### x\n###### y\n####### z'),
+    ).toEqual([
       [
         { kind: 'heading', spans: plain('a') },
         { kind: 'heading', spans: plain('背景') },
-        { kind: 'text', spans: plain('##### x') },
+        { kind: 'heading', spans: plain('x') },
+        { kind: 'heading', spans: plain('y') },
+        { kind: 'text', spans: plain('####### z') },
       ],
     ]);
   });
@@ -176,14 +171,5 @@ describe('parseCommentBody', () => {
 
   it('空なら段落は無い', () => {
     expect(parseCommentBody('  \n\n ')).toEqual([]);
-  });
-});
-
-describe('firstLines', () => {
-  it('先頭の n 行だけ返し、切ったかどうかを伝える。空行は数えない', () => {
-    const text = ['a', '', 'b', 'c', 'd'].join('\n');
-    expect(firstLines(text, 3)).toEqual({ text: 'a\n\nb\nc', cut: true });
-    expect(firstLines(text, 10)).toEqual({ text, cut: false });
-    expect(firstLines('', 3)).toEqual({ text: '', cut: false });
   });
 });
