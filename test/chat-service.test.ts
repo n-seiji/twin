@@ -513,7 +513,7 @@ describe('askTwin: 手順の変更の提案', () => {
       'バグ(bug): 課題(problem) → 実装(implementation) → レビュー(review) → 共有(report) → 完了(done)',
     );
     expect(prompt).toContain('記載の修正(docs): 実装(implementation)');
-    expect(prompt).toContain('存在するステージ（この順）');
+    expect(prompt).toContain('存在する段階（この順）');
     expect(prompt).toContain('implementation を含む手順には review も要ります');
     expect(prompt).toContain('手順は done で終わります');
   });
@@ -627,7 +627,7 @@ describe('askTwin: 手順の変更の提案', () => {
       ],
       [
         BLOCK('{"repo":"me/app","kind":"bug","stages":["done"]}'),
-        'done のほかに、実行するステージが 1 つは要ります',
+        'done のほかに、実行する段階が 1 つは要ります',
       ],
     ];
     for (const [block, why] of cases) {

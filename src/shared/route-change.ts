@@ -230,7 +230,7 @@ export function routeConsequences(
     else if (s === 'report')
       lines.push(
         runsMerge(before) && after.includes('implementation')
-          ? '結果共有（⑥）をしなくなります。PR のマージの判断はこのステージの終わりに行うので、分身は PR をマージせず、確認も出しません（PR は開いたままです）。'
+          ? '結果共有（⑥）をしなくなります。PR のマージの判断はこの段階の終わりに行うので、分身は PR をマージせず、確認も出しません（PR は開いたままです）。'
           : (REMOVED.report as string),
       );
     else lines.push(REMOVED[s] as string);
@@ -240,7 +240,7 @@ export function routeConsequences(
     lines.push(mergeStartLine(autonomy));
   if (removed.length)
     lines.push(
-      '外れたステージにいるチケットは、次に動かすとき、手順の次のステージへ進みます。',
+      '外れた段階にいるチケットは、次に動かすとき、手順の次の段階へ進みます。',
     );
   return lines;
 }
