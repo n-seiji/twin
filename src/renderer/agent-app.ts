@@ -38,7 +38,7 @@ export function agentAppSection(): {
   const node = el('div', {});
   clear(
     node,
-    el('h3', {}, '分身用の GitHub App'),
+    el('h2', {}, '分身用の GitHub App'),
     el(
       'p',
       { class: 'muted' },

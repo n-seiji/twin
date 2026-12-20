@@ -202,7 +202,7 @@ export function mountMcp(section: HTMLElement): void {
     el(
       'div',
       { class: 'row between' },
-      el('h2', {}, 'MCP'),
+      el('h2', {}, 'つなぐ道具（MCP）'),
       el(
         'button',
         { type: 'button', class: 'secondary', onclick: refresh },
@@ -232,6 +232,4 @@ export function mountMcp(section: HTMLElement): void {
       ),
     ),
   );
-  status.textContent =
-    '「接続を確かめる」を押すと、つないでいる MCP と接続の状態を表示します';
 }

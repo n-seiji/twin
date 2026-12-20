@@ -1,6 +1,6 @@
 # 開発と実行に必要なツール。`mise install` で揃う。
 [tools]
-node = "26" # LTS（Lithium）
+node = "26.15.1" # LTS（Lithium）。26.15.0 以下には CVE-2026-143945 がある
 pnpm = "12.26.0" # 12.10.0 未満には CVE-2026-145650 などがある。上げるときは修正版か確認する
 gh = "latest"
 ghq = "latest"

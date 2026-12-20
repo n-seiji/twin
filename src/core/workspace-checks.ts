@@ -60,29 +60,36 @@ export function dirtyEscalation(paths: string[]): Escalation {
   };
 }
 
+export function mismatchEscalation(
+  headline: string,
+  background: string,
+): Escalation {
+  return {
+    headline,
+    background,
+    question: 'どうしますか？',
+    options: [
+      {
+        label: '確かめたので、もう一度実行する',
+        consequence: '同じ段階から、レビューをやり直します。',
+      },
+      {
+        label: '直してほしい点を書く',
+        consequence: '書いた内容を持って、同じ段階をやり直します。',
+        needs_input: true,
+        input_hint: '直してほしい点',
+      },
+    ],
+    recommended_reason:
+      '原因によって対応が変わるので、勧める案はありません。作業用のコピーを確かめてください。',
+    look_at: [],
+  };
+}
+
 function mismatch(headline: string, background: string): ReviewBaseCheck {
   return {
     kind: 'consult',
-    escalation: {
-      headline,
-      background,
-      question: 'どうしますか？',
-      options: [
-        {
-          label: '確かめたので、もう一度実行する',
-          consequence: '同じ段階から、レビューをやり直します。',
-        },
-        {
-          label: '直してほしい点を書く',
-          consequence: '書いた内容を持って、同じ段階をやり直します。',
-          needs_input: true,
-          input_hint: '直してほしい点',
-        },
-      ],
-      recommended_reason:
-        '原因によって対応が変わるので、勧める案はありません。作業用のコピーを確かめてください。',
-      look_at: [],
-    },
+    escalation: mismatchEscalation(headline, background),
   };
 }
 
@@ -94,6 +101,8 @@ function mismatch(headline: string, background: string): ReviewBaseCheck {
 export async function checkReviewBase(c: {
   tracker: Tracker;
   git: Gits;
+  /** 共有クローンへの fetch を、同じ repo の別の実行の git 操作と重ねないための鍵 */
+  gitLock: <T>(fn: () => Promise<T>) => Promise<T>;
   repo: string;
   branch: string;
   baseBranch: string;
@@ -139,8 +148,8 @@ export async function checkReviewBase(c: {
       'info',
       `origin/${c.baseBranch}（${short(have)}）が GitHub（${short(remote)}）と違うので、fetch して確かめ直します`,
     );
-    await c.git
-      .root(['fetch', 'origin', c.baseBranch])
+    await c
+      .gitLock(() => c.git.root(['fetch', 'origin', c.baseBranch]))
       .catch((error: unknown) =>
         c.log('error', `fetch できませんでした: ${String(error)}`),
       );

@@ -1,7 +1,14 @@
 import { Liquid } from 'liquidjs';
 import YAML from 'yaml';
-import { TICKET_KINDS, type Stage } from '../shared/types';
-import { DEFAULT_ROUTES, validateRoute, type Routes } from './domain';
+import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
+import type { Stage, TicketKind } from '../shared/types';
+import {
+  DEFAULT_ROUTES,
+  routesOf,
+  validateRoute,
+  withDone,
+  type Routes,
+} from './domain';
 import type { EscalationKind } from './guard';
 import type { Tracker } from './tracker';
 
@@ -9,6 +16,11 @@ import type { Tracker } from './tracker';
  * WORKFLOW.md（仕様書 5.3、Symphony 準拠）。YAML の設定と、リポジトリ固有の指示（Liquid テンプレート）から成る。
  * リポジトリに無ければ既定のものを使う。未知のキーは無視し、テンプレートの未知の変数はエラーにする。
  */
+
+export interface IgnoredRoute {
+  kind: TicketKind;
+  reason: string;
+}
 
 export interface Workflow {
   hooks: { after_create?: string; before_run?: string };
@@ -30,6 +42,8 @@ export interface Workflow {
   routes: Routes;
   /** 読み込み時の警告（無視した routes など） */
   warnings: string[];
+  /** 決まりを守っていないので無視した routes の上書き（画面が言い直せるよう、警告とは別に持つ） */
+  ignoredRoutes: IgnoredRoute[];
   /** リポジトリ固有の指示（テンプレート） */
   template: string;
   /** どこから読んだか */
@@ -110,40 +124,58 @@ export const DEFAULT_WORKFLOW: Workflow = {
   merge: DEFAULT_MERGE,
   routes: DEFAULT_ROUTES,
   warnings: [],
+  ignoredRoutes: [],
   template: '',
   source: '（既定）',
 };
 
-/** routes の上書き。決まりを守らない手順は無視して既定のままにし、警告を返す */
-function parseRoutes(raw: unknown): { routes: Routes; warnings: string[] } {
-  const routes: Routes = { ...DEFAULT_ROUTES };
+/** routes の上書き（キーは definitions.yaml の種類の id）。決まりを守らない手順は無視して既定のままにし、警告を返す */
+function parseRoutes(
+  raw: unknown,
+  kinds: readonly KindDef[],
+): {
+  routes: Routes;
+  warnings: string[];
+  ignored: IgnoredRoute[];
+} {
+  const routes: Routes = routesOf(kinds);
   const warnings: string[] = [];
+  const ignored: IgnoredRoute[] = [];
   const given = (raw ?? {}) as Record<string, unknown>;
-  for (const kind of TICKET_KINDS) {
-    if (!Array.isArray(given[kind])) continue;
-    const route = (given[kind] as unknown[]).map(String) as Stage[];
-    if (route.at(-1) !== 'done') route.push('done');
+  for (const { id: kind, changes } of kinds) {
+    const asked = Object.hasOwn(given, kind) ? given[kind] : undefined;
+    if (!Array.isArray(asked)) continue;
+    const route = withDone((asked as unknown[]).map(String) as Stage[]);
     try {
       validateRoute(route);
+      if (changes === 'none' && route.includes('implementation'))
+        throw new Error(
+          '変更を作らない種類（changes: none）に implementation は入れられません',
+        );
       routes[kind] = route;
     } catch (error) {
-      warnings.push(
-        `WORKFLOW.md の routes.${kind} を無視します: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const reason = error instanceof Error ? error.message : String(error);
+      warnings.push(`WORKFLOW.md の routes.${kind} を無視します: ${reason}`);
+      ignored.push({ kind, reason });
     }
   }
-  return { routes, warnings };
+  return { routes, warnings, ignored };
 }
 
 /** .nan や .inf、0、負の数は、上限として意味が無い（NaN との比較は常に偽で、下限をすり抜ける） */
 const positive = (v: unknown, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
 
-export function parseWorkflow(text: string, source: string): Workflow {
+/** front matter と本文に分ける形。parseWorkflow と、routes だけを書き換える workflow-edit.ts で同じものを使う */
+export const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+
+export function parseWorkflow(
+  text: string,
+  source: string,
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
+): Workflow {
   // BOM があると先頭が --- に合わず、front matter がまるごと黙って無視される
-  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(
-    text.replace(/^\uFEFF/, ''),
-  );
+  const m = FRONT_MATTER.exec(text.replace(/^\uFEFF/, ''));
   const front = (m ? YAML.parse(m[1] ?? '') : {}) as Record<string, any> | null;
   const body = m ? (m[2] ?? '') : text;
   const f = front ?? {};
@@ -164,7 +196,7 @@ export function parseWorkflow(text: string, source: string): Workflow {
               : '/',
         }
       : undefined;
-  const { routes, warnings } = parseRoutes(f.routes);
+  const { routes, warnings, ignored } = parseRoutes(f.routes, kinds);
   return {
     hooks: {
       after_create:
@@ -211,6 +243,7 @@ export function parseWorkflow(text: string, source: string): Workflow {
     },
     routes,
     warnings,
+    ignoredRoutes: ignored,
     template: body.trim(),
     source,
   };
@@ -240,9 +273,14 @@ export function githubWorkflowReader(
 export async function loadWorkflow(
   read: WorkflowReader,
   source = 'WORKFLOW.md',
+  kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): Promise<Workflow> {
   const text = await read();
-  return text === undefined ? DEFAULT_WORKFLOW : parseWorkflow(text, source);
+  if (text === undefined)
+    return kinds === DEFAULT_KINDS
+      ? DEFAULT_WORKFLOW
+      : { ...DEFAULT_WORKFLOW, routes: routesOf(kinds) };
+  return parseWorkflow(text, source, kinds);
 }
 
 const liquid = new Liquid({ strictVariables: true, strictFilters: true });

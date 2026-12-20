@@ -1,18 +1,26 @@
 import type { PullRequest } from '../shared/types';
-import { agoLabel } from './board';
-import { el } from './dom';
-import { firstLines, parseCommentBody, type Span } from './run-view';
+import { agoLabel } from './home';
+import { el, rememberedDetails, type OpenState } from './dom';
+import { parseCommentBody, type Span } from './run-view';
 
 /** コメントや PR の説明の表示。値は必ず textContent で入れる */
 
-const span = (s: Span): Node =>
-  s.kind === 'bold'
-    ? el('strong', {}, s.text)
-    : s.kind === 'code'
-      ? el('code', {}, s.text)
-      : document.createTextNode(s.text);
+/** 文字を Node にする。既定は textNode 1 つ。チャットは、この中でチケットの参照をボタンにする */
+export type TextNodes = (text: string) => Node[];
 
-export function commentBody(text: string): HTMLElement {
+const plainText: TextNodes = (t) => [document.createTextNode(t)];
+
+export function commentBody(
+  text: string,
+  nodes: TextNodes = plainText,
+): HTMLElement {
+  // コードの中は、参照があっても文字のまま
+  const span = (s: Span): Node[] =>
+    s.kind === 'bold'
+      ? [el('strong', {}, ...nodes(s.text))]
+      : s.kind === 'code'
+        ? [el('code', {}, s.text)]
+        : nodes(s.text);
   return el(
     'div',
     { class: 'body' },
@@ -22,15 +30,15 @@ export function commentBody(text: string): HTMLElement {
         { class: 'para' },
         ...blocks.map((b) =>
           b.kind === 'heading'
-            ? el('div', { class: 'c-heading' }, ...b.spans.map(span))
+            ? el('div', { class: 'c-heading' }, ...b.spans.flatMap(span))
             : b.kind === 'item'
               ? el(
                   'div',
                   { class: 'c-item' },
                   el('span', { class: 'c-marker' }, b.marker ?? '•'),
-                  el('span', {}, ...b.spans.map(span)),
+                  el('span', {}, ...b.spans.flatMap(span)),
                 )
-              : el('p', {}, ...b.spans.map(span)),
+              : el('p', {}, ...b.spans.flatMap(span)),
         ),
       ),
     ),
@@ -51,18 +59,11 @@ const PR_CHECKS: Record<PullRequest['checks'], string> = {
   none: '',
 };
 
-/** 相談の中に出すときの、PR の説明を最初から開いて見せる行数 */
-export const PR_EXCERPT_LINES = 12;
+// 相談も面も、読み直しのたびにカードを作り直す。開いた説明が、読んでいる途中で閉じないように覚える
+const bodyOpen: OpenState = new Map();
 
-/** excerptLines があれば、説明を開いたまま先頭のその行数だけ見せる（相談の中の PR 用）。無ければ畳んで全文 */
-export function pullRequestCard(
-  pr: PullRequest,
-  excerptLines?: number,
-): HTMLElement {
-  const excerpt =
-    excerptLines && pr.body.trim()
-      ? firstLines(pr.body, excerptLines)
-      : undefined;
+/** 説明は畳んで出す。相談の中で開いておくと、確定のボタンが何画面も下に下がる */
+export function pullRequestCard(pr: PullRequest): HTMLElement {
   return el(
     'li',
     { class: 'pr' },
@@ -103,16 +104,15 @@ export function pullRequestCard(
         `+${pr.additions} −${pr.deletions} ・ ${pr.changedFiles} ファイル ・ ${agoLabel(pr.updatedAt)}`,
       ),
     ),
-    el(
-      'details',
-      { class: 'pr-body', open: Boolean(excerpt) },
-      el('summary', {}, excerpt ? '説明' : '説明を読む'),
+    rememberedDetails(
+      bodyOpen,
+      pr.url,
+      false,
+      { class: 'pr-body' },
+      el('summary', {}, '説明を読む'),
       pr.body.trim()
-        ? commentBody(excerpt ? excerpt.text : pr.body)
+        ? commentBody(pr.body)
         : el('p', { class: 'muted' }, '説明はありません'),
-      excerpt?.cut
-        ? el('p', { class: 'muted' }, `…（続きは PR #${pr.number} で読めます）`)
-        : null,
     ),
   );
 }

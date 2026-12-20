@@ -76,6 +76,8 @@ describe('gh の認証', () => {
     });
     // gh の設定の場所（~/.config/gh）はサンドボックスの中から読めないので、書ける場所に向ける
     expect(env.GH_CONFIG_DIR).toBe('/tmp/twin-run-x/gh');
+    expect(env.TMPDIR).toBe('/tmp/twin-run-x/tmp');
+    expect(env.CLAUDE_CODE_TMPDIR).toBe('/tmp/twin-run-x/tmp');
     expect(env.npm_config_store_dir).toBe('/tmp/twin-run-x/pnpm-store');
     // pnpm 11 以降は npm_config_ ではなく pnpm_config_ を読む
     expect(env.pnpm_config_store_dir).toBe('/tmp/twin-run-x/pnpm-store');
