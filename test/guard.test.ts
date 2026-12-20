@@ -76,11 +76,81 @@ describe('本人の確認が要る操作（escalation.always）', () => {
   });
 });
 
+describe('外部への送信の見分け', () => {
+  it.each([
+    `mise run check 2>&1 | tail -8; curl -sL https://raw.githubusercontent.com/entireio/cli/main/README.md | grep -nE '^#+ ' | head -20; gh pr view 5 --json body -q .body`,
+    'curl -f https://example.com/health',
+    'echo "see http://example.com" && gh pr view 5 --json title',
+  ])('読むだけの取得は止めない: %s', (command) => {
+    expect(bash(command).behavior).toBe('allow');
+  });
+
+  it.each([
+    'curl -sS https://api.example.com/x --json @a.json',
+    'cat a.json | curl -X PUT https://api.example.com/x -d @-',
+    'FOO=1 wget --method=POST https://api.example.com/x',
+  ])('書き込みは止めて本人に回す: %s', (command) => {
+    expect(bash(command)).toMatchObject({
+      behavior: 'deny',
+      escalation: 'external_send',
+    });
+  });
+});
+
+describe('調査（届けない）', () => {
+  const inv = { ...ctx, noDelivery: true };
+  it.each([
+    'pnpm install && pnpm package',
+    'node -e "console.log(1)"',
+    'pnpm test',
+  ])('確かめるためのコマンドは動かせる: %s', (command) => {
+    expect(bash(command, inv).behavior).toBe('allow');
+  });
+  it.each([
+    'git commit -am wip',
+    'git push -u origin twin/app-1',
+    'gh pr create --draft --fill',
+  ])('コミット・push・PR は断り、本人には回さない: %s', (command) => {
+    const d = bash(command, inv);
+    expect(d.behavior).toBe('deny');
+    expect(d).not.toHaveProperty('escalation');
+  });
+  it('断る理由は、止めている理由（変更を作らない種類か、結果共有か）に合わせて言う', () => {
+    const investigation = bash('git commit -am wip', inv);
+    const report = bash('git commit -am wip', {
+      ...inv,
+      noDeliveryReason: 'report',
+    });
+    expect(JSON.stringify(investigation)).toContain('変更を作らない');
+    expect(JSON.stringify(report)).not.toContain('変更を作らない');
+    expect(JSON.stringify(report)).toContain('結果共有');
+  });
+  it('調査でなければ、コミットと push は止めない', () => {
+    expect(
+      bash('git commit -am x && git push -u origin twin/app-1').behavior,
+    ).toBe('allow');
+  });
+});
+
 describe('履歴の書き換え', () => {
   it.each([
     'git push --force origin twin/app-1',
     'git push --force-with-lease=twin/app-1:abc origin twin/app-1',
+    'git push --force-if-includes origin twin/app-1',
     'git push origin --delete twin/app-1',
+    // refspec の先頭の + は --force と同じ（履歴の差し替え。持ち越しの前提が崩れる）
+    'git push origin +HEAD:twin/app-1',
+    'git push origin +twin/app-1',
+    `git push origin "+HEAD:refs/heads/twin/app-1"`,
+    `git push -u origin twin/app-1 '+HEAD:twin/app-1'`,
+    // git と push のあいだに、git 全体のオプションが入る書き方
+    'git -C /tmp/x push origin +twin/app-1',
+    'git -C /tmp/x push --force origin twin/app-1',
+    'git -c user.name=x push origin +twin/app-1',
+    // ブランチの削除（--delete の短い形と、空の送り元）
+    'git push origin -d twin/app-1',
+    'git push origin :twin/app-1',
+    'git push origin :refs/heads/twin/app-1',
   ])(
     '%s は断るが、本人には回さない（コミットを足せば済むので実行を止めない）',
     (command) => {
@@ -89,6 +159,21 @@ describe('履歴の書き換え', () => {
       expect(d).not.toHaveProperty('escalation');
     },
   );
+  it.each([
+    'git push origin HEAD:twin/app-1',
+    'git push origin twin/app-1',
+    'git push -u origin twin/app-1',
+    'git push origin HEAD:twin/a+b',
+    'git -C /tmp/x push origin twin/app-1',
+    // コメントや次の行の + は、push の引数ではない
+    'git push origin twin/app-1 # +1',
+    'git push origin twin/app-1\necho 1 +2',
+  ])('通常の push は止めない: %s', (command) => {
+    expect(bash(command).behavior).toBe('allow');
+  });
+  it('ブランチ名の中の # はコメントではない（そのあとの --force を見落とさない）', () => {
+    expect(bash('git push origin twin/a#b --force').behavior).toBe('deny');
+  });
 });
 
 describe('Issue への書き込み', () => {
@@ -148,11 +233,29 @@ describe('任せ方（autonomy）', () => {
         .behavior,
     ).toBe('allow');
   });
-  it('dark ではマージを任せるが、main への直接の push とデプロイは止める', () => {
+  it('マージと ready にするのは分身の本体だけ。dark でも、escalateOn が空でも、エージェントには出させない', () => {
+    for (const extra of [
+      { autonomy: 'dark' as const },
+      { autonomy: 'dark' as const, escalateOn: [] },
+      { autonomy: 'supervised' as const, escalateOn: [] },
+    ])
+      for (const command of [
+        'gh pr merge 3 --squash',
+        'gh pr ready 3',
+        'gh api repos/me/app/pulls/3/merge -X PUT -f merge_method=squash',
+        'bash -c "gh pr merge 3"',
+      ])
+        expect(bash(command, { ...ctx, ...extra }).behavior).toBe('deny');
+  });
+  it('dark でも、main への直接の push とデプロイは止める', () => {
     const dark = { ...ctx, autonomy: 'dark' as const };
-    expect(bash('gh pr merge 3 --squash', dark).behavior).toBe('allow');
     expect(bash('git push origin main', dark).behavior).toBe('deny');
     expect(bash('vercel --prod', dark).behavior).toBe('deny');
+  });
+  it('マージの試みは、本人への確認にはせず、断るだけにする（escalateOn が空のとき）', () => {
+    const d = bash('gh pr merge 3', { ...ctx, escalateOn: [] });
+    expect(d).toMatchObject({ behavior: 'deny' });
+    expect('escalation' in d).toBe(false);
   });
 });
 
@@ -201,6 +304,20 @@ describe('MCP の道具', () => {
       'toolu_1',
     );
     expect(r.blocked[0]?.command).toContain('a@example.com');
+  });
+
+  it('確認に回す拒否には 1 から番号を振り、同じ tool_use id は同じ番号。確認に回さない拒否と許可には振らない', () => {
+    const r = createDenialRecorder(ctx, () => {});
+    r.check('mcp__gmail__send_message', { to: 'a@example.com' }, 'toolu_1');
+    r.check('mcp__gmail__send_message', { to: 'b@example.com' }, 'toolu_2');
+    r.check('mcp__gmail__send_message', { to: 'a@example.com' }, 'toolu_1');
+    r.check('Read', { file_path: ctx.workspace + '/x' }, 'toolu_3');
+    expect(r.blocked).toHaveLength(2);
+    expect([1, 2, 3].map((n) => r.numberOf(`toolu_${n}`))).toEqual([
+      1,
+      2,
+      undefined,
+    ]);
   });
 
   it('レビュアーは読み取りだけ通し、書き込みは確認に回さず断る', () => {

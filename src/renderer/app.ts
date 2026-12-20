@@ -1,7 +1,10 @@
 import './style.css';
 import { mountConfig } from './config';
 import { mountMcp } from './mcp';
+import { mountKindEditor } from './kind-editor';
+import { mountProcedure } from './procedure-view';
 import { mountTickets } from './tickets';
+import { readinessProblem } from './readiness';
 import type {
   AuthMode,
   AuthSettingsView,
@@ -11,7 +14,7 @@ import type {
   LoginEvent,
 } from '../shared/types';
 
-// 画面の枠: 上に名前と「設定」、左にチケットの一覧、右に選んだチケット（または設定の画面）。
+// 画面の枠: 左のサイドバーに、ホーム・チケット・手順と任せ方の 3 つの行き先と道具、右に選んだ画面。
 
 const CHECKS: { id: CheckId; title: string }[] = [
   { id: 'tools', title: 'mise で入れたツールを見つけられるか' },
@@ -29,32 +32,57 @@ const STATUS_LABEL: Record<CheckResult['status'], string> = {
   skipped: '省略',
 };
 
+// サイドバーの印。線 1.4px の 16px。色は文字に従う
+const icon = (path: string) =>
+  `<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${path}</svg>`;
+const NAV_ICON = {
+  home: icon(
+    '<path d="M2.5 7 8 2.5 13.5 7v6a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5Z" stroke-linejoin="round"/><path d="M6.5 13.5v-4h3v4"/>',
+  ),
+  tickets: icon(
+    '<path d="M2 5h12M2 11h12"/><circle cx="5" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="10" cy="11" r="1.6" fill="currentColor" stroke="none"/>',
+  ),
+  trust: icon(
+    '<path d="M3 4h10M3 8h10M3 12h10"/><circle cx="6" cy="4" r="1.4" fill="var(--side)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--side)"/><circle cx="5" cy="12" r="1.4" fill="var(--side)"/>',
+  ),
+};
+
 const app = document.getElementById('app') as HTMLDivElement;
 app.innerHTML = `
-  <header class="topbar">
-    <h1>twin</h1>
-    <span class="spacer"></span>
-    <button type="button" id="settingsButton" class="secondary">⚙ 設定</button>
-  </header>
   <div class="layout">
-  <aside class="sidebar" id="sidebar"></aside>
+  <aside class="side">
+    <span class="brand">twin</span>
+    <nav class="nav" aria-label="画面">
+      <button type="button" id="homeButton" class="nav-item">${NAV_ICON.home}ホーム<b id="waitingCount" class="waiting-count" aria-hidden="true" hidden></b></button>
+      <button type="button" id="ticketsButton" class="nav-item">${NAV_ICON.tickets}チケット</button>
+      <button type="button" id="trustButton" class="nav-item">${NAV_ICON.trust}手順と任せ方</button>
+    </nav>
+    <div class="side-tools" id="tools"></div>
+    <span id="overview" class="budget"></span>
+  </aside>
   <main class="main" id="main">
+  <div class="readiness" id="readiness" role="status" hidden>
+    <span id="readinessText"></span>
+    <button type="button" id="readinessButton" class="secondary small">設定を開く</button>
+  </div>
   <div class="detail" id="detail"></div>
 
   <div class="settings" id="settings" hidden>
-  <div class="row settings-head">
-    <button type="button" id="settingsBack" class="link">← 戻る</button>
-    <h2>設定</h2>
-  </div>
-  <section id="config"></section>
+  <section id="kinds"></section>
+  <section id="procedure"></section>
+  <section id="delegation"></section>
+  <section id="stopped"></section>
+  <section id="budget"></section>
+  <section id="repos"></section>
+  <section id="agentApp"></section>
   <section id="mcp"></section>
   <section>
-    <h2>Claude の認証</h2>
+    <h2>ログイン</h2>
     <form id="auth">
       <label class="choice">
         <input type="radio" name="mode" value="subscription" />
         <span>
-          <strong>Claude のサブスクリプション</strong>
+          <strong>Claude のサブスクリプション <span class="badge mode-badge" data-badge="subscription"></span></strong>
           <small>ブラウザで Claude にログインします。ログインはこの Mac の Claude Code と共有されます</small>
         </span>
       </label>
@@ -78,7 +106,7 @@ app.innerHTML = `
       <label class="choice">
         <input type="radio" name="mode" value="apiKey" />
         <span>
-          <strong>API キー</strong>
+          <strong>API キー <span class="badge mode-badge" data-badge="apiKey"></span></strong>
           <small>Claude Console で発行した API キーを使います（従量課金）</small>
         </span>
       </label>
@@ -97,36 +125,91 @@ app.innerHTML = `
     </div>
     <ul id="checks"></ul>
   </section>
+  <p id="dataHome" class="muted"></p>
+  <div class="save-bar" id="saveBar" hidden></div>
   </div>
   </main>
   </div>
-  <footer class="statusbar"><span id="overview" class="muted"></span></footer>
 `;
 
 // ---- 設定の画面（メインの領域を差し替える） ----
 const detail = document.getElementById('detail') as HTMLDivElement;
+const readiness = document.getElementById('readiness') as HTMLDivElement;
+const readinessText = document.getElementById(
+  'readinessText',
+) as HTMLSpanElement;
 const settings = document.getElementById('settings') as HTMLDivElement;
-const settingsButton = document.getElementById(
-  'settingsButton',
+const homeButton = document.getElementById('homeButton') as HTMLButtonElement;
+const ticketsButton = document.getElementById(
+  'ticketsButton',
 ) as HTMLButtonElement;
+const trustButton = document.getElementById('trustButton') as HTMLButtonElement;
+// 3 つの行き先のうち、いま出している 1 つに選んだ印を付ける。設定の画面（手順と任せ方）を開いているときは、それだけ
+let view: 'home' | 'tickets' = 'home';
+function markNav(): void {
+  const open = settings.hidden ? view : 'trust';
+  for (const [button, id] of [
+    [homeButton, 'home'],
+    [ticketsButton, 'tickets'],
+    [trustButton, 'trust'],
+  ] as const) {
+    const on = open === id;
+    button.classList.toggle('active', on);
+    if (on) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+}
 function showSettings(on: boolean): void {
   settings.hidden = !on;
   detail.hidden = on;
-  settingsButton.classList.toggle('active', on);
+  readiness.hidden = on || !readinessText.textContent;
   (document.getElementById('main') as HTMLElement).scrollTop = 0;
+  markNav();
+  window.dispatchEvent(new CustomEvent('twin:settings', { detail: { on } }));
 }
-settingsButton.addEventListener('click', () =>
-  showSettings(Boolean(settings.hidden)),
+trustButton.addEventListener('click', () => showSettings(true));
+window.addEventListener('twin:view', (event) => {
+  view = (event as CustomEvent<{ view: 'home' | 'tickets' }>).detail.view;
+  showSettings(false);
+});
+// 返事を待っている相談の数。「ホーム」の横に、朱の札で数を出す（無いときは出さない）
+const waitingCount = document.getElementById('waitingCount') as HTMLElement;
+window.addEventListener('twin:waiting', (event) => {
+  const count = (event as CustomEvent<{ count: number }>).detail.count;
+  waitingCount.hidden = count === 0;
+  waitingCount.textContent = String(count);
+  homeButton.setAttribute(
+    'aria-label',
+    count === 0 ? 'ホーム' : `ホーム、あなたの番 ${count} 件`,
+  );
+});
+homeButton.addEventListener('click', () =>
+  window.dispatchEvent(new CustomEvent('twin:go-home')),
 );
-(document.getElementById('settingsBack') as HTMLButtonElement).addEventListener(
-  'click',
-  () => showSettings(false),
+// チケットにいるときに押すと、選んだチケットを外す。設定の画面からは、選びを残したままチケットへ戻る
+ticketsButton.addEventListener('click', () =>
+  window.dispatchEvent(
+    new CustomEvent('twin:go-tickets', { detail: { reset: settings.hidden } }),
+  ),
 );
-window.addEventListener('twin:ticket-selected', () => showSettings(false));
+markNav();
+(
+  document.getElementById('readinessButton') as HTMLButtonElement
+).addEventListener('click', () => showSettings(true));
 
-mountTickets(document.getElementById('sidebar') as HTMLElement, detail);
+mountTickets(document.getElementById('tools') as HTMLElement, detail);
+const slot = (id: string) => document.getElementById(id) as HTMLElement;
+mountKindEditor(slot('kinds'));
+mountProcedure(slot('procedure'), slot('stopped'));
 mountConfig(
-  document.getElementById('config') as HTMLElement,
+  {
+    delegation: slot('delegation'),
+    budget: slot('budget'),
+    repos: slot('repos'),
+    agentApp: slot('agentApp'),
+    home: slot('dataHome'),
+    bar: slot('saveBar'),
+  },
   document.getElementById('overview') as HTMLSpanElement,
 );
 mountMcp(document.getElementById('mcp') as HTMLElement);
@@ -158,6 +241,11 @@ function renderAuth(view: AuthSettingsView): void {
     'input[name=mode]',
   )) {
     radio.checked = radio.value === view.mode;
+  }
+  for (const badge of form.querySelectorAll<HTMLElement>('[data-badge]')) {
+    const inUse = badge.dataset.badge === view.mode;
+    badge.textContent = inUse ? '使用中' : '未使用';
+    badge.classList.toggle('in-use', inUse);
   }
   apiKeyInput.placeholder = view.hasApiKey
     ? 'API キー（保存済み。変更するときだけ入力）'
@@ -327,3 +415,23 @@ runButton.addEventListener('click', () => {
 
 void window.twin.getAuthSettings().then(renderAuth);
 void window.twin.getLoginStatus().then(renderLogin);
+
+// ---- 初回の準備 ----
+// 起動したら、お金のかからない確認（tools と entire）だけを自動で行い、足りないものがあれば一言で知らせる。
+// agent の確認は費用がかかり、browser の確認はプレビューを表に出すので、ここでは行わない
+let startupChecks: CheckResult[] = [];
+function refreshReadiness(): void {
+  void window.twin
+    .overview()
+    .then((o) => {
+      readinessText.textContent = readinessProblem(startupChecks, o) ?? '';
+      readiness.hidden = !readinessText.textContent || !settings.hidden;
+    })
+    .catch(() => {});
+}
+void window.twin
+  .runChecks(['tools', 'entire'])
+  .then((results) => (startupChecks = results))
+  .catch(() => {})
+  .finally(refreshReadiness);
+window.addEventListener('twin:config', refreshReadiness);

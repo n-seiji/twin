@@ -1,21 +1,30 @@
 import { execFile } from 'node:child_process';
+import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
+  CloseReason,
   PullRequest,
   Stage,
   Ticket,
   TicketComment,
+  TicketKind,
 } from '../shared/types';
 import {
   BASE_LABEL,
-  LABEL_DEFS,
+  labelDefs,
   NEEDS_HUMAN_LABEL,
+  kindFromLabels,
+  labelsForKind,
   labelsForStage,
+  LABEL_PREFIX,
   parseMarker,
+  routeFor,
+  routesOf,
   stageFromLabels,
   ticketId,
   type TicketRef,
 } from './domain';
 import { augmentedPath } from './env';
+import { redact } from './redact';
 
 /**
  * Tracker（仕様書 3.2）。GitHub Issue を `gh api`（REST）で読み書きする。
@@ -32,7 +41,10 @@ export type GhApi = (
 const NOT_SENT =
   /dial tcp|no such host|connection refused|TLS handshake timeout|network is unreachable/i;
 
-/** つながらなかっただけの失敗をやり直す。GitHub が応答した失敗（4xx、5xx）はやり直さない: 書き込みが届いているかもしれない */
+/** GitHub 側の一時的な失敗。読み取りならやり直しても害が無い */
+const SERVER_BUSY = /HTTP 50[234]\b/;
+
+/** つながらなかっただけの失敗をやり直す。GitHub が応答した失敗は、読み取りの 502/503/504 だけやり直す: 書き込みは届いているかもしれない */
 export function retryTransient(
   gh: GhApi,
   delaysMs: number[] = [2000, 10000, 30000],
@@ -43,7 +55,10 @@ export function retryTransient(
         return await gh(method, path, body);
       } catch (error) {
         const delay = delaysMs[attempt];
-        if (delay === undefined || !NOT_SENT.test(String(error))) throw error;
+        const retryable =
+          NOT_SENT.test(String(error)) ||
+          (method === 'GET' && SERVER_BUSY.test(String(error)));
+        if (delay === undefined || !retryable) throw error;
         await new Promise((r) => setTimeout(r, delay));
       }
     }
@@ -101,7 +116,11 @@ interface RawIssue {
   body: string | null;
   html_url: string;
   state: string;
+  /** 閉じた理由（completed / not_planned など）。開いている Issue は null */
+  state_reason?: string | null;
   updated_at: string;
+  closed_at?: string | null;
+  user: { login: string } | null;
   labels: ({ name: string } | string)[];
   pull_request?: unknown;
 }
@@ -127,7 +146,24 @@ interface RawPull {
   deletions: number;
   changed_files: number;
   updated_at: string;
-  head: { sha: string };
+  head: { sha: string; ref: string; repo: { full_name: string } | null };
+  base: { ref: string };
+  mergeable?: boolean | null;
+}
+
+/** マージの判断に要る、PR の今の状態 */
+export interface PullStatus {
+  head: string;
+  /** PR の向き先のブランチ */
+  base: string;
+  draft: boolean;
+  merged: boolean;
+  /** GitHub がまだ判定していなければ null */
+  mergeable: boolean | null;
+  /** 人が見る下限は、ローカルの git ではなく GitHub が数えたこの値と changed files から決める */
+  additions: number;
+  deletions: number;
+  changedFiles: number;
 }
 
 interface RawCheckRun {
@@ -137,39 +173,74 @@ interface RawCheckRun {
 
 const CLOSED_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
-const FAILED_CONCLUSIONS = ['failure', 'cancelled', 'timed_out'];
+const FAILED_CONCLUSIONS = [
+  'failure',
+  'cancelled',
+  'timed_out',
+  'action_required',
+  'startup_failure',
+];
 
-function checksOf(runs: RawCheckRun[]): PullRequest['checks'] {
+// 動かなかっただけのチェック（skipped、neutral）は、確かめた証拠にならない。draft の PR は CI が飛ばされがち
+const NOT_EVIDENCE = ['skipped', 'neutral'];
+
+function checksOf(allRuns: RawCheckRun[]): PullRequest['checks'] {
+  const runs = allRuns.filter(
+    (r) =>
+      !(r.status === 'completed' && NOT_EVIDENCE.includes(r.conclusion ?? '')),
+  );
   if (!runs.length) return 'none';
   if (runs.some((r) => FAILED_CONCLUSIONS.includes(r.conclusion ?? '')))
     return 'failing';
-  if (runs.some((r) => r.status !== 'completed')) return 'pending';
+  if (runs.some((r) => r.status !== 'completed' || r.conclusion === 'stale'))
+    return 'pending';
   return 'passing';
+}
+
+/** check-runs と従来の commit status をあわせる。失敗が 1 つでもあれば failing、次に pending */
+function combineChecks(
+  ...parts: PullRequest['checks'][]
+): PullRequest['checks'] {
+  for (const state of ['failing', 'pending', 'passing'] as const)
+    if (parts.includes(state)) return state;
+  return 'none';
 }
 
 const labelNames = (issue: RawIssue): string[] =>
   issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
 
-function toTicket(repo: string, issue: RawIssue): Ticket {
+function toTicket(
+  repo: string,
+  issue: RawIssue,
+  kinds: readonly KindDef[],
+): Ticket {
   const labels = labelNames(issue);
+  const kind = kindFromLabels(labels, kinds);
   return {
     id: ticketId({ repo, number: issue.number }),
     repo,
     number: issue.number,
     title: issue.title,
     body: issue.body ?? '',
+    author: issue.user?.login ?? '',
     url: issue.html_url,
     state: issue.state === 'closed' ? 'closed' : 'open',
     labels,
     stage: stageFromLabels(labels),
-    needsHuman: labels.includes(NEEDS_HUMAN_LABEL),
+    kind,
+    route: routeFor(kind, routesOf(kinds)),
+    // 閉じた Issue にラベルが残っていても、答える相手はもういない
+    // 閉じた Issue にラベルが残っていても、答える相手はもういない
+    needsHuman: issue.state !== 'closed' && labels.includes(NEEDS_HUMAN_LABEL),
     updatedAt: issue.updated_at,
+    ...(issue.closed_at ? { closedAt: issue.closed_at } : {}),
   };
 }
 
-function toComment(c: RawComment): TicketComment {
+/** 分身はいつも本人の gh アカウントで書くので、印を信じるのは本人のコメントだけ。Issue は他人も書ける */
+function toComment(c: RawComment, viewer: string): TicketComment {
   const body = c.body ?? '';
-  const m = parseMarker(body);
+  const m = c.user?.login === viewer ? parseMarker(body) : undefined;
   return {
     id: c.id,
     author: c.user?.login ?? '',
@@ -183,20 +254,54 @@ function toComment(c: RawComment): TicketComment {
   };
 }
 
-export class Tracker {
-  private readonly labelsReady = new Set<string>();
+/** 作業ブランチを head にした PR（状態を問わない） */
+export interface BranchPull {
+  number: number;
+  url: string;
+  base: string;
+  state: 'open' | 'closed' | 'merged';
+  title: string;
+  body: string;
+}
 
-  constructor(private readonly gh: GhApi) {}
+export class Tracker {
+  private labelsReady = new Map<string, string>();
+  private viewerLogin?: Promise<string>;
+  /** withKinds の元。本人の名前は元の Tracker が 1 度だけ読む */
+  private parent?: Tracker;
+  private secrets: string[] = [];
+
+  /**
+   * kinds は、いま定義されている種類（definitions.yaml）。ラベルから種類を求めるときと、作るラベルに使う。
+   * 手で編集した定義がすぐ効くよう、関数で受ける
+   */
+  constructor(
+    private readonly gh: GhApi,
+    private readonly kinds: () => readonly KindDef[] = () => DEFAULT_KINDS,
+  ) {}
+
+  /**
+   * 種類の定義を kinds に固定した Tracker（gh、ラベルの用意済みの記録、本人の名前は共有する）。
+   * 1 回の実行が、途中で定義ファイルが書き換わっても、ラベルから同じ種類を読み続けるために使う
+   */
+  withKinds(kinds: readonly KindDef[]): Tracker {
+    const bound = new Tracker(this.gh, () => kinds);
+    bound.labelsReady = this.labelsReady;
+    bound.parent = this;
+    return bound;
+  }
 
   /**
    * `twin` ラベルの付いた open の Issue（PR は除く）に加えて、直近 14 日に更新された closed の Issue。
-   * PR のマージ（Closes #N）で閉じた Issue もボードに残すため。closed はラベルが途中のまま残るので、ステージは done にする
+   * PR のマージ（Closes #N）で閉じた Issue もホームの「最近終わったもの」に残すため。closed はラベルが途中のまま残るので、ステージは done にする。
+   * 「やらない」（not_planned）で閉じたものは含めない
    */
   async listTickets(
     repos: string[],
     now: Date = new Date(),
   ): Promise<Ticket[]> {
     const since = new Date(now.getTime() - CLOSED_WINDOW_MS).toISOString();
+    const kinds = this.kinds(); // 定義のファイルを Issue ごとに読まない
     const lists = await Promise.all(
       repos.map(async (repo) => {
         const base = `repos/${repo}/issues?labels=${BASE_LABEL}&per_page=100`;
@@ -205,10 +310,16 @@ export class Tracker {
           this.gh('GET', `${base}&state=closed&since=${since}`),
         ])) as [RawIssue[], RawIssue[]];
         return [
-          ...open.filter((i) => !i.pull_request).map((i) => toTicket(repo, i)),
-          ...closed
+          ...open
             .filter((i) => !i.pull_request)
-            .map((i): Ticket => ({ ...toTicket(repo, i), stage: 'done' })),
+            .map((i) => toTicket(repo, i, kinds)),
+          ...closed
+            // 「やらない」で閉じたものは、終わったものではないので出さない
+            .filter((i) => !i.pull_request && i.state_reason !== 'not_planned')
+            .map((i): Ticket => ({
+              ...toTicket(repo, i, kinds),
+              stage: 'done',
+            })),
         ];
       }),
     );
@@ -231,17 +342,29 @@ export class Tracker {
           const listed = (await this.gh(
             'GET',
             `repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=100`,
-          )) as { number: number }[];
+          )) as {
+            number: number;
+            head: {
+              sha: string;
+              ref: string;
+              repo: { full_name: string } | null;
+            };
+          }[];
+          // head で絞れていない応答でも、別のブランチ・別の repo（fork）の PR を自分の PR にしない
+          const own = listed.filter(
+            (pr) => pr.head.ref === branch && pr.head.repo?.full_name === repo,
+          );
           const pulls = await Promise.all(
-            listed.map(async ({ number }): Promise<PullRequest> => {
-              const pr = (await this.gh(
-                'GET',
-                `repos/${repo}/pulls/${number}`,
-              )) as RawPull;
-              const { check_runs } = (await this.gh(
-                'GET',
-                `repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`,
-              )) as { check_runs: RawCheckRun[] };
+            own.map(async ({ number, head }): Promise<PullRequest> => {
+              // 詳細（additions などは一覧に無い）と checks は、一覧の head の sha で同時に読む。
+              // checks が読めない（権限など）PR 1 件のために、repo の他の PR まで落とさない
+              const [pr, checks] = await Promise.all([
+                this.gh(
+                  'GET',
+                  `repos/${repo}/pulls/${number}`,
+                ) as Promise<RawPull>,
+                this.getChecks(repo, head.sha).catch(() => 'none' as const),
+              ]);
               return {
                 repo,
                 number: pr.number,
@@ -258,7 +381,7 @@ export class Tracker {
                 additions: pr.additions,
                 deletions: pr.deletions,
                 changedFiles: pr.changed_files,
-                checks: checksOf(check_runs),
+                checks,
                 updatedAt: pr.updated_at,
               };
             }),
@@ -278,6 +401,300 @@ export class Tracker {
     };
   }
 
+  async getPull(repo: string, number: number): Promise<PullStatus> {
+    const pr = (await this.gh(
+      'GET',
+      `repos/${repo}/pulls/${number}`,
+    )) as RawPull;
+    return {
+      head: pr.head.sha,
+      base: pr.base.ref,
+      draft: Boolean(pr.draft),
+      merged: Boolean(pr.merged),
+      mergeable: pr.mergeable ?? null,
+      additions: pr.additions,
+      deletions: pr.deletions,
+      changedFiles: pr.changed_files,
+    };
+  }
+
+  /**
+   * 作業ブランチを head にした PR を、状態を問わずすべて（draft を含む。base は問わない）。
+   * head で絞れていない応答でも、別のブランチ・別の repo（fork）の PR は数えない
+   */
+  async findBranchPulls(repo: string, branch: string): Promise<BranchPull[]> {
+    const owner = repo.split('/')[0];
+    const listed = (await this.gh(
+      'GET',
+      `repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=100`,
+    )) as { number: number }[];
+    const details = await Promise.all(
+      listed.map(
+        async ({ number }) =>
+          (await this.gh('GET', `repos/${repo}/pulls/${number}`)) as RawPull,
+      ),
+    );
+    return details
+      .filter(
+        (pr) => pr.head.ref === branch && pr.head.repo?.full_name === repo,
+      )
+      .map((pr) => ({
+        number: pr.number,
+        url: pr.html_url,
+        base: pr.base.ref,
+        state: pr.merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open',
+        title: pr.title,
+        body: pr.body ?? '',
+      }));
+  }
+
+  /** PR のタイトルと本文を書き換える（それ以外は触らない） */
+  async updatePull(
+    repo: string,
+    number: number,
+    text: { title: string; body: string },
+  ): Promise<void> {
+    await this.gh('PATCH', `repos/${repo}/pulls/${number}`, text);
+  }
+
+  /**
+   * GitHub にある作業ブランチが、ベースより何コミット先か（ローカルの git ではなく GitHub が数えた値）。
+   * ブランチが GitHub に無ければ exists: false（404 のときだけ。ほかの失敗は投げる）
+   */
+  async branchAhead(
+    repo: string,
+    base: string,
+    branch: string,
+  ): Promise<{ exists: false } | { exists: true; ahead: number }> {
+    try {
+      await this.gh('GET', `repos/${repo}/branches/${branch}`);
+    } catch (error) {
+      if (/HTTP 404|Not Found/i.test(String(error))) return { exists: false };
+      throw error;
+    }
+    const cmp = (await this.gh(
+      'GET',
+      `repos/${repo}/compare/${base}...${branch}`,
+    )) as { ahead_by?: unknown };
+    if (typeof cmp.ahead_by !== 'number')
+      throw new Error(
+        `${repo} の ${branch} をベースと比べられませんでした（応答の形が違います）`,
+      );
+    return { exists: true, ahead: cmp.ahead_by };
+  }
+
+  /**
+   * 2 つのコミットの関係（GitHub が数えたもの）。`head` が `base` の子孫なら ahead。
+   * 作業用のコピーの参照は、エージェントが書き換えられるので、祖先かどうかはこちらで確かめる
+   */
+  async compareCommits(
+    repo: string,
+    base: string,
+    head: string,
+  ): Promise<'ahead' | 'identical' | 'behind' | 'diverged'> {
+    const cmp = (await this.gh(
+      'GET',
+      `repos/${repo}/compare/${base}...${head}`,
+    )) as { status?: unknown };
+    if (
+      cmp.status !== 'ahead' &&
+      cmp.status !== 'identical' &&
+      cmp.status !== 'behind' &&
+      cmp.status !== 'diverged'
+    )
+      throw new Error(
+        `${repo} の ${base}...${head} を比べられませんでした（応答の形が違います）`,
+      );
+    return cmp.status;
+  }
+
+  /**
+   * draft の PR を作る。head は同じ repo の作業ブランチ（owner を付けないので、fork や別の repo にはならない）。
+   * この Tracker の gh の身元（本人か、分身用の GitHub App）で作られる
+   */
+  async createDraftPull(
+    repo: string,
+    pull: { title: string; body: string; head: string; base: string },
+  ): Promise<{ number: number; url: string }> {
+    const made = (await this.gh('POST', `repos/${repo}/pulls`, {
+      ...pull,
+      draft: true,
+      maintainer_can_modify: false,
+    })) as { number?: unknown; html_url?: unknown };
+    if (typeof made?.number !== 'number' || typeof made.html_url !== 'string')
+      throw new Error(
+        `${repo} の PR を作りましたが、応答の形が違います（number と html_url を読めませんでした）`,
+      );
+    return { number: made.number, url: made.html_url };
+  }
+
+  /** PR が触れたパス（改名は元のパスも）。GitHub が数えたもので、ローカルの git の参照には頼らない */
+  async getPullFiles(repo: string, number: number): Promise<string[]> {
+    const paths: string[] = [];
+    for (let page = 1; page <= 30; page++) {
+      const batch = (await this.gh(
+        'GET',
+        `repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`,
+      )) as { filename: string; previous_filename?: string }[];
+      for (const f of batch)
+        paths.push(
+          f.filename,
+          ...(f.previous_filename ? [f.previous_filename] : []),
+        );
+      if (batch.length < 100) break;
+    }
+    return paths;
+  }
+
+  /** GitHub にあるブランチの先頭 */
+  async getBranchSha(repo: string, branch: string): Promise<string> {
+    return (
+      (await this.gh('GET', `repos/${repo}/branches/${branch}`)) as {
+        commit: { sha: string };
+      }
+    ).commit.sha;
+  }
+
+  /**
+   * その sha のファイルの中身。無ければ undefined（404 のときだけ。ほかの失敗は投げる:
+   * 読めなかったのに「無い」と読むと、リポジトリの設定が黙って既定に戻る）
+   */
+  async getFile(
+    repo: string,
+    file: string,
+    sha: string,
+  ): Promise<string | undefined> {
+    return (await this.readFile(repo, file, sha))?.text;
+  }
+
+  /** getFile に加えて、ファイルの blob sha（書き換えの前提条件に使う）。応答に無ければ投げる */
+  async getFileWithSha(
+    repo: string,
+    file: string,
+    ref: string,
+  ): Promise<{ text: string; sha: string } | undefined> {
+    const read = await this.readFile(repo, file, ref);
+    if (!read) return undefined;
+    if (!read.sha)
+      throw new Error(
+        `${repo} の ${file} の sha を読めませんでした（応答の形が違います）`,
+      );
+    return { text: read.text, sha: read.sha };
+  }
+
+  private async readFile(
+    repo: string,
+    file: string,
+    ref: string,
+  ): Promise<{ text: string; sha?: string } | undefined> {
+    let raw: {
+      type?: string;
+      content?: string;
+      encoding?: string;
+      sha?: string;
+    };
+    try {
+      raw = (await this.gh(
+        'GET',
+        `repos/${repo}/contents/${file}?ref=${ref}`,
+      )) as typeof raw;
+    } catch (error) {
+      // ブランチが無い（改名、打ち間違い）ときも 404 が返る。ファイルが無いと読むと、黙って既定に戻る
+      if (/No commit found for the ref/i.test(String(error))) throw error;
+      if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
+      throw error;
+    }
+    if (raw.type !== 'file' || raw.encoding !== 'base64' || !raw.content)
+      throw new Error(
+        `${repo} の ${file} を読めませんでした（応答の形が違います）`,
+      );
+    return {
+      text: Buffer.from(raw.content, 'base64').toString('utf8'),
+      sha: raw.sha,
+    };
+  }
+
+  /**
+   * ベースブランチのファイルを 1 つ、Contents API でコミットする（本人の gh の認証）。
+   * sha は、いま読んだファイルの blob sha（新しく作るときは無し）。ファイルがその後に変わっていれば、GitHub が断る（上書きしない）。
+   * 保護されたブランチなどで断られても、ほかの経路には切り替えず、そのまま投げる
+   */
+  async putFile(
+    repo: string,
+    file: string,
+    args: { branch: string; message: string; text: string; sha?: string },
+  ): Promise<{ commitUrl: string }> {
+    const res = (await this.gh('PUT', `repos/${repo}/contents/${file}`, {
+      message: args.message,
+      content: Buffer.from(args.text, 'utf8').toString('base64'),
+      branch: args.branch,
+      ...(args.sha ? { sha: args.sha } : {}),
+    })) as { commit?: { sha?: string; html_url?: string } } | undefined;
+    const sha = res?.commit?.sha;
+    const url = res?.commit?.html_url;
+    return {
+      commitUrl:
+        url && url.startsWith(`https://github.com/${repo}/`)
+          ? url
+          : sha
+            ? `https://github.com/${repo}/commit/${sha}`
+            : `https://github.com/${repo}/blob/${args.branch}/${file}`,
+    };
+  }
+
+  /**
+   * コミットのチェックの状態。check-runs（GitHub Actions など）と、従来の commit status をあわせる。
+   * 読めなければ投げる（none にすると、確かめていないのに確かめた扱いになる）
+   */
+  async getChecks(repo: string, sha: string): Promise<PullRequest['checks']> {
+    return (await this.getCheckState(repo, sha)).checks;
+  }
+
+  /**
+   * getChecks に加えて、check-runs か commit status が 1 件でもあったか（skipped と neutral も数える）。
+   * draft のあいだに飛ばされたチェックは checks では none になるが、ready のあとに別のチェックが走り出すことがある
+   */
+  async getCheckState(
+    repo: string,
+    sha: string,
+  ): Promise<{ checks: PullRequest['checks']; seen: boolean }> {
+    const [runs, status] = (await Promise.all([
+      this.gh('GET', `repos/${repo}/commits/${sha}/check-runs?per_page=100`),
+      this.gh('GET', `repos/${repo}/commits/${sha}/status`),
+    ])) as [
+      { total_count?: number; check_runs: RawCheckRun[] },
+      { state: string; statuses: { state: string }[] },
+    ];
+    const checks = combineChecks(
+      checksOf(runs.check_runs),
+      // 100 件に収まらないときは、見ていない分があるので終わっていない扱い
+      (runs.total_count ?? 0) > runs.check_runs.length ? 'pending' : 'none',
+      // 状態が 1 件も無いと、GitHub は state を pending で返す。それは未完了ではない
+      !status.statuses.length
+        ? 'none'
+        : status.statuses.some((x) => ['failure', 'error'].includes(x.state))
+          ? 'failing'
+          : status.statuses.some((x) => x.state === 'pending')
+            ? 'pending'
+            : 'passing',
+    );
+    return {
+      checks,
+      seen:
+        runs.check_runs.length > 0 ||
+        (runs.total_count ?? 0) > 0 ||
+        status.statuses.length > 0,
+    };
+  }
+
+  /** sha を付けるので、承認したあとに head が動いていれば GitHub が断る */
+  async mergePull(repo: string, number: number, sha: string): Promise<void> {
+    await this.gh('PUT', `repos/${repo}/pulls/${number}/merge`, {
+      merge_method: 'squash',
+      sha,
+    });
+  }
+
   async getTicket(ref: TicketRef): Promise<Ticket> {
     return toTicket(
       ref.repo,
@@ -285,17 +702,27 @@ export class Tracker {
         'GET',
         `repos/${ref.repo}/issues/${ref.number}`,
       )) as RawIssue,
+      this.kinds(),
     );
   }
 
   async getComments(ref: TicketRef): Promise<TicketComment[]> {
-    const all: TicketComment[] = [];
+    // 本人の名前はコメントを読んだあとに使うだけなので、同時に引く
+    const [viewer, raw] = await Promise.all([
+      this.viewer(),
+      this.readComments(ref),
+    ]);
+    return raw.map((c) => toComment(c, viewer));
+  }
+
+  private async readComments(ref: TicketRef): Promise<RawComment[]> {
+    const all: RawComment[] = [];
     for (let page = 1; page <= 10; page++) {
       const batch = (await this.gh(
         'GET',
         `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100&page=${page}`,
       )) as RawComment[];
-      all.push(...batch.map(toComment));
+      all.push(...batch);
       if (batch.length < 100) break;
     }
     return all;
@@ -303,7 +730,11 @@ export class Tracker {
 
   /** 分身が使うラベルが無ければ作る（6.1） */
   async ensureLabels(repo: string): Promise<void> {
-    if (this.labelsReady.has(repo)) return;
+    // 種類を足したあとも作り直せるよう、作り終えた種類の組を覚える
+    const signature = this.kinds()
+      .map((k) => `${k.id}:${k.name}`)
+      .join('\n');
+    if (this.labelsReady.get(repo) === signature) return;
     const existing = new Set(
       (
         (await this.gh('GET', `repos/${repo}/labels?per_page=100`)) as {
@@ -311,11 +742,11 @@ export class Tracker {
         }[]
       ).map((l) => l.name),
     );
-    for (const def of LABEL_DEFS) {
+    for (const def of labelDefs(this.kinds())) {
       if (!existing.has(def.name))
         await this.gh('POST', `repos/${repo}/labels`, def);
     }
-    this.labelsReady.add(repo);
+    this.labelsReady.set(repo, signature);
   }
 
   async createTicket(
@@ -329,7 +760,7 @@ export class Tracker {
       body,
       labels: [BASE_LABEL],
     })) as RawIssue;
-    return toTicket(repo, issue);
+    return toTicket(repo, issue, this.kinds());
   }
 
   /** 既存の Issue を分身に任せる（`twin` ラベルを付ける） */
@@ -341,42 +772,104 @@ export class Tracker {
     return this.getTicket(ref);
   }
 
+  /** 任せるのをやめる。`twin` と `twin:*` をすべて外す。Issue は開いたまま */
+  release(ticket: Ticket): Promise<Ticket> {
+    return this.putLabels(ticket, (l) =>
+      l.filter((x) => x !== BASE_LABEL && !x.startsWith(LABEL_PREFIX)),
+    );
+  }
+
+  /**
+   * 理由をつけて Issue を閉じ、相談の印を外す。閉じるのを先にする:
+   * 閉じる前に印だけ外れて失敗すると、開いたまま相談だけが消える（閉じた Issue の印は、needsHuman に数えない）
+   */
+  async closeIssue(ticket: Ticket, reason: CloseReason): Promise<Ticket> {
+    await this.gh('PATCH', `repos/${ticket.repo}/issues/${ticket.number}`, {
+      state: 'closed',
+      state_reason: reason,
+    });
+    const cleared = await this.setNeedsHuman(ticket, false);
+    return { ...cleared, state: 'closed' };
+  }
+
+  /** この実行で、Issue のコメントに出してはいけない値（gh のトークン、API キー） */
+  setSecrets(values: string[]): void {
+    this.secrets = values;
+  }
+
   async comment(ref: TicketRef, body: string): Promise<TicketComment> {
+    const viewer = await this.viewer();
     return toComment(
       (await this.gh(
         'POST',
         `repos/${ref.repo}/issues/${ref.number}/comments`,
-        { body },
+        // エージェントの出力や、止めたコマンドの全文は、トークンを含みうる。Issue は残り続け、共有もされる
+        { body: redact(body, this.secrets) },
       )) as RawComment,
+      viewer,
     );
   }
 
-  async setStage(ticket: Ticket, stage: Stage): Promise<Ticket> {
+  /**
+   * ラベルは全体を PUT で置き換えるので、手元の古い一覧から作ると、実行中に GitHub で変わった分（種類など）を戻してしまう。
+   * 書く直前に読み直した一覧から作る
+   */
+  private async putLabels(
+    ticket: Ticket,
+    change: (labels: string[]) => string[],
+  ): Promise<Ticket> {
     await this.ensureLabels(ticket.repo);
-    const labels = labelsForStage(ticket.labels, stage);
+    const current = labelNames(
+      (await this.gh(
+        'GET',
+        `repos/${ticket.repo}/issues/${ticket.number}`,
+      )) as RawIssue,
+    );
+    const labels = change(current);
     await this.gh(
       'PUT',
       `repos/${ticket.repo}/issues/${ticket.number}/labels`,
       { labels },
     );
-    return { ...ticket, labels, stage };
+    const kind = kindFromLabels(labels, this.kinds());
+    return {
+      ...ticket,
+      labels,
+      stage: stageFromLabels(labels),
+      kind,
+      route: routeFor(kind, routesOf(this.kinds())),
+      needsHuman: labels.includes(NEEDS_HUMAN_LABEL),
+    };
   }
 
-  async setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
-    await this.ensureLabels(ticket.repo);
-    const labels = on
-      ? [...new Set([...ticket.labels, NEEDS_HUMAN_LABEL])]
-      : ticket.labels.filter((l) => l !== NEEDS_HUMAN_LABEL);
-    await this.gh(
-      'PUT',
-      `repos/${ticket.repo}/issues/${ticket.number}/labels`,
-      { labels },
+  setStage(ticket: Ticket, stage: Stage): Promise<Ticket> {
+    return this.putLabels(ticket, (l) => labelsForStage(l, stage));
+  }
+
+  setKind(ticket: Ticket, kind: TicketKind): Promise<Ticket> {
+    return this.putLabels(ticket, (l) => labelsForKind(l, kind));
+  }
+
+  setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
+    return this.putLabels(ticket, (l) =>
+      on
+        ? [...new Set([...l, NEEDS_HUMAN_LABEL])]
+        : l.filter((x) => x !== NEEDS_HUMAN_LABEL),
     );
-    return { ...ticket, labels, needsHuman: on };
   }
 
   /** gh でログインしているユーザー（本人の返信を見分けるのに使う） */
-  async viewer(): Promise<string> {
-    return ((await this.gh('GET', 'user')) as { login: string }).login;
+  viewer(): Promise<string> {
+    if (this.parent) return this.parent.viewer();
+    this.viewerLogin ??= (
+      this.gh('GET', 'user') as Promise<{ login: string }>
+    ).then(
+      (u) => u.login,
+      (error: unknown) => {
+        this.viewerLogin = undefined; // 失敗は覚えない
+        throw error;
+      },
+    );
+    return this.viewerLogin;
   }
 }

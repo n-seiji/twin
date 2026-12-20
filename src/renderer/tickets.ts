@@ -1,644 +1,840 @@
-import type {
-  RunEvent,
-  RunState,
-  Stage,
-  Ticket,
-  TicketComment,
-  TicketDetail,
-} from '../shared/types';
-import { boardView, repoSquare } from './board-view';
-import { commentBody, pullRequestSection } from './body-view';
-import { STAGES, repoName, stageLabel } from './board';
-import { clear, el, errorText } from './dom';
-import { parseEscalation } from './escalation-view';
-import { describeAction, summarizeRun } from './run-view';
+import { withPriority, type TicketPriority } from '../shared/priority';
+import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
+import { briefingOf } from './briefing';
+import { mountHome } from './home-view';
+import { answeredFor, isWaiting, needsOwner } from './home';
+import {
+  createReplyFlow,
+  type FlowChange,
+  type Place,
+  type ReplyFlow,
+} from './reply-flow';
+import type { ConversationDeps } from './conversation-view';
+import {
+  isApplying,
+  reportFailure,
+  replyTarget,
+  ticketKey,
+  type ConsultDeps,
+} from './consult-view';
+import {
+  EMPTY_MEMORY,
+  buildQueue,
+  deferConsultation,
+  pinFirst,
+  separateTickets,
+  type QueueEntry,
+} from './consultation-queue';
+import { createConsultLoader } from './consult-loader';
+import { currentEscalation, parseEscalation } from './escalation-view';
+import { clear, el, errorText, restoreFocus, type OpenState } from './dom';
+import { permitSignature } from '../shared/permit';
+import {
+  AUTO_WAIT_TEXT,
+  autoWaitOf,
+  ciWaitStep,
+  type AutoWait,
+  type CiWatch,
+} from './ci-wait';
+import { latestWins, shouldRedrawDetail } from './latest';
+import { newTaskForm } from './new-task-form';
+import {
+  buildTicketList,
+  countsOf,
+  rowStateOf,
+  type ListContext,
+} from './ticket-list';
+import { createTicketListView } from './ticket-list-view';
+import { paneResizeHandle } from './pane-resize';
+import { ticketPane, type Pane } from './ticket-pane';
+import { currentKinds, loadDefinitions } from './kinds';
+import { onScreen } from './on-screen';
+import { isShownAt } from './place-shown';
+import { createReviewWiring } from './review-wiring';
+import {
+  NO_RUNS,
+  QUEUED_TEXT,
+  isActive,
+  isRunning,
+  phaseOf,
+  stoppedBetween,
+} from './run-state';
+import { RUN_STATUS_TEXT, liveLine } from './run-view';
+import {
+  loadView,
+  reviewFromHash,
+  saveView,
+  ticketFromHash,
+  ticketHash,
+  type ViewId,
+} from './view-state';
 
-/** チケット一覧と詳細（仕様書 15 章）。データは GitHub Issue からだけ得る */
+/** チケットの一覧と、ホーム・チケットの画面（仕様書 15 章）。データは GitHub Issue からだけ得る */
 
-const STATUS_TEXT: Record<string, string> = {
-  done: '完了しました',
-  escalated: '本人の判断待ちで止まりました',
-  waiting: '本人の返答待ちです',
-  failed: '失敗しました',
-  budget: '予算の上限で止まりました',
-  canceled: '中止しました',
-  paused: '一区切りで止まりました。もう一度実行すると続きから進めます',
-};
-
+const AUTO_REFRESH_MS = 60_000;
 const events = new Map<string, RunEvent[]>();
-let runState: RunState = {};
+let runState: RunState = NO_RUNS;
+/** 実行中のチケットを画面が見始めた時刻（ISO）。アプリを開く前から動いていたものは、見始めた時刻になる */
+const runningSince = new Map<string, string>();
+const noteRunning = (s: RunState): void => {
+  for (const id of runningSince.keys())
+    if (!isRunning(s, id)) runningSince.delete(id);
+  for (const { ticket, phase } of s.active)
+    if (phase === 'running' && !runningSince.has(ticket))
+      runningSince.set(ticket, new Date().toISOString());
+};
+/** CI 待ちを自動で続けている課題（待ち始めと、直近に動かした時刻）。あきらめた課題は ciGaveUp に入れ、手で動かすまで続けない */
+const ciWatches = new Map<string, CiWatch>();
+const ciGaveUp = new Set<string>();
 
-type Tab = 'log' | 'comments';
-
-/** 左の一覧（sidebar）と、右の詳細（detail）。両方を同時に見せる */
+/**
+ * ホームとチケットの 2 つの画面（detailRoot に出す）と、上の帯に置く道具（tools）。
+ * 画面は、ホーム（会話と、いまの相談）かチケット（全チケットの一覧と、選んだ 1 件の面）。最後に見た方を覚える
+ */
 export function mountTickets(
-  sidebar: HTMLElement,
+  tools: HTMLElement,
   detailRoot: HTMLElement,
 ): void {
-  let selected: string | undefined;
+  // 一覧で選んだチケットは URL のハッシュに持つ（開き直しても同じチケットが選ばれている）
+  let selected: string | undefined = ticketFromHash(location.hash);
+  // 「PR を見る」画面を開いたまま閉じた場合の URL。一覧を読んでから、そのチケットがあれば開く
+  let reviewAtStart = reviewFromHash(location.hash);
+  let view: ViewId = selected ? 'tickets' : loadView();
   let renderedId: string | undefined;
+  let pane: Pane | undefined;
   let tickets: Ticket[] = [];
-  let tab: Tab = 'log';
-  let detailSeq = 0;
+  // 最初の読み込みが成功するまで、一覧は空。空の一覧から事実を言わないための印（読み込めなかったときは、最後に読めた一覧のまま）
+  let ticketsLoaded = false;
+  const detailReq = latestWins();
+  const listReq = latestWins();
+  // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
+  const openState: OpenState = new Map();
+  // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームと一覧に出す
+  const loader = createConsultLoader({
+    tickets: () => tickets,
+    runState: () => runState,
+    changed: () => drawList(),
+    // 渡せなかった指摘があれば、この相談への返答の下書きに入れる
+    loaded: (t, escalation) =>
+      review.surface(
+        t.id,
+        ticketKey(t, escalation),
+        parseEscalation(escalation.body).options,
+        escalation.marker?.attrs.reason,
+      ),
+  });
+  const { askOf, detailOf, loadHeadlines, loadDetails } = loader;
 
-  const show = (id?: string) => {
-    selected = id;
-    drawList();
-    void renderDetail();
-    window.dispatchEvent(new CustomEvent('twin:ticket-selected'));
+  // 画面を開いているあいだだけ覚える、あとでとまとめから外したもの
+  let queueMemory = EMPTY_MEMORY;
+  // 答えを渡した相談の鍵。一覧を読み直すまでの間、答えたばかりの相談を、また出さない
+  const answeredKeys = new Set<string>();
+  /** 相談のコメントを読めたチケットの、いまの相談の id（答えた相談と突き合わせる。読めていなければ undefined） */
+  const escalationIdOf = (t: Ticket): number | undefined =>
+    detailOf(t)?.escalation.id;
+  const answeredAlready = (t: Ticket): boolean => {
+    const d = loader.lastDetailOf(t);
+    return Boolean(d && answeredKeys.has(ticketKey(t, d.escalation)));
+  };
+  const queueNow = () => {
+    const entries: QueueEntry[] = tickets
+      .filter(
+        (t) => isWaiting(t, runState, escalationIdOf(t)) && !answeredAlready(t),
+      )
+      .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
+      .map((ticket) => {
+        const d = detailOf(ticket);
+        const reason =
+          d?.escalation.marker?.attrs.reason ?? askOf(ticket)?.reason;
+        return {
+          ticket,
+          ask: d
+            ? {
+                reason,
+                options: d.parsed.options,
+                // 許可の相談は、操作の全文と入力の印（コアの記録）が同じものだけを 1 つにまとめる
+                blocked: d.permit
+                  ? permitSignature(d.permit)
+                  : d.parsed.blocked?.command,
+              }
+            : askOf(ticket)
+              ? { reason }
+              : undefined,
+        };
+      });
+    return buildQueue(entries, queueMemory);
+  };
+  const ticketsOf = (key: string): Ticket[] =>
+    key
+      .split(' ')
+      .flatMap((k) => tickets.filter((t) => t.id === k.split('@')[0]));
+  // ホームに出す相談の列。文を渡す途中のあいだは、その相談を先頭に固定する（読み直しで入れ替わらないように）
+  const homeQueue = () => {
+    const phase = flow.state().phase;
+    return pinFirst(
+      queueNow(),
+      phase.kind === 'idle' ? undefined : phase.key,
+      (c) => replyTarget(c, consultDeps)?.key,
+    );
+  };
+  // 文で答えた相談が、打った場所で見えているか（場所ごと。同じ相談がほかの場所に出ていても、そちらでは渡さない）
+  const isShown = (key: string, place: Place): boolean =>
+    isShownAt(
+      {
+        // 設定の画面を開いているあいだは、下の画面は隠れている
+        covered: () => Boolean(detailRoot.hidden),
+        reviewOpen: () => review.isOpen(),
+        reviewShows: (k) => review.isShown(k),
+        view: () => view,
+        homeKey: () => {
+          const first = homeQueue()[0];
+          return !isApplying() && first
+            ? replyTarget(first, consultDeps)?.key
+            : undefined;
+        },
+        paneKey: () =>
+          renderedId === selected ? pane?.consult?.targetKey : undefined,
+        inputVisible: (p) =>
+          onScreen(p === 'home' ? home.input : pane?.consult?.foot),
+      },
+      key,
+      place,
+    );
+  const reloadAfter = () => {
+    void renderList(true);
+    if (view === 'tickets') void renderPane();
+  };
+  const flow: ReplyFlow = createReplyFlow(window.twin, {
+    isShown,
+    later: (target) => {
+      queueMemory = deferConsultation(queueMemory, {
+        tickets: ticketsOf(target.key),
+      });
+      drawList();
+    },
+    reload: (target) => {
+      // 一覧の更新日時が同じあいだは読み直さないので、読み直す相談の記憶を先に捨てる
+      for (const t of ticketsOf(target.key)) loader.forget(t);
+      reloadAfter();
+    },
+    answered: (target, text) => {
+      // 答えた相談は、このあと一覧から外れる。指摘を渡せる選択肢が分かるうちに、渡した文に入っていた指摘を片付ける
+      for (const t of ticketsOf(target.key))
+        review.answered(t.id, target.key, text);
+      for (const k of target.key.split(' ')) answeredKeys.add(k);
+      reloadAfter();
+    },
+  });
+  const consultDeps: ConsultDeps = {
+    detailOf,
+    headlineOf: (t) => askOf(t)?.headline || undefined,
+    reasonOf: (t) =>
+      detailOf(t)?.escalation.marker?.attrs.reason ?? askOf(t)?.reason,
+    open: (id) => openTicket(id),
+    leaveOut: (ts) => {
+      queueMemory = separateTickets(queueMemory, ts);
+    },
+    // 答えが終わったとき、一覧で別のチケットを開いていれば、その面の相談も描き直す（押せなくしたボタンを戻す）
+    redraw: () => {
+      if (view === 'home') renderHome();
+      else pane?.consult?.redraw();
+    },
+    answered: (key) => answeredKeys.add(key),
+    reread: (t) => window.twin.getTicket(t.id),
+    errorOf: loader.errorOf,
+    refresh: () => void renderList(true),
+    flow,
+    openReview: (id) => void openReview(id),
+  };
+  const conversation: ConversationDeps = {
+    flow,
+    tickets: () => tickets,
+    open: (id) => openTicket(id),
+    redraw: () => {
+      if (view === 'home') renderHome();
+      else pane?.consult?.redraw();
+    },
   };
 
-  // ---- 一覧 ----
+  // 分身がもう動いた課題か（「始める」と「続きを進める」の出し分けと、空の案内に使う）
+  let started = false;
+
+  // ---- 画面の切り替え ----
+  const syncHash = () => {
+    const hash =
+      view === 'tickets' ? ticketHash(selected, review.isOpen()) : '';
+    // 戻る操作の履歴は増やさない（選び直すたびに戻る先が増えても、アプリの中で戻る意味が無い）
+    if (location.hash === hash) return;
+    try {
+      history.replaceState(
+        null,
+        '',
+        hash || location.pathname + location.search,
+      );
+    } catch {
+      // URL を書き換えられない環境でも、選んだチケットはこのまま画面に出る（開き直したときに戻らないだけ）
+    }
+  };
+  const showView = () => {
+    detailReq.cancel();
+    if (view === 'home') review.close();
+    syncHash();
+    window.dispatchEvent(new CustomEvent('twin:view', { detail: { view } }));
+    if (view === 'home') renderHome();
+    else renderTickets();
+    flow.recheck();
+  };
+  const go = (next: ViewId) => {
+    // 画面を移るので、打った場所で数えていた返答は、その場で取り消す（移った先へ引き継がない）
+    if (next !== view) flow.leave();
+    view = next;
+    saveView(next);
+    showView();
+  };
+  /** 一覧で 1 件を選ぶ（選び直すと切り替わり、undefined で選びを外す） */
+  const select = (id: string | undefined) => {
+    // 別のチケットに移る（開きかけの「PR を見る」も含めて）。数えていた返答は取り消し、開きかけは開かない
+    if (id !== selected) {
+      flow.leave();
+      review.close();
+    }
+    selected = id;
+    syncHash();
+    listRoot.classList.toggle('has-sel', Boolean(id));
+    drawRows();
+    void renderPane();
+    // 別のチケットの面になったら、数えている返答は、見えない所で渡さない
+    flow.recheck();
+  };
+  /** どの画面からでも、チケットを開く。ホームの行、「分身に聞く」の #番号、新しい課題を作ったあと */
+  const openTicket = (id: string) => {
+    review.close();
+    selected = id;
+    go('tickets');
+  };
+  /** 「PR を見る」画面を開く。ホームの相談からでも、そのチケットの面に移ってから開く */
+  const openReview = async (id: string) => {
+    if (view !== 'tickets' || selected !== id) {
+      review.close();
+      selected = id;
+      go('tickets');
+    }
+    await review.open(id);
+  };
+  window.addEventListener('twin:go-home', () => go('home'));
+  // 手順の画面の「ホームで頼む」。ホームを開き、頼みごとの例を入力欄に置く（送るのは本人）
+  window.addEventListener('twin:ask-home', (e) => {
+    go('home');
+    home.prefill((e as CustomEvent<{ text: string }>).detail.text);
+  });
+  window.addEventListener('twin:go-tickets', (e) => {
+    // 帯の「チケット」を押したら（設定の画面から戻るときは除く）、「PR を見る」を閉じてチケットの面に戻る。選びは外さない
+    const reset = (e as CustomEvent<{ reset?: boolean }>).detail?.reset;
+    const reviewing = review.isOpen();
+    if (reset) {
+      review.close();
+      listView.filterOwner(false);
+    }
+    // チケットにいるときにもう一度押すと、選びを外す（狭い窓で一覧に戻る道）
+    if (reset && !reviewing && view === 'tickets') selected = undefined;
+    go('tickets');
+  });
+
+  // ---- 上の帯の道具 ----
   const listStatus = el('span', { class: 'muted' });
-  const groupsBox = el('div', { class: 'groups' });
+  const newTask = newTaskForm({
+    refresh: () => renderList(),
+    start: (id) => startRun(id),
+    open: (id) => openTicket(id),
+  });
 
-  const repoSelect = el('select');
-  const title = el('input', {
-    type: 'text',
-    placeholder: '課題（例: ログインが面倒）',
-  });
-  const body = el('textarea', {
-    rows: '4',
-    placeholder: '詳しく（任意）。分かっていることや困っている場面など',
-  });
-  const adoptInput = el('input', {
-    type: 'text',
-    placeholder: 'owner/repo#123 か Issue の URL',
-  });
-  const formStatus = el('span', { class: 'muted' });
-
-  const createForm = el(
-    'details',
-    { class: 'new' },
-    el('summary', {}, '新しい課題を渡す'),
-    el('label', { class: 'field' }, el('span', {}, 'リポジトリ'), repoSelect),
-    title,
-    body,
-    el(
-      'div',
-      { class: 'row' },
-      el(
-        'button',
-        {
-          type: 'button',
-          onclick: () => {
-            formStatus.textContent = 'Issue を作っています…';
-            void window.twin
-              .createTicket(repoSelect.value, title.value, body.value)
-              .then((t) => {
-                title.value = '';
-                body.value = '';
-                formStatus.textContent = '';
-                void renderList().then(() => show(t.id));
-              })
-              .catch((e: unknown) => (formStatus.textContent = errorText(e)));
-          },
-        },
-        'Issue を作る',
-      ),
-      formStatus,
-    ),
-    el('p', { class: 'muted' }, 'または、既存の Issue を任せる'),
-    el(
-      'div',
-      { class: 'row' },
-      adoptInput,
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'secondary',
-          onclick: () => {
-            formStatus.textContent = 'ラベルを付けています…';
-            void window.twin
-              .adoptTicket(adoptInput.value)
-              .then((t) => {
-                adoptInput.value = '';
-                formStatus.textContent = '';
-                void renderList().then(() => show(t.id));
-              })
-              .catch((e: unknown) => (formStatus.textContent = errorText(e)));
-          },
-        },
-        '任せる',
-      ),
-    ),
+  // 読み直しが飛んでいる数。自動の読み直しは、飛んでいるあいだは重ねない
+  let listLoading = 0;
+  const refreshButton = el(
+    'button',
+    {
+      type: 'button',
+      class: 'link tool-link',
+      onclick: () => void renderList(),
+    },
+    'GitHub から読み直す',
   );
-
-  const renderList = async () => {
+  const renderList = async (background = false) => {
+    listLoading++;
+    try {
+      await loadList(background);
+    } finally {
+      listLoading--;
+    }
+  };
+  const loadList = async (background: boolean) => {
+    const seq = listReq.begin();
     const o = await window.twin.overview().catch(() => undefined);
+    if (!listReq.isLatest(seq)) return;
     const repos = o?.config.repos ?? [];
-    clear(repoSelect, ...repos.map((r) => el('option', { value: r }, r)));
+    newTask.setRepos(repos);
+    if (o) newTask.setAutonomy(o.config.autonomy);
     if (!repos.length) {
       tickets = [];
+      ticketsLoaded = Boolean(o);
       drawList();
-      listStatus.textContent = '「設定」で扱うリポジトリを追加してください';
+      listStatus.textContent =
+        '「手順と任せ方」で扱うリポジトリを追加してください';
       return;
     }
-    listStatus.textContent = '読み込み中…';
+    if (!background) listStatus.textContent = '読み込み中…';
     try {
-      tickets = await window.twin.listTickets();
+      // 種類の名前や数は定義が決める。一覧と同じときに読み直し、一覧を描く前に揃える
+      const [fetched] = await Promise.all([
+        window.twin.listTickets(),
+        loadDefinitions(),
+      ]);
+      if (!listReq.isLatest(seq)) return;
+      tickets = fetched;
+      ticketsLoaded = true;
+      // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
+      if (selected && !tickets.some((t) => t.id === selected)) {
+        selected = undefined;
+        review.close();
+        reviewAtStart = false;
+        syncHash();
+        listRoot.classList.remove('has-sel');
+        if (view === 'tickets') void renderPane();
+      }
       drawList();
+      loadHeadlines();
+      loadDetails();
+      if (reviewAtStart && selected) {
+        reviewAtStart = false;
+        void review.open(selected);
+      }
+      refreshButton.title = `最後に読み直した時刻: ${new Date().toLocaleTimeString()}`;
       listStatus.textContent = tickets.length
         ? ''
-        : '分身に任せた Issue（twin ラベル付き）はまだありません';
+        : '分身に任せた Issue はまだありません';
     } catch (error) {
+      if (!listReq.isLatest(seq)) return;
       listStatus.textContent = `読み込めませんでした: ${errorText(error)}`;
     }
   };
 
-  const glyph = (t: Ticket) =>
-    runState.running === t.id
-      ? el('i', { class: 'live-dot' })
-      : el(
-          'span',
-          { class: 'glyph' },
-          t.needsHuman ? '?' : t.stage === 'done' ? '✓' : '○',
-        );
-
-  const ticketLine = (t: Ticket) =>
-    el(
-      'li',
-      {
-        class: `ticket${t.id === selected ? ' selected' : ''}${t.needsHuman && runState.running !== t.id ? ' waiting' : ''}`,
-        title: `${t.repo}#${t.number} ${t.title}`,
-        onclick: () => show(t.id),
-      },
-      glyph(t),
-      el('span', { class: 'ticket-name' }, t.title),
-    );
-
-  // repo ごとにまとめる。順番は一覧（更新が新しい順）に最初に出た順
+  let waitingShown = -1;
   const drawList = () => {
-    const repos = [...new Set(tickets.map((t) => t.repo))];
-    clear(
-      groupsBox,
-      ...repos.map((repo) => {
-        const items = tickets.filter((t) => t.repo === repo);
-        const waiting = items.filter(
-          (t) => t.needsHuman && runState.running !== t.id,
-        ).length;
-        const running = items.filter((t) => runState.running === t.id).length;
-        return el(
-          'section',
-          { class: 'group' },
-          el(
-            'h3',
-            { title: repo },
-            repoSquare(repo),
-            el('span', { class: 'repo-name' }, repoName(repo)),
-            waiting
-              ? el('span', { class: 'count hot' }, `判断待ち ${waiting}`)
-              : null,
-            running
-              ? el('span', { class: 'count' }, `実行中 ${running}`)
-              : null,
-          ),
-          el('ul', { class: 'tickets' }, ...items.map(ticketLine)),
-        );
+    // 上の帯の「ホーム」の横に出す、あなたの番のチケットの数（ホームの上の帯、一覧の「あなたの番」と同じ数え方）
+    const waiting = countsOf(tickets, listContext()).owner;
+    if (waiting !== waitingShown) {
+      waitingShown = waiting;
+      window.dispatchEvent(
+        new CustomEvent('twin:waiting', { detail: { count: waiting } }),
+      );
+    }
+    flow.recheck();
+    review.refresh();
+    if (view === 'home') renderHome();
+    else drawRows();
+  };
+
+  clear(tools, listStatus, refreshButton, newTask.root);
+
+  // ウィンドウに戻ってきたときと、見えているあいだの 60 秒ごとに、GitHub から読み直す
+  const autoRefresh = () => {
+    if (listLoading === 0 && document.visibilityState === 'visible')
+      void renderList(true);
+    continueCiWait();
+  };
+  // CI の結果待ちは、本人の返答待ちではなく、終われば進める。アプリを開いているあいだ、一定の間隔で続きを実行する
+  const continueCiWait = () => {
+    const { last } = runState;
+    // 直近の実行が CI 待ちでなくなった課題の記録は捨てる（あとで CI 待ちになったとき、古い待ち始めから数えない）
+    for (const id of [...ciWatches.keys(), ...ciGaveUp])
+      if (!autoWaitOf(last[id])) {
+        ciWatches.delete(id);
+        ciGaveUp.delete(id);
+      }
+    for (const [ticket, status] of Object.entries(last)) {
+      const step = ciWaitStep({
+        last: status,
+        running: isActive(runState, ticket),
+        watch: ciWatches.get(ticket),
+        now: Date.now(),
+      });
+      if (step.watch) ciWatches.set(ticket, step.watch);
+      else ciWatches.delete(ticket);
+      if (step.action === 'give_up' && !ciGaveUp.has(ticket)) {
+        ciGaveUp.add(ticket);
+        drawList();
+        refreshRunRow();
+      } else if (step.action === 'run') {
+        // 記録は消さず、続きを足す
+        void window.twin.runTicket(ticket).catch(() => undefined);
+      }
+    }
+  };
+  window.addEventListener('focus', autoRefresh);
+  setInterval(autoRefresh, AUTO_REFRESH_MS);
+
+  /** CI の結果待ちで止まっている課題（あきらめたものは除く） */
+  const autoWaitingIds = (): Map<string, AutoWait> =>
+    new Map(
+      Object.entries(runState.last).flatMap(([id, s]) => {
+        const wait = autoWaitOf(s);
+        return wait && !ciGaveUp.has(id) ? [[id, wait] as const] : [];
       }),
     );
-    if (!selected) renderBoard();
+
+  const liveLineOf = (id: string) => liveLine(events.get(id) ?? []);
+  const listContext = (): ListContext => ({
+    runState,
+    askOf,
+    autoWaiting: autoWaitingIds(),
+    escalationIdOf,
+    answeredNow: answeredAlready,
+    now: Date.now(),
+    kinds: currentKinds(),
+  });
+
+  // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
+  const runNoteText = (id: string) => {
+    const phase = phaseOf(runState, id);
+    if (phase === 'running') return '実行中…';
+    if (phase === 'queued') return QUEUED_TEXT;
+    if (ciGaveUp.has(id))
+      return AUTO_WAIT_TEXT[autoWaitOf(runState.last[id]) ?? 'ci'].giveUp;
+    const status = runState.last[id];
+    return status ? (RUN_STATUS_TEXT[status] ?? '') : '';
+  };
+  const refreshRunRow = () => {
+    if (!selected || !pane) return;
+    pane.runNote.textContent = runNoteText(selected);
   };
 
-  clear(
-    sidebar,
-    createForm,
-    el(
-      'div',
-      { class: 'row between list-tools' },
-      listStatus,
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'secondary small',
-          onclick: () => void renderList(),
+  // ---- ホーム ----
+  // 会話の外枠と入力欄は 1 度だけ作る（読み直しのたびに描き直すのは会話の中身だけ。入力の文字とスクロールの位置を保つ）
+  const home = mountHome(flow, conversation);
+
+  const renderHome = (change?: FlowChange) => {
+    renderedId = undefined;
+    pane = undefined;
+    detailRoot.classList.remove('tickets-mode');
+    detailRoot.classList.add('home-mode');
+    if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
+    const queue = homeQueue();
+    home.render(
+      {
+        tickets,
+        runState,
+        eventsOf: (id) => events.get(id) ?? [],
+        open: openTicket,
+        stop: (id) => stopRun(id),
+        // 答えは投稿済みなのに、実行が動いていないもの（本人が止めた、または失われた）
+        answeredStopped: tickets.filter(
+          (t) => needsOwner(t, runState) && answeredFor(t, escalationIdOf(t)),
+        ),
+        resume: (id) => resumeRun(id),
+        counts: countsOf(tickets, listContext()),
+        briefing: ticketsLoaded
+          ? briefingOf(tickets, listContext(), queue[0])
+          : undefined,
+        showOwnerTurn,
+        queue,
+        consult: consultDeps,
+        defer: (c) => {
+          flow.leave();
+          queueMemory = deferConsultation(queueMemory, c);
+          drawList();
         },
-        '更新',
-      ),
-    ),
-    groupsBox,
+      },
+      change,
+    );
+  };
+  flow.subscribe((change) => {
+    if (change === 'tick') return;
+    if (view === 'home') renderHome(change);
+    else pane?.consult?.redraw();
+  });
+  window.twin.chatHistory().then(
+    (saved) => flow.loadHistory(saved),
+    (e: unknown) =>
+      flow.say(`これまでの会話を読めませんでした: ${errorText(e)}`),
   );
 
-  // ---- 詳細 ----
-  const nowBox = el('section', { class: 'now' });
-  const logList = el('div', { class: 'log' });
+  // ---- チケット ----
+  // 左の一覧と右の面は、別々に描き直す（一覧は一覧や実行が変わるたびに、右の面は選び直したときなどだけ）
+  const listView = createTicketListView({
+    select: (id) => select(id),
+    start: (id) => resumeRun(id),
+    stop: (id) => stopRun(id),
+    refresh: () => {
+      void renderList(true);
+      void renderPane();
+    },
+    liveLine: (id) => liveLineOf(id),
+  });
+  const listBox = el('div', { class: 'tickets-list' }, listView.root);
+  const paneBox = el('aside', {
+    class: 'tickets-pane',
+    'aria-label': '選んだチケット',
+  });
+  const listRoot = el(
+    'div',
+    { class: 'tickets' },
+    listBox,
+    paneResizeHandle(),
+    paneBox,
+  );
 
-  const eventLine = (e: RunEvent) =>
-    el(
-      'div',
-      { class: `ev ev-${e.kind}` },
-      el('time', {}, new Date(e.at).toLocaleTimeString()),
-      ' ',
-      e.text,
-    );
+  /** ホームの上の帯の「あなたの番」から。一覧を、あなたの番だけに絞って開く */
+  const showOwnerTurn = () => {
+    review.close();
+    selected = undefined;
+    listView.filterOwner(true);
+    go('tickets');
+  };
 
-  // 連続する tool は 1 つの <details> に畳む。最新のまとまりだけ開いておき、過去分は閉じたままにする
-  const groupBody = (entries: RunEvent[], latest: boolean) => {
-    const nodes: Node[] = [];
-    for (let i = 0; i < entries.length; ) {
-      const e = entries[i]!;
-      if (e.kind === 'agent') {
-        nodes.push(el('p', { class: 'thought' }, e.text));
-        i++;
-      } else if (e.kind === 'tool') {
-        const run: RunEvent[] = [];
-        while (i < entries.length && entries[i]!.kind === 'tool')
-          run.push(entries[i++]!);
-        nodes.push(
-          el(
-            'details',
-            { class: 'tools', open: latest && i === entries.length },
-            el('summary', {}, `道具を ${run.length} 回使った`),
-            ...run.map(eventLine),
-          ),
-        );
-      } else {
-        nodes.push(eventLine(e));
-        i++;
-      }
+  const review = createReviewWiring({
+    detailRoot,
+    listRoot,
+    tickets: () => tickets,
+    selected: () => selected,
+    waiting: (t) =>
+      isWaiting(t, runState, escalationIdOf(t)) && !answeredAlready(t),
+    detailOf,
+    consult: consultDeps,
+    flow,
+    conversation,
+    changed: () => {
+      syncHash();
+      flow.recheck();
+    },
+    // 相談の面（本文の先頭に置いている相談の頭）へ戻る
+    toConsult: () =>
+      requestAnimationFrame(() => {
+        if (pane?.consult) pane.body.scrollTop = 0;
+      }),
+  });
+
+  const applyPriority = (id: string, priority: TicketPriority) => {
+    tickets = withPriority(tickets, id, priority);
+    drawList();
+  };
+  const drawRows = () => {
+    listView.render({
+      groups: buildTicketList(tickets, listContext()),
+      selected,
+    });
+  };
+
+  const renderTickets = () => {
+    // 「PR を見る」を開いているあいだは、その画面が全面を持つ（下に残した一覧は、そのまま）
+    if (review.isOpen()) return;
+    detailRoot.classList.remove('home-mode');
+    detailRoot.classList.add('tickets-mode');
+    listRoot.classList.toggle('has-sel', Boolean(selected));
+    // 設定の画面から戻ったときは、描いてある面がそのまま残っている。選びが同じなら作り直さない
+    // （書きかけの返答と、スクロールの位置を壊さない）
+    const shown = listRoot.parentElement === detailRoot;
+    if (!shown) {
+      renderedId = undefined;
+      pane = undefined;
+      clear(detailRoot, listRoot);
     }
-    return nodes;
+    drawRows();
+    if (selected !== renderedId || !selected) void renderPane();
   };
 
-  const renderLog = (id: string) => {
-    const { current, stages } = summarizeRun(events.get(id) ?? []);
-    const running = runState.running === id;
-    // 読み返している最中は一番下へ飛ばさない
-    const atBottom =
-      logList.scrollHeight - logList.scrollTop - logList.clientHeight < 24;
-    clear(
-      nowBox,
-      ...(running && current
-        ? [
-            el(
-              'h3',
-              {},
-              'いま考えていること',
-              current.stage
-                ? el('span', { class: 'count' }, stageLabel(current.stage))
-                : null,
-              el('i', { class: 'live-dot' }),
-            ),
-            current.thought
-              ? el('p', { class: 'now-thought' }, current.thought)
-              : el(
-                  'p',
-                  { class: 'now-thought' },
-                  current.action
-                    ? describeAction(current.action)
-                    : '作業しています',
-                ),
-            current.thought && current.action
-              ? el(
-                  'div',
-                  { class: 'now-action' },
-                  describeAction(current.action),
-                )
-              : null,
-            current.action
-              ? el(
-                  'details',
-                  { class: 'now-raw' },
-                  el('summary', {}, '詳細'),
-                  el('pre', {}, current.action),
-                )
-              : null,
-          ]
-        : []),
-    );
-    clear(
-      logList,
-      ...(stages.length
-        ? stages.map((g, i) =>
-            el(
-              'div',
-              { class: 'stage-group' },
-              el('h4', {}, g.stage ? stageLabel(g.stage) : 'その他'),
-              ...groupBody(g.entries, i === stages.length - 1),
-            ),
-          )
-        : [el('p', { class: 'muted' }, 'まだ記録はありません')]),
-    );
-    if (atBottom) logList.scrollTop = logList.scrollHeight;
-  };
-
-  const renderBoard = () => {
+  /** 何も選んでいないときの右の面 */
+  const renderIdle = () => {
+    pane = undefined;
     renderedId = undefined;
-    detailRoot.classList.add('board-mode');
-    clear(detailRoot, boardView(tickets, runState.running, events, show));
+    clear(
+      paneBox,
+      el(
+        'p',
+        { class: 'muted pane-loading' },
+        'チケットを選ぶと、ここに詳細が出ます',
+      ),
+    );
   };
 
-  const renderDetail = async () => {
+  /** チケットの詳細を読む。アプリを起動し直すと画面の記録は空になるので、無いときだけ、保存したログから読み戻す */
+  const loadDetail = async (id: string): Promise<TicketDetail> => {
+    const restored = events.has(id)
+      ? undefined
+      : window.twin.runLog(id).catch(() => [] as RunEvent[]);
+    const detail = await window.twin.getTicket(id);
+    if (restored && !events.has(id)) events.set(id, await restored);
+    return detail;
+  };
+
+  const buildPane = (id: string, detail: TicketDetail): Pane => {
+    const t = detail.ticket;
+    started = t.stage !== 'problem' || detail.comments.some((c) => c.byTwin);
+    // いまの相談の種類は、開いたチケットのコメントから分かる（一覧の見出しを待たない）
+    const reason = currentEscalation(detail.comments)?.marker?.attrs.reason;
+    // 渡せなかった指摘があれば、この相談の返答の下書きに入れる（欄を作る前に）
+    const escalation = currentEscalation(detail.comments);
+    if (escalation)
+      review.surface(
+        id,
+        ticketKey(t, escalation),
+        parseEscalation(escalation.body).options,
+        reason,
+      );
+    const state = rowStateOf(t, {
+      runState,
+      // 開いたチケットは、いま読んだコメントから、いまの相談の id が分かる
+      escalationIdOf: (x) => (x.id === id ? escalation?.id : escalationIdOf(x)),
+      answeredNow: answeredAlready,
+    });
+    return ticketPane({
+      detail,
+      state,
+      events: () => events.get(id) ?? [],
+      started,
+      phase: phaseOf(runState, id),
+      runNote: runNoteText(id),
+      autoWait: autoWaitingIds().get(id),
+      openState,
+      answered: (key) => answeredKeys.has(key),
+      previousConsult:
+        renderedId === id && pane?.consult ? pane.consult : undefined,
+      consult: consultDeps,
+      conversation,
+      close: () => select(undefined),
+      start: () => resumeRun(id),
+      stop: () => stopRun(id),
+      openReview: () => void openReview(id),
+      refresh: () => {
+        void renderList(true);
+        void renderPane();
+      },
+      prioritySaved: applyPriority,
+    });
+  };
+
+  const renderPane = async () => {
     const id = selected;
-    if (!id) return renderBoard();
-    const seq = ++detailSeq;
-    detailRoot.classList.remove('board-mode');
+    if (!id) {
+      detailReq.cancel();
+      return renderIdle();
+    }
+    const seq = detailReq.begin();
     // 同じチケットの描き直しでは、読み込み中の表示に差し替えない（画面が一瞬空になる）
     if (renderedId !== id)
-      clear(detailRoot, el('p', { class: 'muted' }, '読み込み中…'));
+      clear(paneBox, el('p', { class: 'muted pane-loading' }, '読み込み中…'));
     let detail: TicketDetail;
     try {
-      detail = await window.twin.getTicket(id);
+      detail = await loadDetail(id);
     } catch (error) {
-      if (seq === detailSeq)
-        clear(detailRoot, el('p', { class: 'muted' }, errorText(error)));
+      if (detailReq.isLatest(seq))
+        clear(
+          paneBox,
+          el('p', { class: 'muted pane-loading' }, errorText(error)),
+        );
       return;
     }
-    if (seq !== detailSeq) return;
-    const t = detail.ticket;
-    const running = runState.running === id;
-    const busy = Boolean(runState.running) && !running;
-    const last =
-      runState.lastStatus?.ticket === id
-        ? STATUS_TEXT[runState.lastStatus.status]
-        : undefined;
-    // 実行中は、Issue のラベルがまだ残っていても答えさせない
-    const answering = t.needsHuman && !running;
-
-    const tabButton = (id: Tab, label: string) =>
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'tab',
-          role: 'tab',
-          'data-tab': id,
-          onclick: () => setTab(id),
-        },
-        label,
-      );
-    const tabs = [
-      tabButton('log', '実行の記録'),
-      tabButton(
-        'comments',
-        `経緯（Issue のコメント ${detail.comments.length} 件）`,
-      ),
-    ];
-    const panes: Record<Tab, HTMLElement> = {
-      log: el('div', { class: 'pane' }, logList),
-      comments: el(
-        'div',
-        { class: 'pane' },
-        detail.comments.length
-          ? el('ol', { class: 'comments' }, ...detail.comments.map(commentItem))
-          : el('p', { class: 'muted' }, 'まだコメントはありません'),
-      ),
-    };
-    const setTab = (next: Tab) => {
-      tab = next;
-      for (const b of tabs) {
-        const active = b.dataset.tab === tab;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-selected', String(active));
-      }
-      panes.log.hidden = tab !== 'log';
-      panes.comments.hidden = tab !== 'comments';
-    };
-
-    const scrollTop = detailRoot.parentElement?.scrollTop ?? 0;
-    clear(
-      detailRoot,
-      el(
-        'header',
-        { class: 'detail-head' },
-        el(
-          'button',
-          { type: 'button', class: 'link', onclick: () => show() },
-          '← ボードへ',
-        ),
-        el('h2', { class: 'ticket-title' }, t.title),
-        el(
-          'p',
-          { class: 'muted' },
-          el(
-            'a',
-            {
-              href: '#',
-              onclick: (e: Event) => {
-                e.preventDefault();
-                void window.twin.openGitHub(t.url);
-              },
-            },
-            `${t.repo}#${t.number}`,
-          ),
-          t.state === 'closed' ? ' ・ 閉じています' : '',
-        ),
-        stageBar(t.stage),
-        el(
-          'div',
-          { class: 'row run-row' },
-          running
-            ? el(
-                'button',
-                {
-                  type: 'button',
-                  class: 'danger',
-                  onclick: () => void window.twin.stopRun(),
-                },
-                '中止',
-              )
-            : t.stage === 'done' || t.state === 'closed'
-              ? null
-              : el(
-                  'button',
-                  {
-                    type: 'button',
-                    class: answering ? 'secondary' : '',
-                    disabled: busy,
-                    onclick: () => {
-                      events.set(id, []);
-                      void window.twin.runTicket(id).catch((e: unknown) =>
-                        addEvent({
-                          ticket: id,
-                          kind: 'error',
-                          text: errorText(e),
-                          at: new Date().toISOString(),
-                        }),
-                      );
-                    },
-                  },
-                  t.stage === 'problem' &&
-                    !detail.comments.some((c) => c.byTwin)
-                    ? '始める'
-                    : '続きを進める',
-                ),
-          el(
-            'span',
-            { class: 'muted' },
-            running
-              ? '実行中…'
-              : busy
-                ? `${runState.running} を実行中`
-                : (last ?? ''),
-          ),
-        ),
-      ),
-      pullRequestSection(detail.pullRequests, detail.pullRequestErrors),
-      answering ? answerPanel(t, detail.comments) : null,
-      nowBox,
-      el('div', { class: 'tabs', role: 'tablist' }, ...tabs),
-      panes.log,
-      panes.comments,
-    );
+    if (!detailReq.isLatest(seq) || view !== 'tickets') return;
+    // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
+    const reopened = renderedId !== id;
+    const keep =
+      paneBox.querySelector<HTMLElement>('.pane-body')?.scrollTop ?? 0;
+    const active = paneBox.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement)
+      : undefined;
+    const hadConsult = Boolean(pane?.consult);
+    const next = buildPane(id, detail);
+    pane = next;
+    clear(paneBox, next.root);
     renderedId = id;
-    setTab(tab);
-    renderLog(id);
-    if (detailRoot.parentElement)
-      detailRoot.parentElement.scrollTop = scrollTop;
+    restoreFocus(paneBox, active);
+    flow.recheck();
+    const { body, consult } = next;
+    // 開いたときは、相談があれば先頭（相談が本文の最初にある）、無ければ記録の最後まで送る。Issue の本文を畳むかの測り直し（次のフレーム）のあとで合わせる。
+    // 描き直しでも、相談が出たか消えたときは同じに送る（先頭に相談が入ると、見ていた位置のままでは相談が画面の上に外れる。消えたあとは、続きの記録の最後に付いていく）
+    requestAnimationFrame(() => {
+      if (reopened || hadConsult !== Boolean(consult))
+        body.scrollTop = consult ? 0 : body.scrollHeight;
+      else body.scrollTop = keep;
+    });
   };
+
+  /** 実行を始める。前の記録は画面から外し、これからの記録だけを出す */
+  const startRun = (id: string) => {
+    ciWatches.delete(id);
+    ciGaveUp.delete(id);
+    events.set(id, []);
+    return window.twin.runTicket(id);
+  };
+
+  /** 始める、止めるの失敗を、そのチケットの実行の記録に出す（握りつぶさない） */
+  const showRunError = (id: string, e: unknown) => {
+    addEvent({
+      ticket: id,
+      kind: 'error',
+      text: errorText(e),
+      at: new Date().toISOString(),
+    });
+    // ホームには、そのチケットの記録が見えない。答えの結果と同じ欄に出す
+    if (view === 'home')
+      reportFailure(id, `${id}: ${errorText(e)}`, consultDeps.redraw);
+  };
+  const stopRun = (id: string) =>
+    void window.twin.stopRun(id).catch((e: unknown) => showRunError(id, e));
+  const resumeRun = (id: string) =>
+    void startRun(id).catch((e: unknown) => showRunError(id, e));
 
   const addEvent = (e: RunEvent) => {
     const list = events.get(e.ticket) ?? [];
     list.push(e);
     events.set(e.ticket, list.slice(-500));
-    if (selected === e.ticket) renderLog(e.ticket);
-    else if (!selected && runState.running === e.ticket) renderBoard();
+    if (view === 'tickets' && selected === e.ticket && pane) {
+      // 読み返している最中は一番下へ飛ばさない
+      const body = pane.body;
+      const atBottom =
+        body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+      pane.redrawRecord();
+      if (atBottom) body.scrollTop = body.scrollHeight;
+    }
+    // 行の「いま何をしているか」は、描き直さず文だけ差し替える（畳んだ記録の開閉を保つ）
+    if (isRunning(runState, e.ticket))
+      for (const n of detailRoot.querySelectorAll<HTMLElement>('.live-line'))
+        if (n.dataset.ticket === e.ticket) n.textContent = liveLine(list);
     // ステージが変わったら Issue を読み直す
     if (
+      view === 'tickets' &&
       selected === e.ticket &&
       (e.kind === 'stage' || e.kind === 'escalated') &&
-      /進みました|戻ります|本人に確認/.test(e.text)
+      /進めています|戻ります|広げます|本人に確認/.test(e.text)
     )
-      void renderDetail();
+      void renderPane();
   };
 
   window.twin.onRunEvent(addEvent);
   // 実行の開始・終了で、Issue のラベル（要判断）と一覧の並びが変わるので、どちらも読み直す
   window.twin.onRunState((s) => {
+    const prev = runState;
     runState = s;
-    void renderList();
-    void renderDetail();
+    noteRunning(s);
+    // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
+    for (const id of stoppedBetween(prev, s)) review.ran(id);
+    // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
+    if (Object.values(s.last).some(autoWaitOf)) continueCiWait();
+    void renderList(true);
+    // 選んでいる課題の動き始め・止まりだけが面を変える。他の課題の実行で書きかけの返答を消さない
+    if (view === 'tickets' && shouldRedrawDetail(selected, prev, s))
+      void renderPane();
+    else refreshRunRow();
   });
   window.addEventListener('twin:config', () => void renderList());
+  // 設定の画面を開いたとき、ウィンドウが見えなくなったときも、数えている返答は、見えない所で渡さない
+  window.addEventListener('twin:settings', () => flow.recheck());
+  document.addEventListener('visibilitychange', () => flow.recheck());
 
   void window.twin.runState().then((s) => {
     runState = s;
+    noteRunning(s);
     drawList();
   });
-  renderBoard();
+  showView();
   void renderList();
-}
-
-function stageBar(current: Stage): HTMLElement {
-  const index = STAGES.findIndex((s) => s.id === current);
-  return el(
-    'ol',
-    { class: 'stagebar' },
-    ...STAGES.map((s, i) =>
-      el(
-        'li',
-        { class: i < index ? 'past' : i === index ? 'current' : '' },
-        s.label,
-      ),
-    ),
-  );
-}
-
-function commentItem(c: TicketComment): HTMLElement {
-  const text = c.body
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<sub>[\s\S]*?<\/sub>/g, '')
-    .trim();
-  const kind = c.marker?.kind;
-  return el(
-    'li',
-    {
-      class: `comment${c.byTwin ? ' twin' : ' human'}${kind ? ` kind-${kind}` : ''}`,
-    },
-    el(
-      'div',
-      { class: 'row between muted' },
-      el(
-        'span',
-        {},
-        c.byTwin ? `分身${kind ? `（${kind}）` : ''}` : `@${c.author}`,
-      ),
-      el('time', {}, new Date(c.createdAt).toLocaleString()),
-    ),
-    commentBody(text),
-    kind === 'decision'
-      ? el(
-          'div',
-          { class: 'muted' },
-          `賛成 ${c.thumbsUp} ・ 反対 ${c.thumbsDown}`,
-        )
-      : null,
-  );
-}
-
-/** 本人への確認に、アプリの中で答える。返答は Issue のコメントとして書かれ、続けて実行が始まる */
-function answerPanel(t: Ticket, comments: TicketComment[]): HTMLElement {
-  const escalation = comments.findLast((c) => c.marker?.kind === 'escalation');
-  const parsed = escalation ? parseEscalation(escalation.body) : undefined;
-  const text = el('textarea', {
-    rows: '3',
-    placeholder: '番号でなく、方針を自分の言葉で書いてもよい',
-  });
-  const status = el('p', { class: 'answer-error' });
-  const controls: (HTMLButtonElement | HTMLTextAreaElement)[] = [text];
-
-  const send = (answer: string) => {
-    if (!answer.trim()) return;
-    status.textContent = '';
-    controls.forEach((c) => (c.disabled = true));
-    // 成功すると実行が始まり、onRunState が詳細を描き直す。失敗したときだけ操作を戻す
-    void window.twin.answerTicket(t.id, answer).catch((e: unknown) => {
-      status.textContent = `送れませんでした: ${errorText(e)}`;
-      controls.forEach((c) => (c.disabled = false));
-    });
-  };
-
-  const optionButtons = (parsed?.options ?? []).map((o) =>
-    el(
-      'button',
-      {
-        type: 'button',
-        class: o.recommended ? '' : 'secondary',
-        onclick: () => send(`${o.number}. ${o.text}`),
-      },
-      o.recommended ? `${o.text}（推奨）` : o.text,
-    ),
-  );
-  const submit = el(
-    'button',
-    { type: 'button', onclick: () => send(text.value) },
-    '送信',
-  );
-  controls.push(...optionButtons, submit);
-
-  return el(
-    'div',
-    { class: 'answer-panel' },
-    el(
-      'h3',
-      { class: 'answer-title' },
-      'あなたの番です。分身が判断を求めています',
-    ),
-    parsed?.question
-      ? el('p', { class: 'answer-question' }, parsed.question)
-      : null,
-    optionButtons.length
-      ? el('div', { class: 'answer-options' }, ...optionButtons)
-      : null,
-    text,
-    el(
-      'div',
-      { class: 'row' },
-      submit,
-      el(
-        'a',
-        {
-          href: '#',
-          onclick: (e: Event) => {
-            e.preventDefault();
-            void window.twin.openGitHub(escalation?.url ?? t.url);
-          },
-        },
-        'Issue を開く',
-      ),
-    ),
-    status,
-  );
 }

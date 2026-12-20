@@ -1,0 +1,359 @@
+import type { RunEvent, RunState, Ticket } from '../shared/types';
+import type { Briefing } from './briefing';
+import {
+  entryViews,
+  refButton,
+  type ConversationDeps,
+} from './conversation-view';
+import {
+  applyingView,
+  consultationView,
+  isApplying,
+  replyTarget,
+  reportNotice,
+  type ConsultDeps,
+} from './consult-view';
+import type { Consultation } from './consultation-queue';
+import { clear, el } from './dom';
+import { repoName, stageNow } from './home';
+import { currentKinds } from './kinds';
+import { replyBox, type ReplyScope } from './reply-box';
+import type { FlowChange, ReplyFlow, ReplyTarget } from './reply-flow';
+import {
+  ANSWERED_STOPPED_TEXT,
+  QUEUED_TEXT,
+  STOP_LABEL,
+  UNQUEUE_LABEL,
+  activeTickets,
+} from './run-state';
+import { liveLine } from './run-view';
+import { loadVoiceOn, saveVoiceOn } from './view-state';
+import { briefingText, createVoice, webAudioPlayer } from './voice';
+import { barParts, type Counts } from './ticket-list';
+
+/**
+ * ホームは 1 本の会話。一番上に、あなたの番・動いている・今日終わった件数の帯、その下に分身がいまの状況を言う 1 段落、会話の履歴、いまの相談、相談が無いときは分身がいま進めているもの、一番下に 1 つの入力欄。
+ * 入力欄と会話の外枠は 1 度だけ作り、一覧の読み直しや実行の知らせで描き直すのは会話の中身だけ
+ * （入力の文字、フォーカス、スクロールの位置を、描き直しで失わない）
+ */
+
+const EXAMPLES = (tickets: Ticket[]): string[] => {
+  const n = tickets.find(
+    (t) => t.stage !== 'done' && t.state === 'open',
+  )?.number;
+  return [
+    n === undefined ? '止まっているものはある？' : `#${n} はなぜ止まった？`,
+    'いま何をしてる？',
+    '今日は何をした？',
+  ];
+};
+
+export interface HomeArgs {
+  tickets: Ticket[];
+  runState: RunState;
+  /** 実行の記録（いま何をしているかの元） */
+  eventsOf: (id: string) => RunEvent[];
+  open: (id: string) => void;
+  /** そのチケットの実行を止める、または順番から外す */
+  stop: (id: string) => void;
+  /** 答えは投稿済みなのに、実行が動いていないチケット（本人が止めた、または失われた） */
+  answeredStopped: Ticket[];
+  /** そのチケットを、投稿済みの答えから続ける */
+  resume: (id: string) => void;
+  /** 上の帯の件数（モデルを呼ばず、読み込み済みのチケットから数える） */
+  counts: Counts;
+  /** 件数の帯の下で、分身が言ういまの状況（モデルを呼ばず、読み込み済みのチケットから組み立てる）。最初の読み込みが済むまでは無い */
+  briefing: Briefing | undefined;
+  /** 帯の「あなたの番」から、あなたの番のチケットだけの一覧を開く */
+  showOwnerTurn: () => void;
+  /** 相談の列（先頭が、いま本人に来ている 1 つ） */
+  queue: Consultation[];
+  consult: ConsultDeps;
+  /** 先頭の相談を、列の後ろへ回す */
+  defer: (c: Consultation) => void;
+}
+
+/** 1 チケット 1 行。名前の部分が、そのチケットを開くボタン。右の操作は、行の種類ごと */
+function workingItem(
+  args: HomeArgs,
+  t: Ticket,
+  line: HTMLElement,
+  action: HTMLElement,
+): HTMLElement {
+  return el(
+    'div',
+    { class: 'working-item' },
+    el(
+      'button',
+      {
+        type: 'button',
+        class: 'working-row',
+        onclick: () => args.open(t.id),
+      },
+      el('span', { class: 'working-id' }, `${repoName(t.repo)}#${t.number}`),
+      el('span', { class: 'working-stage' }, stageNow(t, currentKinds())),
+      line,
+    ),
+    action,
+  );
+}
+
+/**
+ * 分身がいま進めているもの。動いているものと順番待ちを、1 チケット 1 行で。
+ * そのあとに、答えは投稿済みなのに止まっているもの（「返事済み・止まっています」と、続きを進めるボタン）
+ */
+function workingRows(args: HomeArgs): HTMLElement {
+  const active = activeTickets(args.tickets, args.runState);
+  const rows = [
+    ...active.map(({ ticket: t, phase }) =>
+      workingItem(
+        args,
+        t,
+        el(
+          'span',
+          { class: 'live-line', 'data-ticket': t.id },
+          phase === 'running' ? liveLine(args.eventsOf(t.id)) : QUEUED_TEXT,
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'danger small',
+            onclick: () => args.stop(t.id),
+          },
+          phase === 'running' ? STOP_LABEL : UNQUEUE_LABEL,
+        ),
+      ),
+    ),
+    ...args.answeredStopped.map((t) =>
+      workingItem(
+        args,
+        t,
+        el('span', { class: 'live-line' }, ANSWERED_STOPPED_TEXT),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'small',
+            onclick: () => args.resume(t.id),
+          },
+          '続きを進める',
+        ),
+      ),
+    ),
+  ];
+  return el(
+    'section',
+    { class: 'home-working' },
+    el('h4', { class: 'cv-label' }, '分身がいま進めているもの'),
+    rows.length
+      ? el('div', {}, ...rows)
+      : el('p', { class: 'muted' }, 'いま動いているものはありません'),
+  );
+}
+
+export interface Home {
+  root: HTMLElement;
+  /** 入力欄（受け取った内容と数える行を含む）。これが画面の中にあるときだけ、数えている返答を渡せる */
+  input: HTMLElement;
+  render: (args: HomeArgs, change?: FlowChange) => void;
+  /** 入力欄が空のとき、文を入れてカーソルを置く（送らない） */
+  prefill: (text: string) => void;
+}
+
+/** 入力の宛先。答えている最中は、どの相談にも向けない（打った文は「分身に聞く」へ）。中身を読めていない相談には、まだ向けられない */
+function scopeOf(
+  current: Consultation | undefined,
+  target: ReplyTarget | undefined,
+): ReplyScope {
+  if (!current) return { kind: 'none' };
+  return target ? { kind: 'ready', target } : { kind: 'loading' };
+}
+
+interface ScrollMemory {
+  key: string | undefined;
+  end: unknown;
+}
+
+/**
+ * 描いたあとの読んでいる位置。新しい相談や、読み込んだ会話では、相談の頭が見える所へ。発言が増えたら一番下へ。
+ * それ以外（60 秒ごとの読み直しなど）は、いまの位置のまま
+ */
+function placeScroll(
+  scroll: HTMLElement,
+  last: ScrollMemory,
+  now: ScrollMemory & { shown: HTMLElement | null; top: number },
+  change: FlowChange | undefined,
+): void {
+  if (now.shown && (now.key !== last.key || change === 'history'))
+    scroll.scrollTop = Math.max(0, now.shown.offsetTop - 8);
+  else if (now.end !== last.end && change !== 'history')
+    scroll.scrollTop = scroll.scrollHeight;
+  else scroll.scrollTop = now.top;
+}
+
+/** 会話の中の、分身の一番新しい返事（画面にだけある一言は除く）。履歴と区別するための印（時刻と文）も返す */
+function lastReply(flow: ReplyFlow): { key: string; text: string } | undefined {
+  for (const e of flow.state().entries.toReversed())
+    if (e.kind === 'chat' && e.message.role === 'assistant' && !e.local)
+      return { key: `${e.message.at}|${e.message.text}`, text: e.message.text };
+  return undefined;
+}
+
+export function mountHome(
+  flow: ReplyFlow,
+  conversation: ConversationDeps,
+): Home {
+  // ---- 声（R-31）。切が既定。失敗しても画面は壊さず、1 行だけ静かに知らせる ----
+  const voiceNote = el('span', { class: 'voice-note', role: 'status' });
+  const voice = createVoice(
+    {
+      speak: (text) => window.twin.speak(text),
+      ...webAudioPlayer(),
+      fail: (error) => {
+        console.error('voice:', error);
+        voiceNote.textContent = '声を出せませんでした';
+      },
+    },
+    loadVoiceOn(),
+  );
+  const voiceButton = el(
+    'button',
+    { type: 'button', class: 'voice-toggle', 'aria-pressed': 'false' },
+    '声で聞く',
+  );
+  const syncVoice = () =>
+    voiceButton.setAttribute('aria-pressed', String(voice.on()));
+  voiceButton.addEventListener('click', () => {
+    voiceNote.textContent = '';
+    voice.set(!voice.on());
+    saveVoiceOn(voice.on());
+    syncVoice();
+  });
+  syncVoice();
+  // 声に出すのは、いま来た返事だけ。履歴の読み込み（'history'）では読まず、読み込んだ分も「読んだあと」として覚える
+  let heard = lastReply(flow)?.key;
+  flow.subscribe((change) => {
+    if (change !== 'entries' && change !== 'history') return;
+    const reply = lastReply(flow);
+    const fresh = change === 'entries' && reply && reply.key !== heard;
+    heard = reply?.key;
+    if (fresh) voice.reply(reply.text);
+  });
+
+  const col = el('div', { class: 'conv-col' });
+  const scroll = el('div', { class: 'conv-scroll' }, col);
+  const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
+  const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
+  // 件数の帯と同じく、会話のスクロールの外に固定する（履歴が長くても、いつも見える）。読み上げの対象にはしない（帯が role="status" で、同じ件数を読む）
+  const note = el('div', { class: 'conv-briefing' });
+  // 読み上げるのは状況の文なので、ボタンはその横に置く（文を差し替えても同じ要素を付け直す）
+  const voiceBox = el('div', { class: 'voice' }, voiceNote, voiceButton);
+  const root = el(
+    'div',
+    { class: 'conv' },
+    bar,
+    note,
+    scroll,
+    el(
+      'div',
+      { class: 'conv-foot' },
+      el('div', { class: 'conv-col' }, box.root),
+    ),
+  );
+  let last: ScrollMemory = { key: undefined, end: undefined };
+
+  /** 会話の上に固定する件数の帯。全部 0 件なら隠す。「あなたの番」だけ、押すと一覧が開く */
+  function renderBar(args: HomeArgs): void {
+    const parts = barParts(args.counts);
+    bar.hidden = parts.length === 0;
+    // 60 秒ごとの読み直しで作り直すと、role="status" が毎回読み上げられる。文が変わったときだけ差し替える
+    const key = parts.map((p) => p.text).join('|');
+    if (bar.dataset.key === key) return;
+    bar.dataset.key = key;
+    clear(
+      bar,
+      el(
+        'div',
+        { class: 'conv-col conv-status-row' },
+        ...parts.map((p) =>
+          p.id === 'owner'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  class: 'conv-status-owner',
+                  onclick: args.showOwnerTurn,
+                },
+                p.text,
+              )
+            : el('span', {}, p.text),
+        ),
+      ),
+    );
+  }
+
+  /** 文が変わったときだけ差し替える（60 秒ごとの読み直しで、読んでいる途中の文を作り直さない） */
+  function renderBriefing(args: HomeArgs): void {
+    const key = JSON.stringify(args.briefing ?? null);
+    if (note.dataset.key === key) return;
+    note.dataset.key = key;
+    note.hidden = !args.briefing;
+    if (!args.briefing) return;
+    voice.briefing(briefingText(args.briefing));
+    clear(
+      note,
+      el(
+        'div',
+        { class: 'conv-col conv-briefing-row' },
+        el(
+          'p',
+          {},
+          ...args.briefing.map((s) =>
+            'ref' in s ? refButton(s, args.open) : s.text,
+          ),
+        ),
+        voiceBox,
+      ),
+    );
+  }
+
+  function render(args: HomeArgs, change?: FlowChange): void {
+    renderBar(args);
+    renderBriefing(args);
+    const { entries } = flow.state();
+    // 答えている最中は、先頭の相談は画面に出ていないので、打った文を向けない
+    const applying = isApplying();
+    const current = applying ? undefined : args.queue[0];
+    const target = current && replyTarget(current, args.consult);
+    const at = target
+      ? Math.min(flow.anchor(target.key), entries.length)
+      : entries.length;
+    const shown = applying
+      ? applyingView()
+      : consultationView(current, args.consult);
+    const top = scroll.scrollTop;
+    const end = entries.at(-1);
+    clear(
+      col,
+      reportNotice(args.consult.redraw),
+      ...entryViews(entries.slice(0, at), conversation),
+      shown,
+      ...entryViews(entries.slice(at), conversation),
+      !shown ? workingRows(args) : null,
+    );
+    box.update({
+      scope: scopeOf(current, target),
+      later:
+        current && args.queue.length > 1
+          ? () => args.defer(current)
+          : undefined,
+      examples: EXAMPLES(args.tickets),
+    });
+    const key = target?.key;
+    placeScroll(scroll, last, { key, end, shown, top }, change);
+    last = { key, end };
+  }
+
+  return { root, input: box.root, render, prefill: box.prefill };
+}
