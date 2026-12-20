@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
+  CloseReason,
   PullRequest,
   Stage,
   Ticket,
@@ -14,6 +15,7 @@ import {
   kindFromLabels,
   labelsForKind,
   labelsForStage,
+  LABEL_PREFIX,
   parseMarker,
   routeFor,
   routesOf,
@@ -114,6 +116,8 @@ interface RawIssue {
   body: string | null;
   html_url: string;
   state: string;
+  /** 閉じた理由（completed / not_planned など）。開いている Issue は null */
+  state_reason?: string | null;
   updated_at: string;
   user: { login: string } | null;
   labels: ({ name: string } | string)[];
@@ -287,7 +291,8 @@ export class Tracker {
 
   /**
    * `twin` ラベルの付いた open の Issue（PR は除く）に加えて、直近 14 日に更新された closed の Issue。
-   * PR のマージ（Closes #N）で閉じた Issue もホームの「最近終わったもの」に残すため。closed はラベルが途中のまま残るので、ステージは done にする
+   * PR のマージ（Closes #N）で閉じた Issue もホームの「最近終わったもの」に残すため。closed はラベルが途中のまま残るので、ステージは done にする。
+   * 「やらない」（not_planned）で閉じたものは含めない
    */
   async listTickets(
     repos: string[],
@@ -307,7 +312,8 @@ export class Tracker {
             .filter((i) => !i.pull_request)
             .map((i) => toTicket(repo, i, kinds)),
           ...closed
-            .filter((i) => !i.pull_request)
+            // 「やらない」で閉じたものは、終わったものではないので出さない
+            .filter((i) => !i.pull_request && i.state_reason !== 'not_planned')
             .map((i): Ticket => ({
               ...toTicket(repo, i, kinds),
               stage: 'done',
@@ -753,6 +759,26 @@ export class Tracker {
       labels: [BASE_LABEL],
     });
     return this.getTicket(ref);
+  }
+
+  /** 任せるのをやめる。`twin` と `twin:*` をすべて外す。Issue は開いたまま */
+  release(ticket: Ticket): Promise<Ticket> {
+    return this.putLabels(ticket, (l) =>
+      l.filter((x) => x !== BASE_LABEL && !x.startsWith(LABEL_PREFIX)),
+    );
+  }
+
+  /**
+   * 理由をつけて Issue を閉じ、相談の印を外す。閉じるのを先にする:
+   * 閉じる前に印だけ外れて失敗すると、開いたまま相談だけが消える（閉じた Issue の印は、needsHuman に数えない）
+   */
+  async closeIssue(ticket: Ticket, reason: CloseReason): Promise<Ticket> {
+    await this.gh('PATCH', `repos/${ticket.repo}/issues/${ticket.number}`, {
+      state: 'closed',
+      state_reason: reason,
+    });
+    const cleared = await this.setNeedsHuman(ticket, false);
+    return { ...cleared, state: 'closed' };
   }
 
   /** この実行で、Issue のコメントに出してはいけない値（gh のトークン、API キー） */

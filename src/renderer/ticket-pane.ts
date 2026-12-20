@@ -1,4 +1,5 @@
 import {
+  type CloseReason,
   type RunEvent,
   type Stage,
   type Ticket,
@@ -44,6 +45,64 @@ import { ticketStatus } from './ticket-status';
 
 const KIND_CHANGE_CONFIRM =
   '種類を変えると、段階を組み直して進め直します。変えますか？';
+
+/** 片付けの操作 1 つ。確かめてから行い、失敗したら理由を出す。成功したら読み直す */
+function tidyButton(
+  label: string,
+  confirm: string,
+  act: () => Promise<unknown>,
+  refresh: () => void,
+): HTMLElement {
+  const button = el(
+    'button',
+    {
+      type: 'button',
+      class: 'secondary small',
+      onclick: () => {
+        if (!window.confirm(confirm)) return;
+        button.disabled = true;
+        act().then(refresh, (e: unknown) => {
+          button.disabled = false;
+          window.alert(errorText(e));
+        });
+      },
+    },
+    label,
+  );
+  return button;
+}
+
+/** 閉じる 2 つと、任せるのをやめる。実行中・順番待ちのチケットと、閉じた Issue には出さない（面の「閉じる」は面を閉じるだけ） */
+function tidySection(t: Ticket, running: boolean, refresh: () => void) {
+  if (running || t.state === 'closed') return null;
+  const close = (label: string, reason: CloseReason, confirm: string) =>
+    tidyButton(
+      label,
+      confirm,
+      () => window.twin.closeTicket(t.id, reason),
+      refresh,
+    );
+  return el(
+    'section',
+    { class: 'pane-tidy' },
+    close(
+      '完了にして閉じる',
+      'completed',
+      'この Issue を、完了にして GitHub で閉じます。閉じますか？',
+    ),
+    close(
+      'やらないで閉じる',
+      'not_planned',
+      'この Issue を、やらないことにして GitHub で閉じます。閉じますか？',
+    ),
+    tidyButton(
+      '任せるのをやめる',
+      '分身はこの Issue を扱わなくなります。Issue は開いたままです。やめますか？',
+      () => window.twin.releaseTicket(t.id),
+      refresh,
+    ),
+  );
+}
 
 /** 種類の選択。選び直すと手順が変わるので、確かめてから変える。実行中は変えられない。種類が無い（振り分け前の）チケットには出さない */
 function kindSelect(
@@ -203,7 +262,7 @@ export interface PaneArgs {
   close: () => void;
   start: () => void;
   stop: () => void;
-  /** 種類を変えたあと、読み直す */
+  /** 種類を変えたあと、閉じたあと、任せるのをやめたあと、読み直す */
   refresh: () => void;
   /** 優先度を記録したあと。一覧の持っている値に当てる（読み直さない） */
   prioritySaved: (id: string, priority: TicketPriority) => void;
@@ -433,6 +492,7 @@ function paneBody(
           el('ol', { class: 'comments' }, ...detail.comments.map(commentItem)),
         )
       : null,
+    tidySection(t, args.phase !== undefined, args.refresh),
   );
 }
 

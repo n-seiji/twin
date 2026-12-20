@@ -145,6 +145,8 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         'cancelRouteProposal',
         'createTicket',
         'adoptTicket',
+        'closeTicket',
+        'releaseTicket',
         'setTicketKind',
         'setTicketPriority',
         'runTicket',
