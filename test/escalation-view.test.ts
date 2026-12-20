@@ -14,6 +14,7 @@ import {
   currentEscalation,
   isOpenableUrl,
   parseEscalation,
+  perspectiveRows,
 } from '../src/renderer/escalation-view';
 import { escalationAsk } from '../src/shared/escalation';
 import type { TicketComment } from '../src/shared/types';
@@ -621,5 +622,29 @@ describe('parseEscalation: 公開用に変えた文字を戻して読む', () =>
     expect(e.question).toBe('x && y で進めますか？');
     expect(e.options[0]!.consequence).toBe('a && b を実行します');
     expect(e.recommendedReason).toBe('c < d なので');
+  });
+});
+
+describe('perspectiveRows: 事前の検討（3 つの視点）', () => {
+  it('投稿したコメントから読み戻し、「役割: 要約」の行にする', () => {
+    const e = parseEscalation(
+      escalationComment('e-1', 'agent', {
+        ...full,
+        perspectives: [
+          { role: '使う人', summary: '更新で画面が変わらないか心配' },
+          { role: 'エンジニア', summary: '戻すには依存を戻す' },
+        ],
+      }),
+    );
+    expect(perspectiveRows(e)).toEqual([
+      '使う人: 更新で画面が変わらないか心配',
+      'エンジニア: 戻すには依存を戻す',
+    ]);
+  });
+
+  it('検討していない相談では、何も出さない', () => {
+    expect(
+      perspectiveRows(parseEscalation(escalationComment('e-1', 'agent', full))),
+    ).toEqual([]);
   });
 });
