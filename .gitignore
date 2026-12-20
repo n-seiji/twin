@@ -144,3 +144,6 @@ vite.config.ts.timestamp-*
 
 # Electron-Forge
 out/
+
+# 声のモデル（scripts/fetch-voice-models.mjs が置く。コミットしない）
+assets/voice-models/

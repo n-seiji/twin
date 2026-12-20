@@ -397,6 +397,14 @@ export interface CoreRpc {
   listMcp(): Promise<McpServer[]>;
   addMcp(request: McpAddRequest): Promise<McpServer[]>;
   removeMcp(name: string): Promise<McpServer[]>;
+  /** 日本語の文を声にする（R-31）。日本語が無い文は null */
+  speak(text: string): Promise<Speech | null>;
+}
+
+/** 声の音（モノラル、-1〜1 の波形） */
+export interface Speech {
+  samples: Float32Array;
+  sampleRate: number;
 }
 
 export type CoreRpcMethod = keyof CoreRpc;
@@ -535,6 +543,8 @@ export interface TwinApi {
   removeMcp(name: string): Promise<McpServer[]>;
   /** MCP サーバーにブラウザでログインする。進み具合は onLoginEvent（target が名前）に届く */
   loginMcp(name: string): Promise<void>;
+  /** 日本語の文を声にする（この Mac の中で作る）。日本語が無い文は null */
+  speak(text: string): Promise<Speech | null>;
 }
 
 export const PREVIEW_TITLE = 'twin-preview-fixture';

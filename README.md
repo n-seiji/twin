@@ -183,6 +183,10 @@ TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で ① を 1 回�
 
 `TWIN_CDP_PORT=<ポート> pnpm dev` は、テストからアプリの画面を操作するときだけ使います。普段は、画面を外から操作できる入口（Chromium のデバッグポート）を開けません。
 
+### 声のモデル
+
+分身の声（R-31）は [chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) と、その音声モデル（chibi-tts、chibi-yomi）で作る。どちらも Apache-2.0。モデルはリポジトリに入れず、`pnpm start` と `pnpm package` の前に `scripts/fetch-voice-models.mjs` が `assets/voice-models/` へ取る（版と SHA-256 は chibi-runtime の catalog どおり）。
+
 ### 依存パッケージの安全
 
 `pnpm-workspace.yaml` で次を設定している。

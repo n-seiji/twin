@@ -757,10 +757,40 @@ ol {
 }
 
 .conv {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+
+/* 声の入り切り。会話の右上に重ねる（件数の帯や状況の文が無いあいだも、いつも同じ所にある） */
+.voice {
+  position: absolute;
+  top: 4px;
+  right: 12px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--sub);
+}
+
+button.voice-toggle {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--hair2);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--sub);
+  font-size: 12px;
+}
+
+button.voice-toggle[aria-pressed='true'] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--onk);
 }
 
 .conv-scroll {

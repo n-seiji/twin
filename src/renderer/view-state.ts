@@ -47,3 +47,21 @@ export function saveView(v: ViewId): void {
     // 覚えられなくても、画面は動く
   }
 }
+
+/** 声（R-31）の入り切り。覚えていなければ切 */
+export const VOICE_KEY = 'twin.voice';
+
+export function loadVoiceOn(): boolean {
+  try {
+    return localStorage.getItem(VOICE_KEY) === 'on';
+  } catch {
+    return false;
+  }
+}
+export function saveVoiceOn(on: boolean): void {
+  try {
+    localStorage.setItem(VOICE_KEY, on ? 'on' : 'off');
+  } catch {
+    // 覚えられなくても、画面は動く
+  }
+}
