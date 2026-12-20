@@ -32,7 +32,7 @@ export const DEFAULT_ROUTES: Routes = routesOf(DEFAULT_KINDS);
 /** 手順の決まり（validateRoute が守らせるもの）。「分身に聞く」が、モデルに決まりを伝えるのにも使う */
 export const ROUTE_RULES = {
   endsWithDone: '手順は done で終わります',
-  order: `ステージは ${STAGES.join(' → ')} の順に並べます`,
+  order: `段階は ${STAGES.join(' → ')} の順に並べます`,
   implementationNeedsReview: 'implementation を含む手順には review も要ります',
 } as const;
 
@@ -43,7 +43,7 @@ export const withDone = (route: Stage[]): Stage[] =>
 /** 手順の決まりを守っていなければ throw する。WORKFLOW.md の上書きにも使う */
 export function validateRoute(route: Stage[]): void {
   const unknown = route.find((s) => !STAGES.includes(s));
-  if (unknown) throw new Error(`未知のステージ: ${String(unknown)}`);
+  if (unknown) throw new Error(`未知の段階: ${String(unknown)}`);
   if (route.at(-1) !== 'done') throw new Error(ROUTE_RULES.endsWithDone);
   if (
     route.some(

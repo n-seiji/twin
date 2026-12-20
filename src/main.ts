@@ -27,6 +27,7 @@ import {
   type CheckResult,
   type ClaudeLoginStatus,
   type CoreEvent,
+  type CloseReason,
   type CoreRequest,
   type CoreRpc,
   type CoreRpcMethod,
@@ -357,6 +358,12 @@ ipcMain.handle(
 );
 ipcMain.handle('twin:adoptTicket', (_e, id: string) =>
   rpc('adoptTicket', String(id)),
+);
+ipcMain.handle('twin:closeTicket', (_e, id: string, reason: string) =>
+  rpc('closeTicket', String(id), reason as CloseReason),
+);
+ipcMain.handle('twin:releaseTicket', (_e, id: string) =>
+  rpc('releaseTicket', String(id)),
 );
 ipcMain.handle('twin:setTicketKind', (_e, id: string, kind: string) =>
   rpc('setTicketKind', String(id), kind as TicketKind),

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
+  CloseReason,
   PullRequest,
   Stage,
   Ticket,
@@ -14,6 +15,7 @@ import {
   kindFromLabels,
   labelsForKind,
   labelsForStage,
+  LABEL_PREFIX,
   parseMarker,
   routeFor,
   routesOf,
@@ -114,7 +116,10 @@ interface RawIssue {
   body: string | null;
   html_url: string;
   state: string;
+  /** 閉じた理由（completed / not_planned など）。開いている Issue は null */
+  state_reason?: string | null;
   updated_at: string;
+  closed_at?: string | null;
   user: { login: string } | null;
   labels: ({ name: string } | string)[];
   pull_request?: unknown;
@@ -228,6 +233,7 @@ function toTicket(
     // 閉じた Issue にラベルが残っていても、答える相手はもういない
     needsHuman: issue.state !== 'closed' && labels.includes(NEEDS_HUMAN_LABEL),
     updatedAt: issue.updated_at,
+    ...(issue.closed_at ? { closedAt: issue.closed_at } : {}),
   };
 }
 
@@ -287,7 +293,8 @@ export class Tracker {
 
   /**
    * `twin` ラベルの付いた open の Issue（PR は除く）に加えて、直近 14 日に更新された closed の Issue。
-   * PR のマージ（Closes #N）で閉じた Issue もホームの「最近終わったもの」に残すため。closed はラベルが途中のまま残るので、ステージは done にする
+   * PR のマージ（Closes #N）で閉じた Issue もホームの「最近終わったもの」に残すため。closed はラベルが途中のまま残るので、ステージは done にする。
+   * 「やらない」（not_planned）で閉じたものは含めない
    */
   async listTickets(
     repos: string[],
@@ -307,7 +314,8 @@ export class Tracker {
             .filter((i) => !i.pull_request)
             .map((i) => toTicket(repo, i, kinds)),
           ...closed
-            .filter((i) => !i.pull_request)
+            // 「やらない」で閉じたものは、終わったものではないので出さない
+            .filter((i) => !i.pull_request && i.state_reason !== 'not_planned')
             .map((i): Ticket => ({
               ...toTicket(repo, i, kinds),
               stage: 'done',
@@ -334,26 +342,29 @@ export class Tracker {
           const listed = (await this.gh(
             'GET',
             `repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=100`,
-          )) as { number: number }[];
-          const details = await Promise.all(
-            listed.map(
-              async ({ number }) =>
-                (await this.gh(
-                  'GET',
-                  `repos/${repo}/pulls/${number}`,
-                )) as RawPull,
-            ),
-          );
+          )) as {
+            number: number;
+            head: {
+              sha: string;
+              ref: string;
+              repo: { full_name: string } | null;
+            };
+          }[];
           // head で絞れていない応答でも、別のブランチ・別の repo（fork）の PR を自分の PR にしない
-          const own = details.filter(
+          const own = listed.filter(
             (pr) => pr.head.ref === branch && pr.head.repo?.full_name === repo,
           );
           const pulls = await Promise.all(
-            own.map(async (pr): Promise<PullRequest> => {
+            own.map(async ({ number, head }): Promise<PullRequest> => {
+              // 詳細（additions などは一覧に無い）と checks は、一覧の head の sha で同時に読む。
               // checks が読めない（権限など）PR 1 件のために、repo の他の PR まで落とさない
-              const checks = await this.getChecks(repo, pr.head.sha).catch(
-                () => 'none' as const,
-              );
+              const [pr, checks] = await Promise.all([
+                this.gh(
+                  'GET',
+                  `repos/${repo}/pulls/${number}`,
+                ) as Promise<RawPull>,
+                this.getChecks(repo, head.sha).catch(() => 'none' as const),
+              ]);
               return {
                 repo,
                 number: pr.number,
@@ -588,6 +599,8 @@ export class Tracker {
         `repos/${repo}/contents/${file}?ref=${ref}`,
       )) as typeof raw;
     } catch (error) {
+      // ブランチが無い（改名、打ち間違い）ときも 404 が返る。ファイルが無いと読むと、黙って既定に戻る
+      if (/No commit found for the ref/i.test(String(error))) throw error;
       if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
       throw error;
     }
@@ -645,17 +658,13 @@ export class Tracker {
     repo: string,
     sha: string,
   ): Promise<{ checks: PullRequest['checks']; seen: boolean }> {
-    const runs = (await this.gh(
-      'GET',
-      `repos/${repo}/commits/${sha}/check-runs?per_page=100`,
-    )) as { total_count?: number; check_runs: RawCheckRun[] };
-    const status = (await this.gh(
-      'GET',
-      `repos/${repo}/commits/${sha}/status`,
-    )) as {
-      state: string;
-      statuses: { state: string }[];
-    };
+    const [runs, status] = (await Promise.all([
+      this.gh('GET', `repos/${repo}/commits/${sha}/check-runs?per_page=100`),
+      this.gh('GET', `repos/${repo}/commits/${sha}/status`),
+    ])) as [
+      { total_count?: number; check_runs: RawCheckRun[] },
+      { state: string; statuses: { state: string }[] },
+    ];
     const checks = combineChecks(
       checksOf(runs.check_runs),
       // 100 件に収まらないときは、見ていない分があるので終わっていない扱い
@@ -698,14 +707,22 @@ export class Tracker {
   }
 
   async getComments(ref: TicketRef): Promise<TicketComment[]> {
-    const viewer = await this.viewer();
-    const all: TicketComment[] = [];
+    // 本人の名前はコメントを読んだあとに使うだけなので、同時に引く
+    const [viewer, raw] = await Promise.all([
+      this.viewer(),
+      this.readComments(ref),
+    ]);
+    return raw.map((c) => toComment(c, viewer));
+  }
+
+  private async readComments(ref: TicketRef): Promise<RawComment[]> {
+    const all: RawComment[] = [];
     for (let page = 1; page <= 10; page++) {
       const batch = (await this.gh(
         'GET',
         `repos/${ref.repo}/issues/${ref.number}/comments?per_page=100&page=${page}`,
       )) as RawComment[];
-      all.push(...batch.map((c) => toComment(c, viewer)));
+      all.push(...batch);
       if (batch.length < 100) break;
     }
     return all;
@@ -753,6 +770,26 @@ export class Tracker {
       labels: [BASE_LABEL],
     });
     return this.getTicket(ref);
+  }
+
+  /** 任せるのをやめる。`twin` と `twin:*` をすべて外す。Issue は開いたまま */
+  release(ticket: Ticket): Promise<Ticket> {
+    return this.putLabels(ticket, (l) =>
+      l.filter((x) => x !== BASE_LABEL && !x.startsWith(LABEL_PREFIX)),
+    );
+  }
+
+  /**
+   * 理由をつけて Issue を閉じ、相談の印を外す。閉じるのを先にする:
+   * 閉じる前に印だけ外れて失敗すると、開いたまま相談だけが消える（閉じた Issue の印は、needsHuman に数えない）
+   */
+  async closeIssue(ticket: Ticket, reason: CloseReason): Promise<Ticket> {
+    await this.gh('PATCH', `repos/${ticket.repo}/issues/${ticket.number}`, {
+      state: 'closed',
+      state_reason: reason,
+    });
+    const cleared = await this.setNeedsHuman(ticket, false);
+    return { ...cleared, state: 'closed' };
   }
 
   /** この実行で、Issue のコメントに出してはいけない値（gh のトークン、API キー） */

@@ -270,7 +270,7 @@ export const DIRECTION_POLICY = {
   },
   max_turns: {
     hold: true,
-    why: '返答は上限を変えない（上限は設定で、本人が変える）。同じステージを、返答を伝えてやり直す',
+    why: '返答は上限を変えない（上限は設定で、本人が変える）。同じ段階を、返答を伝えてやり直す',
   },
   no_route: { hold: true, why: AGENT_READS },
   investigation_widen: {

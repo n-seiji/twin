@@ -167,7 +167,7 @@ export function fakeGitHub() {
             x.head.ref === listed[2] &&
             (x.head.repo?.full_name ?? '').split('/')[0] === listed[1],
         )
-        .map((x) => ({ number: x.number }));
+        .map((x) => ({ number: x.number, head: x.head }));
     const pull = pulls.find((x) =>
       p.startsWith(`repos/me/app/pulls/${x.number}`),
     );

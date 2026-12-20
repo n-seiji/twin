@@ -502,7 +502,7 @@ const REASON_TEXT: Record<string, string> = {
   run_ended: '実行が終わったため',
   superseded: '新しい確認や答えに置き換わったため',
   not_current: '答えがいまの確認への、アプリの返答でなくなったため',
-  other_stage: '別のステージの許可のため',
+  other_stage: '別の段階の許可のため',
   not_armed: '答えの印が付いていないため',
   earlier_run_ended: '前の実行が終わらないまま止まったため',
   not_permittable: '許可できない種類のため',
