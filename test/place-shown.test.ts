@@ -25,18 +25,18 @@ describe('数えている返答を渡してよい場所', () => {
     );
   });
 
-  it('チケットの面: ダイヤが出ていて、面の相談が同じで、入力が見えているとき。ホームが出ているあいだは渡さない', () => {
-    const diagram = { view: () => 'diagram' as const };
-    expect(isShownAt(where(diagram), KEY, 'pane')).toBe(true);
+  it('チケットの面: チケットの画面が出ていて、面の相談が同じで、入力が見えているとき。ホームが出ているあいだは渡さない', () => {
+    const tickets = { view: () => 'tickets' as const };
+    expect(isShownAt(where(tickets), KEY, 'pane')).toBe(true);
     expect(isShownAt(where(), KEY, 'pane')).toBe(false);
     expect(
-      isShownAt(where({ ...diagram, paneKey: () => undefined }), KEY, 'pane'),
+      isShownAt(where({ ...tickets, paneKey: () => undefined }), KEY, 'pane'),
     ).toBe(false);
   });
 
   it('同じ相談が別の場所に出ていても、打った場所以外では渡さない', () => {
-    // ホームで打ったが、ダイヤへ移った（面に同じ相談が出ている）
-    expect(isShownAt(where({ view: () => 'diagram' }), KEY, 'home')).toBe(
+    // ホームで打ったが、チケットへ移った（面に同じ相談が出ている）
+    expect(isShownAt(where({ view: () => 'tickets' }), KEY, 'home')).toBe(
       false,
     );
     // 面で打ったが、ホームへ移った
@@ -44,7 +44,7 @@ describe('数えている返答を渡してよい場所', () => {
   });
 
   it('「PR を見る」: 開いていて、その入力が見えているとき。見えていなければ渡さない', () => {
-    const open = { reviewOpen: () => true, view: () => 'diagram' as const };
+    const open = { reviewOpen: () => true, view: () => 'tickets' as const };
     expect(
       isShownAt(
         where({ ...open, reviewShows: (k) => k === KEY }),
@@ -59,10 +59,10 @@ describe('数えている返答を渡してよい場所', () => {
   });
 
   it('「PR を見る」を閉じたら、面で同じ相談が見えていても、そこでは渡さない。開いているあいだは、面とホームでも渡さない', () => {
-    expect(isShownAt(where({ view: () => 'diagram' }), KEY, 'review')).toBe(
+    expect(isShownAt(where({ view: () => 'tickets' }), KEY, 'review')).toBe(
       false,
     );
-    const open = { reviewOpen: () => true, view: () => 'diagram' as const };
+    const open = { reviewOpen: () => true, view: () => 'tickets' as const };
     expect(isShownAt(where(open), KEY, 'pane')).toBe(false);
     expect(isShownAt(where({ reviewOpen: () => true }), KEY, 'home')).toBe(
       false,

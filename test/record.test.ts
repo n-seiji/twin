@@ -51,7 +51,7 @@ const ev = (stage: Stage | undefined, text: string): RunEvent => ({
 });
 
 describe('stationRecords', () => {
-  it('通った駅といまの駅を、古い順に並べる。これからの駅と完了は出さない', () => {
+  it('通った段階といまの段階を、古い順に並べる。これからの段階と完了は出さない', () => {
     const r = stationRecords(ticket('implementation'), [], []);
     expect(r.map((x) => x.stage)).toEqual([
       'problem',
@@ -62,7 +62,7 @@ describe('stationRecords', () => {
     expect(r.map((x) => x.current)).toEqual([false, false, false, true]);
   });
 
-  it('終わったチケットは、手順の全部が通った駅で、いまの駅は無い', () => {
+  it('終わったチケットは、手順の全部が通った段階で、いまの段階は無い', () => {
     const r = stationRecords(ticket('done'), [], []);
     expect(r.map((x) => x.stage)).toEqual([
       'problem',
@@ -75,7 +75,7 @@ describe('stationRecords', () => {
     expect(r.some((x) => x.current)).toBe(false);
   });
 
-  it('手順に無い駅にいるときも、いまの駅は記録に出す', () => {
+  it('手順に無い段階にいるときも、いまの段階は記録に出す', () => {
     const r = stationRecords(
       ticket('solutions', { route: DEFAULT_ROUTES.bug }),
       [],
@@ -91,7 +91,7 @@ describe('stationRecords', () => {
     expect(other?.events.map((e) => e.text)).toEqual(['完了しました']);
   });
 
-  it('成果の 1 行は、その駅の最後の記録コメントの、見出しと目印を除いた最初の文', () => {
+  it('成果の 1 行は、その段階の最後の記録コメントの、見出しと目印を除いた最初の文', () => {
     const r = stationRecords(
       ticket('review'),
       [
@@ -108,11 +108,11 @@ describe('stationRecords', () => {
     expect(r[0]!.comments).toHaveLength(2);
   });
 
-  it('記録コメントが無い駅は、成果を空にする（作り話をしない）', () => {
+  it('記録コメントが無い段階は、成果を空にする（作り話をしない）', () => {
     expect(stationRecords(ticket('selection'), [], [])[0]!.outcome).toBe('');
   });
 
-  it('AI レビューの結果は、実装のレビューの駅（選択のレビューは選択の駅）に付く', () => {
+  it('AI レビューの結果は、実装のレビューの段階（選択のレビューは選択の段階）に付く', () => {
     const r = stationRecords(
       ticket('report'),
       [
@@ -134,7 +134,7 @@ describe('stationRecords', () => {
     expect(by('selection').outcome).toBe('AI レビュー: 要修正');
   });
 
-  it('実行の記録は、駅ごとに分ける。同じ駅に戻ってきた分も、1 つの駅にまとめる', () => {
+  it('実行の記録は、段階ごとに分ける。同じ段階に戻ってきた分も、1 つの段階にまとめる', () => {
     const r = stationRecords(
       ticket('review'),
       [],
@@ -145,7 +145,7 @@ describe('stationRecords', () => {
     ).toEqual(['a', 'c']);
   });
 
-  it('駅の無い記録は、最後の「その他」にまとめる。手順より先の駅の記録も落とさない', () => {
+  it('段階の無い記録は、最後の「その他」にまとめる。手順より先の段階の記録も落とさない', () => {
     const r = stationRecords(
       ticket('implementation'),
       [],
@@ -158,19 +158,19 @@ describe('stationRecords', () => {
   });
 });
 
-describe('stationOpen（駅の記録を開いて描くか）', () => {
-  it('いまの駅は、本人に聞いていないあいだは常に開いている', () => {
+describe('stationOpen（段階の記録を開いて描くか）', () => {
+  it('いまの段階は、本人に聞いていないあいだは常に開いている', () => {
     expect(stationOpen(true, false, undefined)).toBe(true);
     expect(stationOpen(true, false, false)).toBe(true);
   });
 
-  it('本人に聞いているあいだ、いまの駅は畳んで始まり、開いた選びは覚える', () => {
+  it('本人に聞いているあいだ、いまの段階は畳んで始まり、開いた選びは覚える', () => {
     expect(stationOpen(true, true, undefined)).toBe(false);
     expect(stationOpen(true, true, false)).toBe(false);
     expect(stationOpen(true, true, true)).toBe(true);
   });
 
-  it('通った駅は、本人が開いたときだけ開く', () => {
+  it('通った段階は、本人が開いたときだけ開く', () => {
     expect(stationOpen(false, true, undefined)).toBe(false);
     expect(stationOpen(false, false, true)).toBe(true);
   });

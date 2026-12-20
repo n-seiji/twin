@@ -7,7 +7,7 @@ import type { Stage, Ticket } from '../shared/types';
  * 例外は、画面の操作が決まりに触れる所（実装とレビュー、報告だけと実装、先頭）だけで、押したあとで誤りにならないよう揃える
  */
 
-/** 手順で選べる駅（完了は必ず通るので、選ばせない） */
+/** 手順で選べる段階（完了は必ず通るので、選ばせない） */
 export const STAGE_ORDER: readonly Stage[] = [
   'problem',
   'solutions',
@@ -63,7 +63,7 @@ export function updateKind(
 }
 
 /**
- * 手順の駅の入り切り。手順は常に駅の順に並べ、完了で終える。
+ * 手順の段階の入り切り。手順は常に段階の順に並べ、完了で終える。
  * 実装を足すとレビューも付き、レビューを外すと実装も外れる（実装があればレビューも要る）
  */
 export function toggleStage(route: readonly Stage[], stage: Stage): Stage[] {

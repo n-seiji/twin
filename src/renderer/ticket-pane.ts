@@ -1,5 +1,4 @@
 import {
-  type CloseReason,
   type RunEvent,
   type Stage,
   type Ticket,
@@ -24,10 +23,11 @@ import {
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
 import { entryViews, type ConversationDeps } from './conversation-view';
-import { currentMark, type Row } from './diagram';
-import { markEl } from './diagram-view';
 import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
 import { answeredFor, stationName } from './home';
+import { currentMark, markEl, stageMarks } from './stage-mark';
+import { TIDY_ACTIONS, canTidy, type TidyAction } from './ticket-tidy';
+import { ticketLabel, type RowState } from './ticket-list';
 import { currentKinds } from './kinds';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
 import type { AutoWait } from './ci-wait';
@@ -41,66 +41,39 @@ import { stripMarkers } from './run-view';
 import { summaryBlock } from './summary-view';
 import { ticketStatus } from './ticket-status';
 
-/** ダイヤの右の面（選んだチケット 1 件）の描画。値は必ず textContent で入れる */
+/** チケットの一覧の右の面（選んだチケット 1 件）の描画。値は必ず textContent で入れる */
 
 const KIND_CHANGE_CONFIRM =
   '種類を変えると、段階を組み直して進め直します。変えますか？';
 
 /** 片付けの操作 1 つ。確かめてから行い、失敗したら理由を出す。成功したら読み直す */
-function tidyButton(
-  label: string,
-  confirm: string,
-  act: () => Promise<unknown>,
-  refresh: () => void,
-): HTMLElement {
+function tidyButton(action: TidyAction, ticketId: string, refresh: () => void) {
   const button = el(
     'button',
     {
       type: 'button',
       class: 'secondary small',
       onclick: () => {
-        if (!window.confirm(confirm)) return;
+        if (!window.confirm(action.confirm)) return;
         button.disabled = true;
-        act().then(refresh, (e: unknown) => {
+        action.run(ticketId).then(refresh, (e: unknown) => {
           button.disabled = false;
           window.alert(errorText(e));
         });
       },
     },
-    label,
+    action.label,
   );
   return button;
 }
 
-/** 閉じる 2 つと、任せるのをやめる。実行中・順番待ちのチケットと、閉じた Issue には出さない（面の「閉じる」は面を閉じるだけ） */
+/** 閉じる 2 つと、任せるのをやめる（面の「閉じる」は面を閉じるだけ） */
 function tidySection(t: Ticket, running: boolean, refresh: () => void) {
-  if (running || t.state === 'closed') return null;
-  const close = (label: string, reason: CloseReason, confirm: string) =>
-    tidyButton(
-      label,
-      confirm,
-      () => window.twin.closeTicket(t.id, reason),
-      refresh,
-    );
+  if (!canTidy(t, running)) return null;
   return el(
     'section',
     { class: 'pane-tidy' },
-    close(
-      '完了にして閉じる',
-      'completed',
-      'この Issue を、完了にして GitHub で閉じます。閉じますか？',
-    ),
-    close(
-      'やらないで閉じる',
-      'not_planned',
-      'この Issue を、やらないことにして GitHub で閉じます。閉じますか？',
-    ),
-    tidyButton(
-      '任せるのをやめる',
-      '分身はこの Issue を扱わなくなります。Issue は開いたままです。やめますか？',
-      () => window.twin.releaseTicket(t.id),
-      refresh,
-    ),
+    ...TIDY_ACTIONS.map((a) => tidyButton(a, t.id, refresh)),
   );
 }
 
@@ -218,31 +191,26 @@ const openLink = (label: string, url: string) =>
     label,
   );
 
-/** そのチケットの駅の線。通った駅は塗り、いまの駅は印が変わり、これからの駅は中空 */
-function stationLine(row: Row): HTMLElement {
-  const kind = row.ticket.kind;
+/** そのチケットの段階の線。通った段階は塗り、いまの段階は印が変わり、これからの段階は中空 */
+function stageLine(t: Ticket, state: RowState): HTMLElement {
   return el(
     'ol',
     { class: 'pane-line' },
-    ...row.cells
-      .filter((c) => c.mark)
-      .map((c) =>
-        el(
-          'li',
-          {
-            class:
-              c.mark === 'passed' ? 'done' : c.mark === 'todo' ? '' : 'cur',
-          },
-          markEl(c.mark!, c.stage),
-          stationName(c.stage, kind, currentKinds()),
-        ),
+    ...stageMarks(t, state).map(({ stage, mark }) =>
+      el(
+        'li',
+        { class: mark === 'passed' ? 'done' : mark === 'todo' ? '' : 'cur' },
+        markEl(mark, stage),
+        stationName(stage, t.kind, currentKinds()),
       ),
+    ),
   );
 }
 
 export interface PaneArgs {
   detail: TicketDetail;
-  row: Row;
+  /** 一覧と同じ読み方の、このチケットの状態 */
+  state: RowState;
   events: () => RunEvent[];
   started: boolean;
   runNote: string;
@@ -288,7 +256,7 @@ export interface Pane {
   consult: PaneConsult | undefined;
   runButton: HTMLButtonElement | undefined;
   runNote: HTMLElement;
-  /** 実行の記録が増えたので、駅の記録を作り直す */
+  /** 実行の記録が増えたので、段階の記録を作り直す */
   redrawRecord: () => void;
 }
 
@@ -400,7 +368,7 @@ function paneHead(
   /** 本人の答えを渡した後で、まだ実行が始まっていない（相談は隠している） */
   answered: boolean,
 ): HTMLElement {
-  const { detail, row } = args;
+  const { detail } = args;
   const running = args.phase !== undefined;
   const t = detail.ticket;
   return el(
@@ -410,7 +378,7 @@ function paneHead(
       'div',
       { class: 'pane-meta' },
       kindMark(t.kind),
-      el('span', { class: 'pane-id' }, row.label),
+      el('span', { class: 'pane-id' }, ticketLabel(t)),
       kindSelect(t, running, args.refresh),
       openLink('Issue', t.url),
       ...detail.pullRequests.map((p) => openLink(`PR #${p.number}`, p.url)),
@@ -439,7 +407,7 @@ function paneHead(
         kinds: currentKinds(),
       }),
     ),
-    stationLine(row),
+    stageLine(t, args.state),
     el('div', { class: 'row run-row' }, runControl, runNote),
   );
 }
@@ -497,7 +465,7 @@ function paneBody(
 }
 
 export function ticketPane(args: PaneArgs): Pane {
-  const { detail, row, events } = args;
+  const { detail, events } = args;
   const running = args.phase !== undefined;
   const t = detail.ticket;
   const escalation = currentEscalation(detail.comments);
@@ -533,8 +501,8 @@ export function ticketPane(args: PaneArgs): Pane {
     kinds: currentKinds(),
     records: () => stationRecords(t, detail.comments, events()),
     markOf: (stage: Stage | undefined, current: boolean) =>
-      row.cells.find((c) => c.stage === stage)?.mark ??
-      (current ? currentMark(row.state) : 'passed'),
+      stageMarks(t, args.state).find((m) => m.stage === stage)?.mark ??
+      (current ? currentMark(args.state) : 'passed'),
     running: () => args.phase === 'running',
     // 相談を出していないのに畳むと、開いているものが 1 つも無くなる
     asking: Boolean(consult),

@@ -119,6 +119,7 @@ interface RawIssue {
   /** 閉じた理由（completed / not_planned など）。開いている Issue は null */
   state_reason?: string | null;
   updated_at: string;
+  closed_at?: string | null;
   user: { login: string } | null;
   labels: ({ name: string } | string)[];
   pull_request?: unknown;
@@ -232,6 +233,7 @@ function toTicket(
     // 閉じた Issue にラベルが残っていても、答える相手はもういない
     needsHuman: issue.state !== 'closed' && labels.includes(NEEDS_HUMAN_LABEL),
     updatedAt: issue.updated_at,
+    ...(issue.closed_at ? { closedAt: issue.closed_at } : {}),
   };
 }
 

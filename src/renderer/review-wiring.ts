@@ -13,7 +13,7 @@ import { createReviewView, type ReviewConsult } from './review-view';
 
 export interface ReviewWiring {
   detailRoot: HTMLElement;
-  diagramRoot: HTMLElement;
+  listRoot: HTMLElement;
   tickets: () => Ticket[];
   selected: () => string | undefined;
   /** 本人の答えを待っていて、まだ答えていない相談か */
@@ -49,7 +49,7 @@ export function createReviewWiring(w: ReviewWiring): ReviewHost {
   };
   return createReviewHost({
     detailRoot: w.detailRoot,
-    diagramRoot: w.diagramRoot,
+    listRoot: w.listRoot,
     tickets: w.tickets,
     selected: w.selected,
     consultFor,

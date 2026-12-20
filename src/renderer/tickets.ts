@@ -37,8 +37,13 @@ import {
 } from './ci-wait';
 import { latestWins, shouldRedrawDetail } from './latest';
 import { newTaskForm } from './new-task-form';
-import { buildDiagram, rowFor, type DiagramContext } from './diagram';
-import { diagramMap, idlePane } from './diagram-view';
+import {
+  buildTicketList,
+  countsOf,
+  rowStateOf,
+  type ListContext,
+} from './ticket-list';
+import { createTicketListView } from './ticket-list-view';
 import { paneResizeHandle } from './pane-resize';
 import { ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
@@ -48,7 +53,6 @@ import { createReviewWiring } from './review-wiring';
 import {
   NO_RUNS,
   QUEUED_TEXT,
-  activeTickets,
   isActive,
   isRunning,
   phaseOf,
@@ -56,23 +60,17 @@ import {
 } from './run-state';
 import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
-  loadRouteCollapsed,
-  loadRouteOrder,
   loadView,
   reviewFromHash,
-  saveRouteCollapsed,
-  saveRouteOrder,
   saveView,
   ticketFromHash,
   ticketHash,
   type ViewId,
 } from './view-state';
 
-/** チケットの一覧と、ホーム・ダイヤの画面（仕様書 15 章）。データは GitHub Issue からだけ得る */
+/** チケットの一覧と、ホーム・チケットの画面（仕様書 15 章）。データは GitHub Issue からだけ得る */
 
 const AUTO_REFRESH_MS = 60_000;
-/** 何も選んでいないときの右の面に出す、最近動いたチケットの数 */
-const RECENT_MAX = 6;
 const events = new Map<string, RunEvent[]>();
 let runState: RunState = NO_RUNS;
 /** 実行中のチケットを画面が見始めた時刻（ISO）。アプリを開く前から動いていたものは、見始めた時刻になる */
@@ -89,26 +87,26 @@ const ciWatches = new Map<string, CiWatch>();
 const ciGaveUp = new Set<string>();
 
 /**
- * ホームとダイヤの 2 つの画面（detailRoot に出す）と、上の帯に置く道具（tools）。
- * 画面は、ホーム（相談を 1 つずつ）かダイヤ（全チケットの路線図と、選んだ 1 件の面）。最後に見た方を覚える
+ * ホームとチケットの 2 つの画面（detailRoot に出す）と、上の帯に置く道具（tools）。
+ * 画面は、ホーム（会話と、いまの相談）かチケット（全チケットの一覧と、選んだ 1 件の面）。最後に見た方を覚える
  */
 export function mountTickets(
   tools: HTMLElement,
   detailRoot: HTMLElement,
 ): void {
-  // ダイヤで選んだチケットは URL のハッシュに持つ（開き直しても同じチケットが選ばれている）
+  // 一覧で選んだチケットは URL のハッシュに持つ（開き直しても同じチケットが選ばれている）
   let selected: string | undefined = ticketFromHash(location.hash);
   // 「PR を見る」画面を開いたまま閉じた場合の URL。一覧を読んでから、そのチケットがあれば開く
   let reviewAtStart = reviewFromHash(location.hash);
-  let view: ViewId = selected ? 'diagram' : loadView();
+  let view: ViewId = selected ? 'tickets' : loadView();
   let renderedId: string | undefined;
   let pane: Pane | undefined;
   let tickets: Ticket[] = [];
   const detailReq = latestWins();
   const listReq = latestWins();
-  // 開いた駅や全文など、開閉の記憶（描き直しても保つ）
+  // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
   const openState: OpenState = new Map();
-  // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームとダイヤに出す
+  // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームと一覧に出す
   const loader = createConsultLoader({
     tickets: () => tickets,
     runState: () => runState,
@@ -201,7 +199,7 @@ export function mountTickets(
     );
   const reloadAfter = () => {
     void renderList(true);
-    if (view === 'diagram') void renderPane();
+    if (view === 'tickets') void renderPane();
   };
   const flow: ReplyFlow = createReplyFlow(window.twin, {
     isShown,
@@ -233,7 +231,7 @@ export function mountTickets(
     leaveOut: (ts) => {
       queueMemory = separateTickets(queueMemory, ts);
     },
-    // 答えが終わったとき、ダイヤで別のチケットを開いていれば、その面の相談も描き直す（押せなくしたボタンを戻す）
+    // 答えが終わったとき、一覧で別のチケットを開いていれば、その面の相談も描き直す（押せなくしたボタンを戻す）
     redraw: () => {
       if (view === 'home') renderHome();
       else pane?.consult?.redraw();
@@ -261,7 +259,7 @@ export function mountTickets(
   // ---- 画面の切り替え ----
   const syncHash = () => {
     const hash =
-      view === 'diagram' ? ticketHash(selected, review.isOpen()) : '';
+      view === 'tickets' ? ticketHash(selected, review.isOpen()) : '';
     // 戻る操作の履歴は増やさない（選び直すたびに戻る先が増えても、アプリの中で戻る意味が無い）
     if (location.hash === hash) return;
     try {
@@ -280,7 +278,7 @@ export function mountTickets(
     syncHash();
     window.dispatchEvent(new CustomEvent('twin:view', { detail: { view } }));
     if (view === 'home') renderHome();
-    else renderDiagram();
+    else renderTickets();
     flow.recheck();
   };
   const go = (next: ViewId) => {
@@ -290,7 +288,7 @@ export function mountTickets(
     saveView(next);
     showView();
   };
-  /** ダイヤで 1 件を選ぶ（選び直すと切り替わり、undefined で選びを外す） */
+  /** 一覧で 1 件を選ぶ（選び直すと切り替わり、undefined で選びを外す） */
   const select = (id: string | undefined) => {
     // 別のチケットに移る（開きかけの「PR を見る」も含めて）。数えていた返答は取り消し、開きかけは開かない
     if (id !== selected) {
@@ -299,8 +297,8 @@ export function mountTickets(
     }
     selected = id;
     syncHash();
-    diagramRoot.classList.toggle('has-sel', Boolean(id));
-    drawMap();
+    listRoot.classList.toggle('has-sel', Boolean(id));
+    drawRows();
     void renderPane();
     // 別のチケットの面になったら、数えている返答は、見えない所で渡さない
     flow.recheck();
@@ -309,14 +307,14 @@ export function mountTickets(
   const openTicket = (id: string) => {
     review.close();
     selected = id;
-    go('diagram');
+    go('tickets');
   };
-  /** 「PR を見る」画面を開く。ホームの相談からでも、そのチケットのダイヤに移ってから開く */
+  /** 「PR を見る」画面を開く。ホームの相談からでも、そのチケットの面に移ってから開く */
   const openReview = async (id: string) => {
-    if (view !== 'diagram' || selected !== id) {
+    if (view !== 'tickets' || selected !== id) {
       review.close();
       selected = id;
-      go('diagram');
+      go('tickets');
     }
     await review.open(id);
   };
@@ -326,14 +324,17 @@ export function mountTickets(
     go('home');
     home.prefill((e as CustomEvent<{ text: string }>).detail.text);
   });
-  window.addEventListener('twin:go-diagram', (e) => {
-    // 帯の「ダイヤ」を押したら（設定の画面から戻るときは除く）、「PR を見る」を閉じてチケットの面に戻る。選びは外さない
+  window.addEventListener('twin:go-tickets', (e) => {
+    // 帯の「チケット」を押したら（設定の画面から戻るときは除く）、「PR を見る」を閉じてチケットの面に戻る。選びは外さない
     const reset = (e as CustomEvent<{ reset?: boolean }>).detail?.reset;
     const reviewing = review.isOpen();
-    if (reset) review.close();
-    // ダイヤにいるときにもう一度押すと、選びを外す（狭い窓で一覧に戻る道）
-    if (reset && !reviewing && view === 'diagram') selected = undefined;
-    go('diagram');
+    if (reset) {
+      review.close();
+      listView.filterOwner(false);
+    }
+    // チケットにいるときにもう一度押すと、選びを外す（狭い窓で一覧に戻る道）
+    if (reset && !reviewing && view === 'tickets') selected = undefined;
+    go('tickets');
   });
 
   // ---- 上の帯の道具 ----
@@ -392,8 +393,8 @@ export function mountTickets(
         review.close();
         reviewAtStart = false;
         syncHash();
-        diagramRoot.classList.remove('has-sel');
-        if (view === 'diagram') void renderPane();
+        listRoot.classList.remove('has-sel');
+        if (view === 'tickets') void renderPane();
       }
       drawList();
       loadHeadlines();
@@ -405,7 +406,7 @@ export function mountTickets(
       refreshButton.title = `最後に読み直した時刻: ${new Date().toLocaleTimeString()}`;
       listStatus.textContent = tickets.length
         ? ''
-        : '分身に任せた Issue（twin ラベル付き）はまだありません';
+        : '分身に任せた Issue はまだありません';
     } catch (error) {
       if (!listReq.isLatest(seq)) return;
       listStatus.textContent = `読み込めませんでした: ${errorText(error)}`;
@@ -414,8 +415,8 @@ export function mountTickets(
 
   let waitingShown = -1;
   const drawList = () => {
-    // 上の帯の「ホーム」の横に出す、返事を待っている相談の数（まとめた相談は 1 つ）
-    const waiting = queueNow().length;
+    // 上の帯の「ホーム」の横に出す、あなたの番のチケットの数（ホームの上の帯、一覧の「あなたの番」と同じ数え方）
+    const waiting = countsOf(tickets, listContext()).owner;
     if (waiting !== waitingShown) {
       waitingShown = waiting;
       window.dispatchEvent(
@@ -425,10 +426,7 @@ export function mountTickets(
     flow.recheck();
     review.refresh();
     if (view === 'home') renderHome();
-    else {
-      drawMap();
-      if (!selected) renderIdle();
-    }
+    else drawRows();
   };
 
   clear(tools, listStatus, refreshButton, newTask.root);
@@ -480,11 +478,12 @@ export function mountTickets(
     );
 
   const liveLineOf = (id: string) => liveLine(events.get(id) ?? []);
-  const diagramContext = (): DiagramContext => ({
+  const listContext = (): ListContext => ({
     runState,
     askOf,
     autoWaiting: autoWaitingIds(),
     escalationIdOf,
+    answeredNow: answeredAlready,
     now: Date.now(),
     kinds: currentKinds(),
   });
@@ -511,7 +510,7 @@ export function mountTickets(
   const renderHome = (change?: FlowChange) => {
     renderedId = undefined;
     pane = undefined;
-    detailRoot.classList.remove('diagram-mode');
+    detailRoot.classList.remove('tickets-mode');
     detailRoot.classList.add('home-mode');
     if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
     home.render(
@@ -526,6 +525,8 @@ export function mountTickets(
           (t) => needsOwner(t, runState) && answeredFor(t, escalationIdOf(t)),
         ),
         resume: (id) => resumeRun(id),
+        counts: countsOf(tickets, listContext()),
+        showOwnerTurn,
         queue: homeQueue(),
         consult: consultDeps,
         defer: (c) => {
@@ -548,24 +549,42 @@ export function mountTickets(
       flow.say(`これまでの会話を読めませんでした: ${errorText(e)}`),
   );
 
-  // ---- ダイヤ ----
-  // 左の路線図と右の面は、別々に描き直す（路線図は一覧や実行が変わるたびに、右の面は選び直したときなどだけ）
-  const mapBox = el('div', { class: 'diagram-map' });
+  // ---- チケット ----
+  // 左の一覧と右の面は、別々に描き直す（一覧は一覧や実行が変わるたびに、右の面は選び直したときなどだけ）
+  const listView = createTicketListView({
+    select: (id) => select(id),
+    start: (id) => resumeRun(id),
+    stop: (id) => stopRun(id),
+    refresh: () => {
+      void renderList(true);
+      void renderPane();
+    },
+    liveLine: (id) => liveLineOf(id),
+  });
+  const listBox = el('div', { class: 'tickets-list' }, listView.root);
   const paneBox = el('aside', {
-    class: 'diagram-pane',
+    class: 'tickets-pane',
     'aria-label': '選んだチケット',
   });
-  const diagramRoot = el(
+  const listRoot = el(
     'div',
-    { class: 'diagram' },
-    mapBox,
+    { class: 'tickets' },
+    listBox,
     paneResizeHandle(),
     paneBox,
   );
 
+  /** ホームの上の帯の「あなたの番」から。一覧を、あなたの番だけに絞って開く */
+  const showOwnerTurn = () => {
+    review.close();
+    selected = undefined;
+    listView.filterOwner(true);
+    go('tickets');
+  };
+
   const review = createReviewWiring({
     detailRoot,
-    diagramRoot,
+    listRoot,
     tickets: () => tickets,
     selected: () => selected,
     waiting: (t) =>
@@ -585,87 +604,32 @@ export function mountTickets(
       }),
   });
 
-  let routeOrder = loadRouteOrder();
-  const collapsed = loadRouteCollapsed();
-  const orderSwitch = () =>
-    el(
-      'div',
-      { class: 'map-mode', role: 'group', 'aria-label': '並び' },
-      ...(
-        [
-          ['kind', '種類'],
-          ['priority', '優先度'],
-        ] as const
-      ).map(([id, label]) =>
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'map-mode-btn',
-            'aria-pressed': String(routeOrder === id),
-            'data-order': id,
-            onclick: () => {
-              if (routeOrder === id) return;
-              routeOrder = id;
-              saveRouteOrder(id);
-              drawMap();
-            },
-          },
-          label,
-        ),
-      ),
-    );
-  const toggleGroup = (key: string) => {
-    if (!collapsed.delete(key)) collapsed.add(key);
-    saveRouteCollapsed(collapsed);
-    drawMap();
-  };
   const applyPriority = (id: string, priority: TicketPriority) => {
     tickets = withPriority(tickets, id, priority);
     drawList();
   };
-  const drawMap = () => {
-    // ボタンごと作り直すので、キーボードで押したあとのフォーカスは同じボタン（組の見出し、並びの切り替え）に戻す。
-    // マウスで押したあとは戻さない（プログラムからの focus() で、キーボード用の輪が出てしまう）
-    const focused = mapBox.querySelector<HTMLElement>(':focus-visible');
-    const again = focused?.hasAttribute('data-group')
-      ? `[data-group="${CSS.escape(focused.getAttribute('data-group') ?? '')}"]`
-      : focused?.hasAttribute('data-order')
-        ? `[data-order="${focused.getAttribute('data-order')}"]`
-        : undefined;
-    clear(
-      mapBox,
-      orderSwitch(),
-      diagramMap({
-        diagram: buildDiagram(tickets, {
-          ...diagramContext(),
-          groupBy: routeOrder,
-        }),
-        selected,
-        liveLine: liveLineOf,
-        select,
-        collapsed,
-        toggle: toggleGroup,
-      }),
-    );
-    if (again) mapBox.querySelector<HTMLElement>(again)?.focus();
+  const drawRows = () => {
+    listView.render({
+      groups: buildTicketList(tickets, listContext()),
+      selected,
+    });
   };
 
-  const renderDiagram = () => {
-    // 「PR を見る」を開いているあいだは、その画面が全面を持つ（下に残したダイヤは、そのまま）
+  const renderTickets = () => {
+    // 「PR を見る」を開いているあいだは、その画面が全面を持つ（下に残した一覧は、そのまま）
     if (review.isOpen()) return;
     detailRoot.classList.remove('home-mode');
-    detailRoot.classList.add('diagram-mode');
-    diagramRoot.classList.toggle('has-sel', Boolean(selected));
+    detailRoot.classList.add('tickets-mode');
+    listRoot.classList.toggle('has-sel', Boolean(selected));
     // 設定の画面から戻ったときは、描いてある面がそのまま残っている。選びが同じなら作り直さない
     // （書きかけの返答と、スクロールの位置を壊さない）
-    const shown = diagramRoot.parentElement === detailRoot;
+    const shown = listRoot.parentElement === detailRoot;
     if (!shown) {
       renderedId = undefined;
       pane = undefined;
-      clear(detailRoot, diagramRoot);
+      clear(detailRoot, listRoot);
     }
-    drawMap();
+    drawRows();
     if (selected !== renderedId || !selected) void renderPane();
   };
 
@@ -673,28 +637,14 @@ export function mountTickets(
   const renderIdle = () => {
     pane = undefined;
     renderedId = undefined;
-    // 60 秒ごとの読み直しで、読んでいる位置を失わない
-    const keep = paneBox.querySelector('.pane-idle')?.scrollTop ?? 0;
-    const recent = buildDiagram(tickets, diagramContext())
-      .groups.flatMap((g) => g.rows)
-      .filter((r) => r.state !== 'running' && r.state !== 'queued')
-      .sort(
-        (a, b) =>
-          Date.parse(b.ticket.updatedAt) - Date.parse(a.ticket.updatedAt),
-      )
-      .slice(0, RECENT_MAX);
     clear(
       paneBox,
-      idlePane({
-        active: activeTickets(tickets, runState),
-        liveLine: liveLineOf,
-        recent,
-        open: select,
-        stop: (id) => stopRun(id),
-      }),
+      el(
+        'p',
+        { class: 'muted pane-loading' },
+        'チケットを選ぶと、ここに詳細が出ます',
+      ),
     );
-    const idle = paneBox.querySelector('.pane-idle');
-    if (idle) idle.scrollTop = keep;
   };
 
   /** チケットの詳細を読む。アプリを起動し直すと画面の記録は空になるので、無いときだけ、保存したログから読み戻す */
@@ -721,16 +671,15 @@ export function mountTickets(
         parseEscalation(escalation.body).options,
         reason,
       );
-    const row = rowFor(t, {
-      ...diagramContext(),
-      askOf: (x) =>
-        x.id === id && reason ? { headline: '', reason } : askOf(x),
+    const state = rowStateOf(t, {
+      runState,
       // 開いたチケットは、いま読んだコメントから、いまの相談の id が分かる
       escalationIdOf: (x) => (x.id === id ? escalation?.id : escalationIdOf(x)),
+      answeredNow: answeredAlready,
     });
     return ticketPane({
       detail,
-      row,
+      state,
       events: () => events.get(id) ?? [],
       started,
       phase: phaseOf(runState, id),
@@ -746,7 +695,6 @@ export function mountTickets(
       start: () => resumeRun(id),
       stop: () => stopRun(id),
       openReview: () => void openReview(id),
-      // 種類が変わると、路線図の組も変わる
       refresh: () => {
         void renderList(true);
         void renderPane();
@@ -776,7 +724,7 @@ export function mountTickets(
         );
       return;
     }
-    if (!detailReq.isLatest(seq) || view !== 'diagram') return;
+    if (!detailReq.isLatest(seq) || view !== 'tickets') return;
     // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
     const reopened = renderedId !== id;
     const keep =
@@ -830,7 +778,7 @@ export function mountTickets(
     const list = events.get(e.ticket) ?? [];
     list.push(e);
     events.set(e.ticket, list.slice(-500));
-    if (view === 'diagram' && selected === e.ticket && pane) {
+    if (view === 'tickets' && selected === e.ticket && pane) {
       // 読み返している最中は一番下へ飛ばさない
       const body = pane.body;
       const atBottom =
@@ -844,7 +792,7 @@ export function mountTickets(
         if (n.dataset.ticket === e.ticket) n.textContent = liveLine(list);
     // ステージが変わったら Issue を読み直す
     if (
-      view === 'diagram' &&
+      view === 'tickets' &&
       selected === e.ticket &&
       (e.kind === 'stage' || e.kind === 'escalated') &&
       /進めています|戻ります|広げます|本人に確認/.test(e.text)
@@ -864,7 +812,7 @@ export function mountTickets(
     if (Object.values(s.last).some(autoWaitOf)) continueCiWait();
     void renderList(true);
     // 選んでいる課題の動き始め・止まりだけが面を変える。他の課題の実行で書きかけの返答を消さない
-    if (view === 'diagram' && shouldRedrawDetail(selected, prev, s))
+    if (view === 'tickets' && shouldRedrawDetail(selected, prev, s))
       void renderPane();
     else refreshRunRow();
   });

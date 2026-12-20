@@ -202,7 +202,7 @@ export function mountKindEditor(root: HTMLElement): void {
       );
       if (names.length)
         notice = `報告だけだった ${names.map((n) => `「${n}」`).join('')} が、コードを変える種類になりました。この種類で進んでいるチケットも、次の実行からコミットや PR を出せるようになります`;
-      // 手順の表とダイヤの一覧は、新しい定義で描き直す
+      // 手順の表とチケットの一覧は、新しい定義で描き直す
       window.dispatchEvent(new CustomEvent('twin:config'));
     } catch (error) {
       const message = errorText(error);
@@ -282,7 +282,7 @@ export function mountKindEditor(root: HTMLElement): void {
     );
   }
 
-  /** 手順。ダイヤと同じ線と駅で、駅を押して通る・通らないを切り替える */
+  /** 手順。チケットと同じ線と段階で、段階を押して通る・通らないを切り替える */
   function routeEditor(k: KindDef): HTMLElement {
     const line = lineOf(k.id, k.name, k.route, [...STAGE_ORDER]);
     return el(
@@ -297,7 +297,7 @@ export function mountKindEditor(root: HTMLElement): void {
       el(
         'div',
         { class: 'rt-row' },
-        el('span', { class: 'rt-kind' }, '通る駅'),
+        el('span', { class: 'rt-kind' }, '通る段階'),
         ...line.cells.map((c) => {
           const lines = c.through
             ? ' thru il'
@@ -430,7 +430,7 @@ export function mountKindEditor(root: HTMLElement): void {
       idHint.textContent =
         problem ??
         (KIND_ID.test(current)
-          ? 'ラベル twin:kind/<id> に使います。半角の英小文字・数字・ハイフン'
+          ? 'Issue の種類の目印に使います。半角の英小文字・数字・ハイフン'
           : '半角の英小文字・数字・ハイフンで書きます');
     };
     const rejected = rejectedIds.get(k.id);
@@ -450,7 +450,7 @@ export function mountKindEditor(root: HTMLElement): void {
             el(
               'span',
               { class: 'muted' },
-              `　ラベル twin:kind/${k.id} に使っているので変えられません`,
+              `　Issue の種類の目印に使っているので変えられません`,
             ),
           ),
         )

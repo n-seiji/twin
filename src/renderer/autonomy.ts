@@ -44,7 +44,7 @@ const station = (s: keyof typeof STAGE_LABEL): string =>
   `「${STAGE_LABEL[s]}」`;
 
 /**
- * 選んだ任せ方が、手順の駅のどこまでを聞かずに進めるか。マージの判断は共有の終わりに、手順に実装があるときだけ動く
+ * 選んだ任せ方が、手順の段階のどこまでを聞かずに進めるか。マージの判断は共有の終わりに、手順に実装があるときだけ動く
  * （landing の `confirmed || (!humanNeeded && (dark || 「マージする」の持ち越し))`。docs/spec.md 7.4、7.7）
  */
 export function autonomyMeaning(autonomy: Autonomy): string {

@@ -130,7 +130,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   done: '完了',
 };
 
-/** 相談の見出し（何を聞かれているか）の最大文字数。ホームの一覧とダイヤの行に 1〜2 行で収まる長さ */
+/** 相談の見出し（何を聞かれているか）の最大文字数。ホームの一覧と一覧の行に 1〜2 行で収まる長さ */
 export const HEADLINE_MAX = 30;
 
 /** いまの相談の要約。ホームの判断待ちに出す */
@@ -172,6 +172,8 @@ export interface Ticket {
   /** 返答待ちで、本人の答えを Issue に投稿済みで、実行がまだ読んでいない相談のコメント id（実行がまだ始まっていない、または失われた）。アプリの記録から */
   answeredConsultation?: number;
   updatedAt: string;
+  /** Issue を閉じた時刻（GitHub の closed_at）。開いている間は無い。「今日終わった」の数え方に使う */
+  closedAt?: string;
   /** 急ぎ・大事（アプリの記録から）。まだ付いていなければ未設定 */
   priority?: TicketPriority;
 }

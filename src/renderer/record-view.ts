@@ -5,8 +5,7 @@ import type {
   TicketComment,
   TicketKind,
 } from '../shared/types';
-import type { Mark } from './diagram';
-import { markEl } from './diagram-view';
+import { markEl, type Mark } from './stage-mark';
 import { localizeStages, stationName } from './home';
 import { clear, el, rememberedDetails, type OpenState } from './dom';
 import { commentBody } from './body-view';
@@ -18,7 +17,7 @@ import {
 } from './run-view';
 import { stationOpen, type StationRecord } from './record';
 
-/** 駅ごとの記録の描画（ダイヤの右の面）。分身の文章は必ず textContent で入れる（commentBody も同じ） */
+/** 段階ごとの記録の描画（チケットの面）。分身の文章は必ず textContent で入れる（commentBody も同じ） */
 
 const eventLine = (e: RunEvent) =>
   el(
@@ -109,20 +108,20 @@ export interface RecordArgs {
   kinds?: readonly KindDef[];
   /** 記録の元。実行の記録が増えるたびに作り直す */
   records: () => StationRecord[];
-  /** 駅の印。いまの駅は、動いているか、あなたを待っているか、止まっているかで変わる */
+  /** 段階の印。いまの段階は、動いているか、あなたを待っているか、止まっているかで変わる */
   markOf: (stage: Stage | undefined, current: boolean) => Mark;
   running: () => boolean;
-  /** 本人に聞いている最中か（いまの駅を畳んで始める） */
+  /** 本人に聞いている最中か（いまの段階を畳んで始める） */
   asking: boolean;
   /** 分身がもう動いたチケットか（空のときの案内の出し分け） */
   started: boolean;
-  /** 開閉の記憶（描き直しても、本人が開いた駅や畳んだ記録を保つ） */
+  /** 開閉の記憶（描き直しても、本人が開いた段階や畳んだ記録を保つ） */
   openState: OpenState;
-  /** 駅の見出しの下に置く操作（レビューの駅の「PR を見る」）。描き直しのたびに呼ばれる */
+  /** 段階の見出しの下に置く操作（レビューの段階の「PR を見る」）。描き直しのたびに呼ばれる */
   action?: (stage: Stage | undefined) => HTMLElement | null;
 }
 
-/** 記録コメントの先頭の見出し（「### 実装」）は、駅の名前と同じなので外す */
+/** 記録コメントの先頭の見出し（「### 実装」）は、段階の名前と同じなので外す */
 const commentText = (c: TicketComment) =>
   stripMarkers(c.body).replace(/^###\s.*\n+/, '');
 
@@ -154,8 +153,8 @@ function stationBody(
 }
 
 /**
- * 駅の記録。通った駅は「駅名＋成果の 1 行」に畳み、押すと考えたこと・したこと（分身のコメントと実行の記録）が開く。
- * いまの駅は最初から開いている（本人に聞いているあいだを除く）。作り直すときは redraw を呼ぶ
+ * 段階の記録。通った段階は「段階名＋成果の 1 行」に畳み、押すと考えたこと・したこと（分身のコメントと実行の記録）が開く。
+ * いまの段階は最初から開いている（本人に聞いているあいだを除く）。作り直すときは redraw を呼ぶ
  */
 export function recordView(args: RecordArgs): {
   root: HTMLElement;
