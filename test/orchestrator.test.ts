@@ -686,7 +686,7 @@ describe('runTicket', () => {
         { verdict: 'escalate', findings_markdown: '止める' },
       ]);
       await run(g.gh, agent);
-      expect(first(calls)).toContain('今のステージ: ③ 選択');
+      expect(first(calls)).toContain('今の段階: ③ 選択');
       expect(g.labelHistory[0]).toContain('twin:selection');
     });
 
@@ -716,7 +716,7 @@ describe('runTicket', () => {
       g.reply(reviewC('approve'));
       const { agent, calls } = scriptedAgent([advance('実装')]);
       await run(g.gh, agent);
-      expect(first(calls)).toContain('今のステージ: ④ 実装');
+      expect(first(calls)).toContain('今の段階: ④ 実装');
       expect(
         g.comments.filter((c) => c.body.includes('twin:review')),
       ).toHaveLength(1);
@@ -733,7 +733,7 @@ describe('runTicket', () => {
       g.reply('案 C も見て');
       const { agent, calls } = scriptedAgent([advance('案 C も')]);
       await run(g.gh, agent);
-      expect(first(calls)).toContain('今のステージ: ② 解決策の検討');
+      expect(first(calls)).toContain('今の段階: ② 解決策の検討');
     });
 
     it('別のステージのコメントが後にあれば（レビューで戻された後など）、リードをやり直す', async () => {
@@ -748,7 +748,7 @@ describe('runTicket', () => {
       g.reply(reviewC('revise'));
       const { agent, calls } = scriptedAgent([advance('直した')]);
       await run(g.gh, agent);
-      expect(first(calls)).toContain('今のステージ: ② 解決策の検討');
+      expect(first(calls)).toContain('今の段階: ② 解決策の検討');
     });
 
     it('outcome が advance でないステージのコメントでは進めない', async () => {
@@ -761,7 +761,7 @@ describe('runTicket', () => {
       g.reply(stageC('solutions', 'back'));
       const { agent, calls } = scriptedAgent([advance('やり直し')]);
       await run(g.gh, agent);
-      expect(first(calls)).toContain('今のステージ: ② 解決策の検討');
+      expect(first(calls)).toContain('今の段階: ② 解決策の検討');
     });
   });
 
@@ -1152,7 +1152,7 @@ describe('種類ごとの手順（route）', () => {
     expect(await run(g.gh, agent)).toBe('failed');
     expect(calls).toHaveLength(1);
     expect(calls[0]?.guard.readOnly).toBeUndefined();
-    expect(calls[0]?.prompt).toContain('今のステージ: ② 解決策の検討');
+    expect(calls[0]?.prompt).toContain('今の段階: ② 解決策の検討');
     expect(g.issue.labels.map((l) => l.name)).not.toContain(
       'twin:kind/feature',
     );
@@ -1166,7 +1166,7 @@ describe('種類ごとの手順（route）', () => {
       () => ({ ok: false, error: 'stop-here' }),
     ]);
     await run(g.gh, agent);
-    expect(calls[0]?.prompt).toContain('今のステージ: ④ 実装');
+    expect(calls[0]?.prompt).toContain('今の段階: ④ 実装');
   });
 
   it('ステージのコメントを書いたあとで落ちた記録は、手順が変わっても続きから進める', async () => {
@@ -1182,7 +1182,7 @@ describe('種類ごとの手順（route）', () => {
     ]);
     await run(g.gh, agent);
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.prompt).toContain('今のステージ: ⑤ レビュー');
+    expect(calls[0]?.prompt).toContain('今の段階: ⑤ レビュー');
   });
 
   it('手順に無いステージにいるチケットは、手順の次のステージへ移す', async () => {
@@ -1196,7 +1196,7 @@ describe('種類ごとの手順（route）', () => {
       () => ({ ok: false, error: 'stop-here' }),
     ]);
     await run(g.gh, agent);
-    expect(calls[0]?.prompt).toContain('今のステージ: ④ 実装');
+    expect(calls[0]?.prompt).toContain('今の段階: ④ 実装');
   });
 
   it('レビュアーが選び直しを求めたら、記載の修正を機能に広げて ② に戻り、1 行で知らせる', async () => {
@@ -1268,7 +1268,7 @@ describe('種類ごとの手順（route）', () => {
     ]);
     await run(g.gh, agent, events, exec);
     expect(events.some((e) => e.text.includes('routes.docs'))).toBe(true);
-    expect(calls[0]?.prompt).toContain('今のステージ: ④ 実装');
+    expect(calls[0]?.prompt).toContain('今の段階: ④ 実装');
   });
 });
 

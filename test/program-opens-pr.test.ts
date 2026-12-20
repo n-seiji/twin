@@ -370,7 +370,7 @@ describe('PR を作れなかったとき', () => {
     g.reply('1. もう一度試す');
     const second = scriptedAgent([advance('直した')]);
     await runWith(g.gh, second.agent);
-    expect(second.calls[0]!.prompt).toContain('今のステージ: ④ 実装');
+    expect(second.calls[0]!.prompt).toContain('今の段階: ④ 実装');
     expect(g.created).toHaveLength(0);
   });
 
@@ -391,9 +391,9 @@ describe('PR を作れなかったとき', () => {
     await runWith(g.gh, second.agent);
     expect(g.created).toHaveLength(1);
     // 実装のリードは呼ばない。最初に呼ばれるのは、レビューのリード
-    expect(second.calls[0]!.prompt).toContain('今のステージ: ⑤ レビュー');
+    expect(second.calls[0]!.prompt).toContain('今の段階: ⑤ レビュー');
     expect(
-      second.calls.some((c) => c.prompt.includes('今のステージ: ④ 実装')),
+      second.calls.some((c) => c.prompt.includes('今の段階: ④ 実装')),
     ).toBe(false);
   });
 
@@ -410,7 +410,7 @@ describe('PR を作れなかったとき', () => {
       advance('まとめ'),
     ]);
     await runWith(g.gh, second.agent);
-    expect(second.calls[0]!.prompt).toContain('今のステージ: ④ 実装');
+    expect(second.calls[0]!.prompt).toContain('今の段階: ④ 実装');
     expect(g.created).toHaveLength(1);
   });
 });
@@ -649,7 +649,7 @@ describe('閉じた PR、マージ済みの PR がある作業ブランチ', () 
       advance('まとめ'),
     ]);
     await runWith(g.gh, second.agent);
-    expect(second.calls[0]!.prompt).toContain('今のステージ: ⑤ レビュー');
+    expect(second.calls[0]!.prompt).toContain('今の段階: ⑤ レビュー');
     expect(g.created).toHaveLength(0);
   });
 
@@ -683,7 +683,7 @@ describe('閉じた PR、マージ済みの PR がある作業ブランチ', () 
     const second = scriptedAgent([advance('直した')]);
     expect(await runWith(g.gh, second.agent)).toBe('escalated');
     expect(second.calls).toHaveLength(1);
-    expect(second.calls[0]!.prompt).toContain('今のステージ: ④ 実装');
+    expect(second.calls[0]!.prompt).toContain('今の段階: ④ 実装');
     expect(second.calls[0]!.prompt).toContain('テストを足してから');
     expect(g.created).toHaveLength(0);
     expect(
