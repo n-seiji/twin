@@ -130,7 +130,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   done: '完了',
 };
 
-/** 相談の見出し（何を聞かれているか）の最大文字数。ホームの一覧とダイヤの行に 1〜2 行で収まる長さ */
+/** 相談の見出し（何を聞かれているか）の最大文字数。ホームの一覧と一覧の行に 1〜2 行で収まる長さ */
 export const HEADLINE_MAX = 30;
 
 /** いまの相談の要約。ホームの判断待ちに出す */
@@ -147,6 +147,9 @@ export interface TicketAsk {
 
 /** チケットの種類の id。種類は definitions.yaml で本人が定義する（shared/definitions.ts）。種類ごとに通るステージ（route）が違う（仕様書 4.2） */
 export type TicketKind = string;
+
+/** Issue を閉じる理由（GitHub の state_reason）。完了、またはやらない */
+export type CloseReason = 'completed' | 'not_planned';
 
 export interface Ticket {
   /** owner/repo#number */
@@ -169,6 +172,8 @@ export interface Ticket {
   /** 返答待ちで、本人の答えを Issue に投稿済みで、実行がまだ読んでいない相談のコメント id（実行がまだ始まっていない、または失われた）。アプリの記録から */
   answeredConsultation?: number;
   updatedAt: string;
+  /** Issue を閉じた時刻（GitHub の closed_at）。開いている間は無い。「今日終わった」の数え方に使う */
+  closedAt?: string;
   /** 急ぎ・大事（アプリの記録から）。まだ付いていなければ未設定 */
   priority?: TicketPriority;
 }
@@ -364,6 +369,8 @@ export interface CoreRpc {
   cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
+  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  releaseTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   setTicketPriority(
     id: string,
@@ -494,6 +501,10 @@ export interface TwinApi {
   cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
+  /** 理由（完了、またはやらない）をつけて Issue を閉じ、相談の印を外す。実行中・順番待ちのチケットは不可 */
+  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  /** 任せるのをやめる。`twin` と `twin:*` のラベルを外す。Issue は開いたまま。実行中・順番待ちのチケットは不可 */
+  releaseTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   /** 急ぎ・大事を本人の判断として変える。分身は、あとから書き換えない */

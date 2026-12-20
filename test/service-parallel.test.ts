@@ -198,6 +198,17 @@ describe('TwinService: 複数のチケットを同時に動かす', () => {
       '順番待ち',
     );
   });
+
+  it('順番待ちのチケットも、閉じることと任せるのをやめることはできない', async () => {
+    const service = make();
+    for (let n = 1; n <= MAX_PARALLEL_RUNS; n++)
+      await service.runTicket(ID(n), auth);
+    await service.runTicket(ID(4), auth);
+    await expect(service.closeTicket(ID(4), 'completed')).rejects.toThrow(
+      '順番待ち',
+    );
+    await expect(service.releaseTicket(ID(4))).rejects.toThrow('順番待ち');
+  });
 });
 
 describe('TwinService: 準備の途中で止める', () => {

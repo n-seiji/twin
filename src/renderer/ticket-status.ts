@@ -6,7 +6,7 @@ import { stationNoun } from './home';
 import type { Phase } from './run-state';
 
 /**
- * チケットの面の頭に出す「いまの状況」の文。本体が知っている事実（駅、動いているか、PR、本人に聞いていること）から、
+ * チケットの面の頭に出す「いまの状況」の文。本体が知っている事実（段階、動いているか、PR、本人に聞いていること）から、
  * 決まった言い回しで組み立てる。分身が書いた文は混ぜない（古くなる、作り話が混ざる）。声に出して読める形にする
  */
 
@@ -61,7 +61,7 @@ function pullRequestSentence(prs: PullRequest[]): string {
 
 function positionSentence(i: StatusInput): string {
   const t = i.ticket;
-  const station = `いまは${stationNoun(t.stage, t.kind, i.kinds)}の駅`;
+  const station = `いまは${stationNoun(t.stage, t.kind, i.kinds)}の段階`;
   if (i.phase === 'queued')
     return `${station}で、順番を待っています（ほかのチケットが終わると始まります）。`;
   if (i.phase === 'running')

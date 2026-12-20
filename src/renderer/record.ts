@@ -8,17 +8,17 @@ import { STAGES } from './home';
 import { VERDICT_LABEL } from './journey';
 import { stripMarkers } from './run-view';
 
-// ダイヤの右の面の、駅ごとの記録。通った駅といまの駅を古い順に並べ、それぞれに成果の 1 行と、その駅の記録コメント・実行の記録をつける。
+// チケットの右の面の、段階ごとの記録。通った段階といまの段階を古い順に並べ、それぞれに成果の 1 行と、その段階の記録コメント・実行の記録をつける。
 // 実行の記録（画面のイベント）だけでは足りない（実行し直すと消え、保存は 7 日・500 件まで）ので、
-// 駅の並びと成果は Issue のコメントから作り、実行の記録は付け足しにする。
+// 段階の並びと成果は Issue のコメントから作り、実行の記録は付け足しにする。
 
 export interface StationRecord {
-  /** 駅。駅が分からない記録は undefined（その他） */
+  /** 段階。段階が分からない記録は undefined（その他） */
   stage: Stage | undefined;
   current: boolean;
-  /** 通った駅の 1 行。記録コメントも AI レビューも無ければ空 */
+  /** 通った段階の 1 行。記録コメントも AI レビューも無ければ空 */
   outcome: string;
-  /** この駅の記録コメントと AI レビュー（古い順） */
+  /** この段階の記録コメントと AI レビュー（古い順） */
   comments: TicketComment[];
   events: RunEvent[];
 }
@@ -39,7 +39,7 @@ function firstSentence(body: string): string {
   );
 }
 
-/** コメントが付く駅。記録コメントはその駅、AI レビューは見た対象の駅（選択か、実装のレビュー） */
+/** コメントが付く段階。記録コメントはその段階、AI レビューは見た対象の段階（選択か、実装のレビュー） */
 function stationOf(c: TicketComment): Stage | undefined {
   const { kind, attrs } = c.marker ?? { kind: '', attrs: {} };
   if (kind === 'stage' && attrs.stage && order(attrs.stage as Stage) >= 0)
@@ -68,8 +68,8 @@ export function stationRecords(
     comments: comments.filter((c) => stationOf(c) === s),
     events: events.filter((e) => e.stage === s),
   });
-  // 手順のうち、ここまでに通った駅といまの駅。手順に無い駅にいるときも、いまの駅は出す。
-  // これからの駅でも、記録があるもの（戻ってきた、など）は落とさない
+  // 手順のうち、ここまでに通った段階といまの段階。手順に無い段階にいるときも、いまの段階は出す。
+  // これからの段階でも、記録があるもの（戻ってきた、など）は落とさない
   const shown = STAGES.map((s) => s.id).filter((id) => {
     if (id === 'done') return false;
     const own = byStage(id);
@@ -89,7 +89,7 @@ export function stationRecords(
       ...own,
     };
   });
-  // 「完了しました」など、段階が完了の記録も落とさない（完了は駅として出さないので、その他に置く）
+  // 「完了しました」など、段階が完了の記録も落とさない（完了は段階として出さないので、その他に置く）
   const loose = events.filter((e) => !e.stage || e.stage === 'done');
   return loose.length
     ? [
@@ -106,7 +106,7 @@ export function stationRecords(
 }
 
 /**
- * 駅の記録を開いて描くか。本人に聞いているあいだ、いまの駅では何も動いておらず、相談が大事なことを持つので、畳んで始める。
+ * 段階の記録を開いて描くか。本人に聞いているあいだ、いまの段階では何も動いておらず、相談が大事なことを持つので、畳んで始める。
  * 本人が開いたら、その選び（openState の true）を覚える
  */
 export const stationOpen = (

@@ -50,7 +50,7 @@ describe('種類の編集（元の一覧は書き換えず、新しい一覧を�
     expect(next.route.at(-1)).toBe('done');
   });
 
-  it('手順の駅を切り替える: 実装を足すとレビューも付き、レビューを外すと実装も外れる', () => {
+  it('手順の段階を切り替える: 実装を足すとレビューも付き、レビューを外すと実装も外れる', () => {
     expect(
       toggleStage(['problem', 'report', 'done'], 'implementation'),
     ).toEqual(['problem', 'implementation', 'review', 'report', 'done']);

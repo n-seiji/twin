@@ -144,7 +144,7 @@ export function emptyLogText(started: boolean): string {
     : 'まだ実行していません。「始める」を押すと、分身が Issue を読んで本当の課題を掘り下げ、結果を Issue のコメントに書きます。判断が必要なときだけ、あなたに聞きます。';
 }
 
-/** 実行が止まった理由の一言（ダイヤの右の面の実行の行） */
+/** 実行が止まった理由の一言（チケットの右の面の実行の行） */
 export const RUN_STATUS_TEXT: Record<string, string> = {
   done: '完了しました',
   escalated: '本人の判断待ちで止まりました',

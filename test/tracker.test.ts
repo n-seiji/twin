@@ -79,17 +79,18 @@ function fakePulls(
     if (!m || !repo) throw new Error(`unexpected ${path}`);
     if (repo instanceof Error) throw repo;
     const rest = m[2] as string;
-    // 本物の GitHub は head で絞るが、絞れていない応答でも取り違えないことを確かめるため、ここでは絞らない
+    const headOf = (p: ReturnType<typeof rawPr>) => ({
+      repo: { full_name: m[1] },
+      ...p.head,
+    });
+    // 本物の GitHub は head で絞るが、絞れていない応答でも取り違えないことを確かめるため、ここでは絞らない。
+    // 一覧の各件には head があり、checks はその sha で読む
     if (rest.startsWith('pulls?'))
-      return repo.prs.map((p) => ({ number: p.number }));
+      return repo.prs.map((p) => ({ number: p.number, head: headOf(p) }));
     const detail = /^pulls\/(\d+)$/.exec(rest);
     const found =
       detail && repo.prs.find((p) => p.number === Number(detail[1]));
-    if (found)
-      return {
-        ...found,
-        head: { repo: { full_name: m[1] }, ...found.head },
-      };
+    if (found) return { ...found, head: headOf(found) };
     const checks = /^commits\/(\w+)\/check-runs/.exec(rest);
     if (checks) return { check_runs: repo.runs?.[checks[1] as string] ?? [] };
     if (/^commits\/(\w+)\/status$/.test(rest))
@@ -252,6 +253,47 @@ describe('Tracker.listTickets', () => {
       [2, 'closed', 'done'],
       [1, 'open', 'review'],
     ]);
+  });
+
+  it('closed_at を closedAt に写す。開いている Issue には付けない', async () => {
+    const gh: GhApi = async (_m, path) =>
+      path.includes('state=closed')
+        ? [
+            {
+              ...issue(2, 'closed', ['twin'], '2026-12-06T00:00:00Z'),
+              closed_at: '2026-12-05T00:00:00Z',
+            },
+          ]
+        : [issue(1, 'open', ['twin'], '2026-12-02T00:00:00Z')];
+    const tickets = await new Tracker(gh).listTickets(
+      ['me/app'],
+      new Date('2026-12-07T00:00:00Z'),
+    );
+    expect(tickets.map((t) => [t.number, t.closedAt])).toEqual([
+      [2, '2026-12-05T00:00:00Z'],
+      [1, undefined],
+    ]);
+  });
+
+  it('やらない（not_planned）で閉じた Issue は返さない。完了（completed）で閉じたものは返す', async () => {
+    const gh: GhApi = async (_m, path) =>
+      path.includes('state=closed')
+        ? [
+            {
+              ...issue(2, 'closed', ['twin'], '2026-12-05T00:00:00Z'),
+              state_reason: 'completed',
+            },
+            {
+              ...issue(3, 'closed', ['twin'], '2026-12-04T00:00:00Z'),
+              state_reason: 'not_planned',
+            },
+          ]
+        : [];
+    const tickets = await new Tracker(gh).listTickets(
+      ['me/app'],
+      new Date('2026-12-07T00:00:00Z'),
+    );
+    expect(tickets.map((t) => t.number)).toEqual([2]);
   });
 });
 
@@ -697,5 +739,202 @@ describe('retryTransient: GitHub 側の一時的な失敗', () => {
       '502',
     );
     expect(f.calls()).toBe(1);
+  });
+});
+
+describe('Tracker: 閉じる・任せるのをやめる', () => {
+  const ticket = {
+    id: 'me/app#1',
+    repo: 'me/app',
+    number: 1,
+    title: 't',
+    body: '',
+    url: 'u',
+    state: 'open' as const,
+    labels: [],
+    stage: 'review' as const,
+    needsHuman: true,
+    updatedAt: '',
+    kind: 'bug' as const,
+    route: [],
+  };
+  /** GitHub 側のラベルを持ち、PATCH と PUT を記録する */
+  const github = (labels: string[]) => {
+    const state = { labels, patches: [] as unknown[], order: [] as string[] };
+    const gh: GhApi = async (method, path, body) => {
+      if (method === 'GET' && path.endsWith('/issues/1'))
+        return { labels: state.labels.map((name) => ({ name })) };
+      if (method === 'GET') return [];
+      if (method === 'PATCH') {
+        state.order.push('patch');
+        state.patches.push(body);
+      }
+      if (method === 'PUT') {
+        state.order.push('put');
+        state.labels = (body as { labels: string[] }).labels;
+      }
+      return {};
+    };
+    return { state, gh };
+  };
+
+  it.each(['completed', 'not_planned'] as const)(
+    'closeIssue は state_reason %s で閉じ、twin:needs-human だけを外す',
+    async (reason) => {
+      const { state, gh } = github([
+        'twin',
+        'twin:kind/bug',
+        'twin:review',
+        'twin:needs-human',
+        'bug',
+      ]);
+      const closed = await new Tracker(gh).closeIssue(ticket, reason);
+      expect(state.patches).toEqual([
+        { state: 'closed', state_reason: reason },
+      ]);
+      expect(state.labels).toEqual([
+        'twin',
+        'twin:kind/bug',
+        'twin:review',
+        'bug',
+      ]);
+      expect([closed.state, closed.needsHuman]).toEqual(['closed', false]);
+    },
+  );
+
+  it('closeIssue は、閉じるのに失敗したらラベルに触らない', async () => {
+    const { state, gh } = github(['twin', 'twin:needs-human']);
+    const failing: GhApi = async (method, path, body) => {
+      if (method === 'PATCH') throw new Error('HTTP 403');
+      return gh(method, path, body);
+    };
+    await expect(
+      new Tracker(failing).closeIssue(ticket, 'completed'),
+    ).rejects.toThrow('HTTP 403');
+    expect(state.labels).toEqual(['twin', 'twin:needs-human']);
+  });
+
+  it('release は twin と twin:* をすべて外し、他のラベルは残す。Issue は閉じない', async () => {
+    const { state, gh } = github([
+      'bug',
+      'twin',
+      'twin:kind/bug',
+      'twin:review',
+      'twin:needs-human',
+      'twin:wontdo',
+      'twinkle',
+      'good first issue',
+    ]);
+    const released = await new Tracker(gh).release(ticket);
+    expect(state.labels).toEqual(['bug', 'twinkle', 'good first issue']);
+    expect(state.patches).toEqual([]);
+    expect([released.labels, released.state, released.needsHuman]).toEqual([
+      ['bug', 'twinkle', 'good first issue'],
+      'open',
+      false,
+    ]);
+  });
+});
+
+/**
+ * 読み取りは、互いに待たなくてよいものを同時に始める（GitHub への 1 回が 450〜650 ms なので、待ち合わせの数がそのまま遅さになる）。
+ * 応答を止めたまま、いくつの読み取りが始まったかで確かめる
+ */
+function gated(
+  answer: (path: string) => unknown,
+  /** 止めずに返す読み取り（あとの読み取りを始めるのに要る一覧など） */
+  free: (path: string) => boolean = () => false,
+) {
+  const started: string[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const gh: GhApi = async (_m, path) => {
+    started.push(path);
+    if (!free(path)) await gate;
+    return answer(path);
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  return { gh, started, open, settle };
+}
+
+describe('Tracker: 待たなくてよい読み取りは同時に始める', () => {
+  it('getCheckState: check-runs と commit status は同時に読む', async () => {
+    const g = gated((p) =>
+      p.endsWith('/status')
+        ? { state: 'pending', statuses: [] }
+        : { total_count: 0, check_runs: [] },
+    );
+    const done = new Tracker(g.gh).getCheckState('me/app', 's');
+    await g.settle();
+    expect(g.started).toEqual([
+      'repos/me/app/commits/s/check-runs?per_page=100',
+      'repos/me/app/commits/s/status',
+    ]);
+    g.open();
+    expect(await done).toEqual({ checks: 'none', seen: false });
+  });
+
+  it('getCheckState: 片方が失敗したら、none にせず失敗にする', async () => {
+    const gh: GhApi = async (_m, path) => {
+      if (path.endsWith('/status')) throw new Error('HTTP 500');
+      return { total_count: 0, check_runs: [] };
+    };
+    await expect(new Tracker(gh).getCheckState('me/app', 's')).rejects.toThrow(
+      'HTTP 500',
+    );
+  });
+
+  it('getComments: 本人の名前とコメントは同時に読む', async () => {
+    const g = gated((p) => (p === 'user' ? { login: 'me' } : []));
+    const done = new Tracker(g.gh).getComments({ repo: 'me/app', number: 1 });
+    await g.settle();
+    expect(g.started.sort()).toEqual([
+      'repos/me/app/issues/1/comments?per_page=100&page=1',
+      'user',
+    ]);
+    g.open();
+    expect(await done).toEqual([]);
+  });
+
+  it('listPullRequests: PR の詳細と checks は、一覧の head の sha で、互いを待たずに始める', async () => {
+    const g = gated(
+      (p) => {
+        const rest = p.replace('repos/me/app/', '');
+        if (rest.startsWith('pulls?'))
+          return [
+            {
+              number: 7,
+              head: {
+                sha: 'sha7',
+                ref: 'twin/app-1',
+                repo: { full_name: 'me/app' },
+              },
+            },
+          ];
+        if (rest === 'pulls/7')
+          return {
+            ...rawPr(7),
+            head: { ...rawPr(7).head, repo: { full_name: 'me/app' } },
+          };
+        if (rest.includes('/check-runs'))
+          return {
+            check_runs: [{ status: 'completed', conclusion: 'success' }],
+          };
+        return { state: 'success', statuses: [] };
+      },
+      (p) => p.includes('pulls?'),
+    );
+    const done = new Tracker(g.gh).listPullRequests(['me/app'], 'twin/app-1');
+    await g.settle();
+    // 詳細が返る前に、checks の 2 つも始まっている（段は、一覧のあとの 1 つだけ）
+    expect(g.started.slice(1).sort()).toEqual([
+      'repos/me/app/commits/sha7/check-runs?per_page=100',
+      'repos/me/app/commits/sha7/status',
+      'repos/me/app/pulls/7',
+    ]);
+    g.open();
+    expect((await done).pullRequests.map((p) => [p.number, p.checks])).toEqual([
+      [7, 'passing'],
+    ]);
   });
 });

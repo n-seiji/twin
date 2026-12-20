@@ -54,8 +54,8 @@ import { stripMarkers } from './run-view';
 import { track } from './track-view';
 
 /**
- * 相談 1 つの表示。ホームの会話とダイヤの右の面で同じものを使う。
- * 上から: 印と種類とチケット、題、決めるのに要ること（選択肢を言える形で。関所は操作の全文か PR と、確定のボタン）、背景。
+ * 相談 1 つの表示。ホームの会話とチケットの右の面で同じものを使う。
+ * 上から: 印と種類とチケット、題、決めるのに要ること（選択肢を言える形で。マージと許可は操作の全文か PR と、確定のボタン）、背景。
  * 選択肢は文で選ぶので、ラジオもボタンも無い。ボタンが付くのは、言葉では実行しない選択肢（マージ、許可など）だけ。
  * まとめた相談の答えは、チケットごとに、そのチケット自身の確認へ 1 件ずつ送る。値は必ず textContent で入れる
  */
@@ -103,7 +103,7 @@ let report: { lines: string[]; ticketIds: Set<string> } | undefined;
 
 export const isApplying = (): boolean => applying !== undefined;
 
-/** 関所の印はマージと許可。分身の判断は、それ以外（路線図の印と同じ分け方） */
+/** 枠の印はマージと許可。分身の判断は、それ以外 */
 export const markOf = (group: AskGroup): Mark =>
   group === 'stuck' ? 'judgement' : 'gate';
 
@@ -256,7 +256,7 @@ export function reportFailure(
   redraw();
 }
 
-/** 印、種類を言葉で、チケット（押すとダイヤでそのチケットを開く）、チケットの種類と駅 */
+/** 印、種類を言葉で、チケット（押すとそのチケットを開く）、チケットの種類と段階 */
 function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
   const first = c.tickets[0]!;
   const sameStation = c.tickets.every((t) => t.stage === first.stage);
@@ -279,7 +279,7 @@ function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
     el('i', {
       class: `mk ${mark}`,
       role: 'img',
-      'aria-label': mark === 'gate' ? '関所' : '分身の判断',
+      'aria-label': mark === 'gate' ? 'マージ・許可の確認' : '分身の判断',
     }),
     el('span', { class: 'cv-kind' }, KIND_WORDS[c.group]),
     el(
@@ -631,7 +631,7 @@ function footButtons(
   return [openPr, ...confirm].filter((n): n is HTMLElement => n !== null);
 }
 
-/** 決めるのに要ること: 選択肢。関所でなければ、決める材料と確定のボタンもここ（関所は、背景のあとの枠に置く） */
+/** 決めるのに要ること: 選択肢。マージと許可でなければ、決める材料と確定のボタンもここ（マージと許可は、背景のあとの枠に置く） */
 function needSection(
   c: Consultation,
   first: ConsultDetail,
@@ -667,7 +667,7 @@ function needSection(
   );
 }
 
-/** 関所の枠: 決める材料（PR、操作の全文）と、確定のボタン。いちばん最後に置く */
+/** マージと許可の枠: 決める材料（PR、操作の全文）と、確定のボタン。いちばん最後に置く */
 function gateFrame(gate: {
   body: HTMLElement[];
   foot: HTMLElement[];

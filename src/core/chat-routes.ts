@@ -71,12 +71,12 @@ export function routesContext(
 ): string {
   const out = [
     '## 種類ごとの手順（GitHub のベースブランチの WORKFLOW.md を読んだもの）',
-    `存在するステージ（この順）: ${STAGES.map(stageName).join(' → ')}`,
+    `存在する段階（この順）: ${STAGES.map(stageName).join(' → ')}`,
     '手順の決まり（守らない変更は使えない）:',
     `  ・${ROUTE_RULES.order}`,
     `  ・${ROUTE_RULES.endsWithDone}`,
     `  ・${ROUTE_RULES.implementationNeedsReview}`,
-    '  ・新しいステージは作れない',
+    '  ・新しい段階は作れない',
     `  ・${NEEDS_A_STAGE}`,
     ...kinds
       .filter((k) => k.changes === 'none')

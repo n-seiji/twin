@@ -3,18 +3,18 @@ import { STOPPED_OPERATIONS } from './autonomy';
 import { DEFAULT_KINDS, kindName, type KindDef } from '../shared/definitions';
 import { STAGE_LABEL, type Stage, type TicketKind } from '../shared/types';
 
-// 「手順と任せ方」の手順の部分。repo ごとに、種類ごとの手順を駅の列に並べる。DOM には触らない純粋な関数だけを置く。
+// 「手順と任せ方」の手順の部分。repo ごとに、種類ごとの手順を段階の列に並べる。DOM には触らない純粋な関数だけを置く。
 
 const ORDER = Object.keys(STAGE_LABEL) as Stage[];
 
 export interface ProcedureCell {
   stage: Stage;
-  /** この種類の手順にある駅。無い駅は通らない */
+  /** この種類の手順にある段階。無い段階は通らない */
   stops: boolean;
-  /** 手順の最初と最後の駅（そこから外には線を引かない） */
+  /** 手順の最初と最後の段階（そこから外には線を引かない） */
   first: boolean;
   last: boolean;
-  /** 手順に無い駅で、手順の途中にあるので、線だけが通る（印は付けない。点線で描く） */
+  /** 手順に無い段階で、手順の途中にあるので、線だけが通る（印は付けない。点線で描く） */
   through: boolean;
 }
 
@@ -39,7 +39,7 @@ export interface Procedure {
   repos: RepoProcedure[];
 }
 
-/** 種類の手順を、駅の列に置いた 1 行にする（手順の画面と、種類の編集が同じ線を描く） */
+/** 種類の手順を、段階の列に置いた 1 行にする（手順の画面と、種類の編集が同じ線を描く） */
 export function lineOf(
   kind: TicketKind,
   name: string,

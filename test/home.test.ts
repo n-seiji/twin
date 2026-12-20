@@ -237,7 +237,7 @@ describe('localizeStages', () => {
   });
 });
 
-describe('stationName（駅の名前）', () => {
+describe('stationName（段階の名前）', () => {
   it('調査だけ、課題を「調べる」、共有を「報告する」と言う。id は変えない', () => {
     expect(stationName('problem', 'investigation')).toBe('調べる');
     expect(stationName('report', 'investigation')).toBe('報告する');
