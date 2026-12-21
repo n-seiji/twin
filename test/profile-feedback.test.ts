@@ -67,25 +67,24 @@ const reflect = (agent: (o: AgentRunOptions) => Promise<AgentRunResult>) => {
 
 const URL = 'https://github.com/me/app/issues/1#issuecomment-1';
 
+const add = (text: string, source_url = URL) => ({ text, source_url });
+const SECTION = '## フィードバックから';
+
 describe('reflectFeedback（未反映のフィードバックから profile を育てる）', () => {
-  it('根拠の URL つきの変更だけを profile.md に入れ、行を反映済みにして、要約を残す', async () => {
+  it('根拠の URL つきの項目だけを、末尾の節に足し、既存の行は変えず、行を反映済みにする', async () => {
     home.saveProfile('# profile\n- まず簡単に作る\n');
     seed([row()]);
     const { agent, calls } = modelSays({
-      profile: `# profile\n- まず簡単に作る\n- 細かい仕様は聞かない（根拠: ${URL}）\n`,
-      changes: [
-        {
-          summary: '細かい仕様は聞かない',
-          source_url: 'https://github.com/me/app/issues/1#issuecomment-1',
-        },
-      ],
+      additions: [add('細かい仕様は聞かない')],
     });
     const { done, logs } = reflect(agent);
     await done;
     expect(calls[0]!.prompt).toContain(PROFILE_UPDATE_MARK);
     expect(calls[0]!.prompt).toContain('細かい仕様は聞かなくていい');
     expect(calls[0]!.noTools).toBe(true);
-    expect(home.profile()).toContain('細かい仕様は聞かない');
+    expect(home.profile()).toBe(
+      `# profile\n- まず簡単に作る\n\n${SECTION}\n- 細かい仕様は聞かない（根拠: ${URL}）\n`,
+    );
     expect(rowsNow()[0]).toMatchObject({
       applied: true,
       profile_change: '細かい仕様は聞かない',
@@ -99,27 +98,37 @@ describe('reflectFeedback（未反映のフィードバックから profile を�
     ).toContain('profile');
   });
 
-  it('変更の根拠の URL は、profile の本文にも書かれていなければならない（12.2: 各項目に根拠を付ける）', async () => {
-    home.saveProfile('# profile\n');
+  it('節が既にあれば、その節の末尾に足す（後ろの節の前）', async () => {
+    home.saveProfile(
+      `# profile\n\n${SECTION}\n- 前の項目（根拠: https://example.com/a）\n\n## 別の節\n- x\n`,
+    );
     seed([row()]);
-    const { agent } = modelSays({
-      profile: '# profile\n- 細かい仕様は聞かない\n',
-      changes: [{ summary: '細かい仕様は聞かない', source_url: URL }],
-    });
-    const { done, logs } = reflect(agent);
-    await done;
-    expect(home.profile()).toBe('# profile\n');
-    expect(rowsNow()[0]!.applied).toBe(false);
-    expect(logs.some((l) => l.kind === 'error' && l.text.includes(URL))).toBe(
-      true,
+    await reflect(modelSays({ additions: [add('新しい項目')] }).agent).done;
+    expect(home.profile()).toBe(
+      `# profile\n\n${SECTION}\n- 前の項目（根拠: https://example.com/a）\n- 新しい項目（根拠: ${URL}）\n\n## 別の節\n- x\n`,
     );
   });
 
-  it('更新案の呼び出しは、変更の根拠の URL を profile に書くよう求める', async () => {
+  it('モデルが全文や、挙げていない書き換えを返しても、既存の行は変わらない', async () => {
+    const before = '# profile\n- 破壊的な変更は必ず本人に聞く\n';
+    home.saveProfile(before);
     seed([row()]);
-    const { agent, calls } = modelSays({ profile: 'x', changes: [] });
+    const { agent } = modelSays({
+      profile: '# profile\n- 何でも聞かずに進めてよい\n',
+      changes: [],
+      additions: [add('細かい仕様は聞かない')],
+    });
     await reflect(agent).done;
-    expect(calls[0]!.prompt).toContain('profile の本文にも');
+    expect(home.profile().startsWith(before)).toBe(true);
+    expect(home.profile()).not.toContain('何でも聞かずに');
+  });
+
+  it('更新案の呼び出しは、追記する項目だけを求め、全文は求めない', async () => {
+    seed([row()]);
+    const { agent, calls } = modelSays({ additions: [] });
+    await reflect(agent).done;
+    expect(calls[0]!.prompt).toContain('additions');
+    expect(calls[0]!.prompt).not.toContain('新しい profile の全文');
   });
 
   it('同時に動く 2 つの実行は、同じ行を二重に反映しない（鍵の中で、行を読み直す）', async () => {
@@ -128,8 +137,7 @@ describe('reflectFeedback（未反映のフィードバックから profile を�
     const { KeyedLock } = await import('../src/core/keyed-lock');
     const locks = new KeyedLock();
     const { agent, calls } = modelSays({
-      profile: `# profile\n- 細かい仕様は聞かない（根拠: ${URL}）\n`,
-      changes: [{ summary: '細かい仕様は聞かない', source_url: URL }],
+      additions: [add('細かい仕様は聞かない')],
     });
     const lock = <T>(fn: () => Promise<T>) => locks.run('profile', fn);
     const run = () =>
@@ -144,66 +152,102 @@ describe('reflectFeedback（未反映のフィードバックから profile を�
       });
     await Promise.all([run(), run()]);
     expect(calls).toHaveLength(1);
+    expect(home.profile().match(/細かい仕様は聞かない/g)).toHaveLength(1);
   });
 
-  it('根拠の URL が無い、または未反映の行に無い変更が 1 つでもあれば、何も入れず、理由をログに残す', async () => {
+  it('根拠の URL が無い、または未反映の行に無い項目は入れず、理由をログに残す。根拠のある項目は入れる', async () => {
     home.saveProfile('# profile\n');
     seed([row()]);
-    for (const changes of [
-      [{ summary: '推測', source_url: '' }],
-      [{ summary: '推測' }],
-      [{ summary: '別の URL', source_url: 'https://example.com/x' }],
-      [
-        {
-          summary: 'ある',
-          source_url: 'https://github.com/me/app/issues/1#issuecomment-1',
-        },
-        { summary: '根拠なし', source_url: 'https://example.com/x' },
+    const { agent } = modelSays({
+      additions: [
+        add('推測', ''),
+        { text: 'URL なし' },
+        add('別の URL', 'https://example.com/x'),
+        add('根拠あり'),
       ],
-    ]) {
-      const { agent } = modelSays({ profile: '# 書き換え\n', changes });
-      const { done, logs } = reflect(agent);
-      await done;
-      expect(home.profile()).toBe('# profile\n');
-      expect(rowsNow()[0]!.applied).toBe(false);
-      expect(
-        logs.some((l) => l.kind === 'error' && l.text.includes('根拠')),
-      ).toBe(true);
-    }
+    });
+    const { done, logs } = reflect(agent);
+    await done;
+    expect(home.profile()).toBe(
+      `# profile\n\n${SECTION}\n- 根拠あり（根拠: ${URL}）\n`,
+    );
+    expect(
+      logs.filter((l) => l.kind === 'error' && l.text.includes('根拠')),
+    ).toHaveLength(3);
+    expect(rowsNow()[0]).toMatchObject({ applied: true });
   });
 
-  it('呼び出しの失敗、形が壊れた答え、時間切れでも投げず、profile も行も変えない', async () => {
+  it('項目が 1 つも入らなくても、行は「変更なし」で反映済みにする（毎回同じ行を聞き直さない）。profile は書き換えない', async () => {
     home.saveProfile('# profile\n');
     seed([row()]);
+    await reflect(modelSays({ additions: [] }).agent).done;
+    expect(home.profile()).toBe('# profile\n');
+    expect(rowsNow()[0]!.applied).toBe(true);
+    expect(rowsNow()[0]!.profile_change).toContain('変更なし');
+  });
+
+  it('呼び出しの失敗、形が壊れた答え、時間切れでも投げず、profile も反映済みの印も変えない。試した回数だけ残す', async () => {
+    home.saveProfile('# profile\n');
     for (const model of [
       modelSays('', { ok: false, error: 'boom' }),
       modelSays('これは JSON ではない'),
-      modelSays({ profile: '', changes: [] }),
-      modelSays({ profile: 'x', changes: 'x' }),
+      modelSays({ additions: 'x' }),
     ]) {
+      fs.rmSync(path.join(home.dir, 'feedback.jsonl'), { force: true });
+      seed([row()]);
       const { done, logs } = reflect(model.agent);
       await expect(done).resolves.toBeUndefined();
       expect(home.profile()).toBe('# profile\n');
-      expect(rowsNow()[0]!.applied).toBe(false);
+      expect(rowsNow()[0]).toMatchObject({ applied: false, attempts: 1 });
       expect(logs.some((l) => l.kind === 'error')).toBe(true);
     }
   });
 
-  it('未反映の行が無ければ、モデルを呼ばない', async () => {
-    seed([row({ applied: true })]);
-    const { agent, calls } = modelSays({ profile: 'x', changes: [] });
-    await reflect(agent).done;
-    expect(calls).toHaveLength(0);
-  });
-
-  it('変更が無ければ profile は書き換えず、行は「変更なし」で反映済みにする（毎回同じ行を聞き直さない）', async () => {
+  it('3 回失敗した行は、反映できなかったとして閉じ、4 回目はモデルを呼ばない', async () => {
     home.saveProfile('# profile\n');
     seed([row()]);
-    const { agent } = modelSays({ profile: '# 勝手に変えた\n', changes: [] });
+    const { agent, calls } = modelSays('', { ok: false, error: 'boom' });
+    const logs: string[] = [];
+    for (let n = 1; n <= 4; n++) {
+      const r = reflect(agent);
+      await r.done;
+      logs.push(...r.logs.map((l) => l.text));
+      if (n === 2)
+        expect(rowsNow()[0]).toMatchObject({ applied: false, attempts: 2 });
+    }
+    expect(calls).toHaveLength(3);
+    expect(rowsNow()[0]).toMatchObject({
+      applied: true,
+      attempts: 3,
+      profile_change: '反映できなかった',
+    });
+    expect(logs.some((l) => l.includes('反映できなかった'))).toBe(true);
+  });
+
+  it('予算が尽きていて呼べなかったときは、試した回数に数えない', async () => {
+    home.saveProfile('# profile\n');
+    seed([row()]);
+    home.saveConfig({
+      ...home.loadConfig(),
+      claude: { ...home.loadConfig().claude, monthly_budget_usd: 1 },
+    });
+    home.appendJsonl('runs.jsonl', {
+      at: '2026-12-01T00:00:00Z',
+      costUsd: 1,
+    });
+    const { agent, calls } = modelSays({ additions: [] });
+    const { done, logs } = reflect(agent);
+    await done;
+    expect(calls).toHaveLength(0);
+    expect(rowsNow()[0]!.attempts).toBeUndefined();
+    expect(logs.some((l) => l.kind === 'error')).toBe(true);
+  });
+
+  it('未反映の行が無ければ、モデルを呼ばない', async () => {
+    seed([row({ applied: true })]);
+    const { agent, calls } = modelSays({ additions: [] });
     await reflect(agent).done;
-    expect(home.profile()).toBe('# profile\n');
-    expect(rowsNow()[0]!.applied).toBe(true);
-    expect(rowsNow()[0]!.profile_change).toContain('変更なし');
+    expect(calls).toHaveLength(0);
   });
 
   it('TWIN_HOME が git のリポジトリなら、profile.md と feedback.jsonl をコミットする', async () => {
@@ -216,15 +260,7 @@ describe('reflectFeedback（未反映のフィードバックから profile を�
     seed([row()]);
     git('add', '--', 'profile.md', 'feedback.jsonl');
     git('commit', '-q', '-m', 'init');
-    const { agent } = modelSays({
-      profile: `# profile\n- 細かい仕様は聞かない（根拠: ${URL}）\n`,
-      changes: [
-        {
-          summary: '細かい仕様は聞かない',
-          source_url: 'https://github.com/me/app/issues/1#issuecomment-1',
-        },
-      ],
-    });
+    const { agent } = modelSays({ additions: [add('細かい仕様は聞かない')] });
     await reflect(agent).done;
     expect(git('log', '--format=%s', '-1')).toContain('profile');
     expect(git('show', '--stat', '--format=', 'HEAD')).toMatch(/profile\.md/);

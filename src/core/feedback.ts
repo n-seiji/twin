@@ -14,6 +14,8 @@ export interface FeedbackRow {
   profile_change?: string;
   stage?: string;
   reason?: string;
+  /** profile への反映を試して失敗した回数。上限に達したら、反映できなかったものとして閉じる */
+  attempts?: number;
 }
 
 /** プロンプトに入れる過去のフィードバックの最大件数と、1 件の本文の最大文字数 */
