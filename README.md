@@ -191,7 +191,7 @@ TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で 4 件確かめ
 
 ### 声のモデル
 
-分身の声（R-31）は [chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) と、その音声モデル（chibi-tts、chibi-yomi）で作る。どちらも Apache-2.0。モデルはリポジトリに入れず、`pnpm start` と `pnpm package` の前に `scripts/fetch-voice-models.mjs` が `assets/voice-models/` へ取る（版と SHA-256 は chibi-runtime の catalog どおり）。
+分身の声（R-31）は [chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) と、その音声モデル（chibi-tts、chibi-yomi。約 10 MB）で作る。返事の声での入力（R-33）は、同じ chibi-runtime の音声認識（chibi-asr、約 30 MB）で、この Mac の中だけで文字にする。どれも Apache-2.0。モデルはリポジトリに入れず、`pnpm start` と `pnpm package` の前に `scripts/fetch-voice-models.mjs` が `assets/voice-models/` へ取る（版と SHA-256 は chibi-runtime の catalog どおり）。
 
 ### 依存パッケージの安全
 

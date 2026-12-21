@@ -15,6 +15,7 @@ import { loginMcp } from './mcp';
 import { buildAgentEnv } from './env';
 import { TwinHome } from './home';
 import { TwinService } from './service';
+import { createListener, loadAsr } from './listen';
 import { createVoice, loadChibi } from './voice';
 
 const port = process.parentPort;
@@ -30,6 +31,9 @@ let login: LoginSession | undefined;
 
 // 声のモデルの置き場所は main が渡す（開発は assets/voice-models、配ったアプリは Resources/voice-models）
 const voice = createVoice(() => loadChibi(process.env.TWIN_VOICE_MODELS ?? ''));
+const listener = createListener(() =>
+  loadAsr(process.env.TWIN_VOICE_MODELS ?? ''),
+);
 
 // TWIN_HOME は main が環境変数で渡す（Mac では ~/Library/Application Support/twin）
 const service = new TwinService(
@@ -38,7 +42,7 @@ const service = new TwinService(
     onRunEvent: (event) => send({ type: 'run', event }),
     onRunState: (state) => send({ type: 'runState', state }),
   },
-  { voice },
+  { voice, listener },
 );
 
 /** ログインを始める。mcp を渡すと、その MCP サーバーへのログイン */
@@ -163,6 +167,7 @@ port.on('message', (messageEvent: { data: CoreRequest }) => {
         'addMcp',
         'removeMcp',
         'speak',
+        'transcribe',
       ];
       const fn = !allowed.includes(request.method)
         ? undefined
