@@ -697,6 +697,7 @@ async function runTicketOnce(
     exec,
     log: (kind, text) => log(kind, text),
     signal,
+    lock: (fn) => locks.run('profile', fn, signal),
   });
   /**
    * 報告だけの種類の、広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める。

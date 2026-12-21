@@ -485,7 +485,7 @@ describe('本人の答えから profile が育つ（feedback.jsonl → profile.m
       {
         profile: () => ({
           text: JSON.stringify({
-            profile: '# profile\n- まず簡単に作る\n- 仕様は細かく聞かない\n',
+            profile: `# profile\n- まず簡単に作る\n- 仕様は細かく聞かない（根拠: ${url}）\n`,
             changes: [{ summary: '仕様は細かく聞かない', source_url: url }],
           }),
         }),

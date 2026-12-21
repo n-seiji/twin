@@ -29,7 +29,7 @@ interface Change {
 const promptFor = (profile: string, rows: FeedbackRow[]): string =>
   `${PROFILE_UPDATE_MARK}
 あなたは「分身（twin）」の判断基準（profile）を、本人のフィードバックから育てる。更新案を作る。
-- 変更は、フィードバックの内容が根拠になるものだけ。根拠の無い推測は書かない。変更ごとに、根拠にしたフィードバックの source_url を付ける
+- 変更は、フィードバックの内容が根拠になるものだけ。根拠の無い推測は書かない。変更ごとに、根拠にしたフィードバックの source_url を changes に付け、profile の本文にも、その項目の根拠として同じ URL を書く
 - 既に書いてある内容は、フィードバックが示す範囲を超えて変えない
 - 「この程度なら本人に聞かなくてよい」が読み取れるときは、その範囲と根拠を profile に書く
 - 反映するものが無ければ、profile は今のまま、changes は空にする
@@ -73,6 +73,7 @@ function parseUpdate(
     !Array.isArray(v.changes)
   )
     throw new Error('更新案の形が崩れています');
+  const profile = v.profile;
   const changes = v.changes.map((c: unknown): Change => {
     const o = c as { summary?: unknown; source_url?: unknown } | null;
     if (
@@ -83,6 +84,11 @@ function parseUpdate(
     )
       throw new Error(
         `根拠のフィードバックの URL が無い変更があるので、更新案は入れません（${typeof o?.summary === 'string' ? o.summary.trim() : '要約なし'}）`,
+      );
+    // 仕様書 12.2: profile の各項目に根拠を付ける。本文に URL が無い変更は、あとから根拠をたどれない
+    if (!profile.includes(o.source_url))
+      throw new Error(
+        `変更の根拠の URL（${o.source_url}）が profile の本文に書かれていないので、更新案は入れません`,
       );
     return {
       summary: o.summary.replace(/\s*\n\s*/g, ' ').trim(),
@@ -103,6 +109,11 @@ export interface ReflectInput {
   exec: Exec;
   log: (kind: 'info' | 'error', text: string) => void;
   signal?: AbortSignal;
+  /**
+   * 行を読んでから profile を書くまでを、同時に動く別の実行と重ならないようにする鍵（orchestrator の locks）。
+   * 重なると、遅い実行が、古い全文の profile で新しい profile を上書きする。省くと、鍵なし
+   */
+  lock?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
 /**
@@ -110,6 +121,18 @@ export interface ReflectInput {
  * 失敗（呼び出し、時間切れ、予算、形、根拠）は、profile も行も変えずに、理由を log に残して返る（実行は止めない）
  */
 export async function reflectFeedback(i: ReflectInput): Promise<void> {
+  try {
+    await (i.lock ? i.lock(() => reflectLocked(i)) : reflectLocked(i));
+  } catch (error) {
+    // 鍵の待ちを中止されたときなど。本人が止めたので、更新は次の実行に回る
+    i.log(
+      'error',
+      `profile を更新できませんでした（実行は続けます）: ${describe(error)}`,
+    );
+  }
+}
+
+async function reflectLocked(i: ReflectInput): Promise<void> {
   const pending = i.home
     .readJsonl<FeedbackRow>('feedback.jsonl')
     .filter(

@@ -65,12 +65,14 @@ const reflect = (agent: (o: AgentRunOptions) => Promise<AgentRunResult>) => {
   return { done, logs };
 };
 
+const URL = 'https://github.com/me/app/issues/1#issuecomment-1';
+
 describe('reflectFeedback（未反映のフィードバックから profile を育てる）', () => {
   it('根拠の URL つきの変更だけを profile.md に入れ、行を反映済みにして、要約を残す', async () => {
     home.saveProfile('# profile\n- まず簡単に作る\n');
     seed([row()]);
     const { agent, calls } = modelSays({
-      profile: '# profile\n- まず簡単に作る\n- 細かい仕様は聞かない\n',
+      profile: `# profile\n- まず簡単に作る\n- 細かい仕様は聞かない（根拠: ${URL}）\n`,
       changes: [
         {
           summary: '細かい仕様は聞かない',
@@ -95,6 +97,53 @@ describe('reflectFeedback（未反映のフィードバックから profile を�
     expect(
       home.readJsonl<{ role: string }>('runs.jsonl').map((r) => r.role),
     ).toContain('profile');
+  });
+
+  it('変更の根拠の URL は、profile の本文にも書かれていなければならない（12.2: 各項目に根拠を付ける）', async () => {
+    home.saveProfile('# profile\n');
+    seed([row()]);
+    const { agent } = modelSays({
+      profile: '# profile\n- 細かい仕様は聞かない\n',
+      changes: [{ summary: '細かい仕様は聞かない', source_url: URL }],
+    });
+    const { done, logs } = reflect(agent);
+    await done;
+    expect(home.profile()).toBe('# profile\n');
+    expect(rowsNow()[0]!.applied).toBe(false);
+    expect(logs.some((l) => l.kind === 'error' && l.text.includes(URL))).toBe(
+      true,
+    );
+  });
+
+  it('更新案の呼び出しは、変更の根拠の URL を profile に書くよう求める', async () => {
+    seed([row()]);
+    const { agent, calls } = modelSays({ profile: 'x', changes: [] });
+    await reflect(agent).done;
+    expect(calls[0]!.prompt).toContain('profile の本文にも');
+  });
+
+  it('同時に動く 2 つの実行は、同じ行を二重に反映しない（鍵の中で、行を読み直す）', async () => {
+    home.saveProfile('# profile\n');
+    seed([row()]);
+    const { KeyedLock } = await import('../src/core/keyed-lock');
+    const locks = new KeyedLock();
+    const { agent, calls } = modelSays({
+      profile: `# profile\n- 細かい仕様は聞かない（根拠: ${URL}）\n`,
+      changes: [{ summary: '細かい仕様は聞かない', source_url: URL }],
+    });
+    const lock = <T>(fn: () => Promise<T>) => locks.run('profile', fn);
+    const run = () =>
+      reflectFeedback({
+        home,
+        auth: { mode: 'subscription' },
+        agent,
+        now: () => new Date('2026-12-02T00:00:00Z'),
+        exec: execTool,
+        log: () => {},
+        lock,
+      });
+    await Promise.all([run(), run()]);
+    expect(calls).toHaveLength(1);
   });
 
   it('根拠の URL が無い、または未反映の行に無い変更が 1 つでもあれば、何も入れず、理由をログに残す', async () => {
@@ -168,7 +217,7 @@ describe('reflectFeedback（未反映のフィードバックから profile を�
     git('add', '--', 'profile.md', 'feedback.jsonl');
     git('commit', '-q', '-m', 'init');
     const { agent } = modelSays({
-      profile: '# profile\n- 細かい仕様は聞かない\n',
+      profile: `# profile\n- 細かい仕様は聞かない（根拠: ${URL}）\n`,
       changes: [
         {
           summary: '細かい仕様は聞かない',

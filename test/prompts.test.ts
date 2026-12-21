@@ -555,3 +555,34 @@ describe('承認された仕様の差し込み（実装・レビュー・結果�
     expect(prompt('supervised')).not.toContain('承認された仕様');
   });
 });
+
+describe('仕様のコメントの読み戻し用の JSON は、プロンプトに入れない', () => {
+  it('表は経緯に出て、URL エンコードした JSON の行は出ない', () => {
+    const body = `<!-- twin:stage stage=spec run=r1 outcome=advance -->\n<!-- twin:spec-detail %7B%22a%22%7D -->\n### 仕様\n\n#### 受け入れ基準\n| AC-1 | 条件 | 確かめ方 |`;
+    const p = stagePrompt({
+      ticket,
+      stage: 'implementation',
+      comments: [
+        {
+          id: 1,
+          author: 'me',
+          body,
+          url: 'u',
+          createdAt: '2026-12-01T00:00:00Z',
+          byTwin: true,
+          marker: { kind: 'stage', attrs: { stage: 'spec' } },
+          thumbsUp: 0,
+          thumbsDown: 0,
+        },
+      ],
+      workspace: '/w',
+      branch: 'b',
+      baseBranch: 'main',
+      autonomy: 'supervised',
+      repoInstructions: '',
+      notes: [],
+    });
+    expect(p).toContain('| AC-1 | 条件 | 確かめ方 |');
+    expect(p).not.toContain('twin:spec-detail');
+  });
+});

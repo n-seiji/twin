@@ -183,12 +183,16 @@ ${profile.trim() || '（未記入）'}
 ${feedbackSection(opts.feedback ?? [])}`;
 }
 
+/** 仕様のコメントの、読み戻し用の JSON（URL エンコードで 10 個の基準で 1 万字を超える）。同じ内容の表が本文にあるので、プロンプトには入れない */
+const withoutSpecDetail = (body: string): string =>
+  body.replace(/^<!-- twin:spec-detail \S+ -->\n?/m, '');
+
 function formatComments(comments: TicketComment[], limit = 30): string {
   return comments
     .slice(-limit)
     .map(
       (c) =>
-        `--- ${c.byTwin ? '分身' : `@${c.author}`}（${c.createdAt}）${c.marker ? ` [${c.marker.kind}]` : ''}\n${c.body.trim()}`,
+        `--- ${c.byTwin ? '分身' : `@${c.author}`}（${c.createdAt}）${c.marker ? ` [${c.marker.kind}]` : ''}\n${withoutSpecDetail(c.body).trim()}`,
     )
     .join('\n\n');
 }

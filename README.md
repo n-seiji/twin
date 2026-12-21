@@ -182,7 +182,7 @@ mise run spike        # = pnpm spike。結果は標準出力と userData の spi
 mise run check        # 型チェック、lint（oxlint と oxfmt の整形チェック）、テスト
 pnpm lint:fix         # lint の指摘と整形を自動で直す（oxlint --fix と oxfmt --write）
 pnpm vitest run test/guard.test.ts   # テストを 1 ファイルだけ動かす
-TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で 4 件確かめる: 課題を 1 回進める、シェルが TWIN_HOME に書けない、サンドボックスの中で作業用コピーにはコミットでき元のクローンには書けない、サンドボックスの中で gh が動く（費用がかかる）
+TWIN_LIVE=1 pnpm vitest run test/live   # 本物の Agent SDK で 5 件確かめる: 課題を 1 回進める、仕様を 1 回書かせる、シェルが TWIN_HOME に書けない、サンドボックスの中で作業用コピーにはコミットでき元のクローンには書けない、サンドボックスの中で gh が動く（費用がかかる）
 ```
 
 `TWIN_LIVE=1` のテストの費用は API 料金換算で 1 回 1〜3 ドル程度が目安（チケットを進めるテストが振り分けと ① の 2 回、サンドボックスの中の動きを確かめる短いテストが 3 回、エージェントを呼ぶ。上限は、前者が 2 回合わせて 1 回の実行の予算（既定 10 ドル。振り分けはそのうち 1 ドルまで）、後者が 1 回 5 ドル。実測ではなく見積もり）。
