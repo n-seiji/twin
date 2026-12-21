@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createListener, loadAsr } from '../src/core/listen';
 import { createVoice, loadChibi } from '../src/core/voice';
+import { floatToInt16 } from '../src/shared/pcm';
 import { speechText } from '../src/shared/speech';
 
 /**
@@ -53,5 +55,41 @@ describe.skipIf(!run)('声の計測（本物のモデル）', () => {
         out!.samples.reduce((m, v) => Math.max(m, Math.abs(v)), 0),
       ).toBeGreaterThan(0.01);
     }
+  });
+});
+
+/** 24 kHz の波形を 16 kHz にする（線形補間。実機の画面は OfflineAudioContext でするので、ここは確かめる用） */
+function resample(samples: Float32Array, from: number, to: number) {
+  const out = new Float32Array(Math.floor((samples.length * to) / from));
+  for (let i = 0; i < out.length; i++) {
+    const at = (i * from) / to;
+    const i0 = Math.floor(at);
+    const frac = at - i0;
+    out[i] = samples[i0] * (1 - frac) + (samples[i0 + 1] ?? samples[i0]) * frac;
+  }
+  return out;
+}
+
+describe.skipIf(!run)('声の入力の計測（本物のモデル）', () => {
+  it('chibi-tts で作った文を、chibi-asr が文字にする', async () => {
+    const voice = createVoice(() => loadChibi(MODELS));
+    const listener = createListener(() => loadAsr(MODELS));
+    const spoken = await voice.speak(
+      'おかえりなさい。いま二件を進めています。',
+    );
+    const samples = floatToInt16(
+      resample(spoken!.samples, spoken!.sampleRate, 16000),
+    );
+    let t = performance.now();
+    const first = await listener.transcribe(samples);
+    const firstMs = performance.now() - t;
+    t = performance.now();
+    const text = await listener.transcribe(samples);
+    const ms = performance.now() - t;
+    console.log(
+      `${(samples.length / 16000).toFixed(2)} 秒分 → 「${text}」（1 回目 ${firstMs.toFixed(0)} ms、2 回目 ${ms.toFixed(0)} ms）`,
+    );
+    expect(first).toBe(text);
+    expect(text).toMatch(/進め/);
   });
 });

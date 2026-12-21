@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import {
   app,
   BrowserWindow,
   dialog,
   ipcMain,
+  session,
   shell,
   utilityProcess,
   WebContentsView,
@@ -18,6 +20,8 @@ import {
   saveAgentAppKey,
   updateAuth,
 } from './main/secrets';
+import { allowCheck, allowRequest } from './main/permissions';
+import { checkSamples } from './main/transcribe-input';
 import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
 import type { Definitions } from './shared/definitions';
 import {
@@ -214,6 +218,14 @@ function isLoginUrl(url: string): boolean {
   }
 }
 
+const PACKAGED_INDEX = path.join(
+  __dirname,
+  `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`,
+);
+/** 権限を許す画面（本体の画面）の URL。開発では Vite の開発サーバー、配ったアプリでは読み込む index.html */
+const OWN_PAGE_URL =
+  MAIN_WINDOW_VITE_DEV_SERVER_URL || pathToFileURL(PACKAGED_INDEX).href;
+
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -247,9 +259,7 @@ function createWindow(): BrowserWindow {
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     void win.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {
-    void win.loadFile(
-      path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
-    );
+    void win.loadFile(PACKAGED_INDEX);
   }
   return win;
 }
@@ -410,6 +420,9 @@ ipcMain.handle('twin:stopRun', (_e, id: string) => rpc('stopRun', String(id)));
 ipcMain.handle('twin:runState', () => rpc('runState'));
 ipcMain.handle('twin:listMcp', () => rpc('listMcp'));
 ipcMain.handle('twin:speak', (_e, text: string) => rpc('speak', String(text)));
+ipcMain.handle('twin:transcribe', (_e, samples: unknown) =>
+  rpc('transcribe', checkSamples(samples)),
+);
 ipcMain.handle('twin:addMcp', (_e, request: McpAddRequest) =>
   rpc('addMcp', request),
 );
@@ -471,6 +484,31 @@ app.whenReady().then(() => {
   // アプリにしたものは bundle のアイコンを使うので、ここでは触らない。名前（Electron）は bundle の外からは変えられない
   if (!app.isPackaged)
     app.dock?.setIcon(path.join(app.getAppPath(), 'assets', 'icon.png'));
+  // 権限は、本体の画面のマイク（声の入力、R-33）だけ許す。プレビューの画面（確認用の別の WebContents）と、ほかの権限は断る
+  const fromMainWindow = (wc: Electron.WebContents | null) =>
+    !!wc && wc === mainWindow?.webContents;
+  session.defaultSession.setPermissionRequestHandler(
+    (wc, permission, callback, details) =>
+      callback(
+        fromMainWindow(wc) &&
+          allowRequest(
+            permission,
+            'mediaTypes' in details ? details.mediaTypes : undefined,
+            details.requestingUrl,
+            OWN_PAGE_URL,
+          ),
+      ),
+  );
+  session.defaultSession.setPermissionCheckHandler(
+    (wc, permission, _origin, details) =>
+      fromMainWindow(wc) &&
+      allowCheck(
+        permission,
+        'mediaType' in details ? details.mediaType : undefined,
+        details.requestingUrl,
+        OWN_PAGE_URL,
+      ),
+  );
   startCore();
   mainWindow = createWindow();
   if (SPIKE_REPORT) void spikeReport();

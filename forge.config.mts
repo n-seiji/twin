@@ -55,6 +55,11 @@ const config: ForgeConfig = {
     icon: 'assets/icon',
     // 声のモデル（R-31）。asar の外の Contents/Resources/voice-models に置く（chibi-runtime が file:// で読む）
     extraResource: ['assets/voice-models'],
+    // 声の入力（R-33）でマイクを使う理由。無いと macOS はマイクの要求を黙って断る
+    extendInfo: {
+      NSMicrophoneUsageDescription:
+        '返事を声で入力するために、マイクを使います。音はこの Mac の中だけで文字にします。',
+    },
   },
   rebuildConfig: {},
   hooks: {

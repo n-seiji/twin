@@ -800,6 +800,17 @@ button.voice-toggle[aria-pressed='true'] {
   color: var(--onk);
 }
 
+/* 入力の枠の中の「声で入力」と、その失敗を言う 1 行（R-33） */
+.chat-ask > .voice-toggle {
+  flex: none;
+}
+
+.dictation-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--sub);
+}
+
 .conv-scroll {
   position: relative;
   flex: 1;
