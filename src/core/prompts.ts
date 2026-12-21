@@ -20,6 +20,7 @@ import { EXPLAIN_CAVEAT } from '../shared/escalation';
 import { escapeForDisplay } from '../shared/printable';
 import { marker, routesOf, firstKindId, type Routes } from './domain';
 import { isSameRepoUrl, sanitizeLine, sanitizeProse } from './public-text';
+import { feedbackSection, type FeedbackRow } from './feedback';
 import { specDetail, specSections, type Spec } from './spec';
 
 /**
@@ -151,7 +152,7 @@ const APP_IDENTITY_NOTE = `
 
 export function systemAppend(
   profile: string,
-  opts: { appIdentity?: boolean } = {},
+  opts: { appIdentity?: boolean; feedback?: readonly FeedbackRow[] } = {},
 ): string {
   return `
 # あなたは「分身（twin）」
@@ -179,7 +180,7 @@ export function systemAppend(
 ${opts.appIdentity ? APP_IDENTITY_NOTE : ''}
 # 本人の判断基準（profile）
 ${profile.trim() || '（未記入）'}
-`;
+${feedbackSection(opts.feedback ?? [])}`;
 }
 
 function formatComments(comments: TicketComment[], limit = 30): string {

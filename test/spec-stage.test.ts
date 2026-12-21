@@ -439,3 +439,115 @@ describe('⑤ レビューで、受け入れ基準ごとに照合する', () => 
     expect(g.comments.some((c) => c.body.includes('受け入れ基準'))).toBe(false);
   });
 });
+
+describe('本人の答えから profile が育つ（feedback.jsonl → profile.md → プロンプト）', () => {
+  const askAndAnswer = async (g: ReturnType<typeof fakeGitHub>) => {
+    await run(g.gh, scriptedAgent([specLead(), escalate]).agent);
+    appAnswer(home, g, 1, '1. 承認する');
+  };
+  const feedback = () =>
+    home.readJsonl<{
+      text: string;
+      stage?: string;
+      reason?: string;
+      applied: boolean;
+      profile_change?: string;
+      source_url?: string;
+    }>('feedback.jsonl');
+
+  it('答えの記録に、段階と相談の理由が付く', async () => {
+    const g = atSpec();
+    await askAndAnswer(g);
+    await run(g.gh, scriptedAgent([advance('実装した')]).agent);
+    expect(feedback()[0]).toMatchObject({
+      stage: 'spec',
+      reason: 'spec_approval',
+      applied: false,
+    });
+  });
+
+  it('次の実行の始めに更新案を作り、根拠の URL つきの変更だけが profile.md に入り、行が反映済みになる', async () => {
+    const g = atSpec();
+    home.saveProfile('# profile\n- まず簡単に作る\n');
+    await askAndAnswer(g);
+    // 答えを読む実行の前に、答えの行を未反映のまま入れておく（この実行の始めの反映の対象）
+    const url = 'https://github.com/me/app/issues/1#issuecomment-9';
+    home.appendJsonl('feedback.jsonl', {
+      decision: 'e-old',
+      signal: 'comment',
+      text: '仕様は細かく聞かなくていい',
+      source_url: url,
+      harvested_at: '2026-12-01T00:00:00Z',
+      applied: false,
+    });
+    const { agent, calls, profileCalls } = scriptedAgent(
+      [advance('実装した')],
+      {
+        profile: () => ({
+          text: JSON.stringify({
+            profile: '# profile\n- まず簡単に作る\n- 仕様は細かく聞かない\n',
+            changes: [{ summary: '仕様は細かく聞かない', source_url: url }],
+          }),
+        }),
+      },
+    );
+    await run(g.gh, agent);
+    expect(profileCalls).toHaveLength(1);
+    expect(home.profile()).toContain('仕様は細かく聞かない');
+    const old = feedback().find((r) => r.source_url === url)!;
+    expect(old).toMatchObject({
+      applied: true,
+      profile_change: '仕様は細かく聞かない',
+    });
+    // 反映は段階の作業の前。実装のリードは、更新された profile を受け取る
+    expect(calls[0]!.prompt).toContain('今の段階: ④ 実装');
+    expect(calls[0]!.systemAppend).toContain('仕様は細かく聞かない');
+  });
+
+  it('更新案の呼び出しが失敗しても、profile は変わらず、行は未反映のまま、実行は続く', async () => {
+    const g = atSpec();
+    home.saveProfile('# profile\n');
+    await askAndAnswer(g);
+    const events: RunEvent[] = [];
+    const { agent, calls } = scriptedAgent([advance('実装した')]);
+    await run(g.gh, agent, events);
+    expect(home.profile()).toBe('# profile\n');
+    expect(feedback().every((r) => !r.applied)).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.kind === 'error' && e.text.includes('profile を更新できません'),
+      ),
+    ).toBe(true);
+    expect(calls[0]!.prompt).toContain('今の段階: ④ 実装');
+  });
+
+  it('段階のリードと AI レビュアーのプロンプトに、同じ段階の過去の答えが URL つきで入る', async () => {
+    const g = atSpec();
+    const url = 'https://github.com/me/app/issues/7#issuecomment-7';
+    home.appendJsonl('feedback.jsonl', {
+      text: '仕様の確認は、基準が数で書いてあれば要らない',
+      source_url: url,
+      stage: 'spec',
+      reason: 'spec_approval',
+      applied: true,
+    });
+    home.appendJsonl('feedback.jsonl', {
+      text: 'バグの解決策は聞かなくていい',
+      source_url: 'https://github.com/me/app/issues/8#issuecomment-8',
+      stage: 'solutions',
+      applied: true,
+    });
+    const { agent, calls } = scriptedAgent([specLead(), escalate]);
+    await run(g.gh, agent);
+    for (const c of calls) {
+      expect(c.systemAppend).toContain('# 似た状況の過去のフィードバック');
+      expect(c.systemAppend).toContain(url);
+    }
+    // 同じ段階が先
+    const text = calls[0]!.systemAppend!;
+    expect(text.indexOf('仕様の確認は')).toBeLessThan(
+      text.indexOf('バグの解決策は'),
+    );
+  });
+});

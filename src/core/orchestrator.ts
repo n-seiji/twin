@@ -102,6 +102,8 @@ import {
   type VerifiedRecord,
 } from './landing';
 import { chosenOption, isOwnerReply } from './chosen-option';
+import { similarFeedback, type FeedbackRow } from './feedback';
+import { reflectFeedback } from './profile-feedback';
 import {
   approvedSpec,
   collationTable,
@@ -217,7 +219,7 @@ export type RunRecord = {
 } & (
   | { stage: Stage; role: 'lead' | 'reviewer' | 'triage' }
   /** 「分身に聞く」の質問、優先度の補完（4.8）、相談の前の検討（11.4）。チケットの実行ではないので、段階が無い */
-  | { stage?: undefined; role: 'chat' | 'priority' | 'panel' }
+  | { stage?: undefined; role: 'chat' | 'priority' | 'panel' | 'profile' }
 );
 
 const MAX_STEPS = 14;
@@ -480,9 +482,15 @@ async function runTicketOnce(
   const mint = deps.mintAgentToken ?? mintAgentToken;
   const runAgentAs = async (
     o: Omit<AgentRunOptions, 'ghToken' | 'appIdentity' | 'systemAppend'>,
+    /** 段階の作業とレビューのとき、その段階。同じ段階の過去のフィードバックを先に入れる */
+    stage?: Stage,
   ): Promise<AgentRunResult> => {
     const systemPrompt = systemAppend(home.profile(), {
       appIdentity: Boolean(appId),
+      feedback: similarFeedback(
+        home.readJsonl<FeedbackRow>('feedback.jsonl'),
+        stage,
+      ),
     });
     if (!appId)
       return agent({ ...o, systemAppend: systemPrompt, ghToken: ownerToken });
@@ -664,7 +672,9 @@ async function runTicketOnce(
         source_url: sourceUrl,
         harvested_at: new Date().toISOString(),
         applied: false,
-      });
+        stage: ticket.stage,
+        reason: escalation?.marker?.attrs.reason,
+      } satisfies FeedbackRow);
     if (stopped) {
       if (escalation) recordConsumed(home, id, escalation.id);
       log(
@@ -678,6 +688,16 @@ async function runTicketOnce(
     if (escalation) recordConsumed(home, id, escalation.id);
     log('info', '本人の返答を受け取りました。続きから進めます');
   }
+  // 返答を回収したあと、段階の作業の前に、未反映のフィードバックから profile を育てる（12.3 の 2）。失敗しても実行は続ける
+  await reflectFeedback({
+    home,
+    auth: deps.auth,
+    agent,
+    now: () => new Date(),
+    exec,
+    log: (kind, text) => log(kind, text),
+    signal,
+  });
   /**
    * 報告だけの種類の、広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める。
    * 毎回の実行で記録から決める（返答待ちを解いたあとに落ちても、次の実行で結果共有に進めるように）。
@@ -1349,50 +1369,53 @@ async function runTicketOnce(
                   : ('report' as const),
             }
           : guardBase;
-      const lead = await runAgentAs({
-        prompt: stagePrompt({
-          ticket,
-          stage,
-          comments,
-          workspace,
-          branch,
-          baseBranch: config.defaults.base_branch,
-          autonomy: config.autonomy,
-          repoInstructions,
-          notes,
-          scope,
-          // 仕様は、仕様の段階を通ったチケットの実装・レビュー・結果共有にだけ入れる
-          spec:
-            stage === 'implementation' ||
-            stage === 'review' ||
-            stage === 'report'
-              ? specApproved?.spec
-              : undefined,
-          kind: ticket.kind,
-          route,
-          permits: grantSession.entries.map((e) => ({
-            n: e.n,
-            tool: e.tool,
-            input: e.input,
-            ...(e.requested ? { requested: true } : {}),
-          })),
-        }),
-        cwd: workspace,
-        twinHome: home.dir,
-        git: gitAccess,
-        auth: deps.auth,
-        grants: grantSession.entries.length ? grantSession : undefined,
-        // 報告だけの種類を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
-        // 届ける操作（コミット、push、PR）だけを止める
-        // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
-        guard: leadGuard,
-        schema: stageSchema(stage) as unknown as Record<string, unknown>,
-        maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
-        model: config.claude.model,
-        maxBudgetUsd: allowance,
-        signal,
-        onEvent: onAgentEvent,
-      });
+      const lead = await runAgentAs(
+        {
+          prompt: stagePrompt({
+            ticket,
+            stage,
+            comments,
+            workspace,
+            branch,
+            baseBranch: config.defaults.base_branch,
+            autonomy: config.autonomy,
+            repoInstructions,
+            notes,
+            scope,
+            // 仕様は、仕様の段階を通ったチケットの実装・レビュー・結果共有にだけ入れる
+            spec:
+              stage === 'implementation' ||
+              stage === 'review' ||
+              stage === 'report'
+                ? specApproved?.spec
+                : undefined,
+            kind: ticket.kind,
+            route,
+            permits: grantSession.entries.map((e) => ({
+              n: e.n,
+              tool: e.tool,
+              input: e.input,
+              ...(e.requested ? { requested: true } : {}),
+            })),
+          }),
+          cwd: workspace,
+          twinHome: home.dir,
+          git: gitAccess,
+          auth: deps.auth,
+          grants: grantSession.entries.length ? grantSession : undefined,
+          // 報告だけの種類を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
+          // 届ける操作（コミット、push、PR）だけを止める
+          // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
+          guard: leadGuard,
+          schema: stageSchema(stage) as unknown as Record<string, unknown>,
+          maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
+          model: config.claude.model,
+          maxBudgetUsd: allowance,
+          signal,
+          onEvent: onAgentEvent,
+        },
+        stage,
+      );
       const grantReport = grantSession.finish();
       record(stage, 'lead', lead);
       if (reportsOnly(kinds, ticket.kind))
@@ -1813,31 +1836,34 @@ async function runTicketOnce(
             ? '仕様を AI がレビューしています'
             : '実装を AI がレビューしています',
       );
-      const reviewer = await runAgentAs({
-        prompt: reviewerPrompt({
-          ticket,
-          gate: stage,
-          comments,
-          workspace,
-          baseBranch: config.defaults.base_branch,
-          scope,
-          spec: stage === 'review' ? specApproved?.spec : undefined,
-        }),
-        cwd: workspace,
-        twinHome: home.dir,
-        git: gitAccess,
-        auth: deps.auth,
-        guard: { ...guardBase, readOnly: true },
-        schema: reviewSchema(
-          stage,
-          stage === 'review' && specApproved !== undefined,
-        ) as unknown as Record<string, unknown>,
-        maxTurns: 30,
-        model: config.claude.model,
-        maxBudgetUsd: allowance,
-        signal,
-        onEvent: onAgentEvent,
-      });
+      const reviewer = await runAgentAs(
+        {
+          prompt: reviewerPrompt({
+            ticket,
+            gate: stage,
+            comments,
+            workspace,
+            baseBranch: config.defaults.base_branch,
+            scope,
+            spec: stage === 'review' ? specApproved?.spec : undefined,
+          }),
+          cwd: workspace,
+          twinHome: home.dir,
+          git: gitAccess,
+          auth: deps.auth,
+          guard: { ...guardBase, readOnly: true },
+          schema: reviewSchema(
+            stage,
+            stage === 'review' && specApproved !== undefined,
+          ) as unknown as Record<string, unknown>,
+          maxTurns: 30,
+          model: config.claude.model,
+          maxBudgetUsd: allowance,
+          signal,
+          onEvent: onAgentEvent,
+        },
+        stage,
+      );
       record(stage, 'reviewer', reviewer);
       if (!reviewer.ok || !isReviewOutput(reviewer.output, stage)) {
         if (signal.aborted) return 'canceled';
