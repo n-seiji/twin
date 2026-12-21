@@ -1864,6 +1864,15 @@ async function runTicketOnce(
           .replace(/<!--[\s\S]*?-->|<sub>[\s\S]*?<\/sub>/g, '')
           .replace(/^###\s*/m, '')
           .trim();
+        // 仕様の disagreement は、選択肢が「実装役の案で進める」で、approvedSpec が承認と見なさない。
+        // 選んでも仕様が書き直されるだけで抜けられないので、承認・直し・やめるを選べる spec_approval で聞く
+        if (stage === 'spec')
+          return escalate(
+            'spec_approval',
+            specApprovalEscalation(
+              `AI レビューが ${pastRounds} 回続けて承認にならず、やり取りの上限に達しました。直近の指摘: ${findings}`,
+            ),
+          );
         return escalate(
           'disagreement',
           disagreementEscalation(stage, pastRounds, findings),

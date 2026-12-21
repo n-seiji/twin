@@ -186,7 +186,7 @@ describe('仕様の段階: 書いて、AI レビューが判定する', () => {
     expect(calls[4]!.prompt).toContain('今の段階: ④ 実装');
   });
 
-  it('revise が review.max_rounds を超えたら、disagreement で本人に聞く（実装は始まらない）', async () => {
+  it('revise が review.max_rounds を超えたら、spec_approval で本人に聞き、「承認する」で実装に進む（disagreement は出さない）', async () => {
     const g = atSpec();
     const { agent, calls } = scriptedAgent([
       specLead(),
@@ -198,11 +198,19 @@ describe('仕様の段階: 書いて、AI レビューが判定する', () => {
       specLead(),
     ]);
     expect(await run(g.gh, agent)).toBe('escalated');
+    expect(specAsk(g)).toHaveLength(1);
+    expect(specAsk(g)[0]!.body).toContain('AC-2 の確かめ方が曖昧');
     expect(
       g.comments.filter((c) => c.body.includes('reason=disagreement')),
-    ).toHaveLength(1);
-    expect(specAsk(g)).toHaveLength(0);
+    ).toHaveLength(0);
     expect(implementationRan(calls)).toBe(false);
+
+    appAnswer(home, g, 1, '1. 承認する');
+    const next = scriptedAgent([advance('実装した')]);
+    await run(g.gh, next.agent);
+    expect(next.calls[0]!.prompt).toContain('今の段階: ④ 実装');
+    expect(next.calls[0]!.prompt).toContain('承認された仕様');
+    expect(g.labelHistory.flat()).toContain('twin:implementation');
   });
 });
 
