@@ -21,7 +21,13 @@ import { escapeForDisplay } from '../shared/printable';
 import { marker, routesOf, firstKindId, type Routes } from './domain';
 import { isSameRepoUrl, sanitizeLine, sanitizeProse } from './public-text';
 import { feedbackSection, type FeedbackRow } from './feedback';
-import { specDetail, specSections, type Spec } from './spec';
+import {
+  SPEC_MAX_CRITERIA,
+  SPEC_MAX_TASKS,
+  specDetail,
+  specSections,
+  type Spec,
+} from './spec';
 
 /**
  * 各ステージの進め方（仕様書 6.3、9 章）と、エージェントの出力の形。
@@ -86,9 +92,9 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - 好みで決まる分岐は自分で決めてよい`,
   spec: `③ で選んだ解を、受け入れ基準つきの仕様と、実装のタスクに落とす。コードは書かない（コミットと push は止められる）。
 - 入力は ③ で選んだ解と、ゴールと最小の変更。ここから外れる基準やタスクは書かない
-- acceptance_criteria: 「何ができれば完了か」を、それだけで合否を決められる形で並べる。目安は 10 個以内。項目ごとに id（AC-1、AC-2 の形）、condition（Given / When / Then の形の 1 文）、verification（確かめ方。テストのコマンドか、動作確認の手順）を書く
+- acceptance_criteria: 「何ができれば完了か」を、それだけで合否を決められる形で並べる。目安は 10 個以内、多くても ${SPEC_MAX_CRITERIA} 個まで（超えると段階が失敗する）。項目ごとに id（AC-1、AC-2 の形）、condition（Given / When / Then の形の 1 文）、verification（確かめ方。テストのコマンドか、動作確認の手順）を書く
 - 「使いやすい」「適切に」「十分に」のように、合否を決められない語は使わない。数、状態、出力で書く
-- tasks: 実装の作業単位を、進める順に並べる。項目ごとに id（T1、T2 の形）、description、criteria（満たす受け入れ基準の id。1 つ以上）を書く。どの受け入れ基準も、どれかのタスクが満たすようにする
+- tasks: 実装の作業単位を、進める順に、${SPEC_MAX_TASKS} 個までで並べる。項目ごとに id（T1、T2 の形）、description、criteria（満たす受け入れ基準の id。1 つ以上）を書く。どの受け入れ基準も、どれかのタスクが満たすようにする
 - 外部のサービスなどで確かめられない基準は、そのことを verification に書く（実装のあとの照合で「確かめられない」として扱う）
 - 成果: 選んだ解の要約と、基準を決めたときの判断（含めなかった範囲を含む）。基準とタスクの表は、アプリが書く`,
   implementation: `③ で選んだ解を実装する。

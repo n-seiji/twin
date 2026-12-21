@@ -6,6 +6,9 @@ import {
   parseSpec,
   readCollation,
   readSpec,
+  specOverLimit,
+  SPEC_MAX_CRITERIA,
+  SPEC_MAX_TASKS,
   specDetail,
   specSections,
   unmetCriteria,
@@ -91,6 +94,37 @@ describe('parseSpec（エージェントの出力の境界）', () => {
     expect(c).not.toContain('@octocat');
     expect(c).not.toContain('\n');
     expect(c).not.toContain('<b>');
+  });
+});
+
+describe('specOverLimit（個数の上限）', () => {
+  const many = (n: number, m: number) =>
+    parseSpec({
+      acceptance_criteria: Array.from({ length: n }, (_, i) => ({
+        id: `AC-${i + 1}`,
+        condition: 'c',
+        verification: 'v',
+      })),
+      tasks: Array.from({ length: m }, (_, i) => ({
+        id: `T${i + 1}`,
+        description: 'd',
+        criteria: ['AC-1'],
+      })),
+    }) as Spec;
+
+  it('上限ちょうどは通る', () => {
+    expect(
+      specOverLimit(many(SPEC_MAX_CRITERIA, SPEC_MAX_TASKS)),
+    ).toBeUndefined();
+  });
+
+  it('受け入れ基準かタスクが上限を超えたら、上限と実際の数を理由に返す', () => {
+    expect(specOverLimit(many(SPEC_MAX_CRITERIA + 1, 1))).toBe(
+      `受け入れ基準が上限（${SPEC_MAX_CRITERIA} 個）を超えています（${SPEC_MAX_CRITERIA + 1} 個）`,
+    );
+    expect(specOverLimit(many(1, SPEC_MAX_TASKS + 1))).toBe(
+      `タスクが上限（${SPEC_MAX_TASKS} 個）を超えています（${SPEC_MAX_TASKS + 1} 個）`,
+    );
   });
 });
 

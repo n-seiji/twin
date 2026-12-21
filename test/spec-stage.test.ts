@@ -153,6 +153,31 @@ describe('仕様の段階: 書いて、AI レビューが判定する', () => {
     expect(g.comments).toHaveLength(0);
   });
 
+  it('受け入れ基準が上限を超えていたら、黙って切り捨てず、上限と数を理由に失敗し、コメントは書かない', async () => {
+    const g = atSpec();
+    const events: RunEvent[] = [];
+    const { agent } = scriptedAgent([
+      advance('仕様', {
+        acceptance_criteria: Array.from({ length: 16 }, (_, i) => ({
+          id: `AC-${i + 1}`,
+          condition: 'c',
+          verification: 'v',
+        })),
+        tasks: [],
+      }),
+    ]);
+    expect(await run(g.gh, agent, events)).toBe('failed');
+    expect(g.comments).toHaveLength(0);
+    expect(
+      events.some(
+        (e) =>
+          e.kind === 'error' &&
+          e.text.includes('15 個') &&
+          e.text.includes('16 個'),
+      ),
+    ).toBe(true);
+  });
+
   it('AI レビューが approve なら、本人に聞かずに実装へ進み、実装のプロンプトに承認済みの仕様が入る', async () => {
     const g = atSpec();
     const { agent, calls } = scriptedAgent([

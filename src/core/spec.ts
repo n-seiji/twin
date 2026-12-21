@@ -33,6 +33,13 @@ export interface AcceptanceRow {
   evidence: string;
 }
 
+/**
+ * 個数の上限。specDetail は URL エンコードで日本語 1 字が 9 字になり、GitHub のコメントの上限（65536 字）を超えうる。
+ * 超えた分を黙って切り捨てると、本人が承認した仕様と、実装が従う仕様がずれるので、段階を失敗にする
+ */
+export const SPEC_MAX_CRITERIA = 15;
+export const SPEC_MAX_TASKS = 30;
+
 const AC_ID = /^AC-\d+$/;
 const LINE_MAX = 400;
 
@@ -53,6 +60,17 @@ export function parseSpec(
   repo?: string,
 ): Spec | undefined {
   return shapeSpec(out, (v) => text(v, repo));
+}
+
+/** 上限を超えていれば、その理由（上限と実際の数）。超えていなければ undefined */
+export function specOverLimit(spec: Spec): string | undefined {
+  const ac = spec.acceptance_criteria.length;
+  if (ac > SPEC_MAX_CRITERIA)
+    return `受け入れ基準が上限（${SPEC_MAX_CRITERIA} 個）を超えています（${ac} 個）`;
+  const tasks = spec.tasks.length;
+  if (tasks > SPEC_MAX_TASKS)
+    return `タスクが上限（${SPEC_MAX_TASKS} 個）を超えています（${tasks} 個）`;
+  return undefined;
 }
 
 /** clean は 1 文の整え方。エージェントの文は無害化し、Issue から読み戻す文（無害化の済んだもの）は、もう一度かけない */

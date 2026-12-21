@@ -109,6 +109,7 @@ import {
   collationTable,
   parseAcceptance,
   parseSpec,
+  specOverLimit,
   readCollation,
   unmetCriteria,
 } from './spec';
@@ -1490,6 +1491,11 @@ async function runTicketOnce(
           : undefined;
       if (stage === 'spec' && out.outcome === 'advance' && !spec) {
         log('error', '仕様の受け入れ基準を 1 つも読めませんでした');
+        return 'failed';
+      }
+      const overLimit = spec && specOverLimit(spec);
+      if (overLimit) {
+        log('error', `仕様を書けませんでした: ${overLimit}`);
         return 'failed';
       }
       pullProposal = parsePullProposal(out.pull_request);
