@@ -490,6 +490,7 @@ async function runTicketOnce(
       feedback: similarFeedback(
         home.readJsonl<FeedbackRow>('feedback.jsonl'),
         stage,
+        ref.repo,
       ),
     });
     if (!appId)

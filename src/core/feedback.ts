@@ -22,12 +22,26 @@ export interface FeedbackRow {
 export const FEEDBACK_MAX = 5;
 const TEXT_MAX = 300;
 
-/** 同じ段階の行を新しい順に、足りなければほかの行を新しい順に、最大 FEEDBACK_MAX 件。本文の無い行は使わない */
+/** source_url（GitHub のコメントの URL）の owner/repo。読めなければ undefined */
+const repoOf = (url: string | undefined): string | undefined =>
+  /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\//
+    .exec(url ?? '')?.[1]
+    ?.toLowerCase();
+
+/**
+ * 同じ段階の行を新しい順に、足りなければほかの行を新しい順に、最大 FEEDBACK_MAX 件。本文の無い行は使わない。
+ * 非公開 repo の答えが、ほかの repo のプロンプトに入らないよう、今のチケットと同じ repo の行だけを選ぶ（読めない行は入れない）
+ */
 export function similarFeedback(
   rows: readonly FeedbackRow[],
   stage: Stage | undefined,
+  repo: string,
 ): FeedbackRow[] {
-  const usable = rows.filter((r) => r.text?.trim()).reverse();
+  const usable = rows
+    .filter(
+      (r) => r.text?.trim() && repoOf(r.source_url) === repo.toLowerCase(),
+    )
+    .reverse();
   const same = stage ? usable.filter((r) => r.stage === stage) : [];
   const rest = usable.filter((r) => !same.includes(r));
   return [...same, ...rest].slice(0, FEEDBACK_MAX);

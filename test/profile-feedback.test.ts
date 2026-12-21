@@ -285,7 +285,7 @@ describe('似た状況の過去のフィードバック', () => {
 
   it('同じ段階を新しい順で先に、足りなければほかを新しい順で、最大 5 件', () => {
     const all = [...rows(3, 'review'), ...rows(4, 'spec')];
-    const picked = similarFeedback(all, 'spec');
+    const picked = similarFeedback(all, 'spec', 'me/app');
     expect(picked).toHaveLength(5);
     expect(picked.map((r) => r.text)).toEqual([
       'spec-3',
@@ -298,8 +298,27 @@ describe('似た状況の過去のフィードバック', () => {
 
   it('段階を指さなければ、新しい順に最大 5 件。本文の無い行と、段階の無い古い行も扱える', () => {
     const all = [row({ text: '' }), ...rows(6)];
-    expect(similarFeedback(all, undefined)).toHaveLength(5);
-    expect(similarFeedback([row()], 'spec')).toHaveLength(1);
+    expect(similarFeedback(all, undefined, 'me/app')).toHaveLength(5);
+    expect(similarFeedback([row()], 'spec', 'me/app')).toHaveLength(1);
+  });
+
+  it('今のチケットと同じ repo の行だけを選ぶ（非公開 repo の答えを、ほかの repo のプロンプトに入れない）。読めない行は入れない', () => {
+    const at = (url: string | undefined, text: string) =>
+      row({ text, source_url: url });
+    const picked = similarFeedback(
+      [
+        at('https://github.com/me/app/issues/1#issuecomment-1', '同じ'),
+        at('https://github.com/Me/App/pull/2#issuecomment-2', '大文字違い'),
+        at('https://github.com/me/secret/issues/3#issuecomment-3', '別 repo'),
+        at('https://github.com/me/app-x/issues/3#issuecomment-4', '前方一致'),
+        at('https://example.com/me/app/issues/1', '別のサイト'),
+        at(undefined, 'URL なし'),
+        at('not a url', '壊れた URL'),
+      ],
+      undefined,
+      'me/app',
+    );
+    expect(picked.map((r) => r.text)).toEqual(['大文字違い', '同じ']);
   });
 
   it('節は、本文を 300 字で切って 1 行にし、URL を付ける。無ければ空', () => {
