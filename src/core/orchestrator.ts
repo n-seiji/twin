@@ -1362,11 +1362,14 @@ async function runTicketOnce(
       ? { approved: true }
       : stage === 'spec' && specApproved
         ? { approved: true }
-        : (resumableStage(comments, stage, owner) ??
-          (stage === 'implementation' &&
-          prRetryRequested(comments, owner, chosenFor)
-            ? { approved: false }
-            : undefined));
+        : stage === 'spec'
+          ? // 印だけの approve は承認にしない。承認は approvedSpec（記録との突き合わせ）だけが決める
+            resumableStage(comments, stage, owner) && { approved: false }
+          : (resumableStage(comments, stage, owner) ??
+            (stage === 'implementation' &&
+            prRetryRequested(comments, owner, chosenFor)
+              ? { approved: false }
+              : undefined));
     let pullProposal: PullProposal | undefined;
     if (resumed && !landingReply)
       log(
@@ -1853,7 +1856,27 @@ async function runTicketOnce(
       // 人に回したレビュー（escalate）は、その相談が人の判断なので数えない
       const chosen = chosenFor('disagreement');
       const reset = chosen?.recorded ? chosen.reply : undefined;
-      const resetAt = reset ? comments.findIndex((c) => c.id === reset.id) : -1;
+      const resetAt = Math.max(
+        reset ? comments.findIndex((c) => c.id === reset.id) : -1,
+        // 仕様は、本人が spec_approval に答えたか、② ③ をやり直したら、そこから数え直す。
+        // 書き直しのたびには数え直さない（それでは revise の往復が上限に届かない）
+        stage === 'spec'
+          ? Math.max(
+              (() => {
+                const answered = chosenFor('spec_approval');
+                return answered?.recorded
+                  ? comments.findIndex((c) => c.id === answered.reply.id)
+                  : -1;
+              })(),
+              comments.findLastIndex(
+                (c) =>
+                  c.marker?.kind === 'stage' &&
+                  (c.marker.attrs.stage === 'solutions' ||
+                    c.marker.attrs.stage === 'selection'),
+              ),
+            )
+          : -1,
+      );
       const pastRounds = comments.filter(
         (c, idx) =>
           idx > resetAt &&
