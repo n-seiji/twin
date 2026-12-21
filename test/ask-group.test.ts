@@ -109,3 +109,11 @@ describe('REASON_POLICY（まとめてよい reason の決め）', () => {
     expect(isBundlableReason(undefined)).toBe(false);
   });
 });
+
+describe('仕様の承認の相談', () => {
+  it('文面は固定だが 1 件ごとに仕様が違うので、まとめない', () => {
+    expect(REASON_POLICY.spec_approval).toBe('never');
+    expect(isBundlableReason('spec_approval')).toBe(false);
+    expect(askGroupOf('spec_approval')).toBe('stuck');
+  });
+});

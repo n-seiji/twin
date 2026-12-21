@@ -136,6 +136,23 @@ describe('stationRecords', () => {
     expect(by('selection').outcome).toBe('AI レビュー: 要修正');
   });
 
+  it('仕様のゲートの AI レビューは、仕様の段階に付く', () => {
+    const r = stationRecords(
+      ticket('implementation'),
+      [
+        comment(
+          'review',
+          { gate: 'spec', verdict: 'approve' },
+          '### AI レビュー',
+        ),
+      ],
+      [],
+    );
+    expect(r.find((x) => x.stage === 'spec')!.outcome).toBe(
+      'AI レビュー: 承認',
+    );
+  });
+
   it('実行の記録は、段階ごとに分ける。同じ段階に戻ってきた分も、1 つの段階にまとめる', () => {
     const r = stationRecords(
       ticket('review'),

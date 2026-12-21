@@ -437,3 +437,121 @@ describe('既定の種類の振り分けの文言（導入前から変えない�
       expect(p).toContain(line);
   });
 });
+
+describe('仕様の段階（spec）のプロンプトと出力の形', () => {
+  const specPrompt = stagePrompt({
+    ticket,
+    stage: 'spec',
+    comments: [],
+    workspace: '/w',
+    branch: 'b',
+    baseBranch: 'main',
+    autonomy: 'supervised',
+    repoInstructions: '',
+    notes: [],
+  });
+
+  it('受け入れ基準の形（AC-1、Given / When / Then、確かめ方、10 個以内）とタスクを求め、判定できない語を禁じる', () => {
+    expect(specPrompt).toContain('AC-1');
+    expect(specPrompt).toContain('Given');
+    expect(specPrompt).toContain('When');
+    expect(specPrompt).toContain('Then');
+    expect(specPrompt).toContain('確かめ方');
+    expect(specPrompt).toContain('10 個');
+    expect(specPrompt).toContain('タスク');
+    expect(specPrompt).toContain('使いやすい');
+  });
+
+  it('出力は acceptance_criteria と tasks が必須で、仕様以外の段階には要らない', () => {
+    expect(stageSchema('spec').required).toEqual(
+      expect.arrayContaining(['acceptance_criteria', 'tasks']),
+    );
+    expect(stageSchema('implementation').required).not.toContain(
+      'acceptance_criteria',
+    );
+  });
+
+  it('要素の形は説明するだけで、required や additionalProperties で縛らない（壊れた 1 要素で段階ごと失敗させない）', () => {
+    const props = stageSchema('spec').properties as Record<string, any>;
+    for (const key of ['acceptance_criteria', 'tasks']) {
+      expect(props[key].items.required).toBeUndefined();
+      expect(props[key].items.additionalProperties).toBeUndefined();
+    }
+  });
+
+  it('段階の並びを列挙する文に、番号なしの「仕様」が入る（円数字は変えない）', () => {
+    expect(systemAppend('')).toContain('選択 → 仕様 → 実装');
+    expect(specPrompt).toContain('今の段階: 仕様');
+    expect(specPrompt).not.toContain('⑦');
+  });
+
+  it('種類の節の段階の並びに、先頭の空白が出ない', () => {
+    const p = stagePrompt({
+      ticket,
+      stage: 'spec',
+      comments: [],
+      workspace: '/w',
+      branch: 'b',
+      baseBranch: 'main',
+      autonomy: 'supervised',
+      repoInstructions: '',
+      notes: [],
+      kind: 'feature',
+      route: [
+        'problem',
+        'solutions',
+        'selection',
+        'spec',
+        'implementation',
+        'review',
+        'report',
+        'done',
+      ],
+    });
+    expect(p).toContain('③ 選択 → 仕様 → ④ 実装');
+  });
+});
+
+describe('承認された仕様の差し込み（実装・レビュー・結果共有）', () => {
+  const spec = {
+    acceptance_criteria: [
+      {
+        id: 'AC-1',
+        condition: 'Given A, When B, Then C',
+        verification: 'pnpm test',
+      },
+    ],
+    tasks: [{ id: 'T1', description: '実装する', criteria: ['AC-1'] }],
+  };
+  const withSpec = (
+    stage: 'implementation' | 'review' | 'report' | 'problem',
+  ) =>
+    stagePrompt({
+      ticket,
+      stage,
+      comments: [],
+      workspace: '/w',
+      branch: 'b',
+      baseBranch: 'main',
+      autonomy: 'supervised',
+      repoInstructions: '',
+      notes: [],
+      spec,
+    });
+
+  it('実装には、基準とタスクと、済ませたタスクを成果に書く指示が入る', () => {
+    const p = withSpec('implementation');
+    expect(p).toContain('AC-1: Given A, When B, Then C（確かめ方: pnpm test）');
+    expect(p).toContain('T1: 実装する（満たす基準: AC-1）');
+    expect(p).toContain('どのタスクを済ませたか');
+  });
+
+  it('レビューには基準ごとに照らす指示、結果共有には表をアプリが付ける指示が入る', () => {
+    expect(withSpec('review')).toContain('受け入れ基準を 1 つずつ');
+    expect(withSpec('report')).toContain('アプリが付ける');
+  });
+
+  it('仕様が無ければ、節は出ない', () => {
+    expect(prompt('supervised')).not.toContain('承認された仕様');
+  });
+});

@@ -772,6 +772,7 @@ describe('runTicket', () => {
 
   it('レビューの不一致で確認した後は、本人の返信より後のレビュー指摘だけを数える', async () => {
     const g = fakeGitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.issue.labels = [
       { name: 'twin' },
       { name: 'twin:kind/feature' },
