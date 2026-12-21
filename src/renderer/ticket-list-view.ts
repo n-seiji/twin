@@ -1,5 +1,9 @@
 import { clear, el, errorText } from './dom';
+import type { Stage } from '../shared/types';
 import { UNQUEUE_LABEL, STOP_LABEL } from './run-state';
+import { stationName } from './home';
+import { currentKinds } from './kinds';
+import { markEl, stageMarks, type Mark } from './stage-mark';
 import type { ListGroup, ListRow, RunAction } from './ticket-list';
 import { TIDY_ACTIONS, canTidy, type TidyAction } from './ticket-tidy';
 
@@ -43,6 +47,8 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
   let ownerOnly = false;
   /** 操作のメニューを開いている行（読み直しで描き直しても開いたままにする） */
   let menuFor: string | undefined;
+  /** 段階の線を開いている行（読み直しで描き直しても開いたままにする。メモリだけで、複数開ける） */
+  const opened = new Set<string>();
 
   const redraw = () => render(last);
   const closeMenu = (refocus = true) => {
@@ -118,58 +124,144 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     );
   };
 
+  /** 段階の線。チケットの面と同じ印と段階名。いまの段階の下に、動いていれば「いま何をしているか」、そうでなければ状態の 1 行を出す */
+  const trackItem = (row: ListRow, stage: Stage, mark: Mark): HTMLElement => {
+    const running = row.state === 'running';
+    // 完了で閉じたものは、いまの段階も「済み」の印になる。いまの段階は、済みでも中空でもない印のとき
+    const current = mark !== 'passed' && mark !== 'todo';
+    const line = !current
+      ? null
+      : running
+        ? el(
+            'span',
+            { class: 'live-line', 'data-ticket': row.ticket.id },
+            deps.liveLine(row.ticket.id),
+          )
+        : row.line;
+    const dot = markEl(mark, stage);
+    if (current && running) dot.className = 'tl-spin';
+    return el(
+      'li',
+      {
+        class: `tl-step ${mark === 'passed' ? 'done' : current ? 'current' : 'todo'}${current && running ? ' running' : ''}`,
+        'aria-current': current ? 'step' : false,
+      },
+      el('span', { class: 'tl-dot' }, dot),
+      el(
+        'span',
+        { class: 'tl-step-body' },
+        el(
+          'span',
+          { class: 'tl-step-name' },
+          stationName(stage, row.ticket.kind, currentKinds()),
+        ),
+        line ? el('span', { class: 'tl-step-line' }, line) : null,
+      ),
+    );
+  };
+
   const rowView = (row: ListRow): HTMLElement => {
     const t = row.ticket;
     const selected = t.id === last.selected;
     const open = menuFor === t.id;
-    return el(
+    const expanded = opened.has(t.id);
+    const marks = stageMarks(t, row.state);
+    const trackId = `tl-track-${encodeURIComponent(t.id)}`;
+    // いまの段階の下に状態の 1 行を出すとき、行の方の 1 行は重なるので隠す
+    const inTrack =
+      marks.some((m) => m.mark !== 'passed' && m.mark !== 'todo') &&
+      (row.state === 'running' || row.line !== '');
+    const item = el(
       'div',
-      { class: `tl-item${row.state === 'finished' ? ' fin' : ''}` },
+      {
+        class: `tl-item${row.state === 'finished' ? ' fin' : ''}${expanded ? ' expanded' : ''}${inTrack ? ' in-track' : ''}`,
+      },
       el(
-        'button',
-        {
-          type: 'button',
-          class: `tl-row${selected ? ' sel' : ''}`,
-          'aria-pressed': String(selected),
-          'data-focus': `row:${t.id}`,
-          onclick: () => deps.select(t.id),
-        },
-        el('span', { class: 'tl-id', title: t.id }, row.label),
+        'div',
+        { class: 'tl-head' },
         el(
-          'span',
-          { class: 'tl-main' },
-          el('span', { class: 'tl-name', title: t.title }, t.title),
+          'button',
+          {
+            type: 'button',
+            class: `tl-row${selected ? ' sel' : ''}`,
+            'aria-pressed': String(selected),
+            'data-focus': `row:${t.id}`,
+            onclick: () => deps.select(t.id),
+          },
+          el('span', { class: 'tl-id', title: t.id }, row.label),
           el(
             'span',
-            { class: 'tl-line' },
-            row.state === 'running'
-              ? el(
-                  'span',
-                  { class: 'live-line', 'data-ticket': t.id },
-                  deps.liveLine(t.id),
-                )
-              : row.line,
+            { class: 'tl-main' },
+            el('span', { class: 'tl-name', title: t.title }, t.title),
+            el(
+              'span',
+              { class: 'tl-line' },
+              row.state === 'running'
+                ? el(
+                    'span',
+                    { class: 'live-line', 'data-ticket': t.id },
+                    deps.liveLine(t.id),
+                  )
+                : row.line,
+            ),
+          ),
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'tl-stages-btn',
+            'aria-label': `${row.label} の段階を見る`,
+            'aria-expanded': String(expanded),
+            'aria-controls': trackId,
+            'data-focus': `stages:${t.id}`,
+            onclick: (e) => {
+              // 描き直さず、いまの要素の状態だけ替える（高さの動きを見せるため）
+              const on = !opened.has(t.id);
+              if (on) opened.add(t.id);
+              else opened.delete(t.id);
+              item.classList.toggle('expanded', on);
+              (e.currentTarget as HTMLElement).setAttribute(
+                'aria-expanded',
+                String(on),
+              );
+            },
+          },
+          el('i', { class: 'tl-chevron', 'aria-hidden': 'true' }),
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'tl-menu-btn',
+            'aria-label': `${row.label} の操作`,
+            'aria-haspopup': 'menu',
+            'aria-expanded': String(open),
+            'data-focus': `menu:${t.id}`,
+            onclick: () => {
+              menuFor = open ? undefined : t.id;
+              redraw();
+            },
+          },
+          '…',
+        ),
+        open ? menu(row) : null,
+      ),
+      el(
+        'div',
+        { class: 'tl-track-wrap', id: trackId },
+        el(
+          'div',
+          { class: 'tl-track-clip' },
+          el(
+            'ol',
+            { class: 'tl-track', 'aria-label': `${row.label} の段階` },
+            ...marks.map((m) => trackItem(row, m.stage, m.mark)),
           ),
         ),
       ),
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'tl-menu-btn',
-          'aria-label': `${row.label} の操作`,
-          'aria-haspopup': 'menu',
-          'aria-expanded': String(open),
-          'data-focus': `menu:${t.id}`,
-          onclick: () => {
-            menuFor = open ? undefined : t.id;
-            redraw();
-          },
-        },
-        '…',
-      ),
-      open ? menu(row) : null,
     );
+    return item;
   };
 
   const filterButton = (id: 'all' | 'owner', label: string) =>
