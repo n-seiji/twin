@@ -4,7 +4,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
-import type { ReviewOutput } from '../src/core/prompts';
+import type { ReviewOutput, StageOutput } from '../src/core/prompts';
 import { Tracker, type GhApi } from '../src/core/tracker';
 import type { RunEvent } from '../src/shared/types';
 import {
@@ -105,6 +105,43 @@ describe('仕様の段階: 書いて、AI レビューが判定する', () => {
       noDelivery: true,
       noDeliveryReason: 'spec',
     });
+  });
+
+  it('仕様のリードがコミットや push をしていたら、ガードをすり抜けた分としてログに残す。していなければ残さない', async () => {
+    const errors = async (state: { head?: string; pushed?: string }) => {
+      const g = atSpec();
+      const ex = fakeExec({ head: 'a'.repeat(40) });
+      const events: RunEvent[] = [];
+      const { agent } = scriptedAgent([
+        (): { output: StageOutput } => {
+          Object.assign(ex.state, state);
+          return { output: specLead() };
+        },
+        escalate,
+      ]);
+      await runTicket(
+        { repo: 'me/app', number: 1 },
+        {
+          tracker: new Tracker(g.gh),
+          workspaces,
+          home,
+          auth: { mode: 'subscription' },
+          signal: new AbortController().signal,
+          emit: (e) => events.push(e),
+          agent,
+          exec: ex.exec,
+          sleep: async () => {},
+        },
+      );
+      return events.filter((e) => e.kind === 'error').map((e) => e.text);
+    };
+    expect(await errors({})).toEqual([]);
+    expect(await errors({ head: 'b'.repeat(40) })).toEqual([
+      expect.stringContaining('コミット'),
+    ]);
+    expect(await errors({ pushed: 'abc\trefs/heads/twin/app-1\n' })).toEqual([
+      expect.stringContaining('push'),
+    ]);
   });
 
   it('受け入れ基準を 1 つも読めなければ、コメントを書かずに失敗する', async () => {

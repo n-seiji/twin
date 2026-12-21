@@ -1173,6 +1173,38 @@ async function runTicketOnce(
     }
   };
 
+  /**
+   * 仕様の段階はコミットも push もしない決まり。ガードをすり抜けた分を、段階の前後の git の状態の違いで確かめて記録する。
+   * 報告だけの種類のように origin/base との差で見ないのは、レビューから ② に戻って仕様を書き直すとき、作業ブランチに前の実装のコミットが既にあるため
+   */
+  const gitDelivery = async (workBranch: string) => ({
+    head: (await git.ticket(['rev-parse', 'HEAD'])).trim(),
+    pushed: (
+      await git.root(['ls-remote', '--heads', 'origin', workBranch])
+    ).trim(),
+  });
+  const verifySpecNoDelivery = async (
+    workBranch: string,
+    before: Awaited<ReturnType<typeof gitDelivery>> | undefined,
+  ) => {
+    if (!before) return;
+    try {
+      const after = await gitDelivery(workBranch);
+      if (after.head !== before.head)
+        log(
+          'error',
+          '仕様の段階は書くだけなのに、作業ブランチにコミットが増えています。内容を確かめてください',
+        );
+      if (after.pushed !== before.pushed)
+        log(
+          'error',
+          `仕様の段階は書くだけなのに、作業ブランチ（${workBranch}）の push が変わっています。内容を確かめてください`,
+        );
+    } catch (error) {
+      log('error', `仕様の段階の後の確認ができませんでした: ${String(error)}`);
+    }
+  };
+
   /** 完了のログに添える、マージについて実際に起きたこと */
   let landedNote: string | undefined;
 
@@ -1373,6 +1405,10 @@ async function runTicketOnce(
                   : ('report' as const),
             }
           : guardBase;
+      const beforeLead =
+        stage === 'spec'
+          ? await gitDelivery(branch).catch(() => undefined)
+          : undefined;
       const lead = await runAgentAs(
         {
           prompt: stagePrompt({
@@ -1424,6 +1460,7 @@ async function runTicketOnce(
       record(stage, 'lead', lead);
       if (reportsOnly(kinds, ticket.kind))
         await verifyNoDelivery(branch, config.defaults.base_branch);
+      if (stage === 'spec') await verifySpecNoDelivery(branch, beforeLead);
       if (!lead.ok || !isStageOutput(lead.output)) {
         // 許可した操作を使ったあとで終わったときも、使ったことを Issue に残す（ステージのコメントは書けない）
         if (grantReport.some((r) => r.status === 'used'))
