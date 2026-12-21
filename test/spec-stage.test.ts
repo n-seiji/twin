@@ -466,7 +466,7 @@ describe('本人の答えから profile が育つ（feedback.jsonl → profile.m
     });
   });
 
-  it('次の実行の始めに更新案を作り、根拠の URL つきの変更だけが profile.md に入り、行が反映済みになる', async () => {
+  it('次の実行の始めに更新案を作り、根拠の URL つきの項目だけが profile.md の末尾に足され、行が反映済みになる', async () => {
     const g = atSpec();
     home.saveProfile('# profile\n- まず簡単に作る\n');
     await askAndAnswer(g);
@@ -485,8 +485,7 @@ describe('本人の答えから profile が育つ（feedback.jsonl → profile.m
       {
         profile: () => ({
           text: JSON.stringify({
-            profile: `# profile\n- まず簡単に作る\n- 仕様は細かく聞かない（根拠: ${url}）\n`,
-            changes: [{ summary: '仕様は細かく聞かない', source_url: url }],
+            additions: [{ text: '仕様は細かく聞かない', source_url: url }],
           }),
         }),
       },

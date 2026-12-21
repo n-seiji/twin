@@ -1,4 +1,5 @@
 import type { TicketComment } from '../shared/types';
+import type { ApprovalRecord } from './landing';
 import { sanitizeLine } from './public-text';
 
 /**
@@ -196,12 +197,16 @@ export function unmetCriteria(
 /**
  * 承認された仕様。「最新の仕様のコメントで、その後に solutions・selection・spec の段階の印が無く、
  * AI レビューの approve があるか、本人がアプリで『承認する』を選んだ返答（humanApproval）が、そのコメントより後にあるもの」。
+ * AI レビューの印は本人のアカウントで誰でも（エージェントも）書けるので、⑤ の承認と同じく、
+ * 分身の本体が残した承認の記録（approvals）に、同じコメント・gate・verdict の行があるものだけを認める。
  * ② に戻って選び直したあとは、新しい solutions・selection の印が後に来るので、古い承認は自然に無効になる。
  * comments は本人（owner）のコメントだけ
  */
 export function approvedSpec(
   comments: TicketComment[],
   owner: string,
+  approvals: readonly ApprovalRecord[],
+  ticket: string,
   humanApproval?: TicketComment,
 ): { spec: Spec; commentId: number } | undefined {
   const at = comments.findLastIndex(
@@ -219,7 +224,14 @@ export function approvedSpec(
         c.author === owner &&
         c.marker?.kind === 'review' &&
         c.marker.attrs.gate === 'spec' &&
-        c.marker.attrs.verdict === 'approve',
+        c.marker.attrs.verdict === 'approve' &&
+        approvals.some(
+          (r) =>
+            r.ticket === ticket &&
+            r.commentId === c.id &&
+            r.gate === 'spec' &&
+            r.verdict === 'approve',
+        ),
     ) ||
     (humanApproval !== undefined &&
       after.some((c) => c.id === humanApproval.id));

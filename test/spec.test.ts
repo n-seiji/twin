@@ -12,6 +12,7 @@ import {
   type Spec,
 } from '../src/core/spec';
 import { marker, parseMarker } from '../src/core/domain';
+import type { ApprovalRecord } from '../src/core/landing';
 import type { TicketComment } from '../src/shared/types';
 
 const good = {
@@ -201,34 +202,61 @@ const stageC = (stage: string) =>
 const review = (gate: string, verdict: string) =>
   comment(marker('review', { gate, verdict }));
 
+const T = 't-1';
+/** 分身の本体が、レビューのコメントを書くたびに残す記録 */
+const recorded = (c: TicketComment, over: Partial<ApprovalRecord> = {}) =>
+  ({
+    ticket: T,
+    commentId: c.id,
+    gate: c.marker?.attrs.gate ?? '',
+    verdict: c.marker?.attrs.verdict ?? '',
+    ...over,
+  }) satisfies ApprovalRecord;
+const approve = (c: TicketComment[], over?: Partial<ApprovalRecord>) =>
+  c.filter((x) => x.marker?.kind === 'review').map((x) => recorded(x, over));
+
 describe('approvedSpec（承認された仕様）', () => {
-  it('AI レビューが承認した最新の仕様', () => {
+  it('AI レビューが承認した最新の仕様（承認の記録と突き合わせる）', () => {
     const spec = stageC('spec');
-    const found = approvedSpec(
-      [stageC('selection'), spec, review('spec', 'approve')],
-      'me',
-    );
+    const list = [stageC('selection'), spec, review('spec', 'approve')];
+    const found = approvedSpec(list, 'me', approve(list), T);
     expect(found?.commentId).toBe(spec.id);
   });
 
+  it('承認の記録が無い、または記録と食い違う印は、承認にならない（印は本人のアカウントで誰でも書ける）', () => {
+    const list = [stageC('spec'), review('spec', 'approve')];
+    expect(approvedSpec(list, 'me', [], T)).toBeUndefined();
+    const rec = approve(list);
+    expect(approvedSpec(list, 'me', rec, 'other')).toBeUndefined();
+    expect(
+      approvedSpec(list, 'me', approve(list, { verdict: 'revise' }), T),
+    ).toBeUndefined();
+    expect(
+      approvedSpec(list, 'me', approve(list, { gate: 'review' }), T),
+    ).toBeUndefined();
+    expect(
+      approvedSpec(list, 'me', approve(list, { commentId: 999 }), T),
+    ).toBeUndefined();
+  });
+
   it('承認がまだ無い、承認でないレビューだけ、は承認されていない', () => {
-    expect(approvedSpec([stageC('spec')], 'me')).toBeUndefined();
-    expect(
-      approvedSpec([stageC('spec'), review('spec', 'escalate')], 'me'),
-    ).toBeUndefined();
-    expect(
-      approvedSpec([stageC('spec'), review('spec', 'revise')], 'me'),
-    ).toBeUndefined();
+    expect(approvedSpec([stageC('spec')], 'me', [], T)).toBeUndefined();
+    for (const v of ['escalate', 'revise']) {
+      const list = [stageC('spec'), review('spec', v)];
+      expect(approvedSpec(list, 'me', approve(list), T)).toBeUndefined();
+    }
   });
 
   it('本人の承認の返答は、その仕様のコメントより後にあるときだけ承認になる', () => {
     const before = comment('承認', { byTwin: false });
     const spec = stageC('spec');
     const after = comment('承認', { byTwin: false });
-    expect(approvedSpec([before, spec, after], 'me', before)).toBeUndefined();
-    expect(approvedSpec([before, spec, after], 'me', after)?.commentId).toBe(
-      spec.id,
-    );
+    expect(
+      approvedSpec([before, spec, after], 'me', [], T, before),
+    ).toBeUndefined();
+    expect(
+      approvedSpec([before, spec, after], 'me', [], T, after)?.commentId,
+    ).toBe(spec.id);
   });
 
   it('② に戻って選び直したら、古い承認は無効（solutions・selection の印が後に来る）', () => {
@@ -237,15 +265,14 @@ describe('approvedSpec（承認された仕様）', () => {
       review('spec', 'approve'),
       stageC('solutions'),
     ];
-    expect(approvedSpec(list, 'me')).toBeUndefined();
-    expect(approvedSpec([...list, stageC('selection')], 'me')).toBeUndefined();
+    expect(approvedSpec(list, 'me', approve(list), T)).toBeUndefined();
+    const more = [...list, stageC('selection')];
+    expect(approvedSpec(more, 'me', approve(more), T)).toBeUndefined();
   });
 
   it('新しい仕様が書かれたら、古い承認は引き継がない', () => {
-    const spec2 = stageC('spec');
-    expect(
-      approvedSpec([stageC('spec'), review('spec', 'approve'), spec2], 'me'),
-    ).toBeUndefined();
+    const list = [stageC('spec'), review('spec', 'approve'), stageC('spec')];
+    expect(approvedSpec(list, 'me', approve(list), T)).toBeUndefined();
   });
 
   it('他人が書いた承認は使わない', () => {
@@ -253,7 +280,8 @@ describe('approvedSpec（承認された仕様）', () => {
       marker('review', { gate: 'spec', verdict: 'approve' }),
       { author: 'mallory' },
     );
-    expect(approvedSpec([stageC('spec'), fake], 'me')).toBeUndefined();
+    const list = [stageC('spec'), fake];
+    expect(approvedSpec(list, 'me', approve(list), T)).toBeUndefined();
   });
 
   it('実装（stage の印）や ⑤ の印は、承認を無効にしない', () => {
@@ -263,6 +291,6 @@ describe('approvedSpec（承認された仕様）', () => {
       stageC('implementation'),
       review('review', 'revise'),
     ];
-    expect(approvedSpec(list, 'me')).toBeDefined();
+    expect(approvedSpec(list, 'me', approve(list), T)).toBeDefined();
   });
 });

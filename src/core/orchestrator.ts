@@ -1315,6 +1315,8 @@ async function runTicketOnce(
     const specApproved = approvedSpec(
       comments,
       owner,
+      home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
+      id,
       specChoice?.recorded === true && specChoice.label === SPEC_APPROVE_LABEL
         ? specChoice.reply
         : undefined,
