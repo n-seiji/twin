@@ -126,6 +126,21 @@ describe('specOverLimit（個数の上限）', () => {
       `タスクが上限（${SPEC_MAX_TASKS} 個）を超えています（${SPEC_MAX_TASKS + 1} 個）`,
     );
   });
+
+  it('個数が上限内でも、コメントが長すぎれば長さを理由に返す', () => {
+    const long = parseSpec({
+      acceptance_criteria: Array.from(
+        { length: SPEC_MAX_CRITERIA },
+        (_, i) => ({
+          id: `AC-${i + 1}`,
+          condition: 'あ'.repeat(400),
+          verification: 'い'.repeat(400),
+        }),
+      ),
+      tasks: [{ id: 'T1', description: 'd', criteria: ['AC-1'] }],
+    }) as Spec;
+    expect(specOverLimit(long)).toMatch(/^仕様のコメントが長すぎます/);
+  });
 });
 
 describe('仕様のコメントの描き方と読み戻し', () => {

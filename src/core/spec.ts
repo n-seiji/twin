@@ -39,6 +39,8 @@ export interface AcceptanceRow {
  */
 export const SPEC_MAX_CRITERIA = 15;
 export const SPEC_MAX_TASKS = 30;
+/** 表と読み戻し用の行を合わせた長さの上限。個数の上限だけでは、1 項目が長いと GitHub の上限を超える。見出しと印の分を残す */
+export const SPEC_MAX_CHARS = 60_000;
 
 const AC_ID = /^AC-\d+$/;
 const LINE_MAX = 400;
@@ -70,6 +72,9 @@ export function specOverLimit(spec: Spec): string | undefined {
   const tasks = spec.tasks.length;
   if (tasks > SPEC_MAX_TASKS)
     return `タスクが上限（${SPEC_MAX_TASKS} 個）を超えています（${tasks} 個）`;
+  const chars = specSections(spec).length + specDetail(spec).length;
+  if (chars > SPEC_MAX_CHARS)
+    return `仕様のコメントが長すぎます（${chars} 字。上限 ${SPEC_MAX_CHARS} 字）`;
   return undefined;
 }
 
