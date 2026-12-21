@@ -19,6 +19,7 @@ import {
   appAnswer,
   approve,
   fakeExec,
+  NO_SPEC_WORKFLOW,
   fakeGitHub,
   fakeWorkspaces,
   scriptedAgent,
@@ -152,6 +153,7 @@ describe('公開リポジトリでの他人の入力', () => {
 describe('runTicket', () => {
   it('① から done まで、各ステージの成果・判断・AI レビューを Issue に残して進む', async () => {
     const g = fakeGitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     const { agent, calls } = scriptedAgent([
       advance('本当の課題: 再ログインの頻度'),
       advance('案 A / 案 B'),
@@ -190,6 +192,7 @@ describe('runTicket', () => {
 
   it('実行の記録は、段階名と種類を日本語で、同じ内容を 2 行にせず、作業場所のパスを出さない', async () => {
     const g = fakeGitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     const events: RunEvent[] = [];
     const { agent } = scriptedAgent([
       advance('課題'),
@@ -692,6 +695,7 @@ describe('runTicket', () => {
 
     it('ゲートのレビューコメントの前に落ちたら、リードを動かさずレビュアーから始める', async () => {
       const g = fakeGitHub();
+      g.setWorkflow(NO_SPEC_WORKFLOW);
       g.issue.labels = [
         { name: 'twin' },
         { name: 'twin:kind/feature' },
@@ -707,6 +711,7 @@ describe('runTicket', () => {
 
     it('承認のレビューコメントまで済んでいたら、レビュアーも動かさずラベルを進める', async () => {
       const g = fakeGitHub();
+      g.setWorkflow(NO_SPEC_WORKFLOW);
       g.issue.labels = [
         { name: 'twin' },
         { name: 'twin:kind/feature' },
@@ -1080,7 +1085,7 @@ describe('種類ごとの手順（route）', () => {
       'stage',
     ]);
     expect(g.comments[0]?.body).toContain('twin:triage kind=docs');
-    expect(g.comments[0]?.body).toContain('課題と解決策と選択は省きます');
+    expect(g.comments[0]?.body).toContain('課題と解決策と選択と仕様は省きます');
     expect(stagesWritten(g)).toEqual(['implementation', 'review', 'report']);
     expect(g.issue.labels.map((l) => l.name)).toEqual([
       'twin',

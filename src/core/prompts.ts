@@ -31,6 +31,7 @@ export const STAGE_TITLE: Record<Stage, string> = {
   problem: '① 課題の深掘り',
   solutions: '② 解決策の検討',
   selection: '③ 選択',
+  spec: '仕様',
   implementation: '④ 実装',
   review: '⑤ レビュー',
   report: '⑥ 結果共有',
@@ -41,6 +42,7 @@ const STAGE_NUMBER: Record<Stage, string> = {
   problem: '①',
   solutions: '②',
   selection: '③',
+  spec: '',
   implementation: '④',
   review: '⑤',
   report: '⑥',
@@ -51,6 +53,7 @@ const STAGE_SHORT: Record<Stage, string> = {
   problem: '課題',
   solutions: '解決策',
   selection: '選択',
+  spec: '仕様',
   implementation: '実装',
   review: 'レビュー',
   report: '結果共有',
@@ -75,6 +78,7 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - 判断基準（profile）に沿って選び、理由と、選ばなかった候補の理由を書く。decision を必ず埋める
 - 確信が持てなくても、元に戻せて試せる選択なら（reversible: true）聞かずに決める。聞くのは、元に戻せない（reversible: false）ときだけ
 - 好みで決まる分岐は自分で決めてよい`,
+  spec: '',
   implementation: `③ で選んだ解を実装する。
 - 作業はワークスペース（このディレクトリ）の中だけで行う。ブランチは既に切ってある
 - テストを書いて通す。動くものは実際に動かして確かめる

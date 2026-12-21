@@ -47,6 +47,16 @@ export const headAt = (sha: string) => ({
   repo: { full_name: 'me/app' },
 });
 
+/**
+ * 仕様の段階を含まない feature の手順を指す WORKFLOW.md。既定の feature は仕様を含むので、
+ * ③ から ④ へ直接進む台本の既存のテストには、`g.setWorkflow(NO_SPEC_WORKFLOW)` で明示して渡す
+ */
+export const NO_SPEC_WORKFLOW = `---
+routes:
+  feature: [problem, solutions, selection, implementation, review, report]
+---
+`;
+
 /** GitHub の Issue 1 件（と、その作業ブランチの PR）を真似る */
 export function fakeGitHub() {
   const pulls: FakePull[] = [];

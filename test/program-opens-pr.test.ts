@@ -13,6 +13,7 @@ import {
   appAnswer,
   approve,
   fakeExec,
+  NO_SPEC_WORKFLOW,
   fakeGitHub,
   fakeWorkspaces,
   scriptedAgent,
@@ -80,6 +81,7 @@ const lastComment = (g: ReturnType<typeof fakeGitHub>) =>
 describe('実装が終わったとき、PR が無ければプログラムが draft で作る', () => {
   it('ブランチが GitHub にあってベースより先で、PR が無ければ作る。head と base は作業ブランチと設定のベースで、エージェントの出力からは決めない', async () => {
     const g = fakeGitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.state.branchAhead = 2;
     const { agent } = scriptedAgent(
       script(
@@ -141,6 +143,7 @@ describe('実装が終わったとき、PR が無ければプログラムが dra
 
   it('題は 1 行にして 120 文字、本文は 4000 文字までに切り、@ と画像は無害にする', async () => {
     const g = fakeGitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.state.branchAhead = 1;
     const { agent } = scriptedAgent(
       script(
@@ -180,6 +183,7 @@ describe('実装が終わったとき、PR が無ければプログラムが dra
 
   it('作業ブランチが GitHub に無ければ作らない（今までの扱いのまま、完了まで進む）', async () => {
     const g = fakeGitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     const events: RunEvent[] = [];
     const { agent } = scriptedAgent(script());
     expect(await runWith(g.gh, agent, {}, events)).toBe('done');
@@ -271,6 +275,7 @@ describe('PR を作る身元', () => {
   it('App のトークンを作れなければ、本人の gh で作り、理由を残す', async () => {
     withApp();
     const g = fakeGitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.state.branchAhead = 1;
     const { agent } = scriptedAgent(script());
     const events: RunEvent[] = [];
@@ -747,6 +752,7 @@ describe('エージェントの PR の作成をガードが止めたとき（ガ
   const offerAfterBlock = async (blocked: (typeof openPr)[]) => {
     home.saveConfig({ ...home.loadConfig(), autonomy: 'assist' });
     const g = fakeGitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.state.branchAhead = 1;
     const { agent } = scriptedAgent(
       script(() => ({ output: advance('実装した'), blocked })),

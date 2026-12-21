@@ -30,14 +30,14 @@ const t = (n: number, stage: Stage, over: Partial<Ticket> = {}): Ticket => ({
   ...over,
 });
 
-describe('stageTrack（6 つの段階の印）', () => {
+describe('stageTrack（7 つの段階の印）', () => {
   const track = (
     route: Stage[],
     stage: Stage,
     status: 'waiting' | 'running' | 'idle',
   ) => stageTrack(t(1, stage, { route }), status).map((s) => s.state);
 
-  it('課題から共有までの 6 つ。完了は含めない', () => {
+  it('課題から共有までの 7 つ。完了は含めない', () => {
     expect(
       stageTrack(
         t(1, 'problem', { route: DEFAULT_ROUTES.feature }),
@@ -47,6 +47,7 @@ describe('stageTrack（6 つの段階の印）', () => {
       'problem',
       'solutions',
       'selection',
+      'spec',
       'implementation',
       'review',
       'report',
@@ -58,6 +59,7 @@ describe('stageTrack（6 つの段階の印）', () => {
       'done',
       'done',
       'done',
+      'done',
       'waiting',
       'upcoming',
       'upcoming',
@@ -65,13 +67,13 @@ describe('stageTrack（6 つの段階の印）', () => {
   });
 
   it('実行中のいまの段階は running', () => {
-    expect(track(DEFAULT_ROUTES.feature, 'review', 'running')[4]).toBe(
+    expect(track(DEFAULT_ROUTES.feature, 'review', 'running')[5]).toBe(
       'running',
     );
   });
 
   it('判断待ちでも実行中でもない、いまの段階は current', () => {
-    expect(track(DEFAULT_ROUTES.feature, 'review', 'idle')[4]).toBe('current');
+    expect(track(DEFAULT_ROUTES.feature, 'review', 'idle')[5]).toBe('current');
   });
 
   it('種類が通らない段階は skipped（バグは解決策と選択、記載の修正は課題も、調査は実装とレビューも）', () => {
@@ -79,11 +81,13 @@ describe('stageTrack（6 つの段階の印）', () => {
       'done',
       'skipped',
       'skipped',
+      'skipped',
       'current',
       'upcoming',
       'upcoming',
     ]);
     expect(track(DEFAULT_ROUTES.docs, 'implementation', 'idle')).toEqual([
+      'skipped',
       'skipped',
       'skipped',
       'skipped',
@@ -97,6 +101,7 @@ describe('stageTrack（6 つの段階の印）', () => {
       'skipped',
       'skipped',
       'skipped',
+      'skipped',
       'waiting',
     ]);
   });
@@ -104,6 +109,7 @@ describe('stageTrack（6 つの段階の印）', () => {
   it('終わったチケットは、通った段階がすべて済み', () => {
     expect(track(DEFAULT_ROUTES.bug, 'done', 'idle')).toEqual([
       'done',
+      'skipped',
       'skipped',
       'skipped',
       'done',
@@ -116,6 +122,7 @@ describe('stageTrack（6 つの段階の印）', () => {
     expect(track(DEFAULT_ROUTES.docs, 'solutions', 'waiting')).toEqual([
       'skipped',
       'waiting',
+      'skipped',
       'skipped',
       'upcoming',
       'upcoming',

@@ -9,6 +9,7 @@ import {
   routeConsequences,
   routeRows,
 } from '../src/shared/route-change';
+import { STAGES } from '../src/core/domain';
 import type { Autonomy, Stage } from '../src/shared/types';
 
 const block = (json: string) => `${PROPOSAL_OPEN}\n${json}\n${PROPOSAL_CLOSE}`;
@@ -162,6 +163,28 @@ describe('routeRows（今と新しいの 2 行）', () => {
 });
 
 describe('routeConsequences（本体が手順の前後から作る文）', () => {
+  it('どの段階を外しても足しても、文に undefined が入らない（仕様を含む）', () => {
+    for (const stage of STAGES.filter((s) => s !== 'done')) {
+      const without = STAGES.filter((s) => s !== stage);
+      expect(
+        routeConsequences(STAGES, without, 'supervised').join('\n'),
+      ).not.toContain('undefined');
+      expect(
+        routeConsequences(without, STAGES, 'supervised').join('\n'),
+      ).not.toContain('undefined');
+    }
+  });
+
+  it('仕様を外す・足すと、その段階の文が出る', () => {
+    const withoutSpec = STAGES.filter((s) => s !== 'spec');
+    expect(
+      routeConsequences(STAGES, withoutSpec, 'supervised').join('\n'),
+    ).toContain('仕様');
+    expect(
+      routeConsequences(withoutSpec, STAGES, 'supervised').join('\n'),
+    ).toContain('仕様');
+  });
+
   const FULL: Stage[] = [
     'problem',
     'implementation',

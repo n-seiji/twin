@@ -57,9 +57,10 @@ describe('stationRecords', () => {
       'problem',
       'solutions',
       'selection',
+      'spec',
       'implementation',
     ]);
-    expect(r.map((x) => x.current)).toEqual([false, false, false, true]);
+    expect(r.map((x) => x.current)).toEqual([false, false, false, false, true]);
   });
 
   it('終わったチケットは、手順の全部が通った段階で、いまの段階は無い', () => {
@@ -68,6 +69,7 @@ describe('stationRecords', () => {
       'problem',
       'solutions',
       'selection',
+      'spec',
       'implementation',
       'review',
       'report',

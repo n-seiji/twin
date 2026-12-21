@@ -46,6 +46,20 @@ something_new: true
     expect(wf.template).toBe('{{ ticket.title }} を進める');
   });
 
+  it('routes で feature から仕様を省いた手順も通る', () => {
+    const wf = parseWorkflow(
+      `---
+routes:
+  feature: [problem, solutions, selection, implementation, review, report]
+---
+本文`,
+      'x',
+    );
+    expect(wf.warnings).toEqual([]);
+    expect(wf.routes.feature).not.toContain('spec');
+    expect(DEFAULT_ROUTES.feature).toContain('spec');
+  });
+
   it('routes で種類ごとの手順を上書きできる（done は自動で付く）', () => {
     const wf = parseWorkflow(
       `---
