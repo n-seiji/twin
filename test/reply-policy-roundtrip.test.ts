@@ -8,6 +8,7 @@ import {
   requestCapEscalation,
   reviewerEscalation,
   reviewGapEscalation,
+  specApprovalEscalation,
   uncertainEscalation,
   wontdoEscalation,
 } from '../src/core/escalation-fallbacks';
@@ -137,6 +138,7 @@ const written: Written[] = [
     escalation: disagreementEscalation('review', 3, '指摘'),
   },
   { reason: 'reviewer', escalation: reviewerEscalation('review', '指摘') },
+  { reason: 'spec_approval', escalation: specApprovalEscalation('指摘') },
   ...(['bug', 'feature', undefined] as const).map((kind) => ({
     reason: 'review_gap',
     escalation: reviewGapEscalation(kind),

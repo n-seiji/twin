@@ -27,6 +27,9 @@ const name = (stage: Stage) => STAGE_LABEL[stage];
 export const REVIEW_GAP_REPORT_LABEL = '変更を捨てて調査として報告する';
 export const WIDEN_LABEL = '機能として進める';
 export const REPORT_ONLY_LABEL = '報告だけで終える';
+export const SPEC_APPROVE_LABEL = '承認する';
+export const SPEC_REVISE_LABEL = '直してほしい';
+export const SPEC_STOP_LABEL = 'やめる';
 
 const INSTRUCT: Escalation['options'][number] = {
   label: '方針を指示する（返信に書く）',
@@ -385,6 +388,40 @@ export function reviewerEscalation(stage: Stage, findings: string): Escalation {
     ],
     recommended_reason:
       'AI だけでは決められない指摘なので、勧める案はありません。指摘を読んで決めてください。',
+    look_at: [],
+  };
+}
+
+/**
+ * AI レビュアーが、仕様（受け入れ基準とタスク）に本人の確認が要ると判断した。
+ * 選択肢は固定で、本人が選ぶ（orchestrator の仕様の承認が、同じ定数で読む）
+ */
+export function specApprovalEscalation(findings: string): Escalation {
+  return {
+    headline: '仕様を承認して実装に進むか',
+    background: `実装に進む前に、仕様（受け入れ基準とタスク）の確認をお願いします。AI レビュアーが、本人の判断基準だけでは承認してよいと言い切れないと判断しました。レビュアーの所見: ${clip(findings) || '（取得できませんでした）'}`,
+    question: 'この仕様で実装に進みますか？',
+    options: [
+      {
+        label: SPEC_APPROVE_LABEL,
+        consequence:
+          'この仕様のまま実装に進みます。実装は、仕様のタスクに沿って進めます。',
+      },
+      {
+        label: SPEC_REVISE_LABEL,
+        consequence:
+          '書いた指摘を踏まえて仕様を書き直し、もう一度承認を求めます。',
+        needs_input: true,
+        input_hint: '直してほしい点',
+      },
+      {
+        label: SPEC_STOP_LABEL,
+        consequence:
+          '実装には進まず、あなたの判断待ちのまま止めます。コードは何も変わりません。',
+      },
+    ],
+    recommended_reason:
+      'AI が決められないと判断した仕様なので、勧める案はありません。受け入れ基準を読んで決めてください。',
     look_at: [],
   };
 }

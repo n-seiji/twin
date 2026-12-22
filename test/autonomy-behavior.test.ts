@@ -7,6 +7,7 @@ import {
   advance,
   approve,
   approveNeedsHuman,
+  NO_SPEC_WORKFLOW,
   scriptedAgent,
   type Script,
 } from './helpers';
@@ -42,6 +43,7 @@ const fullRun = (review = approve): Script[] => [
 async function runFromStart(autonomy: Autonomy, review = approve) {
   env.setAutonomy(autonomy);
   const g = env.gitHub();
+  g.setWorkflow(NO_SPEC_WORKFLOW);
   // 実装のあと、GitHub にベースより先の作業ブランチがある
   g.state.branchAhead = 1;
   const events: RunEvent[] = [];

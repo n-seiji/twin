@@ -62,6 +62,23 @@ describe('初回のファイル', () => {
     ]);
   });
 
+  it('既定の feature の手順は仕様を含み、bug・docs・investigation は仕様を含まない', () => {
+    const route = (id: string) =>
+      DEFAULT_DEFINITIONS.kinds.find((k) => k.id === id)?.route;
+    expect(route('feature')).toEqual([
+      'problem',
+      'solutions',
+      'selection',
+      'spec',
+      'implementation',
+      'review',
+      'report',
+      'done',
+    ]);
+    for (const id of ['bug', 'docs', 'investigation'])
+      expect(route(id)).not.toContain('spec');
+  });
+
   it('調査だけが変更を作らない（changes: none）。ほかは省略される', () => {
     const text = defaultDefinitionsText();
     expect(text).toMatch(/changes: none/);

@@ -20,6 +20,14 @@ import { EXPLAIN_CAVEAT } from '../shared/escalation';
 import { escapeForDisplay } from '../shared/printable';
 import { marker, routesOf, firstKindId, type Routes } from './domain';
 import { isSameRepoUrl, sanitizeLine, sanitizeProse } from './public-text';
+import { feedbackSection, type FeedbackRow } from './feedback';
+import {
+  SPEC_MAX_CRITERIA,
+  SPEC_MAX_TASKS,
+  specDetail,
+  specSections,
+  type Spec,
+} from './spec';
 
 /**
  * 各ステージの進め方（仕様書 6.3、9 章）と、エージェントの出力の形。
@@ -31,6 +39,7 @@ export const STAGE_TITLE: Record<Stage, string> = {
   problem: '① 課題の深掘り',
   solutions: '② 解決策の検討',
   selection: '③ 選択',
+  spec: '仕様',
   implementation: '④ 実装',
   review: '⑤ レビュー',
   report: '⑥ 結果共有',
@@ -41,16 +50,22 @@ const STAGE_NUMBER: Record<Stage, string> = {
   problem: '①',
   solutions: '②',
   selection: '③',
+  spec: '',
   implementation: '④',
   review: '⑤',
   report: '⑥',
   done: '',
 };
 
+/** 「③ 選択」。番号の無い段階（仕様）は、名前だけ */
+const stageName = (s: Stage): string =>
+  STAGE_NUMBER[s] ? `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}` : STAGE_SHORT[s];
+
 const STAGE_SHORT: Record<Stage, string> = {
   problem: '課題',
   solutions: '解決策',
   selection: '選択',
+  spec: '仕様',
   implementation: '実装',
   review: 'レビュー',
   report: '結果共有',
@@ -75,6 +90,13 @@ const STAGE_GUIDE: Record<Exclude<Stage, 'done'>, string> = {
 - 判断基準（profile）に沿って選び、理由と、選ばなかった候補の理由を書く。decision を必ず埋める
 - 確信が持てなくても、元に戻せて試せる選択なら（reversible: true）聞かずに決める。聞くのは、元に戻せない（reversible: false）ときだけ
 - 好みで決まる分岐は自分で決めてよい`,
+  spec: `③ で選んだ解を、受け入れ基準つきの仕様と、実装のタスクに落とす。コードは書かない（コミットと push は止められる）。
+- 入力は ③ で選んだ解と、ゴールと最小の変更。ここから外れる基準やタスクは書かない
+- acceptance_criteria: 「何ができれば完了か」を、それだけで合否を決められる形で並べる。目安は 10 個以内、多くても ${SPEC_MAX_CRITERIA} 個まで（超えると段階が失敗する）。項目ごとに id（AC-1、AC-2 の形）、condition（Given / When / Then の形の 1 文）、verification（確かめ方。テストのコマンドか、動作確認の手順）を書く
+- 「使いやすい」「適切に」「十分に」のように、合否を決められない語は使わない。数、状態、出力で書く
+- tasks: 実装の作業単位を、進める順に、${SPEC_MAX_TASKS} 個までで並べる。項目ごとに id（T1、T2 の形）、description、criteria（満たす受け入れ基準の id。1 つ以上）を書く。どの受け入れ基準も、どれかのタスクが満たすようにする
+- 外部のサービスなどで確かめられない基準は、そのことを verification に書く（実装のあとの照合で「確かめられない」として扱う）
+- 成果: 選んだ解の要約と、基準を決めたときの判断（含めなかった範囲を含む）。基準とタスクの表は、アプリが書く`,
   implementation: `③ で選んだ解を実装する。
 - 作業はワークスペース（このディレクトリ）の中だけで行う。ブランチは既に切ってある
 - テストを書いて通す。動くものは実際に動かして確かめる
@@ -136,16 +158,16 @@ const APP_IDENTITY_NOTE = `
 
 export function systemAppend(
   profile: string,
-  opts: { appIdentity?: boolean } = {},
+  opts: { appIdentity?: boolean; feedback?: readonly FeedbackRow[] } = {},
 ): string {
   return `
 # あなたは「分身（twin）」
-本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 実装 → レビュー → 結果共有の順に進める。
+本人の代わりにプロジェクトを前に進める。GitHub Issue 1 件をチケットとし、課題 → 解決策 → 選択 → 仕様 → 実装 → レビュー → 結果共有の順に進める（手順に無い段階は飛ばす）。
 - Issue にはあなたが直接書かない（gh issue comment などは止められる）。最後の JSON の内容を分身の本体が Issue に書く
 - ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信は止められる。止められた操作は実行されていない。どんな形でも再試行せず、同じ宛先に届くことや同じデータを送ることを、別の道具やコマンドでもしない。その操作が要らない部分の作業は続け、blocked_actions に 1 件（ref、何を果たしたかったか、この段階の成果がそれに頼っているか、無しで進めると何が起きるか）書く。頼っていて続けられないときは outcome を "escalate" にして escalation に書く
 - 本人の確認が要る種類の操作（ベースブランチへのマージ、デプロイ、課金、データの削除、外部への送信）がこの段階の成果に要るときは、試さずに先に許可を求める。要らない部分の作業は終え、成果がその操作に頼るなら outcome を "escalate" にして、操作ごとに permission_requests に 1 件（command＝実行したい Bash コマンドそのもの、purpose＝何を果たしたいか、without＝無しで進めると何が起きるか。1 件まで。許可を求められるのは、1 つのチケットで 2 回まで）書く。ボタン 1 つで許可できる外部への送信は、\`/usr/bin/curl\`（絶対パス）の 1 コマンドで、送るデータをすべてコマンドの行に文字どおり書いたものだけ（ファイル、変数、パイプ、\`-L\` は使わない）。引数は ASCII だけ、URL は https の 1 つ、旗は決まった一覧だけで、引用符の外で使える記号は \`_ @ % + = : , . / -\` だけ。これ以外の形は、許可のボタンなしで本人に見せられる。成果がその操作に頼らないときは頼まず、報告に「やっていない」と書く。許可が出るまで、その操作を試さない。再試行しない、同じ宛先に届くことや同じデータを送ることを別の道具やコマンドでもしない、という決まりは、許可を求めたあとも同じ
 - 書くものは日本語で、本人が後から読んで分かるように
-- 段階の呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・実装・レビュー・共有で書く（「ステージ」とは書かず、①〜⑥ の円数字も使わない）
+- 段階の呼び名は、Issue に書く文章でも相談でも、課題・解決策・選択・仕様・実装・レビュー・共有で書く（「ステージ」とは書かず、①〜⑥ の円数字も使わない）
 
 # 作業の進め方（いつも守る）
 - 着手の前に、ゴールを自分の言葉で言い直す。そのゴールを満たす最小の変更だけを行う。頼まれていない改善（整形、リファクタ、ついでの修正）は入れない。気づいたことは、成果の「別件として気づいたこと」に 1 行で書く
@@ -164,15 +186,19 @@ export function systemAppend(
 ${opts.appIdentity ? APP_IDENTITY_NOTE : ''}
 # 本人の判断基準（profile）
 ${profile.trim() || '（未記入）'}
-`;
+${feedbackSection(opts.feedback ?? [])}`;
 }
+
+/** 仕様のコメントの、読み戻し用の JSON（URL エンコードで 10 個の基準で 1 万字を超える）。同じ内容の表が本文にあるので、プロンプトには入れない */
+const withoutSpecDetail = (body: string): string =>
+  body.replace(/^<!-- twin:spec-detail \S+ -->\n?/m, '');
 
 function formatComments(comments: TicketComment[], limit = 30): string {
   return comments
     .slice(-limit)
     .map(
       (c) =>
-        `--- ${c.byTwin ? '分身' : `@${c.author}`}（${c.createdAt}）${c.marker ? ` [${c.marker.kind}]` : ''}\n${c.body.trim()}`,
+        `--- ${c.byTwin ? '分身' : `@${c.author}`}（${c.createdAt}）${c.marker ? ` [${c.marker.kind}]` : ''}\n${withoutSpecDetail(c.body).trim()}`,
     )
     .join('\n\n');
 }
@@ -190,6 +216,8 @@ export interface StagePromptInput {
   notes: string[];
   /** ① か振り分けで決めたゴールと最小の変更 */
   scope?: Scope;
+  /** 承認された仕様（受け入れ基準とタスク）。仕様の段階を通ったチケットの、実装・レビュー・結果共有にだけ入れる */
+  spec?: Spec;
   kind?: TicketKind;
   /** いま定義されている種類（definitions.yaml）。省くと既定 */
   kinds?: readonly KindDef[];
@@ -235,6 +263,28 @@ const scopeSection = (scope?: Scope) =>
 `
     : '';
 
+const SPEC_USE: Partial<Record<Stage, string>> = {
+  implementation:
+    '実装は、このタスクの並びに沿って進める。成果に、どのタスクを済ませたか（タスクの id）を書く。仕様に無いことは、実装しない。',
+  review:
+    '受け入れ基準を 1 つずつ、実装と照らす。満たしている根拠（テストのコマンドと結果、または動作確認の手順と結果）を成果に書く。AI レビュアーが基準ごとに判定する。',
+  report:
+    '受け入れ基準ごとの照合の表は、アプリが付ける。成果には、要約だけを書く（表は書かない）。確かめられなかった基準があれば、本人が確かめる手順を書く。',
+};
+
+/** 承認された仕様の節。仕様の段階が手順に無い、または承認が無ければ空 */
+const specSection = (spec: Spec | undefined, use = '') =>
+  spec
+    ? `## 承認された仕様（受け入れ基準とタスク。ここから外れない）
+### 受け入れ基準
+${spec.acceptance_criteria.map((a) => `- ${a.id}: ${a.condition}（確かめ方: ${a.verification}）`).join('\n')}
+### タスク
+${spec.tasks.map((t) => `- ${t.id}: ${t.description}（満たす基準: ${t.criteria.join('、')}）`).join('\n') || '- （タスクの指定なし）'}
+${use}
+
+`
+    : '';
+
 const ESCALATION_GUIDE = `outcome を "escalate" か "wontdo" にするときは、escalation を必ず埋める。読むのは、この作業を追っていない本人。朝、アプリを開いて 30 秒で答えられるように書く。
 - headline: 何を聞かれているかを 1 行で（30 文字まで）。例: 「package のエラーをどう取るか」。ホームの一覧にそのまま出る
 - background: 3 文まで。何をしていて、なぜこの判断が出てきたか。平易な日本語で。コマンドやファイルパスの羅列は貼らない。説明していない略語や、「仮説 A」のような呼び名を使わない。候補を指すときは、背景の中で (A) …、(B) … と先に説明する。「この段階」とは書かず、段階の名前で書く
@@ -253,7 +303,7 @@ const kindSection = (
         route
           ? `（通る段階: ${route
               .filter((s) => s !== 'done')
-              .map((s) => `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}`)
+              .map((s) => stageName(s))
               .join(' → ')}）`
           : ''
       }
@@ -265,7 +315,7 @@ export function stagePrompt(i: StagePromptInput): string {
   return `# チケット ${i.ticket.id}: ${i.ticket.title}
 ${i.ticket.url}
 
-${kindSection(i.kind, i.route, i.kinds ?? DEFAULT_KINDS)}${scopeSection(i.scope)}## Issue の本文
+${kindSection(i.kind, i.route, i.kinds ?? DEFAULT_KINDS)}${scopeSection(i.scope)}${specSection(i.spec, SPEC_USE[i.stage])}## Issue の本文
 ${i.ticket.body.trim() || '（本文なし）'}
 
 ## これまでの経緯（Issue のコメント）
@@ -493,8 +543,58 @@ const STAGE_SCHEMA = {
   },
 } as const;
 
-/** ① の出力だけ、ゴールと最小の変更が必須 */
+/**
+ * 仕様の段階だけが書く、受け入れ基準とタスク。形と長さは spec.ts の parseSpec が境界で直すので、
+ * 要素のスキーマでは形を説明するだけにして、required や additionalProperties: false で縛らない
+ * （縛ると、壊れた 1 要素で SDK の構造化出力の再試行が尽きて、段階ごと失敗する）
+ */
+const SPEC_PROPERTIES = {
+  acceptance_criteria: {
+    type: 'array',
+    description:
+      '受け入れ基準。それだけで合否を決められる形で、目安は 10 個以内。判定できない語（使いやすい、など）は使わない',
+    items: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'AC-1、AC-2 の形' },
+        condition: {
+          type: 'string',
+          description: 'Given / When / Then の形の 1 文',
+        },
+        verification: {
+          type: 'string',
+          description: '確かめ方。テストのコマンドか、動作確認の手順',
+        },
+      },
+    },
+  },
+  tasks: {
+    type: 'array',
+    description:
+      '実装のタスクを、進める順に。どの受け入れ基準も、どれかのタスクが満たす',
+    items: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'T1、T2 の形' },
+        description: { type: 'string' },
+        criteria: {
+          type: 'array',
+          description: '満たす受け入れ基準の id（1 つ以上）',
+          items: { type: 'string' },
+        },
+      },
+    },
+  },
+} as const;
+
+/** ① の出力だけ、ゴールと最小の変更が必須。仕様の出力だけ、受け入れ基準とタスクが必須 */
 export function stageSchema(stage: Stage) {
+  if (stage === 'spec')
+    return {
+      ...STAGE_SCHEMA,
+      required: [...STAGE_SCHEMA.required, 'acceptance_criteria', 'tasks'],
+      properties: { ...STAGE_SCHEMA.properties, ...SPEC_PROPERTIES },
+    };
   if (stage !== 'problem') return STAGE_SCHEMA;
   return {
     ...STAGE_SCHEMA,
@@ -586,7 +686,7 @@ export function triagePrompt(i: {
     .map((k) => {
       const stages = (routes[k.id] ?? k.route)
         .filter((s) => s !== 'done')
-        .map((s) => `${STAGE_NUMBER[s]} ${STAGE_SHORT[s]}`)
+        .map((s) => stageName(s))
         .join(' → ');
       return `- ${k.id}（${k.name}）: ${k.definition}\n  通る段階: ${stages}${
         k.changes === 'none' ? '。コードは変えない（報告だけ）' : ''
@@ -771,6 +871,9 @@ export interface StageOutput {
   };
   goal?: string;
   smallest_change?: string;
+  /** 仕様の段階の、受け入れ基準とタスク。外から来るデータなので、読むときは parseSpec を通す */
+  acceptance_criteria?: unknown;
+  tasks?: unknown;
   escalation?: Escalation;
   /** 止められた操作ごとの分身の説明。外から来るデータなので、読むときは parseBlockedReports を通す */
   blocked_actions?: unknown;
@@ -792,13 +895,32 @@ export function isStageOutput(v: unknown): v is StageOutput {
 
 // ---- レビュアー（10 章） ----
 
+/** AI レビューの対象。選択（③）、仕様、実装（⑤） */
+export type ReviewGate = 'selection' | 'spec' | 'review';
+
+const GATE_LABEL: Record<ReviewGate, string> = {
+  selection: STAGE_LABEL.selection,
+  spec: STAGE_LABEL.spec,
+  review: STAGE_LABEL.implementation,
+};
+
+const ACCEPTANCE_GUIDE = `
+あわせて、承認された仕様の受け入れ基準を、1 つずつ実装と照らして acceptance に書く。基準を 1 つも飛ばさない。
+- 項目ごとに id（AC-1 の形）、result、evidence
+- met: 満たしている。evidence に、根拠（実行したテストのコマンドと結果、または動作確認の手順と結果）を書く
+- not_met: 満たしていない。evidence に、満たさない理由を書く
+- unverifiable: 外部のサービスが要るなどで、ここでは確かめられない。evidence に、本人が確かめる手順を書く。満たさないこととは分ける
+- not_met が 1 つでもあれば、verdict は revise にする（アプリも、そう扱う）`;
+
 export function reviewerPrompt(i: {
   ticket: Ticket;
-  gate: 'selection' | 'review';
+  gate: ReviewGate;
   comments: TicketComment[];
   workspace: string;
   baseBranch: string;
   scope?: Scope;
+  /** 承認された仕様。⑤ のとき、受け入れ基準ごとの照合を求める */
+  spec?: Spec;
 }): string {
   const what =
     i.gate === 'selection'
@@ -806,7 +928,15 @@ export function reviewerPrompt(i: {
 - approve: この解で実装に進んでよい
 - revise: 候補の検討が足りない・選び方がおかしい（② に戻す）
 - escalate: AI では決められない（本人に聞く）`
-      : `⑤ レビューの判定。差分（git diff origin/${i.baseBranch}...HEAD）、テスト、動作確認の結果を見る。
+      : i.gate === 'spec'
+        ? `仕様の判定。Issue の最新の仕様のコメント（受け入れ基準とタスク）が、このまま実装に進める内容かを見る。
+- 受け入れ基準が、それだけで合否を決められる形か（「使いやすい」など判定できない語が無いか）。確かめ方が実行できるか
+- タスクが、すべての受け入れ基準を覆っているか。③ で選んだ解と、最小の変更（上の節）から外れていないか
+- 本人の判断基準（profile）と、過去のフィードバックに照らして、本人の確認が要るかを考える。聞かずに進めてよいのは、profile から本人の確認が要らないと言えるときだけ。迷えば escalate にする（profile が初期値で、フィードバックが少ないときも同じ）
+- approve: この仕様で実装に進んでよい。本人に聞かない
+- revise: 基準かタスクに直す点がある（仕様をやり直す）
+- escalate: 本人に聞く（本人が、承認する・直してほしい・やめる を選ぶ）`
+        : `⑤ レビューの判定。差分（git diff origin/${i.baseBranch}...HEAD）、テスト、動作確認の結果を見る。
 - テストは自分でも実行して確かめる。実行した証拠（コマンドと結果）が Issue に無く、自分でも確かめられなければ「未検証」と明記する
 - テストや確認の基準を、通すために変えていないかを見る（変えていれば revise）
 - 差分が「最小の変更」（上の節）を超えていないかを見る。超えていて、その理由が成果に書かれていなければ revise
@@ -824,12 +954,12 @@ export function reviewerPrompt(i: {
 あわせて、変更が意味のあるまとまりにどう分かれるかを review_groups に書く（approve のときも、しないときも）。人が画面で差分を読むときの見出しになる。
 - 1 つのまとまり = 「これらのファイルは、この理由で一緒に変わった」。title は短い名前、summary は 1〜2 文の短い日本語で、声に出して読んでも分かるように書く（コマンドや記号の羅列にしない）
 - 差分（git diff origin/${i.baseBranch}...HEAD）の変更ファイルは、どれもちょうど 1 つのまとまりに入れる。files にはリポジトリのルートからのパスを書く。差分にないファイルは書かない
-- まとまりは、1〜数個。1 ファイルずつに割らない。分けようがない小さな変更は 1 つでよい`;
+- まとまりは、1〜数個。1 ファイルずつに割らない。分けようがない小さな変更は 1 つでよい${i.spec ? ACCEPTANCE_GUIDE : ''}`;
   return `あなたは独立した AI レビュアー。実装役の考えは知らされていない。Issue に書かれた成果とリポジトリの中身だけで判定する。
 ファイルは書き換えられない。
 
 # チケット ${i.ticket.id}: ${i.ticket.title}
-${scopeSection(i.scope)}## Issue の本文
+${scopeSection(i.scope)}${i.gate === 'review' ? specSection(i.spec) : ''}## Issue の本文
 ${i.ticket.body.trim() || '（本文なし）'}
 
 ## これまでの経緯
@@ -900,20 +1030,58 @@ const REVIEW_GROUPS_SCHEMA = {
   },
 } as const;
 
-/** ⑤ レビューだけ、人が見るべきかの 3 項目が必須 */
-export function reviewSchema(gate: 'selection' | 'review') {
+/**
+ * ⑤ レビューの、受け入れ基準ごとの判定。形と判定の語は parseAcceptance が境界で確かめるので、
+ * 要素のスキーマは形を説明するだけにして、required や additionalProperties: false で縛らない（review_groups と同じ理由）
+ */
+const ACCEPTANCE_SCHEMA = {
+  type: 'array',
+  description:
+    '承認された仕様の受け入れ基準ごとの判定。基準を 1 つも飛ばさない。満たさない基準があれば verdict は revise',
+  items: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', description: 'AC-1 の形' },
+      result: { type: 'string', enum: ['met', 'not_met', 'unverifiable'] },
+      evidence: {
+        type: 'string',
+        description:
+          '根拠（テストのコマンドと結果、動作確認の手順と結果）。満たさないときは理由、確かめられないときは本人が確かめる手順',
+      },
+    },
+  },
+} as const;
+
+/**
+ * 仕様の判定は、選び直し（reselect）が無く、人が見るべきかも求めない。
+ * ⑤ レビューだけ、人が見るべきかの 3 項目が必須。承認済みの仕様があるときは、基準ごとの判定も必須
+ */
+export function reviewSchema(gate: ReviewGate, withSpec = false) {
+  if (gate === 'spec')
+    return {
+      ...REVIEW_SCHEMA,
+      properties: {
+        ...REVIEW_SCHEMA.properties,
+        verdict: {
+          type: 'string',
+          enum: ['approve', 'revise', 'escalate'],
+        },
+      },
+    };
   return gate === 'review'
     ? {
         ...REVIEW_SCHEMA,
         properties: {
           ...REVIEW_SCHEMA.properties,
           review_groups: REVIEW_GROUPS_SCHEMA,
+          ...(withSpec ? { acceptance: ACCEPTANCE_SCHEMA } : {}),
         },
         required: [
           ...REVIEW_SCHEMA.required,
           'human_review',
           'human_review_reason',
           'look_at',
+          ...(withSpec ? ['acceptance'] : []),
         ],
       }
     : REVIEW_SCHEMA;
@@ -933,6 +1101,8 @@ export interface ReviewOutput {
   look_at?: LookAtPlace[];
   /** 変更のまとまり。エージェントの文なので、読むときは parseReviewGroups を通す */
   review_groups?: unknown;
+  /** 受け入れ基準ごとの判定（承認済みの仕様があるときだけ）。エージェントの文なので、読むときは parseAcceptance を通す */
+  acceptance?: unknown;
 }
 
 const isLookAtPlace = (p: unknown): p is LookAtPlace => {
@@ -951,13 +1121,16 @@ const isLookAtPlace = (p: unknown): p is LookAtPlace => {
  */
 export function isReviewOutput(
   v: unknown,
-  gate: 'selection' | 'review' = 'selection',
+  gate: ReviewGate = 'selection',
 ): v is ReviewOutput {
   const o = v as ReviewOutput;
   const base = Boolean(
     o &&
     typeof o.findings_markdown === 'string' &&
-    ['approve', 'revise', 'reselect', 'escalate'].includes(o.verdict),
+    (gate === 'spec'
+      ? ['approve', 'revise', 'escalate']
+      : ['approve', 'revise', 'reselect', 'escalate']
+    ).includes(o.verdict),
   );
   if (!base || gate !== 'review' || o.verdict !== 'approve') return base;
   return (
@@ -1013,16 +1186,23 @@ export function stageComment(
   note = '',
   /** この repo の github.com へのリンクだけ、リンクのまま残す（公開の場に書く分身の文章の無害化） */
   repo?: string,
+  /** 本体が描く表。仕様の段階は仕様（受け入れ基準とタスク）、結果共有は最新の ⑤ の照合の表。モデルに書き写させない */
+  attach?: { spec?: Spec; collation?: string },
 ): string {
   const prose = (t: string) => sanitizeProse(t, { repo });
   const scope =
     isText(out.goal) && isText(out.smallest_change)
       ? `${GOAL_HEADING}\n${prose(out.goal)}\n\n${CHANGE_HEADING}\n${prose(out.smallest_change)}\n\n${RESULT_HEADING}\n`
       : '';
-  return `${marker('stage', { stage, run, outcome: out.outcome })}
+  const tables = [
+    attach?.spec ? specSections(attach.spec) : '',
+    attach?.collation ?? '',
+  ].filter(Boolean);
+  const detail = attach?.spec ? `\n${specDetail(attach.spec)}` : '';
+  return `${marker('stage', { stage, run, outcome: out.outcome })}${detail}
 ### ${STAGE_LABEL[stage]}
 
-${scope}${prose(withoutSignature(out.summary_markdown))}${out.pr_url ? `\n\nPR: ${sanitizeLine(out.pr_url, { repo })}` : ''}${recordNote(note, repo)}${FOOTER}`;
+${scope}${prose(withoutSignature(out.summary_markdown))}${out.pr_url ? `\n\nPR: ${sanitizeLine(out.pr_url, { repo })}` : ''}${tables.map((t) => `\n\n${t}`).join('')}${recordNote(note, repo)}${FOOTER}`;
 }
 
 /**
@@ -1083,12 +1263,14 @@ export function decisionComment(
 }
 
 export function reviewComment(
-  gate: 'selection' | 'review',
+  gate: ReviewGate,
   r: ReviewOutput,
   round: number,
   /** 承認の対象にしたコミット。あとで増えたら、承認は無効（マージの前に確かめる） */
   head?: string,
   repo?: string,
+  /** ⑤ のとき、受け入れ基準ごとの照合の表（本体が描く） */
+  collation?: string,
 ): string {
   const prose = (t: string) => sanitizeProse(t, { repo });
   const label = {
@@ -1112,9 +1294,9 @@ export function reviewComment(
     ? `\n\n#### 人が見るべきか\n${needed ? '要' : '不要'}: ${sanitizeLine(r.human_review_reason ?? '', { repo })}${places ? `\n${places}` : ''}`
     : '';
   return `${marker('review', { gate, verdict: r.verdict, round, head, human_review: r.human_review })}${detail}
-### AI レビュー（${gate === 'selection' ? STAGE_LABEL.selection : STAGE_LABEL.implementation}）: ${label}
+### AI レビュー（${GATE_LABEL[gate]}）: ${label}
 
-${prose(r.findings_markdown)}${human}${FOOTER}`;
+${prose(r.findings_markdown)}${collation ? `\n\n${collation}` : ''}${human}${FOOTER}`;
 }
 
 /** reviewComment が書いた、人が見るべきかの理由と場所を読み戻す */

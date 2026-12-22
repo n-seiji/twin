@@ -81,7 +81,7 @@ export interface ReadOnlyModelCall {
   /** この呼び出しの上限。省くと CHAT_MAX_BUDGET_USD。予算の残りが小さければ、残りまで */
   maxBudgetUsd?: number;
   /** runs.jsonl に残す呼び出しの種類。省くと chat */
-  role?: 'chat' | 'priority' | 'panel';
+  role?: 'chat' | 'priority' | 'panel' | 'profile';
   /** 呼ぶ側の中止（本人が実行を止めた）。中止されたら、モデルの呼び出しも止める */
   signal?: AbortSignal;
 }

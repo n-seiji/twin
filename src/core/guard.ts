@@ -35,7 +35,7 @@ export interface GuardContext {
   /** コミット・push・PR を出させない（報告だけの種類と結果共有）。確かめるためのコマンドは動かせる */
   noDelivery?: boolean;
   /** 断る理由の言い方。無ければ報告だけの種類 */
-  noDeliveryReason?: 'report_only_kind' | 'report';
+  noDeliveryReason?: 'report_only_kind' | 'report' | 'spec';
   /** escalation.always。WORKFLOW.md で絞れる */
   escalateOn?: EscalationKind[];
   /** TWIN_HOME（承認・確認・答えの記録）。読む道具にも読ませない */
@@ -134,6 +134,7 @@ const NO_DELIVERY_REASON: Record<
     'このチケットの種類は変更を作らない（報告だけ）ので、コミット、push、PR を出しません。分かったことは最後の出力に書いてください',
   report:
     '結果共有の段階ではコミット、push、PR を出しません。承認のあとにコードを変えないため、要約だけを最後の出力に書いてください',
+  spec: '仕様の段階ではコミット、push、PR を出しません。仕様の承認の前に実装を始めないため、仕様を最後の出力に書いてください',
 };
 
 // コマンドの先頭に限らない: sudo / env / xargs / $( ) / 絶対パス の後ろにも現れる

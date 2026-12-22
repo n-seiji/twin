@@ -367,3 +367,27 @@ describe('拒否の記録', () => {
     expect(denied).toEqual(['Write']);
   });
 });
+
+describe('仕様の段階（noDeliveryReason: spec）', () => {
+  const spec: GuardContext = {
+    ...ctx,
+    noDelivery: true,
+    noDeliveryReason: 'spec',
+  };
+
+  it('コミット・push・PR は止め、理由に仕様の承認を言う', () => {
+    for (const cmd of [
+      'git commit -m x',
+      'git push origin twin/app-1',
+      'gh pr create --title t --body b',
+    ]) {
+      const d = bash(cmd, spec);
+      expect(d.behavior, cmd).toBe('deny');
+      expect(JSON.stringify(d)).toContain('仕様');
+    }
+  });
+
+  it('確かめるためのコマンドは動かせる', () => {
+    expect(bash('pnpm test', spec).behavior).toBe('allow');
+  });
+});

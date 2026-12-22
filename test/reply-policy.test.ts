@@ -10,6 +10,7 @@ import {
   REPLY_POLICY,
   MAX_TURNS_RERUN_LABEL,
   MERGE_LABEL,
+  directionRoute,
   textChoosable,
 } from '../src/shared/reply-policy';
 import { maxTurnsEscalation } from '../src/core/escalation-fallbacks';
@@ -85,5 +86,24 @@ describe('REPLY_POLICY（言葉で選んでよい選択肢）', () => {
     expect(textChoosable(PR_FAILED_REASON, PR_RETRY_LABEL)).toBe(false);
     expect(textChoosable(PR_CLOSED_REASON, PR_REOPENED_LABEL)).toBe(false);
     expect(textChoosable(PR_FAILED_REASON, '方針を書いて指示する')).toBe(true);
+  });
+});
+
+describe('仕様の承認（spec_approval）', () => {
+  it('「承認する」はボタンだけ。「直してほしい」「やめる」は言葉で選べる', () => {
+    expect(GATED_LABELS).toContain('承認する');
+    expect(textChoosable('spec_approval', '承認する')).toBe(false);
+    expect(textChoosable('spec_approval', 'やめる')).toBe(true);
+    expect(textChoosable('spec_approval', '直してほしい')).toBe(true);
+  });
+
+  it('選択肢を選ばない文は、「直してほしい」の入力として渡す（承認にもやめるにもしない）', () => {
+    expect(
+      directionRoute('spec_approval', [
+        { number: 1, text: '承認する', needsInput: false },
+        { number: 2, text: '直してほしい', needsInput: true },
+        { number: 3, text: 'やめる', needsInput: false },
+      ]),
+    ).toEqual({ kind: 'option', number: 2 });
   });
 });

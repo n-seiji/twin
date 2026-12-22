@@ -83,6 +83,7 @@ export const DEFAULT_DEFINITIONS: Definitions = {
         'problem',
         'solutions',
         'selection',
+        'spec',
         'implementation',
         'review',
         'report',

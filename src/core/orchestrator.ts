@@ -54,6 +54,9 @@ import {
   requestCapEscalation,
   reviewGapEscalation,
   reviewerEscalation,
+  SPEC_APPROVE_LABEL,
+  SPEC_STOP_LABEL,
+  specApprovalEscalation,
   uncertainEscalation,
   wontdoEscalation,
 } from './escalation-fallbacks';
@@ -99,6 +102,17 @@ import {
   type VerifiedRecord,
 } from './landing';
 import { chosenOption, isOwnerReply } from './chosen-option';
+import { similarFeedback, type FeedbackRow } from './feedback';
+import { reflectFeedback } from './profile-feedback';
+import {
+  approvedSpec,
+  collationTable,
+  parseAcceptance,
+  parseSpec,
+  specOverLimit,
+  readCollation,
+  unmetCriteria,
+} from './spec';
 import { KeyedLock, LockAbortedError } from './keyed-lock';
 import type { ConflictRecord, UnpushedRecord } from './merge-carryover';
 import { checkReviewBase, dirtyEscalation } from './workspace-checks';
@@ -206,7 +220,7 @@ export type RunRecord = {
 } & (
   | { stage: Stage; role: 'lead' | 'reviewer' | 'triage' }
   /** 「分身に聞く」の質問、優先度の補完（4.8）、相談の前の検討（11.4）。チケットの実行ではないので、段階が無い */
-  | { stage?: undefined; role: 'chat' | 'priority' | 'panel' }
+  | { stage?: undefined; role: 'chat' | 'priority' | 'panel' | 'profile' }
 );
 
 const MAX_STEPS = 14;
@@ -469,9 +483,16 @@ async function runTicketOnce(
   const mint = deps.mintAgentToken ?? mintAgentToken;
   const runAgentAs = async (
     o: Omit<AgentRunOptions, 'ghToken' | 'appIdentity' | 'systemAppend'>,
+    /** 段階の作業とレビューのとき、その段階。同じ段階の過去のフィードバックを先に入れる */
+    stage?: Stage,
   ): Promise<AgentRunResult> => {
     const systemPrompt = systemAppend(home.profile(), {
       appIdentity: Boolean(appId),
+      feedback: similarFeedback(
+        home.readJsonl<FeedbackRow>('feedback.jsonl'),
+        stage,
+        ref.repo,
+      ),
     });
     if (!appId)
       return agent({ ...o, systemAppend: systemPrompt, ghToken: ownerToken });
@@ -634,19 +655,52 @@ async function runTicketOnce(
     }
     const answer = replies.map((r) => r.body.trim()).join('\n\n');
     notes.push(`本人の返答（${escalation?.url ?? ''}）: ${answer}`);
-    home.appendJsonl('feedback.jsonl', {
-      decision: escalation?.marker?.attrs.id,
-      signal: 'comment',
-      text: answer,
-      source_url: replies.at(-1)?.url,
-      harvested_at: new Date().toISOString(),
-      applied: false,
-    });
+    // 仕様の承認に「やめる」と答えた。返答待ちを解かず、実装に進まない（止めるのは安全側なので、アプリの記録が無い返信でも守る）。
+    // 返答待ちのまま実行のたびにここへ来るので、同じ返答のフィードバックは 1 回だけ書く
+    const stopped =
+      escalation?.marker?.attrs.reason === 'spec_approval' &&
+      chosenFor('spec_approval')?.label === SPEC_STOP_LABEL;
+    const sourceUrl = replies.at(-1)?.url;
+    if (
+      !stopped ||
+      !home
+        .readJsonl<{ source_url?: string }>('feedback.jsonl')
+        .some((r) => r.source_url === sourceUrl)
+    )
+      home.appendJsonl('feedback.jsonl', {
+        decision: escalation?.marker?.attrs.id,
+        signal: 'comment',
+        text: answer,
+        source_url: sourceUrl,
+        harvested_at: new Date().toISOString(),
+        applied: false,
+        stage: ticket.stage,
+        reason: escalation?.marker?.attrs.reason,
+      } satisfies FeedbackRow);
+    if (stopped) {
+      if (escalation) recordConsumed(home, id, escalation.id);
+      log(
+        'info',
+        '仕様の承認で「やめる」と答えたので、実装には進まず、判断待ちのまま止めます',
+      );
+      return 'waiting';
+    }
     ticket = await tracker.setNeedsHuman(ticket, false);
     // 返答待ちを解いたあとに書く（解く前に落ちたら、答えは「読んでいない」のままなので、続きを進めるで拾い直せる）
     if (escalation) recordConsumed(home, id, escalation.id);
     log('info', '本人の返答を受け取りました。続きから進めます');
   }
+  // 返答を回収したあと、段階の作業の前に、未反映のフィードバックから profile を育てる（12.3 の 2）。失敗しても実行は続ける
+  await reflectFeedback({
+    home,
+    auth: deps.auth,
+    agent,
+    now: () => new Date(),
+    exec,
+    log: (kind, text) => log(kind, text),
+    signal,
+    lock: (fn) => locks.run('profile', fn, signal),
+  });
   /**
    * 報告だけの種類の、広げる確認に「報告だけで終える」と答えた。手順（routes）が分かってから、結果共有に進める。
    * 毎回の実行で記録から決める（返答待ちを解いたあとに落ちても、次の実行で結果共有に進めるように）。
@@ -1120,6 +1174,38 @@ async function runTicketOnce(
     }
   };
 
+  /**
+   * 仕様の段階はコミットも push もしない決まり。ガードをすり抜けた分を、段階の前後の git の状態の違いで確かめて記録する。
+   * 報告だけの種類のように origin/base との差で見ないのは、レビューから ② に戻って仕様を書き直すとき、作業ブランチに前の実装のコミットが既にあるため
+   */
+  const gitDelivery = async (workBranch: string) => ({
+    head: (await git.ticket(['rev-parse', 'HEAD'])).trim(),
+    pushed: (
+      await git.root(['ls-remote', '--heads', 'origin', workBranch])
+    ).trim(),
+  });
+  const verifySpecNoDelivery = async (
+    workBranch: string,
+    before: Awaited<ReturnType<typeof gitDelivery>> | undefined,
+  ) => {
+    if (!before) return;
+    try {
+      const after = await gitDelivery(workBranch);
+      if (after.head !== before.head)
+        log(
+          'error',
+          '仕様の段階は書くだけなのに、作業ブランチにコミットが増えています。内容を確かめてください',
+        );
+      if (after.pushed !== before.pushed)
+        log(
+          'error',
+          `仕様の段階は書くだけなのに、作業ブランチ（${workBranch}）の push が変わっています。内容を確かめてください`,
+        );
+    } catch (error) {
+      log('error', `仕様の段階の後の確認ができませんでした: ${String(error)}`);
+    }
+  };
+
   /** 完了のログに添える、マージについて実際に起きたこと */
   let landedNote: string | undefined;
 
@@ -1258,15 +1344,32 @@ async function runTicketOnce(
     };
     const landingReply =
       stage === 'report' ? readLanding(comments).reply : undefined;
+    // 承認された仕様。本人の承認は、アプリで「承認する」を選んだ記録があり、その仕様のコメントより後の返答のときだけ（Issue に直接書いた返信は使わない）
+    const specChoice = chosenFor('spec_approval');
+    const specApproved = approvedSpec(
+      comments,
+      owner,
+      home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
+      id,
+      specChoice?.recorded === true && specChoice.label === SPEC_APPROVE_LABEL
+        ? specChoice.reply
+        : undefined,
+    );
     // 前回、ステージのコメントを書いたあとで落ちていたら、リードはやり直さない（7.5）
     // 「PR を作れなかった」確認に「もう一度試す」と答えたときは、実装をやり直さず、PR を作る手順だけをやり直す（上で済んでいる）
+    // 仕様が承認されていれば（AI レビューか本人）、仕様を書き直さず、実装へ進む
     const resumed = landingReply
       ? { approved: true }
-      : (resumableStage(comments, stage, owner) ??
-        (stage === 'implementation' &&
-        prRetryRequested(comments, owner, chosenFor)
-          ? { approved: false }
-          : undefined));
+      : stage === 'spec' && specApproved
+        ? { approved: true }
+        : stage === 'spec'
+          ? // 印だけの approve は承認にしない。承認は approvedSpec（記録との突き合わせ）だけが決める
+            resumableStage(comments, stage, owner) && { approved: false }
+          : (resumableStage(comments, stage, owner) ??
+            (stage === 'implementation' &&
+            prRetryRequested(comments, owner, chosenFor)
+              ? { approved: false }
+              : undefined));
     let pullProposal: PullProposal | undefined;
     if (resumed && !landingReply)
       log(
@@ -1293,56 +1396,75 @@ async function runTicketOnce(
       );
       // リードが動く文脈。先に許可を求められた操作も、同じ文脈で判定する
       const leadGuard =
-        reportsOnly(kinds, ticket.kind) || stage === 'report'
+        reportsOnly(kinds, ticket.kind) ||
+        stage === 'report' ||
+        stage === 'spec'
           ? {
               ...guardBase,
               noDelivery: true,
               noDeliveryReason: reportsOnly(kinds, ticket.kind)
                 ? ('report_only_kind' as const)
-                : ('report' as const),
+                : stage === 'spec'
+                  ? ('spec' as const)
+                  : ('report' as const),
             }
           : guardBase;
-      const lead = await runAgentAs({
-        prompt: stagePrompt({
-          ticket,
-          stage,
-          comments,
-          workspace,
-          branch,
-          baseBranch: config.defaults.base_branch,
-          autonomy: config.autonomy,
-          repoInstructions,
-          notes,
-          scope,
-          kind: ticket.kind,
-          route,
-          permits: grantSession.entries.map((e) => ({
-            n: e.n,
-            tool: e.tool,
-            input: e.input,
-            ...(e.requested ? { requested: true } : {}),
-          })),
-        }),
-        cwd: workspace,
-        twinHome: home.dir,
-        git: gitAccess,
-        auth: deps.auth,
-        grants: grantSession.entries.length ? grantSession : undefined,
-        // 報告だけの種類を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
-        // 届ける操作（コミット、push、PR）だけを止める
-        // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
-        guard: leadGuard,
-        schema: stageSchema(stage) as unknown as Record<string, unknown>,
-        maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
-        model: config.claude.model,
-        maxBudgetUsd: allowance,
-        signal,
-        onEvent: onAgentEvent,
-      });
+      const beforeLead =
+        stage === 'spec'
+          ? await gitDelivery(branch).catch(() => undefined)
+          : undefined;
+      const lead = await runAgentAs(
+        {
+          prompt: stagePrompt({
+            ticket,
+            stage,
+            comments,
+            workspace,
+            branch,
+            baseBranch: config.defaults.base_branch,
+            autonomy: config.autonomy,
+            repoInstructions,
+            notes,
+            scope,
+            // 仕様は、仕様の段階を通ったチケットの実装・レビュー・結果共有にだけ入れる
+            spec:
+              stage === 'implementation' ||
+              stage === 'review' ||
+              stage === 'report'
+                ? specApproved?.spec
+                : undefined,
+            kind: ticket.kind,
+            route,
+            permits: grantSession.entries.map((e) => ({
+              n: e.n,
+              tool: e.tool,
+              input: e.input,
+              ...(e.requested ? { requested: true } : {}),
+            })),
+          }),
+          cwd: workspace,
+          twinHome: home.dir,
+          git: gitAccess,
+          auth: deps.auth,
+          grants: grantSession.entries.length ? grantSession : undefined,
+          // 報告だけの種類を読み取り専用にすると、実際に動かして確かめること（install、build、実行）ができない。
+          // 届ける操作（コミット、push、PR）だけを止める
+          // 結果共有は要約を書くだけ。承認のあとにコードを変えさせない
+          guard: leadGuard,
+          schema: stageSchema(stage) as unknown as Record<string, unknown>,
+          maxTurns: workflow.agent.max_turns ?? config.claude.max_turns,
+          model: config.claude.model,
+          maxBudgetUsd: allowance,
+          signal,
+          onEvent: onAgentEvent,
+        },
+        stage,
+      );
       const grantReport = grantSession.finish();
       record(stage, 'lead', lead);
       if (reportsOnly(kinds, ticket.kind))
         await verifyNoDelivery(branch, config.defaults.base_branch);
+      if (stage === 'spec') await verifySpecNoDelivery(branch, beforeLead);
       if (!lead.ok || !isStageOutput(lead.output)) {
         // 許可した操作を使ったあとで終わったときも、使ったことを Issue に残す（ステージのコメントは書けない）
         if (grantReport.some((r) => r.status === 'used'))
@@ -1365,6 +1487,20 @@ async function runTicketOnce(
         return 'failed';
       }
       const out: StageOutput = lead.output;
+      // 仕様の段階は、受け入れ基準を 1 つも読めなければ失敗にする（基準の無い仕様では、承認も照合もできない）
+      const spec =
+        stage === 'spec' && out.outcome === 'advance'
+          ? parseSpec(out, ref.repo)
+          : undefined;
+      if (stage === 'spec' && out.outcome === 'advance' && !spec) {
+        log('error', '仕様の受け入れ基準を 1 つも読めませんでした');
+        return 'failed';
+      }
+      const overLimit = spec && specOverLimit(spec);
+      if (overLimit) {
+        log('error', `仕様を書けませんでした: ${overLimit}`);
+        return 'failed';
+      }
       pullProposal = parsePullProposal(out.pull_request);
       notes = [];
       // 画面のチケットの面だけが読む。公開のコメントにも、相談の文脈にも載せない。書けなくてもステージは続ける
@@ -1423,8 +1559,22 @@ async function runTicketOnce(
             requests.note +
             (requests.note || !capNote
               ? capNote
-              : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`) +
-            ref.repo,
+              : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`),
+          ref.repo,
+          {
+            spec,
+            // 結果共有には、最新の ⑤ の照合の表を添える（モデルに書き写させない）
+            collation:
+              stage === 'report' && specApproved
+                ? readCollation(
+                    comments.findLast(
+                      (c) =>
+                        c.marker?.kind === 'review' &&
+                        c.marker.attrs.gate === 'review',
+                    )?.body ?? '',
+                  )
+                : undefined,
+          },
         ),
       );
       if (
@@ -1616,7 +1766,10 @@ async function runTicketOnce(
     }
 
     // AI レビュー（10 章）
-    if ((stage === 'selection' || stage === 'review') && !resumed?.approved) {
+    if (
+      (stage === 'selection' || stage === 'spec' || stage === 'review') &&
+      !resumed?.approved
+    ) {
       comments = await getComments();
       // 承認は、レビュアーが見たコミットに対するもの。マージの前に、PR の先頭と突き合わせる
       let reviewedHead: string | undefined;
@@ -1702,7 +1855,27 @@ async function runTicketOnce(
       // 人に回したレビュー（escalate）は、その相談が人の判断なので数えない
       const chosen = chosenFor('disagreement');
       const reset = chosen?.recorded ? chosen.reply : undefined;
-      const resetAt = reset ? comments.findIndex((c) => c.id === reset.id) : -1;
+      const resetAt = Math.max(
+        reset ? comments.findIndex((c) => c.id === reset.id) : -1,
+        // 仕様は、本人が spec_approval に答えたか、② ③ をやり直したら、そこから数え直す。
+        // 書き直しのたびには数え直さない（それでは revise の往復が上限に届かない）
+        stage === 'spec'
+          ? Math.max(
+              (() => {
+                const answered = chosenFor('spec_approval');
+                return answered?.recorded
+                  ? comments.findIndex((c) => c.id === answered.reply.id)
+                  : -1;
+              })(),
+              comments.findLastIndex(
+                (c) =>
+                  c.marker?.kind === 'stage' &&
+                  (c.marker.attrs.stage === 'solutions' ||
+                    c.marker.attrs.stage === 'selection'),
+              ),
+            )
+          : -1,
+      );
       const pastRounds = comments.filter(
         (c, idx) =>
           idx > resetAt &&
@@ -1719,6 +1892,15 @@ async function runTicketOnce(
           .replace(/<!--[\s\S]*?-->|<sub>[\s\S]*?<\/sub>/g, '')
           .replace(/^###\s*/m, '')
           .trim();
+        // 仕様の disagreement は、選択肢が「実装役の案で進める」で、approvedSpec が承認と見なさない。
+        // 選んでも仕様が書き直されるだけで抜けられないので、承認・直し・やめるを選べる spec_approval で聞く
+        if (stage === 'spec')
+          return escalate(
+            'spec_approval',
+            specApprovalEscalation(
+              `AI レビューが ${pastRounds} 回続けて承認にならず、やり取りの上限に達しました。直近の指摘: ${findings}`,
+            ),
+          );
         return escalate(
           'disagreement',
           disagreementEscalation(stage, pastRounds, findings),
@@ -1728,29 +1910,38 @@ async function runTicketOnce(
         'stage',
         stage === 'selection'
           ? '選んだ案を AI がレビューしています'
-          : '実装を AI がレビューしています',
+          : stage === 'spec'
+            ? '仕様を AI がレビューしています'
+            : '実装を AI がレビューしています',
       );
-      const reviewer = await runAgentAs({
-        prompt: reviewerPrompt({
-          ticket,
-          gate: stage,
-          comments,
-          workspace,
-          baseBranch: config.defaults.base_branch,
-          scope,
-        }),
-        cwd: workspace,
-        twinHome: home.dir,
-        git: gitAccess,
-        auth: deps.auth,
-        guard: { ...guardBase, readOnly: true },
-        schema: reviewSchema(stage) as unknown as Record<string, unknown>,
-        maxTurns: 30,
-        model: config.claude.model,
-        maxBudgetUsd: allowance,
-        signal,
-        onEvent: onAgentEvent,
-      });
+      const reviewer = await runAgentAs(
+        {
+          prompt: reviewerPrompt({
+            ticket,
+            gate: stage,
+            comments,
+            workspace,
+            baseBranch: config.defaults.base_branch,
+            scope,
+            spec: stage === 'review' ? specApproved?.spec : undefined,
+          }),
+          cwd: workspace,
+          twinHome: home.dir,
+          git: gitAccess,
+          auth: deps.auth,
+          guard: { ...guardBase, readOnly: true },
+          schema: reviewSchema(
+            stage,
+            stage === 'review' && specApproved !== undefined,
+          ) as unknown as Record<string, unknown>,
+          maxTurns: 30,
+          model: config.claude.model,
+          maxBudgetUsd: allowance,
+          signal,
+          onEvent: onAgentEvent,
+        },
+        stage,
+      );
       record(stage, 'reviewer', reviewer);
       if (!reviewer.ok || !isReviewOutput(reviewer.output, stage)) {
         if (signal.aborted) return 'canceled';
@@ -1760,10 +1951,31 @@ async function runTicketOnce(
         );
         return 'failed';
       }
-      const r = reviewer.output;
+      // 承認済みの仕様があるときは、受け入れ基準ごとの判定から、本体が判定を決める（モデルの verdict を信じない）。
+      // 満たさない、または判定から欠けた基準が 1 つでもあれば、承認は revise に倒し、戻る理由に基準の ID を書く
+      let r = reviewer.output;
+      let collation: string | undefined;
+      if (stage === 'review' && specApproved) {
+        const rows = parseAcceptance(r.acceptance, ref.repo);
+        collation = collationTable(specApproved.spec, rows);
+        const unmet = unmetCriteria(specApproved.spec, rows);
+        if (unmet.length)
+          r = {
+            ...r,
+            verdict: r.verdict === 'approve' ? 'revise' : r.verdict,
+            findings_markdown: `${r.findings_markdown}\n\n未達の受け入れ基準: ${unmet.join('、')}`,
+          };
+      }
       const posted = await tracker.comment(
         ref,
-        reviewComment(stage, r, pastRounds + 1, reviewedHead, ref.repo),
+        reviewComment(
+          stage,
+          r,
+          pastRounds + 1,
+          reviewedHead,
+          ref.repo,
+          collation,
+        ),
       );
       // コメントの印は本人のアカウントで書けるので、承認は、分身の本体が書いたことの記録と突き合わせて読む
       // 承認は、いまある PR の番号にも結びつける（閉じた PR の承認が、同じコミットの別の PR に移らないように）。PR がまだ無いときは結びつけない
@@ -1800,16 +2012,25 @@ async function runTicketOnce(
           groups: parseReviewGroups(r.review_groups),
         });
       if (r.verdict === 'escalate') {
+        // 仕様は、本人が承認・直し・やめるを選ぶ固定の相談にする（AI が決められないという所見を添える）
+        if (stage === 'spec')
+          return escalate(
+            'spec_approval',
+            specApprovalEscalation(r.findings_markdown),
+          );
         return escalate(
           'reviewer',
           reviewerEscalation(stage, r.findings_markdown),
         );
       }
       if (r.verdict !== 'approve') {
+        // 仕様の revise は、仕様をやり直す（実装に戻すと、承認の前に実装が始まってしまう）
         const to: Stage =
-          r.verdict === 'reselect' || stage === 'selection'
-            ? 'solutions'
-            : 'implementation';
+          stage === 'spec'
+            ? 'spec'
+            : r.verdict === 'reselect' || stage === 'selection'
+              ? 'solutions'
+              : 'implementation';
         notes = [`AI レビュアーの指摘（${r.verdict}）: ${r.findings_markdown}`];
         log('stage', `レビューの指摘を受けて${STAGE_LABEL[to]}に戻ります`);
         const moved = await goTo(to);

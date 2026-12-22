@@ -11,6 +11,7 @@ export const STAGES: Stage[] = [
   'problem',
   'solutions',
   'selection',
+  'spec',
   'implementation',
   'review',
   'report',
@@ -25,7 +26,7 @@ export const routesOf = (kinds: readonly KindDef[]): Routes =>
 
 /**
  * 種類ごとの既定の手順は definitions.yaml の route（初回に作られる既定は shared/definitions.ts）。
- * 実装があれば必ずレビューも通る（validateRoute）。新しいステージは足さない。既存のステージを並べ替えず、省くだけ
+ * 実装があれば必ずレビューも通る（validateRoute）。段階の順序は固定で、手順は省くだけ（spec を足したのは、承認を ③ の AI レビューと混ぜず独立した段階にするため）
  */
 export const DEFAULT_ROUTES: Routes = routesOf(DEFAULT_KINDS);
 
@@ -95,6 +96,11 @@ export const labelDefs = (kinds: readonly KindDef[]): LabelDef[] => [
     name: stageLabel('selection'),
     color: 'c5def5',
     description: '③ 選択（AI レビュー）中',
+  },
+  {
+    name: stageLabel('spec'),
+    color: 'c5def5',
+    description: '仕様（受け入れ基準とタスク）の作成・承認中',
   },
   {
     name: stageLabel('implementation'),
