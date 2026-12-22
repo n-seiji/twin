@@ -15,6 +15,7 @@ import {
   type Spec,
 } from '../src/core/spec';
 import { marker, parseMarker } from '../src/core/domain';
+import { reviewComment, type ReviewOutput } from '../src/core/prompts';
 import type { ApprovalRecord } from '../src/core/landing';
 import type { TicketComment } from '../src/shared/types';
 
@@ -215,6 +216,46 @@ describe('照合', () => {
     expect(t).toContain('| AC-1 |');
     expect(t).toContain('満たす');
     expect(t).toMatch(/\| AC-2 \|.*判定なし/);
+  });
+
+  it('根拠は読み込みのときの 1 回だけ無害化して、表では二重にしない（条件と同じ &lt; になる）', () => {
+    const rows = parseAcceptance([
+      {
+        id: 'AC-1',
+        result: 'met',
+        evidence: 'usage: hello.sh <名前> と >&2 | 2 行目\n続き',
+      },
+    ]);
+    const t = collationTable(spec, rows);
+    expect(t).toContain('usage: hello.sh &lt;名前>');
+    expect(t).toContain('>&amp;2');
+    expect(t).not.toContain('&amp;lt;');
+    expect(t).not.toContain('&amp;amp;');
+    // 表の 1 行に収まる（| は escape、改行は空白）
+    expect(t).toContain('\\| 2 行目 続き');
+  });
+
+  it('レビューのコメントの本文でも、根拠と条件の escape は同じ回数', () => {
+    const cond = parseSpec({
+      acceptance_criteria: [
+        { id: 'AC-1', condition: 'usage: <名前>', verification: 'x' },
+      ],
+      tasks: [],
+    });
+    const rows = parseAcceptance([
+      { id: 'AC-1', result: 'met', evidence: 'usage: <名前>' },
+    ]);
+    const body = reviewComment(
+      'review',
+      { verdict: 'approve', findings_markdown: '指摘' } as ReviewOutput,
+      1,
+      undefined,
+      undefined,
+      collationTable(cond!, rows),
+    );
+    expect(body).toMatch(
+      /\| AC-1 \| usage: &lt;名前> \| 満たす \| usage: &lt;名前> \|/,
+    );
   });
 
   it('コメントから表を取り出せる', () => {

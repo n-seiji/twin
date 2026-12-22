@@ -1958,7 +1958,7 @@ async function runTicketOnce(
       let collation: string | undefined;
       if (stage === 'review' && specApproved) {
         const rows = parseAcceptance(r.acceptance, ref.repo);
-        collation = collationTable(specApproved.spec, rows, ref.repo);
+        collation = collationTable(specApproved.spec, rows);
         const unmet = unmetCriteria(specApproved.spec, rows);
         if (unmet.length)
           r = {

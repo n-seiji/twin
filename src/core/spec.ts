@@ -162,15 +162,17 @@ const RESULT_LABEL: Record<AcceptanceResult, string> = {
   unverifiable: '確かめられない',
 };
 
-/** 受け入れ基準ごとの照合の表。レビュアーが書いた根拠は文字を無害化して 1 行にする */
+/**
+ * 受け入れ基準ごとの照合の表。rows は parseAcceptance を通したもの（根拠は、そこで 1 行にして無害化済み）。
+ * ここでもう一度無害化すると `&` が `&amp;amp;` になるので、表の区切りの `|` だけ escape する
+ */
 export function collationTable(
   spec: Spec,
   rows: readonly AcceptanceRow[],
-  repo?: string,
 ): string {
   const lines = spec.acceptance_criteria.map((a) => {
     const r = rows.find((x) => x.id === a.id);
-    return `| ${a.id} | ${cell(a.condition)} | ${r ? RESULT_LABEL[r.result] : '判定なし'} | ${cell(text(r?.evidence, repo))} |`;
+    return `| ${a.id} | ${cell(a.condition)} | ${r ? RESULT_LABEL[r.result] : '判定なし'} | ${cell(r?.evidence ?? '')} |`;
   });
   return `${COLLATION_HEADING}\n| ID | 条件 | 判定 | 根拠 |\n| --- | --- | --- | --- |\n${lines.join('\n')}`;
 }
