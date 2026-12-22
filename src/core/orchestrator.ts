@@ -1559,9 +1559,8 @@ async function runTicketOnce(
             requests.note +
             (requests.note || !capNote
               ? capNote
-              : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`) +
-            ref.repo,
-          undefined,
+              : `\n\n（分身の本体が書いた記録: 実行前の確認の依頼）${capNote}`),
+          ref.repo,
           {
             spec,
             // 結果共有には、最新の ⑤ の照合の表を添える（モデルに書き写させない）
