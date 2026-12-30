@@ -135,6 +135,11 @@ export interface ReplyFlow {
   recheck(): void;
   /** 分身の一言の「この文をそのまま方針として渡す」 */
   direct(from: ChatEntry): Promise<void>;
+  /**
+   * 声の入力が動いている欄（source）の印。1 つでも立っているあいだは、入力の submit と direct を断る（下書きは消さない）。
+   * 送ると、先に打った文だけが渡り、あとから文字になった結果が空の欄に残る。欄は複数あるので、欄ごとに数える
+   */
+  setDictating(source: object, on: boolean): void;
   /** その場所で、その相談が、いま見えているか */
   shown(key: string, place: Place): boolean;
   /** 入力の下書き。相談ごと（相談が無いときは空の鍵）に持つので、ホームと面で同じ相談なら同じ文になる */
@@ -177,6 +182,7 @@ interface Ctx {
   kept: Set<string>;
   phase: Phase;
   held: Held | undefined;
+  dictating: Set<object>;
 }
 
 type Typed = Extract<ReplyInterpretation, { kind: 'answer' | 'direction' }>;
@@ -483,6 +489,8 @@ async function submit(
 ) {
   const key = target?.key ?? '';
   if (ctx.phase.kind === 'busy') return;
+  // 「PR を見る」は別の入力の文なので、声の入力には巻き込まない
+  if (ctx.dictating.size && origin.place !== 'review') return;
   if (ctx.held) {
     if (!isCancelWords(text)) {
       ctx.log.say(COUNTDOWN_REFUSAL);
@@ -506,7 +514,7 @@ async function submit(
 
 async function direct(ctx: Ctx, from: ChatEntry) {
   const offer = from.direction;
-  const idle = ctx.phase.kind === 'idle' && !ctx.held;
+  const idle = ctx.phase.kind === 'idle' && !ctx.held && !ctx.dictating.size;
   if (!offer || !idle || !ctx.host.isShown(offer.target.key, offer.place))
     return;
   ctx.log.replace(from, { ...from, direction: undefined });
@@ -539,6 +547,7 @@ export function createReplyFlow(
     kept: new Set(),
     phase: { kind: 'idle' },
     held: undefined,
+    dictating: new Set(),
   };
   const leave = (line: string) => {
     if (ctx.held) void cancelHeld(ctx, line);
@@ -554,6 +563,10 @@ export function createReplyFlow(
       if (h && !host.isShown(h.target.key, h.origin.place)) leave(LEFT_LINE);
     },
     direct: (from) => direct(ctx, from),
+    setDictating(source, on) {
+      if (on) ctx.dictating.add(source);
+      else ctx.dictating.delete(source);
+    },
     shown: (key, place) => host.isShown(key, place),
     draft: (key) => ctx.drafts.get(key) ?? '',
     setDraft(key, text) {

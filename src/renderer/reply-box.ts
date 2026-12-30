@@ -3,6 +3,8 @@ import { statusSlot } from './conversation-view';
 import {
   createDictation,
   startMicrophone,
+  sendBlock,
+  type DictationPhase,
   type DictationState,
 } from './dictation';
 import type { Place, ReplyFlow, ReplyTarget } from './reply-flow';
@@ -114,7 +116,15 @@ export function replyBox(
     if (input.value !== draft) input.value = draft;
   };
 
+  let voicePhase: DictationPhase = 'idle';
   const submit = async () => {
+    // 断るのは flow（submit と direct）。ここは、欄の下に理由を 1 行出すためだけに見る。打ってある文は消さない
+    const blocked = sendBlock(voicePhase);
+    if (blocked) {
+      micNote.textContent = blocked;
+      micNote.hidden = false;
+      return;
+    }
     const text = input.value.trim();
     if (!text) return;
     if (scope.kind === 'loading') {
@@ -126,8 +136,9 @@ export function replyBox(
       place,
     });
   };
+  // flow が busy か、声の入力が動いているあいだ。片方が終わっても、もう片方が続いていれば無効のまま
   const syncBusy = () => {
-    send.disabled = flow.state().phase.kind === 'busy';
+    send.disabled = flow.state().phase.kind === 'busy' || voicePhase !== 'idle';
   };
   const stop = flow.subscribe((change) => {
     if (change === 'phase') syncBusy();
@@ -160,6 +171,9 @@ export function replyBox(
     working: '声で入力',
   };
   const showDictation = ({ phase, note }: DictationState) => {
+    voicePhase = phase;
+    flow.setDictating(mic, phase !== 'idle');
+    syncBusy();
     mic.textContent = MIC_LABEL[phase];
     mic.setAttribute('aria-pressed', String(phase === 'recording'));
     mic.disabled = phase === 'starting' || phase === 'working';
