@@ -268,12 +268,36 @@ describe('briefingOf: 全体', () => {
     );
   });
 
-  it('何も言うことが無いときは、次にできることを言う（止まっているだけのものは言わない）', () => {
+  it('途中で止まったままのものを、返事待ちのあとに段階つきで言う', () => {
+    expect(
+      say(
+        [t(1, 'review'), t(4, 'implementation'), owner(3)],
+        ctx(),
+        head(owner(3)),
+      ),
+    ).toBe(
+      'おかえりなさい。あなたの返事を待っているのは、#3 です。止まったままのものが 2 件あります（#1 はレビューの段階、#4 は実装の段階）。',
+    );
+  });
+
+  it('まだ始めていないもの、自動で続きを待っているものは、止まったとは言わない', () => {
+    expect(
+      say([t(2, 'problem', { kind: undefined }), t(5, 'report')], {
+        ...ctx(),
+        autoWaiting: new Map([['me/app#5', 'ci']]),
+      }),
+    ).toBe(EMPTY_BRIEFING);
+  });
+
+  it('答え終えた相談のチケットは、一覧が追いつくまでのあいだも、止まったとは言わない', () => {
+    expect(say([owner(3)], ctx({ answeredNow: () => true }))).toBe(
+      EMPTY_BRIEFING,
+    );
+  });
+
+  it('何も言うことが無いときは、次にできることを言う', () => {
     expect(say([])).toBe(
       'いま進めているものはありません。新しい課題を渡すか、ほかに聞きたいことを書いてください。',
-    );
-    expect(say([t(1, 'review'), t(2, 'problem', { kind: undefined })])).toBe(
-      EMPTY_BRIEFING,
     );
   });
 

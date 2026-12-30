@@ -7,6 +7,7 @@ import {
   buildTicketList,
   doneTodayRows,
   rowsOfGroup,
+  stoppedRows,
   ticketLabel,
   type ListContext,
   type ListRow,
@@ -136,6 +137,25 @@ function ownerSentences(
   ];
 }
 
+function stoppedSentence(
+  rows: ListRow[],
+  ref: (t: Ticket) => Piece,
+  ctx: ListContext,
+): Piece[] {
+  return rows.length
+    ? [
+        `止まったままのものが ${rows.length} 件あります（`,
+        ...listed(
+          rows.map(({ ticket: t }) => [
+            ref(t),
+            ` は${stationNoun(t.stage, t.kind, ctx.kinds)}の段階`,
+          ]),
+        ),
+        '）。',
+      ]
+    : [];
+}
+
 function doneSentence(rows: ListRow[], ref: (t: Ticket) => Piece): Piece[] {
   return rows.length
     ? [
@@ -147,7 +167,7 @@ function doneSentence(rows: ListRow[], ref: (t: Ticket) => Piece): Piece[] {
 }
 
 /**
- * いまの状況の文。上から、動いているもの、あなたの返事を待っているもの、今日終わったもの。空のところは言わない。
+ * いまの状況の文。上から、動いているもの、あなたの返事を待っているもの、止まったままのもの、今日終わったもの。空のところは言わない。
  * 件数は、ホームの上の帯と同じ数え方（組分けは buildTicketList）。先に聞きたい 1 件は、head（相談の列の先頭。カードに出ているもの）。
  * 何をしているかの言い方（実行の記録の 1 行）は、更新のたびに変わって、文が毎回変わるので、使わない。段階だけを言う
  */
@@ -164,6 +184,7 @@ export function briefingOf(
   const sentences = [
     active.length ? activeSentence(active, ref, ctx) : [],
     ownerSentences(waiting, ref, ctx, head),
+    stoppedSentence(stoppedRows(groups, ctx), ref, ctx),
     doneSentence(done, ref),
   ].flat();
   return segmentsOf(

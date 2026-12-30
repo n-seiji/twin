@@ -37,16 +37,11 @@ import { barParts, type Counts } from './ticket-list';
  * （入力の文字、フォーカス、スクロールの位置を、描き直しで失わない）
  */
 
-const EXAMPLES = (tickets: Ticket[]): string[] => {
-  const n = tickets.find(
-    (t) => t.stage !== 'done' && t.state === 'open',
-  )?.number;
-  return [
-    n === undefined ? '止まっているものはある？' : `#${n} はなぜ止まった？`,
-    'いま何をしてる？',
-    '今日は何をした？',
-  ];
-};
+const examplesOf = (stopped: Ticket | undefined): string[] => [
+  ...(stopped ? [`#${stopped.number} はなぜ止まった？`] : []),
+  'いま何をしてる？',
+  '今日は何をした？',
+];
 
 export interface HomeArgs {
   tickets: Ticket[];
@@ -58,6 +53,8 @@ export interface HomeArgs {
   stop: (id: string) => void;
   /** 答えは投稿済みなのに、実行が動いていないチケット（本人が止めた、または失われた） */
   answeredStopped: Ticket[];
+  /** 途中で止まったままのものの先頭（「なぜ止まった？」の例に使う） */
+  stopped: Ticket | undefined;
   /** そのチケットを、投稿済みの答えから続ける */
   resume: (id: string) => void;
   /** 上の帯の件数（モデルを呼ばず、読み込み済みのチケットから数える） */
@@ -348,7 +345,7 @@ export function mountHome(
         current && args.queue.length > 1
           ? () => args.defer(current)
           : undefined,
-      examples: EXAMPLES(args.tickets),
+      examples: examplesOf(args.stopped),
     });
     const key = target?.key;
     placeScroll(scroll, last, { key, end, shown, top }, change);
