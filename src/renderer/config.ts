@@ -201,7 +201,7 @@ export function mountConfig(
     overviewText.textContent = [
       o.viewer ? `@${o.viewer}` : 'gh 未ログイン',
       `今月 ${usd(o.spentThisMonthUsd)} / ${usd(o.config.claude.monthly_budget_usd)}`,
-    ].join(' ・ ');
+    ].join('\n');
   };
   // 一覧の読み直しが読んだ、いまの費用。欄は打ちかけの値があるので触らない
   window.addEventListener('twin:overview', (event) =>
