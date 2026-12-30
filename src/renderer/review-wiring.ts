@@ -1,5 +1,6 @@
 import { askGroupOf } from '../shared/ask-group';
 import type { Ticket } from '../shared/types';
+import { closedPrOf } from './closed-pr';
 import { replyTarget, type ConsultDeps } from './consult-view';
 import type { ConsultDetail } from './consultation-send';
 import type { ConversationDeps } from './conversation-view';
@@ -36,7 +37,14 @@ export function createReviewWiring(w: ReviewWiring): ReviewHost {
     const reason = w.consult.reasonOf(t);
     const group = askGroupOf(reason);
     const target = replyTarget(
-      { id: t.id, tickets: [t], group, why: '', deferred: false },
+      {
+        id: t.id,
+        tickets: [t],
+        group,
+        closed: closedPrOf(reason, d) !== undefined,
+        why: '',
+        deferred: false,
+      },
       w.consult,
     );
     return target

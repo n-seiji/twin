@@ -236,9 +236,7 @@ describe('supervised: マージの前に聞く', () => {
     expect(await run(g.gh, undefined, undefined, events)).toBe('done');
     expect(g.merges).toHaveLength(0);
     expect(labels(g)).toContain('twin:done');
-    expect(events.at(-1)?.text).toBe(
-      '完了しました（PR はマージせず、開いたままです）',
-    );
+    expect(events.at(-1)?.text).toBe('完了しました（PR はマージしていません）');
   });
 
   it('承認後のコミットの確認に「もう一度レビューさせる」と答えたら、レビューに戻る', async () => {

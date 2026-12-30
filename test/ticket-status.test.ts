@@ -217,3 +217,28 @@ describe('ticketStatus（いまの状況。本体が知っている事実だけ�
     ).toContain('いまは解決策の段階で止まっていて');
   });
 });
+
+describe('ticketStatus: 閉じた PR の相談', () => {
+  it('閉じた PR のマージ確認は、マージしてよいかとは聞かない', () => {
+    const text = status({
+      ticket: ticket({ needsHuman: true }),
+      pullRequests: [pr({ number: 14, state: 'closed' })],
+      askReason: 'merge',
+      closedPr: true,
+    });
+    expect(text).toContain('PR #14 は閉じています。');
+    expect(text).toContain(
+      'あなたに聞いているのは、閉じた PR のチケットをどうするかです。',
+    );
+    expect(text).not.toContain('マージしてよいか');
+  });
+  it('closedPr でなければ、今のまま', () => {
+    expect(
+      status({
+        ticket: ticket({ needsHuman: true }),
+        pullRequests: [pr({ state: 'open' })],
+        askReason: 'merge',
+      }),
+    ).toContain('マージしてよいかです');
+  });
+});

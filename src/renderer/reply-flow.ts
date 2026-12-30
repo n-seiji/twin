@@ -10,6 +10,7 @@ import {
   type Place,
   type ReplyTarget,
 } from './conversation-log';
+import { isChoiceText } from './closed-pr';
 import { errorText } from './dom';
 
 export type {
@@ -41,6 +42,8 @@ export const UNDERNEATH_LINE =
 export const LEFT_LINE =
   '相談が見えなくなったので、渡すのをやめました。打った文は入力に戻しました';
 export const STALE_LINE = 'この相談はもう変わっています。読み直します';
+export const CLOSED_PR_LINE =
+  'この PR は閉じているので、マージの返答としては送りません。チケットをどうするかは、上の「完了にして閉じる」などのボタンで選んでください';
 export const BUNDLE_LINE =
   'まとめた相談には、文では答えられません。「1 件ずつ答える」で分けてから答えてください';
 
@@ -504,7 +507,13 @@ async function submit(
   // 「PR を見る」の指摘は入力の下書きではないので、同じ相談の下書き（ホームや面で書きかけの文）を消さない
   if (!origin.keep) clearDraft(ctx, key);
   else ctx.kept.add(`${key}\n${text}`);
-  if (!target) {
+  // 閉じた PR の相談の選択肢は、マージの返答の形のまま残っている。それを選ぶ文は、返答として渡さず、モデルにも送らない
+  if (target?.closedPr && isChoiceText(text, target.closedPr.optionTexts)) {
+    ctx.log.push(ctx.log.chat('user', text, true));
+    ctx.log.say(CLOSED_PR_LINE);
+    return;
+  }
+  if (!target || target.closedPr) {
     const turns = ctx.log.history();
     const owner = ctx.log.push(ctx.log.chat('user', text, false));
     return ask(ctx, key, origin.place, text, owner, turns);

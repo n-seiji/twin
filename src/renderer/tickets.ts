@@ -1,6 +1,7 @@
 import { withPriority, type TicketPriority } from '../shared/priority';
 import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
 import { briefingOf } from './briefing';
+import { closedPrOf } from './closed-pr';
 import { mountHome } from './home-view';
 import { answeredFor, isWaiting, needsOwner } from './home';
 import {
@@ -157,6 +158,7 @@ export function mountTickets(
                 blocked: d.permit
                   ? permitSignature(d.permit)
                   : d.parsed.blocked?.command,
+                closedPr: closedPrOf(reason, d) !== undefined,
               }
             : askOf(ticket)
               ? { reason }
@@ -243,6 +245,7 @@ export function mountTickets(
     answered: (key) => answeredKeys.add(key),
     reread: (t) => window.twin.getTicket(t.id),
     errorOf: loader.errorOf,
+    forget: loader.forget,
     refresh: () => void renderList(true),
     flow,
     openReview: (id) => void openReview(id),
@@ -486,6 +489,13 @@ export function mountTickets(
   const listContext = (): ListContext => ({
     runState,
     askOf,
+    closedPrOf: (t) => {
+      const d = detailOf(t);
+      return closedPrOf(
+        d?.escalation.marker?.attrs.reason ?? askOf(t)?.reason,
+        d,
+      )?.number;
+    },
     autoWaiting: autoWaitingIds(),
     escalationIdOf,
     answeredNow: answeredAlready,

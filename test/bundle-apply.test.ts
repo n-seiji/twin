@@ -78,6 +78,16 @@ describe('applyInOrder', () => {
 });
 
 describe('summarizeApply', () => {
+  it('片付けのときは、片付けたと言う', async () => {
+    const h = harness({ failOn: 2 });
+    const p = await applyInOrder(h.items, () => {});
+    expect(summarizeApply(p, 'tidy')).toEqual([
+      '片付けた: #1',
+      '片付けられなかった: #2（投稿できませんでした）',
+      'まだ片付けていない（相談に残っています）: #3',
+    ]);
+  });
+
   it('済み、失敗、まだ送っていないものを、番号と言葉で分ける', async () => {
     const h = harness({ failOn: 2 });
     const p = await applyInOrder(h.items, () => {});

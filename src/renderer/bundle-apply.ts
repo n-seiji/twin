@@ -66,25 +66,50 @@ export async function applyInOrder(
   return progress;
 }
 
+/** 何をしているか。答える（相談への答え）か、片付ける（チケットを閉じる、任せるのをやめる） */
+export type ApplyVerb = 'answer' | 'tidy';
+
+const WORDS: Record<
+  ApplyVerb,
+  { done: string; skipped: string; failed: string; untried: string }
+> = {
+  answer: {
+    done: '答えた',
+    skipped: '答えなかった',
+    failed: '答えられなかった',
+    untried: 'まだ答えていない',
+  },
+  tidy: {
+    done: '片付けた',
+    skipped: '片付けなかった',
+    failed: '片付けられなかった',
+    untried: 'まだ片付けていない',
+  },
+};
+
 /** 結果を、済み・失敗・まだのチケット番号で言う。無い項目は出さない */
-export function summarizeApply(progress: ApplyProgress[]): string[] {
+export function summarizeApply(
+  progress: ApplyProgress[],
+  verb: ApplyVerb = 'answer',
+): string[] {
+  const w = WORDS[verb];
   const of = (state: ItemState) => progress.filter((p) => p.state === state);
   const nums = (ps: ApplyProgress[]) =>
     ps.map((p) => `#${p.ticket.number}`).join('、');
   const done = of('done');
   const untried = of('untried');
   return [
-    done.length ? `答えた: ${nums(done)}` : '',
+    done.length ? `${w.done}: ${nums(done)}` : '',
     ...of('skipped').map(
       (p) =>
-        `答えなかった（相談に残っています）: #${p.ticket.number}（${p.note ?? '理由は不明です'}）`,
+        `${w.skipped}（相談に残っています）: #${p.ticket.number}（${p.note ?? '理由は不明です'}）`,
     ),
     ...of('failed').map(
       (p) =>
-        `答えられなかった: #${p.ticket.number}（${p.note ?? '理由は不明です'}）`,
+        `${w.failed}: #${p.ticket.number}（${p.note ?? '理由は不明です'}）`,
     ),
     untried.length
-      ? `まだ答えていない（相談に残っています）: ${nums(untried)}`
+      ? `${w.untried}（相談に残っています）: ${nums(untried)}`
       : '',
   ].filter(Boolean);
 }

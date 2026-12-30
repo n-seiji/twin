@@ -16,10 +16,17 @@ import {
   SkipSend,
   applyInOrder,
   summarizeApply,
+  type ApplyVerb,
   type ApplyProgress,
   type ItemState,
 } from './bundle-apply';
 import { commentBody, pullRequestCard } from './body-view';
+import {
+  closedPrHeadline,
+  closedPrOf,
+  closedPrTitle,
+  tidyCheck,
+} from './closed-pr';
 import {
   PERMIT_UNAVAILABLE,
   explanationBlock,
@@ -37,7 +44,7 @@ import {
   pullRequestOf,
   type ConsultDetail,
 } from './consultation-send';
-import { el, errorText } from './dom';
+import { el, errorText, rememberedDetails, type OpenState } from './dom';
 import {
   consultTitle,
   withoutRestated,
@@ -51,6 +58,8 @@ import { openPrButton } from './open-pr-button';
 import { reviewEntryLabel } from './review-entry';
 import type { Mark, ReplyFlow, ReplyTarget } from './reply-flow';
 import { stripMarkers } from './run-view';
+import { TIDY_ACTIONS, canTidy, type TidyAction } from './ticket-tidy';
+import { tidyButton } from './tidy-button';
 import { track } from './track-view';
 
 /**
@@ -75,6 +84,8 @@ export interface ConsultDeps {
   redraw: () => void;
   /** 答えを送ったので、その相談を（一覧を読み直すまで）また出さない */
   answered: (key: string) => void;
+  /** 読み直す相談の記憶を捨てる（一覧の更新日時が同じあいだは読み直さないので、断った片付けのあとに必要） */
+  forget: (t: Ticket) => void;
   /** 送る直前に、そのチケットを読み直す */
   reread: (t: Ticket) => Promise<TicketDetail>;
   /** 相談の中身を読めなかった理由（読めていれば undefined） */
@@ -98,6 +109,7 @@ const stateOf = (key: string): ConsultState => {
   return state;
 };
 let applying: ApplyProgress[] | undefined;
+let applyingVerb: ApplyVerb = 'answer';
 /** さっきの答えの結果の文と、その答えに含まれていたチケット */
 let report: { lines: string[]; ticketIds: Set<string> } | undefined;
 
@@ -106,6 +118,10 @@ export const isApplying = (): boolean => applying !== undefined;
 /** 枠の印はマージと許可。分身の判断は、それ以外 */
 export const markOf = (group: AskGroup): Mark =>
   group === 'stuck' ? 'judgement' : 'gate';
+
+/** 閉じた PR の確認は、ゲートではなく分身の判断と同じ印（マージの枠は出さない） */
+const markOfConsult = (c: Pick<Consultation, 'group' | 'closed'>): Mark =>
+  c.closed ? 'judgement' : markOf(c.group);
 
 /** 相談の中に PR を出すのは、マージの確認だけ。ほかの相談では、チケットの面が PR を出す */
 export const showsPullRequests = (group: AskGroup): boolean =>
@@ -123,13 +139,28 @@ const GROUP_TITLE: Record<AskGroup, (n: number) => string> = {
   stuck: (n) => `${n} 件で分身が進められません`,
 };
 
-const ITEM_STATE_TEXT: Record<ItemState, string> = {
-  waiting: 'これから送ります',
-  running: '送っています',
-  done: '答えました',
-  failed: '答えられませんでした',
-  skipped: '答えませんでした（相談に残ります）',
-  untried: 'まだ答えていません',
+const ITEM_STATE_TEXT: Record<ApplyVerb, Record<ItemState, string>> = {
+  answer: {
+    waiting: 'これから送ります',
+    running: '送っています',
+    done: '答えました',
+    failed: '答えられませんでした',
+    skipped: '答えませんでした（相談に残ります）',
+    untried: 'まだ答えていません',
+  },
+  tidy: {
+    waiting: 'これから片付けます',
+    running: '片付けています',
+    done: '片付けました',
+    failed: '片付けられませんでした',
+    skipped: '片付けませんでした（相談に残ります）',
+    untried: 'まだ片付けていません',
+  },
+};
+
+const APPLYING_TITLE: Record<ApplyVerb, string> = {
+  answer: '答えを送っています',
+  tidy: '片付けています',
 };
 
 /** 相談の鍵。チケットの id と、そのチケットの確認のコメントの id。確認が新しくなれば別の相談 */
@@ -138,8 +169,12 @@ export const ticketKey = (t: Ticket, escalation: TicketComment): string =>
 
 /** 相談の題は、聞かれていることの全文（見出しは 30 文字で切れていて、何を聞かれているかが分からないことがある） */
 function titleOf(c: Consultation, deps: ConsultDeps): string {
+  if (c.closed && c.tickets.length > 1)
+    return `${c.tickets.length} 件の PR が閉じられています。それぞれのチケットをどうしますか？`;
   if (c.tickets.length > 1) return GROUP_TITLE[c.group](c.tickets.length);
   const t = c.tickets[0]!;
+  const closed = closedPrOf(deps.reasonOf(t), deps.detailOf(t));
+  if (c.closed && closed) return closedPrTitle(closed);
   const parsed = deps.detailOf(t)?.parsed;
   return consultTitle(
     parsed?.question,
@@ -162,8 +197,15 @@ export function replyTarget(
     ticketId: c.tickets[0]!.id,
     consultationId: details[0]!.escalation.id,
     bundle: c.tickets.length > 1,
+    ...(c.closed
+      ? {
+          closedPr: {
+            optionTexts: details[0]?.parsed.options.map((o) => o.text) ?? [],
+          },
+        }
+      : {}),
     title: titleOf(c, deps),
-    mark: markOf(c.group),
+    mark: markOfConsult(c),
   };
 }
 
@@ -205,12 +247,12 @@ export function applyingView(): HTMLElement | null {
   return el(
     'section',
     { class: 'cv', 'aria-live': 'polite' },
-    el('h3', { class: 'cv-title' }, '答えを送っています'),
+    el('h3', { class: 'cv-title' }, APPLYING_TITLE[applyingVerb]),
     el(
       'ul',
       { class: 'consult-tickets' },
       ...applying.map((p) =>
-        ticketLine(p.ticket, null, [ITEM_STATE_TEXT[p.state]]),
+        ticketLine(p.ticket, null, [ITEM_STATE_TEXT[applyingVerb][p.state]]),
       ),
     ),
   );
@@ -272,7 +314,7 @@ function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
       `${repoName(t.repo)}#${t.number}`,
     ),
   ]);
-  const mark = markOf(c.group);
+  const mark = markOfConsult(c);
   return el(
     'div',
     { class: 'cv-head' },
@@ -281,7 +323,11 @@ function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
       role: 'img',
       'aria-label': mark === 'gate' ? 'マージ・許可の確認' : '分身の判断',
     }),
-    el('span', { class: 'cv-kind' }, KIND_WORDS[c.group]),
+    el(
+      'span',
+      { class: 'cv-kind' },
+      c.closed ? '閉じた PR' : KIND_WORDS[c.group],
+    ),
     el(
       'span',
       { class: 'cv-tag' },
@@ -362,24 +408,24 @@ function sendOne(
   };
 }
 
-/** ボタンで答える。チェックを外したチケットは単独の相談にして、残りに 1 件ずつ答える */
-function answerWith(
+/** チェックを外したチケットは単独の相談にして、残りに 1 件ずつ行う（送る直前の確かめは、1 件ごとの send の中） */
+function applyAll(
   c: Consultation,
   deps: ConsultDeps,
-  pick: Escalation['options'][number],
   view: ConsultState,
+  verb: ApplyVerb,
+  send: (t: Ticket) => () => Promise<void>,
 ): void {
   // 送っている最中（数秒）に、もう一度押されても、2 回目は送らない
   if (applying) return;
-  const first = deps.detailOf(c.tickets[0]!);
-  const seen = first?.permit ? permitSignature(first.permit) : undefined;
   const left = c.tickets.filter((t) => view.unchecked.has(t.id));
   if (left.length) deps.leaveOut(left);
   report = undefined;
   const items = c.tickets
     .filter((t) => !view.unchecked.has(t.id))
-    .map((t) => ({ ticket: t, send: sendOne(t, pick, seen, deps) }));
+    .map((t) => ({ ticket: t, send: send(t) }));
   const ticketIds = new Set(items.map((i) => i.ticket.id));
+  applyingVerb = verb;
   applying = items.map((i) => ({ ticket: i.ticket, state: 'waiting' }));
   state = { key: '', unchecked: new Set() };
   deps.redraw();
@@ -390,19 +436,117 @@ function answerWith(
     .then((p) => {
       report = p.every((i) => i.state === 'done')
         ? undefined
-        : { lines: summarizeApply(p), ticketIds };
+        : { lines: summarizeApply(p, verb), ticketIds };
       applying = undefined;
       deps.redraw();
       deps.refresh();
     })
     .catch((e: unknown) => {
       report = {
-        lines: [`答えている途中で止まりました: ${errorText(e)}`],
+        lines: [
+          `${verb === 'tidy' ? '片付けている' : '答えている'}途中で止まりました: ${errorText(e)}`,
+        ],
         ticketIds,
       };
       applying = undefined;
       deps.redraw();
     });
+}
+
+/** ボタンで答える */
+function answerWith(
+  c: Consultation,
+  deps: ConsultDeps,
+  pick: Escalation['options'][number],
+  view: ConsultState,
+): void {
+  const first = deps.detailOf(c.tickets[0]!);
+  const seen = first?.permit ? permitSignature(first.permit) : undefined;
+  applyAll(c, deps, view, 'answer', (t) => sendOne(t, pick, seen, deps));
+}
+
+/**
+ * 閉じた PR の相談の答え（片付け）。確かめてから、1 件ずつ、読み直して行う。
+ * 確認を出してから押すまでに PR が再オープンされていることがあるので、読み直した結果が閉じた PR のままでなければ、
+ * そのチケットは片付けず理由を出す（相談に残る）。片付けは closeTicket / releaseTicket だけで、マージの相談への答えとしては記録しない
+ */
+function tidyWith(
+  c: Consultation,
+  deps: ConsultDeps,
+  action: TidyAction,
+  view: ConsultState,
+): void {
+  const n = c.tickets.filter((t) => !view.unchecked.has(t.id)).length;
+  if (!n || applying) return;
+  if (!window.confirm(n > 1 ? action.confirmMany(n) : action.confirm)) return;
+  applyAll(c, deps, view, 'tidy', (t) => async () => {
+    const read = deps.detailOf(t);
+    if (!read)
+      throw new SkipSend('相談の中身を読めていないので、片付けませんでした');
+    const check = tidyCheck(await deps.reread(t));
+    if (!check.ok) {
+      // 読み直した結果を、記憶に反映する（記憶が閉じた PR のままだと、更新日時が動くまで抜けられない）
+      deps.forget(t);
+      throw new SkipSend(check.reason);
+    }
+    await action.run(t.id);
+    deps.answered(ticketKey(t, read.escalation));
+  });
+}
+
+/** 閉じた PR の相談の答え: 片付けの 3 つ。名前は片付けの操作のまま。打った文の返答が動いているあいだは押せない */
+function tidyAnswers(
+  c: Consultation,
+  deps: ConsultDeps,
+  view: ConsultState,
+): HTMLElement {
+  const n = c.tickets.filter((t) => !view.unchecked.has(t.id)).length;
+  const busy = deps.flow.state().phase.kind !== 'idle' || isApplying();
+  return el(
+    'div',
+    { class: 'cv-confirm-row' },
+    ...TIDY_ACTIONS.map((a) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'cv-confirm',
+          disabled: busy || n === 0,
+          onclick: () => tidyWith(c, deps, a, view),
+        },
+        `${a.label}${c.tickets.length > 1 ? `（${n} 件）` : ''}`,
+      ),
+    ),
+  );
+}
+
+/** 片付けの記憶（開いているか）。描き直しで閉じない */
+const tidyOpen: OpenState = new Map();
+
+/** 単独の相談に、控えめに出す片付け（一覧の行の「…」と同じ 3 つ）。実行中・順番待ち、閉じた Issue には出さない */
+function quietTidy(c: Consultation, deps: ConsultDeps): HTMLElement | null {
+  const t = c.tickets[0]!;
+  // 相談の列にいるのは、本人の返答待ち（実行中・順番待ちではない）のチケットだけ
+  if (c.tickets.length > 1 || !canTidy(t, false)) return null;
+  return rememberedDetails(
+    tidyOpen,
+    c.id,
+    false,
+    { class: 'cv-tidy' },
+    el('summary', { class: 'muted' }, '片付ける'),
+    el(
+      'div',
+      { class: 'cv-tidy-row' },
+      ...TIDY_ACTIONS.map((a) =>
+        tidyButton(a, t.id, {
+          class: 'secondary small',
+          disabled: deps.flow.state().phase.kind !== 'idle' || isApplying(),
+          refresh: deps.refresh,
+          failed: (m) => reportFailure(t.id, `${t.id}: ${m}`, deps.redraw),
+        }),
+      ),
+    ),
+  );
 }
 
 /** ボタンで確定する選択肢ごとの確定のボタン 1 つ。名前は選択肢の文（許可は「許可して続ける」）。打った文の返答が動いているあいだは押せない */
@@ -684,14 +828,72 @@ function gateFrame(gate: {
     : null;
 }
 
+/** 閉じた PR の相談: マージを聞かず、事実を言って、チケットの片付けを答えにする。マージの選択肢・ボタン・枠は出さない */
+function closedView(
+  c: Consultation,
+  deps: ConsultDeps,
+  details: (ConsultDetail | undefined)[],
+  view: ConsultState,
+): HTMLElement {
+  const title = titleOf(c, deps);
+  const bundle = c.tickets.length > 1;
+  const facts = details.map((d, i) => {
+    const pr = closedPrOf(deps.reasonOf(c.tickets[i]!), d);
+    return pr ? { agree: closedPrHeadline(pr) } : undefined;
+  });
+  return el(
+    'section',
+    { class: 'cv judgement' },
+    headLine(c, deps),
+    el('h3', { class: 'cv-title', title }, title),
+    c.why ? el('p', { class: 'cv-why' }, c.why) : null,
+    bundle
+      ? el(
+          'ul',
+          { class: 'consult-tickets' },
+          ...c.tickets.map((t, i) =>
+            ticketLine(
+              t,
+              el(
+                'label',
+                { class: 'consult-check' },
+                el('input', {
+                  type: 'checkbox',
+                  'aria-label': `#${t.number} も片付ける`,
+                  checked: !view.unchecked.has(t.id),
+                  onchange: (e: Event) => {
+                    if ((e.target as HTMLInputElement).checked)
+                      view.unchecked.delete(t.id);
+                    else view.unchecked.add(t.id);
+                    deps.redraw();
+                  },
+                }),
+              ),
+              lineNotes(facts[i], {
+                bundle: true,
+                group: c.group,
+              }),
+            ),
+          ),
+        )
+      : prFacts(details[0], c.tickets[0]!, deps),
+    section('どうしますか？', tidyAnswers(c, deps, view)),
+    bundle ? splitButton(c, deps) : null,
+    // 閉じた PR の相談は、片付けが答えとして出ているので、控えめな片付けは足さない
+  );
+}
+
 export function consultationView(
   c: Consultation | undefined,
   deps: ConsultDeps,
+  /** ホームのカードでは、単独の相談に片付けを控えめに出す（チケットの面には、面の下に片付けがある） */
+  opts: { tidy?: boolean } = {},
 ): HTMLElement | null {
   if (!c) return null;
   const details = c.tickets.map((t) => deps.detailOf(t));
   const first = details[0];
   const view = stateOf(replyTarget(c, deps)?.key ?? c.id);
+  if (c.closed) return closedView(c, deps, details, view);
   const { options, hidden } = offeredOptions(
     first?.parsed.options ?? [],
     first?.permit,
@@ -706,10 +908,10 @@ export function consultationView(
         foot: footButtons(c, deps, view, first, options),
       }
     : { body: [], foot: [] };
-  const framed = markOf(c.group) === 'gate';
+  const framed = markOfConsult(c) === 'gate';
   return el(
     'section',
-    { class: `cv ${markOf(c.group)}` },
+    { class: `cv ${markOfConsult(c)}` },
     headLine(c, deps),
     el('h3', { class: 'cv-title', title }, title),
     c.why ? el('p', { class: 'cv-why' }, c.why) : null,
@@ -718,5 +920,6 @@ export function consultationView(
     backgroundSection(c, details, options),
     framed ? gateFrame(gate) : null,
     c.tickets.length > 1 ? splitButton(c, deps) : null,
+    opts.tidy ? quietTidy(c, deps) : null,
   );
 }

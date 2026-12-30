@@ -638,8 +638,9 @@ export async function landPullRequest(
         'info',
         '返答が選択肢に当てはまらないので、安全な読み方（直す、または再レビュー）にします',
       );
+    // PR を読む前に返すので、PR が開いているか閉じているかは言えない（読み取りを増やさない）
     if (choice === 'close')
-      return { kind: 'done', note: 'PR はマージせず、開いたままです' };
+      return { kind: 'done', note: 'PR はマージしていません' };
     if (choice === 'fix')
       return {
         kind: 'fix',

@@ -2,6 +2,7 @@ import type { KindDef } from '../shared/definitions';
 import { askGroupOf, type AskGroup } from '../shared/ask-group';
 import type { PullRequest, Ticket } from '../shared/types';
 import { AUTO_WAIT_TEXT, type AutoWait } from './ci-wait';
+import { CLOSED_PR_ASK } from './closed-pr';
 import { stationNoun } from './home';
 import type { Phase } from './run-state';
 
@@ -19,6 +20,8 @@ export interface StatusInput {
   pullRequests: PullRequest[];
   /** いまの相談の印の reason。無い、または相談がまだ読めていないときは undefined */
   askReason: string | undefined;
+  /** 閉じた PR のマージ確認か（closed-pr.ts の closedPrOf が決める） */
+  closedPr?: boolean;
   /** 本人の答えを投稿したが、実行が動いていない（面は相談を隠している） */
   answered: boolean;
   /** いま定義されている種類。省くと既定 */
@@ -87,7 +90,9 @@ export function ticketStatus(i: StatusInput): string {
   if (waiting && i.answered) return `${positionSentence(i)}${pr}`;
   const ask = waiting
     ? i.askReason
-      ? ASK[askGroupOf(i.askReason)]
+      ? i.closedPr
+        ? CLOSED_PR_ASK
+        : ASK[askGroupOf(i.askReason)]
       : ''
     : NOTHING_TO_ASK;
   return `${positionSentence(i)}${pr}${ask}`;
