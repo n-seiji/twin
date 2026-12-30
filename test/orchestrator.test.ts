@@ -644,6 +644,17 @@ describe('runTicket', () => {
       expect(calls[1]?.guard.readOnly).toBe(true);
     });
 
+    it('成果のコメントの本文の最後に、リポジトリ名が付かない', async () => {
+      const g = fakeGitHub();
+      const { agent } = scriptedAgent([
+        advance('課題の本文\n- 最後の箇条書き'),
+      ]);
+      await run(g.gh, agent);
+      const body = g.comments.find((c) => c.body.includes('twin:stage'))!.body;
+      expect(body).toContain('- 最後の箇条書き\n\n<sub>🤖');
+      expect(body).not.toContain('me/app');
+    });
+
     it('判断コメントは ③ で選択肢があるときと、notable のときだけ書く', async () => {
       const g = fakeGitHub();
       const { agent } = scriptedAgent([
