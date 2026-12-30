@@ -123,7 +123,7 @@ export function mountTickets(
         escalation.marker?.attrs.reason,
       ),
   });
-  const { askOf, detailOf, loadHeadlines, loadDetails } = loader;
+  const { askOf, detailOf, loadDetails } = loader;
 
   // 画面を開いているあいだだけ覚える、あとでとまとめから外したもの
   let queueMemory = EMPTY_MEMORY;
@@ -402,7 +402,6 @@ export function mountTickets(
         if (view === 'tickets') void renderPane();
       }
       drawList();
-      loadHeadlines();
       loadDetails();
       if (reviewAtStart && selected) {
         reviewAtStart = false;

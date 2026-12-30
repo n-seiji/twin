@@ -328,8 +328,6 @@ export interface CoreRpc {
   /** auth を渡すと、優先度が未設定のチケットを背景で補完する（4.8） */
   listTickets(auth?: AuthCredentials): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
-  /** いまの相談の要約（相談が無ければ見出しは空）。Issue のコメントだけを読む */
-  ticketAsk(id: string): Promise<TicketAsk>;
   /** 直近 7 日の logs から、そのチケットの実行の記録（最後の 500 件） */
   runLog(id: string): Promise<RunEvent[]>;
   /** 「PR を見る」のための、作業ブランチの変更（ベースとの merge base から）。失敗は例外ではなく、種類つきのエラーで返る */
@@ -487,8 +485,6 @@ export interface TwinApi {
   ): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
   getTicket(id: string): Promise<TicketDetail>;
-  /** いまの相談の要約（相談が無ければ見出しは空）。ホームの「あなたの番」用 */
-  ticketAsk(id: string): Promise<TicketAsk>;
   /** 再起動後も実行の記録を見せるため、logs から読み戻す */
   runLog(id: string): Promise<RunEvent[]>;
   /** 「PR を見る」のための、作業ブランチの変更。失敗は例外ではなく、種類つきのエラーで返る。中身はエージェントが書いたコードそのまま */

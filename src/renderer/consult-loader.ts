@@ -6,16 +6,19 @@ import type {
 } from '../shared/types';
 import type { ConsultDetail } from './consultation-send';
 import { currentEscalation, parseEscalation } from './escalation-view';
+import { escalationAsk } from '../shared/escalation';
 import { errorText } from './dom';
-import { headlineDue, needsOwner } from './home';
+import { needsOwner } from './home';
 
 /**
- * 判断待ちの相談の、見出しとおすすめ（一覧のあとで 1 件ずつ）と、カードに出す中身（背景、選択肢、確認のコメント）を読む。
- * 詳細を読まないと分からないので、判断待ちのものだけ読む。課題ごとに、更新日時が同じあいだは読み直さない
- * （更新日時が変われば別の相談として扱う）。getTicket は PR や checks まで読むので、並べて呼ばず 1 件ずつ
+ * 判断待ちの相談の、見出しとおすすめと、カードに出す中身（背景、選択肢、確認のコメント）を、getTicket 1 回で読む。
+ * 見出しは詳細のコメントから作る（同じコメントをもう 1 度読まない）。判断待ちのものだけ読み、課題ごとに、
+ * 更新日時が同じあいだは読み直さない（更新日時が変われば別の相談として扱う）。
+ * getTicket は 1 件で gh を何度も起こし、GitHub の同時接続にも限りがあるので、同時に読むのは 3 件まで。全部は同時にしない
  */
 
 const DETAIL_RETRY_MS = 5 * 60_000;
+const DETAIL_CONCURRENCY = 3;
 
 export interface ConsultLoaderDeps {
   tickets: () => Ticket[];
@@ -35,25 +38,63 @@ export interface ConsultLoader {
   errorOf(t: Ticket): string | undefined;
   /** 読み直す相談の記憶を先に捨てる（一覧の更新日時が同じあいだは読み直さないため） */
   forget(t: Ticket): void;
-  loadHeadlines(): void;
   loadDetails(): void;
 }
 
 export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
-  const asks = new Map<string, { updatedAt: string; ask: TicketAsk }>();
-  const headlinesLoading = new Set<string>();
-  // 読めなかった課題は、5 分は読みに行かない（読めない課題を、一覧を読み直すたびに試さない）
-  const headlineFailures = new Map<string, number>();
+  const asks = new Map<string, TicketAsk>();
   const details = new Map<string, ConsultDetail & { updatedAt: string }>();
   const detailFailures = new Map<string, { at: number; message: string }>();
+  // 読み始める前のものも含む（一覧を読み直すたびに、同じ課題を並べ直さない）
   const detailsLoading = new Set<string>();
-  let detailChain: Promise<unknown> = Promise.resolve();
+  const queue: Ticket[] = [];
+  let running = 0;
 
   // 更新日時が変わって読み直しているあいだは、前の相談のまま組分けする（読み終わるまで行が別の組へ跳ばないように）
-  const askOf = (t: Ticket): TicketAsk | undefined => asks.get(t.id)?.ask;
+  const askOf = (t: Ticket): TicketAsk | undefined => asks.get(t.id);
   const detailOf = (t: Ticket): ConsultDetail | undefined => {
     const d = details.get(t.id);
     return d?.updatedAt === t.updatedAt ? d : undefined;
+  };
+
+  const read = (t: Ticket): Promise<void> =>
+    window.twin
+      .getTicket(t.id)
+      .then((d) => {
+        asks.set(t.id, escalationAsk(d.comments) ?? { headline: '' });
+        const escalation = currentEscalation(d.comments);
+        if (!escalation) throw new Error('相談のコメントがありません');
+        detailFailures.delete(t.id);
+        deps.loaded(t, escalation);
+        details.set(t.id, {
+          updatedAt: t.updatedAt,
+          escalation,
+          parsed: parseEscalation(escalation.body),
+          pullRequests: d.pullRequests,
+          permit: d.permit,
+          operations: d.operations,
+          canOpenPullRequest: d.canOpenPullRequest,
+        });
+        deps.changed();
+      })
+      // 読めなくても、その相談は中身なしで 1 件ずつ出る（まとめない）。理由はカードに出し、ログにも残す
+      .catch((e: unknown) => {
+        console.error(`[twin] 相談の中身を読めませんでした: ${t.id}`, e);
+        detailFailures.set(t.id, { at: Date.now(), message: errorText(e) });
+        deps.changed();
+      })
+      .finally(() => detailsLoading.delete(t.id));
+
+  const pump = (): void => {
+    while (running < DETAIL_CONCURRENCY) {
+      const t = queue.shift();
+      if (!t) return;
+      running++;
+      void read(t).finally(() => {
+        running--;
+        pump();
+      });
+    }
   };
 
   return {
@@ -64,34 +105,6 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
     forget(t) {
       details.delete(t.id);
       detailFailures.delete(t.id);
-    },
-    loadHeadlines() {
-      for (const t of deps.tickets()) {
-        const key = `${t.id}@${t.updatedAt}`;
-        if (
-          headlinesLoading.has(key) ||
-          !headlineDue(
-            t,
-            asks.get(t.id)?.updatedAt,
-            headlineFailures.get(t.id),
-            Date.now(),
-          )
-        )
-          continue;
-        headlinesLoading.add(key);
-        void window.twin
-          .ticketAsk(t.id)
-          .then(
-            (ask) => {
-              headlineFailures.delete(t.id);
-              asks.set(t.id, { updatedAt: t.updatedAt, ask });
-              deps.changed();
-            },
-            // 見出しが無くても、行は題だけで使える
-            () => headlineFailures.set(t.id, Date.now()),
-          )
-          .finally(() => headlinesLoading.delete(key));
-      }
     },
     loadDetails() {
       for (const t of deps.tickets()) {
@@ -105,37 +118,9 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
         )
           continue;
         detailsLoading.add(t.id);
-        detailChain = detailChain.then(() =>
-          window.twin
-            .getTicket(t.id)
-            .then((d) => {
-              const escalation = currentEscalation(d.comments);
-              if (!escalation) throw new Error('相談のコメントがありません');
-              detailFailures.delete(t.id);
-              deps.loaded(t, escalation);
-              details.set(t.id, {
-                updatedAt: t.updatedAt,
-                escalation,
-                parsed: parseEscalation(escalation.body),
-                pullRequests: d.pullRequests,
-                permit: d.permit,
-                operations: d.operations,
-                canOpenPullRequest: d.canOpenPullRequest,
-              });
-              deps.changed();
-            })
-            // 読めなくても、その相談は中身なしで 1 件ずつ出る（まとめない）。理由はカードに出し、ログにも残す
-            .catch((e: unknown) => {
-              console.error(`[twin] 相談の中身を読めませんでした: ${t.id}`, e);
-              detailFailures.set(t.id, {
-                at: Date.now(),
-                message: errorText(e),
-              });
-              deps.changed();
-            })
-            .finally(() => detailsLoading.delete(t.id)),
-        );
+        queue.push(t);
       }
+      pump();
     },
   };
 }
