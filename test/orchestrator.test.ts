@@ -553,6 +553,23 @@ describe('runTicket', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('動いている途中で月の上限を下げたら、次の段階の前に止まる', async () => {
+    const g = fakeGitHub();
+    const lower = () => {
+      const c = home.loadConfig();
+      home.saveConfig({
+        ...c,
+        claude: { ...c.claude, monthly_budget_usd: 0 },
+      });
+    };
+    const { agent, calls } = scriptedAgent([
+      () => (lower(), { output: advance('a') }),
+      advance('b'),
+    ]);
+    expect(await run(g.gh, agent)).toBe('budget');
+    expect(calls).toHaveLength(1);
+  });
+
   it('予算を超えていたら動かさない', async () => {
     const g = fakeGitHub();
     home.appendJsonl('runs.jsonl', {
