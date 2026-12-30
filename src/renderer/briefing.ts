@@ -1,6 +1,7 @@
 import type { ChatSegment } from '../shared/chat';
 import type { Ticket } from '../shared/types';
 import type { Consultation } from './consultation-queue';
+import { closedPrHeadline } from './closed-pr';
 import { stageLabel, stationName, stationNoun } from './home';
 import {
   buildTicketList,
@@ -114,7 +115,11 @@ function ownerSentences(
 ): Piece[] {
   if (!rows.length) return [];
   const ticket = head?.tickets[0];
-  const headline = ticket && ctx.askOf(ticket)?.headline;
+  const closed = ticket && ctx.closedPrOf?.(ticket);
+  const headline =
+    closed !== undefined
+      ? closedPrHeadline({ number: closed })
+      : ticket && ctx.askOf(ticket)?.headline;
   const which = ticket
     ? [
         ref(ticket),

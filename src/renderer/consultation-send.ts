@@ -125,16 +125,35 @@ export interface LineFacts {
   background?: string;
 }
 
-/** 確認が見せている PR。見てほしいものの URL に合う PR、無ければ開いている PR が 1 つだけのとき、それ */
+/**
+ * 着地の確認が「見てほしいもの」に置く URL は PR の files（または commits）画面で、PR の URL そのものではない。
+ * 末尾の画面名と、クエリ・ハッシュを外して突き合わせる（外さないと、本番の確認はどれも一致しない）
+ */
+const prBase = (url: string): string =>
+  url
+    .replace(/[?#].*$/, '')
+    .replace(/\/(files|commits)(\/.*)?$/, '')
+    .replace(/\/$/, '');
+
+/** 確認が指している PR（見てほしいものの URL に合うもの）。合わなければ undefined。「開いている PR が 1 つだけなら」の代わりは使わない */
+export function linkedPullRequestOf(
+  d: Pick<ConsultDetail, 'parsed' | 'pullRequests'>,
+): PullRequest | undefined {
+  return d.pullRequests.find((p) =>
+    d.parsed.lookAt.some((l) => prBase(l.url) === prBase(p.url)),
+  );
+}
+
+/**
+ * 確認が見せている PR。指している PR が開いていればそれ、無ければ開いている PR が 1 つだけのときそれ、無ければ指している PR。
+ * 指している PR が閉じ、同じブランチに作り直した PR が開いているとき、core が着地で見るのは開いている方なので、画面もそちらを言う
+ */
 export function pullRequestOf(d: ConsultDetail): PullRequest | undefined {
-  const linked = d.pullRequests.find((p) =>
-    d.parsed.lookAt.some((l) => l.url === p.url),
-  );
-  if (linked) return linked;
-  const open = d.pullRequests.filter(
-    (p) => p.state === 'open' || p.state === 'draft',
-  );
-  return open.length === 1 ? open[0] : undefined;
+  const linked = linkedPullRequestOf(d);
+  const isOpen = (p: PullRequest) => p.state === 'open' || p.state === 'draft';
+  if (linked && isOpen(linked)) return linked;
+  const open = d.pullRequests.filter(isOpen);
+  return open.length === 1 ? open[0] : linked;
 }
 
 export function lineFacts(

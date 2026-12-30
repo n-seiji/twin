@@ -526,3 +526,54 @@ describe('pinFirst: 渡す途中の相談を先頭に固定する', () => {
     expect(pinFirst(q, 'z', keyOf)).toBe(q);
   });
 });
+
+describe('buildQueue: 閉じた PR の確認', () => {
+  const closed = (n: number, over: Partial<Ticket> = {}) =>
+    entry(n, { ...ask('merge'), closedPr: true }, over);
+
+  it('閉じた PR のものは、おすすめが無くても 1 つにまとめる（件数も数える）', () => {
+    const noRec = [opt(1, 'マージする'), opt(2, 'マージしない')];
+    const q = buildQueue(
+      [
+        entry(1, { ...ask('merge', noRec), closedPr: true }),
+        entry(2, { ...ask('merge', noRec), closedPr: true }),
+      ],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1, 2]]);
+    expect(q[0]!.closed).toBe(true);
+  });
+
+  it('閉じた PR のものと、開いている PR のマージ確認は、同じまとまりに入れない', () => {
+    const q = buildQueue(
+      [closed(1), entry(2, ask('merge')), closed(3), entry(4, ask('merge'))],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q).map((n) => n.toSorted())).toEqual(
+      expect.arrayContaining([
+        [1, 3],
+        [2, 4],
+      ]),
+    );
+    expect(q).toHaveLength(2);
+    expect(q.find((c) => c.tickets.some((t) => t.number === 2))!.closed).toBe(
+      false,
+    );
+  });
+
+  it('merge と merge_head の閉じた PR は、まとめてよい（どちらも同じ状態）', () => {
+    const q = buildQueue(
+      [closed(1), entry(2, { ...ask('merge_head'), closedPr: true })],
+      EMPTY_MEMORY,
+    );
+    expect(numbers(q)).toEqual([[1, 2]]);
+  });
+
+  it('種類が違えば、まとめない（今のマージ確認と同じ）', () => {
+    const q = buildQueue(
+      [closed(1, { kind: 'docs' }), closed(2, { kind: 'bug' })],
+      EMPTY_MEMORY,
+    );
+    expect(q).toHaveLength(2);
+  });
+});

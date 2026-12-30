@@ -1094,6 +1094,22 @@ button.conv-status-owner:hover:not(:disabled) {
   border-top: 1px solid var(--hair);
 }
 
+.cv-tidy {
+  margin: 12px 0 0;
+  font-size: 12px;
+}
+
+.cv-tidy summary {
+  cursor: pointer;
+}
+
+.cv-tidy-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .cv-split {
   margin: 12px 0 0;
 }

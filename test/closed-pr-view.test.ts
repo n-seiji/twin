@@ -1,0 +1,233 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { closedPrOf } from '../src/renderer/closed-pr';
+import { createConsultLoader } from '../src/renderer/consult-loader';
+import * as cv from '../src/renderer/consult-view';
+import { createReplyFlow } from '../src/renderer/reply-flow';
+
+// DOM の無い環境で、閉じた PR の相談の画面の動き（ボタン、送る直前の読み直し、読み直しの記憶）だけを確かめる最小の偽の DOM
+class N {
+  children: N[] = [];
+  className = '';
+  attrs: Record<string, string> = {};
+  ls: Record<string, (e: unknown) => void> = {};
+  open = false;
+  _t = '';
+  constructor(public tag: string) {}
+  append(...c: N[]) {
+    this.children.push(...c);
+  }
+  replaceChildren() {
+    this.children = [];
+  }
+  setAttribute(k: string, v: string) {
+    this.attrs[k] = v;
+  }
+  addEventListener(k: string, f: (e: unknown) => void) {
+    this.ls[k] = f;
+  }
+  get textContent(): string {
+    return this._t + this.children.map((c) => c.textContent).join('');
+  }
+  set textContent(v: string) {
+    this._t = v;
+  }
+  set disabled(v: boolean) {
+    if (v) this.attrs.disabled = '';
+    else delete this.attrs.disabled;
+  }
+  all(f: (n: N) => boolean): N[] {
+    return [
+      ...(f(this) ? [this] : []),
+      ...this.children.flatMap((c) => c.all(f)),
+    ];
+  }
+  click() {
+    if (!('disabled' in this.attrs)) this.ls.click?.({ target: this });
+  }
+}
+
+const pr = (n: number, state: string) =>
+  ({
+    repo: 'me/app',
+    number: n,
+    title: `p${n}`,
+    url: `https://github.com/me/app/pull/${n}`,
+    state,
+    body: '',
+    additions: n,
+    deletions: 1,
+    changedFiles: 1,
+    checks: 'none',
+    updatedAt: 'x',
+  }) as never;
+const body = [
+  '**PR をマージしてよいか**',
+  '#### 質問',
+  'q',
+  '#### 選択肢',
+  '1. マージする',
+  '   - 選ぶと: x',
+  '#### 見てほしいもの',
+  '- [t](https://github.com/me/app/pull/14/files)',
+].join('\n');
+const esc = {
+  id: 5,
+  author: 'o',
+  body,
+  url: '',
+  createdAt: '2026-12-01T00:00:00Z',
+  byTwin: true,
+  marker: { kind: 'escalation', attrs: { reason: 'merge' } },
+  thumbsUp: 0,
+  thumbsDown: 0,
+} as never;
+const tk = (n: number) =>
+  ({
+    id: `me/app#${n}`,
+    repo: 'me/app',
+    number: n,
+    title: `t${n}`,
+    state: 'open',
+    stage: 'review',
+    route: ['problem', 'review', 'done'],
+    needsHuman: true,
+    updatedAt: 'u',
+    labels: [],
+    url: '',
+    body: '',
+  }) as never;
+
+// oxlint-disable-next-line typescript/no-explicit-any
+let api: any;
+const tick = async () => {
+  for (let i = 0; i < 60; i++) await Promise.resolve();
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  api = {
+    closeTicket: vi.fn(async () => ({})),
+    releaseTicket: vi.fn(async () => ({})),
+    getTicket: vi.fn(),
+  };
+  vi.stubGlobal('document', {
+    createElement: (t: string) => new N(t),
+    createTextNode: (s: string) => {
+      const n = new N('#');
+      n._t = s;
+      return n;
+    },
+  });
+  vi.stubGlobal('window', {
+    twin: api,
+    confirm: () => true,
+    alert: vi.fn(),
+  });
+});
+
+const setup = async (prState: () => string) => {
+  const t = tk(13);
+  api.getTicket.mockImplementation(async () => ({
+    ticket: t,
+    comments: [esc],
+    pullRequests: [pr(14, prState())],
+  }));
+  const loader = createConsultLoader({
+    tickets: () => [t],
+    runState: () => ({ active: [], last: {} }) as never,
+    changed() {},
+    loaded() {},
+  });
+  loader.loadDetails();
+  await tick();
+  await tick();
+  const forget = vi.fn((x: never) => loader.forget(x));
+  const flow = createReplyFlow(
+    {
+      interpretReply: vi.fn(async () => ({
+        kind: 'direction',
+        interpretationId: 'i',
+        understood: '直す',
+      })),
+      sendTypedReply: vi.fn(async () => ({})),
+      cancelTypedReply: vi.fn(async () => {}),
+      askTwin: vi.fn(),
+    } as never,
+    { isShown: () => true, later() {}, reload() {}, answered: vi.fn() },
+  );
+  const deps = {
+    detailOf: loader.detailOf,
+    headlineOf: () => undefined,
+    reasonOf: () => 'merge',
+    open() {},
+    leaveOut: vi.fn(),
+    redraw() {},
+    answered: vi.fn(),
+    reread: (x: { id: string }) => api.getTicket(x.id),
+    errorOf: () => undefined,
+    refresh: () => loader.loadDetails(),
+    forget,
+    flow,
+    openReview() {},
+  } as never as cv.ConsultDeps;
+  const c = () =>
+    ({
+      id: t.id,
+      tickets: [t],
+      group: 'merge',
+      closed: closedPrOf('merge', loader.detailOf(t)) !== undefined,
+      why: '',
+      deferred: false,
+    }) as never;
+  const view = () =>
+    cv.consultationView(c(), deps, { tidy: true }) as never as N;
+  return { deps, forget, view, flow, loader, t };
+};
+const btn = (v: N, s: string) =>
+  v.all((n) => n.tag === 'button' && n.textContent.includes(s))[0]!;
+
+it('再オープンで片付けを断ったら、読み直しの記憶を捨てて、次は開いた PR のマージ確認として出る', async () => {
+  let st = 'closed';
+  const h = await setup(() => st);
+  st = 'open';
+  btn(h.view(), '完了にして').click();
+  await tick();
+  await tick();
+  await tick();
+  expect(api.closeTicket).not.toHaveBeenCalled();
+  expect(h.forget).toHaveBeenCalledWith(h.t);
+  expect(
+    h.view().all((n) => n.className === 'cv-title')[0]!.textContent,
+  ).not.toContain('閉じられています');
+});
+
+it('片付けの結果と進み具合は、答えたとは言わず、片付けたと言う', async () => {
+  let st = 'closed';
+  const h = await setup(() => st);
+  api.closeTicket.mockImplementation(() => new Promise(() => {}));
+  btn(h.view(), '完了にして').click();
+  await tick();
+  expect(cv.applyingView()?.textContent).toContain('片付けています');
+  expect(cv.applyingView()?.textContent).not.toContain('答え');
+  st = 'open';
+});
+
+it('返答を数えているあいだは、控えめな片付けも押せない', async () => {
+  const h = await setup(() => 'open');
+  const t = h.t;
+  const target = cv.replyTarget(
+    {
+      id: 'x',
+      tickets: [t],
+      group: 'merge',
+      closed: false,
+      why: '',
+      deferred: false,
+    } as never,
+    h.deps,
+  )!;
+  await h.flow.submit('2. 直して', target, { place: 'home' });
+  expect(h.flow.state().phase.kind).toBe('countdown');
+  const v = h.view();
+  expect('disabled' in btn(v, 'やらないで').attrs).toBe(true);
+});

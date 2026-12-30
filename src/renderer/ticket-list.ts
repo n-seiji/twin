@@ -2,6 +2,7 @@ import type { KindDef } from '../shared/definitions';
 import { askGroupOf } from '../shared/ask-group';
 import type { RunState, Ticket, TicketAsk } from '../shared/types';
 import { AUTO_WAIT_TEXT, type AutoWait } from './ci-wait';
+import { closedPrHeadline } from './closed-pr';
 import {
   ASK_GROUPS,
   agoLabel,
@@ -81,6 +82,8 @@ export interface ListGroup {
 
 export interface ListContext extends StateContext {
   askOf: (t: Ticket) => TicketAsk | undefined;
+  /** 閉じた PR のマージ確認なら、その PR の番号（closed-pr.ts の closedPrOf。詳細を読めていなければ undefined） */
+  closedPrOf?: (t: Ticket) => number | undefined;
   /** CI の結果や、マージできるかの判定を待って止まっているチケット（待っているもの別） */
   autoWaiting: ReadonlyMap<string, AutoWait>;
   now: number;
@@ -102,6 +105,8 @@ function lineOf(t: Ticket, state: RowState, ctx: ListContext): string {
     case 'queued':
       return QUEUED_TEXT;
     case 'owner': {
+      const closed = ctx.closedPrOf?.(t);
+      if (closed !== undefined) return closedPrHeadline({ number: closed });
       const ask = ctx.askOf(t);
       return (
         ask?.headline ||

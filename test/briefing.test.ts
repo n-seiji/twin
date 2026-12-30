@@ -66,6 +66,7 @@ const head = (...tickets: Ticket[]): Consultation => ({
   id: tickets.map((x) => x.id).join(' '),
   tickets,
   group: 'stuck',
+  closed: false,
   why: '',
   deferred: false,
 });
@@ -310,5 +311,18 @@ describe('briefingOf: 全体', () => {
     ];
     const text = say(tickets, ctx({ running: ['me/app#31'] }));
     expect(text).not.toMatch(/implementation|twin:|needs|stage\//);
+  });
+});
+
+describe('briefingOf: 閉じた PR の相談', () => {
+  it('先頭の相談が閉じた PR のときは、マージの見出しでなく事実を言う', () => {
+    const tk = owner(13);
+    const c: ListContext = {
+      ...ctx({ headlines: { 13: 'PR #14 をマージしてよいか' } }),
+      closedPrOf: () => 14,
+    };
+    const text = say([tk], c, head(tk));
+    expect(text).toContain('PR #14 は閉じられています');
+    expect(text).not.toContain('マージしてよいか');
   });
 });

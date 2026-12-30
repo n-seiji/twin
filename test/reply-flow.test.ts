@@ -3,6 +3,7 @@ import type { ChatMessage } from '../src/shared/chat';
 import type { ReplyInterpretation } from '../src/shared/reply';
 import {
   BUNDLE_LINE,
+  CLOSED_PR_LINE,
   CANCELED_LINE,
   COUNTDOWN_REFUSAL,
   COUNTDOWN_SECONDS,
@@ -691,5 +692,34 @@ describe('元が別の所に残る文（「PR を見る」の指摘）は、入�
     await flow.submit('2. 指摘', target, HOME);
     await flow.cancel();
     expect(flow.draft(target.key)).toBe('2. 指摘');
+  });
+});
+
+describe('閉じた PR の相談に打った文', () => {
+  const closedTarget: ReplyTarget = {
+    ...target,
+    closedPr: { optionTexts: ['マージする', 'マージしないで終える'] },
+  };
+
+  it.each(['1', '１', '2.', '1. マージする', 'マージする', 'マージする。'])(
+    '選択肢を選ぶ文（%s）は、マージの返答として送らず、案内だけを返してモデルを呼ばない',
+    async (text) => {
+      const { api, flow, lines } = setup();
+      await flow.submit(text, closedTarget, HOME);
+      expect(api.interpretReply).not.toHaveBeenCalled();
+      expect(api.sendTypedReply).not.toHaveBeenCalled();
+      expect(api.askTwin).not.toHaveBeenCalled();
+      expect(lines().at(-1)).toBe(`assistant:${CLOSED_PR_LINE}`);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.sendTypedReply).not.toHaveBeenCalled();
+    },
+  );
+
+  it('それ以外の文は、分身への質問として送り、固定の案内は出さない', async () => {
+    const { api, flow, lines } = setup();
+    await flow.submit('この PR はなぜ閉じたの？', closedTarget, HOME);
+    expect(api.interpretReply).not.toHaveBeenCalled();
+    expect(api.askTwin).toHaveBeenCalledTimes(1);
+    expect(lines().join('\n')).not.toContain(CLOSED_PR_LINE);
   });
 });

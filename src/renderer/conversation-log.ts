@@ -26,6 +26,8 @@ export interface ReplyTarget {
   consultationId: number;
   /** 2 件以上をまとめた相談。文では答えを選ばせない */
   bundle: boolean;
+  /** 閉じた PR について聞いている相談。打った文は、マージの返答として振り分けない。optionTexts は、残っている（選べない）選択肢の文 */
+  closedPr?: { optionTexts: string[] };
   title: string;
   mark: Mark;
 }

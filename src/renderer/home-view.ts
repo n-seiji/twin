@@ -331,7 +331,7 @@ export function mountHome(
       : entries.length;
     const shown = applying
       ? applyingView()
-      : consultationView(current, args.consult);
+      : consultationView(current, args.consult, { tidy: true });
     const top = scroll.scrollTop;
     const end = entries.at(-1);
     clear(

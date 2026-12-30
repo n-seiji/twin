@@ -1,11 +1,12 @@
-import { clear, el, errorText } from './dom';
+import { clear, el } from './dom';
 import type { Stage } from '../shared/types';
 import { UNQUEUE_LABEL, STOP_LABEL } from './run-state';
 import { stationName } from './home';
 import { currentKinds } from './kinds';
 import { markEl, stageMarks, type Mark } from './stage-mark';
 import type { ListGroup, ListRow, RunAction } from './ticket-list';
-import { TIDY_ACTIONS, canTidy, type TidyAction } from './ticket-tidy';
+import { TIDY_ACTIONS, canTidy } from './ticket-tidy';
+import { tidyButton } from './tidy-button';
 
 /** チケットの一覧（全チケットを、状態ごとの組に分けた行）の描画。値は必ず textContent で入れる。行の操作は、行の右の小さなメニューに置く */
 
@@ -71,26 +72,6 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     if (menuFor && e.key === 'Escape') closeMenu();
   });
 
-  const tidyItem = (row: ListRow, action: TidyAction) => {
-    const button = el(
-      'button',
-      {
-        type: 'button',
-        class: 'tl-menu-item',
-        role: 'menuitem',
-        onclick: () => {
-          closeMenu();
-          if (!window.confirm(action.confirm)) return;
-          action.run(row.ticket.id).then(deps.refresh, (e: unknown) => {
-            window.alert(errorText(e));
-          });
-        },
-      },
-      action.label,
-    );
-    return button;
-  };
-
   const menu = (row: ListRow): HTMLElement => {
     const t = row.ticket;
     const active = row.state === 'running' || row.state === 'queued';
@@ -120,7 +101,16 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
           )
         : null,
       canTidy(t, active) ? el('hr', {}) : null,
-      ...(canTidy(t, active) ? TIDY_ACTIONS.map((a) => tidyItem(row, a)) : []),
+      ...(canTidy(t, active)
+        ? TIDY_ACTIONS.map((a) =>
+            tidyButton(a, t.id, {
+              class: 'tl-menu-item',
+              role: 'menuitem',
+              pressed: closeMenu,
+              refresh: deps.refresh,
+            }),
+          )
+        : []),
     );
   };
 

@@ -212,6 +212,35 @@ describe('buildTicketList: 状態の 1 行', () => {
   });
 });
 
+describe('buildTicketList: 閉じた PR の相談の副題', () => {
+  it('閉じた PR のマージ確認は、事実を言う。あなたの番のまま数える', () => {
+    const tk = t(1, 'review', { needsHuman: true });
+    const c: ListContext = {
+      ...ctx({
+        ask: () => ({ headline: 'PR #14 をマージしてよいか', reason: 'merge' }),
+      }),
+      closedPrOf: () => 14,
+    };
+    const rows = buildTicketList([tk], c);
+    expect(rows[0]!.id).toBe('owner');
+    expect(rows[0]!.rows[0]!.line).toBe('PR #14 は閉じられています');
+    expect(countsOf([tk], c).owner).toBe(1);
+  });
+
+  it('閉じた PR と分からなければ、今の見出しのまま', () => {
+    const tk = t(1, 'review', { needsHuman: true });
+    const c: ListContext = {
+      ...ctx({
+        ask: () => ({ headline: 'PR #14 をマージしてよいか', reason: 'merge' }),
+      }),
+      closedPrOf: () => undefined,
+    };
+    expect(buildTicketList([tk], c)[0]!.rows[0]!.line).toBe(
+      'PR #14 をマージしてよいか',
+    );
+  });
+});
+
 describe('buildTicketList: 行の操作', () => {
   const run = (tk: Ticket, c = ctx()) =>
     buildTicketList([tk], c)[0]!.rows[0]!.run;

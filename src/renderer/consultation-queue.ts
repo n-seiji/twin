@@ -28,6 +28,8 @@ export interface QueueAsk {
   options?: AskOption[];
   /** ガードが止めた操作の生のコマンド（許可の確認だけ） */
   blocked?: string;
+  /** 閉じた PR のマージ確認（closed-pr.ts の closedPrOf が決める） */
+  closedPr?: boolean;
 }
 
 export interface QueueEntry {
@@ -41,6 +43,8 @@ export interface Consultation {
   id: string;
   tickets: Ticket[];
   group: AskGroup;
+  /** 閉じた PR のマージ確認のまとまり。マージを聞くのではなく、チケットの片付けを聞く */
+  closed: boolean;
   /** まとまりの共通の選択肢。読めていなければ undefined */
   options?: AskOption[];
   /** 列のこの位置にいる理由。画面に出す */
@@ -105,10 +109,13 @@ const markIndex = (marks: Mark[], t: Ticket): number =>
  * まとめない: 相談を読めていない、reason が無い、reason がまとめてよい側でない（REASON_POLICY。文面をモデルが書くもの）、
  * おすすめが無い、おすすめが貼る欄を要る案、許可の確認で止めた操作を読めていない。
  * （貼る欄や書く欄が要る案は、まとめた相談では選べないだけで、まとめることは妨げない。例: マージの確認の「直してほしい点を書く」）
+ * 閉じた PR のマージ確認は、選択肢（マージ）を出さず片付けを聞くので、選択肢やおすすめに関わらず、種類が同じなら 1 つにまとめる。
+ * 開いている PR のマージ確認とは、鍵が違うので同じまとまりに入らない。
  * 戻り値は、まとめてよいもの同士なら同じになる鍵。まとめない場合は undefined
  */
 export function bundleKey(e: QueueEntry): string | undefined {
   const { ask, ticket } = e;
+  if (ask?.closedPr) return JSON.stringify(['closed-pr', ticket.kind ?? null]);
   if (!ask?.reason || !isBundlableReason(ask.reason) || !ask.options?.length)
     return undefined;
   const recommended = ask.options.find((o) => o.recommended);
@@ -150,6 +157,7 @@ const WHY_PRIORITY = [
 interface Draft {
   tickets: Ticket[];
   group: AskGroup;
+  closed: boolean;
   options?: AskOption[];
   /** あとでにした順の番号。にしていなければ -1 */
   deferredAt: number;
@@ -235,6 +243,7 @@ export function buildQueue(
     const draft: Draft = {
       tickets: [e.ticket],
       group: askGroupOf(e.ask?.reason),
+      closed: e.ask?.closedPr === true,
       options: e.ask?.options,
       deferredAt: deferIdx,
       since,
@@ -252,6 +261,7 @@ export function buildQueue(
     // まとめて答えるときの順（1 件ずつ実行されるので、先に答えたものが先に動く）も、優先度の高い順
     tickets: d.tickets.toSorted(byPriority),
     group: d.group,
+    closed: d.closed,
     options: d.options,
     why: whyBefore(d, drafts, i),
     deferred: d.deferredAt >= 0,

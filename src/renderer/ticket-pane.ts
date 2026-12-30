@@ -10,6 +10,7 @@ import type { TicketPriority } from '../shared/priority';
 import { kindMark } from './kind-mark';
 import { priorityLine } from './priority-view';
 import { askGroupOf } from '../shared/ask-group';
+import { closedPrOf } from './closed-pr';
 import { commentBody, pullRequestSection } from './body-view';
 import {
   applyingView,
@@ -26,7 +27,8 @@ import { entryViews, type ConversationDeps } from './conversation-view';
 import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
 import { answeredFor, stationName } from './home';
 import { currentMark, markEl, stageMarks } from './stage-mark';
-import { TIDY_ACTIONS, canTidy, type TidyAction } from './ticket-tidy';
+import { TIDY_ACTIONS, canTidy } from './ticket-tidy';
+import { tidyButton } from './tidy-button';
 import { ticketLabel, type RowState } from './ticket-list';
 import { currentKinds } from './kinds';
 import { commentAuthorLabel, shortTime, summarizeJourney } from './journey';
@@ -46,34 +48,15 @@ import { ticketStatus } from './ticket-status';
 const KIND_CHANGE_CONFIRM =
   '種類を変えると、段階を組み直して進め直します。変えますか？';
 
-/** 片付けの操作 1 つ。確かめてから行い、失敗したら理由を出す。成功したら読み直す */
-function tidyButton(action: TidyAction, ticketId: string, refresh: () => void) {
-  const button = el(
-    'button',
-    {
-      type: 'button',
-      class: 'secondary small',
-      onclick: () => {
-        if (!window.confirm(action.confirm)) return;
-        button.disabled = true;
-        action.run(ticketId).then(refresh, (e: unknown) => {
-          button.disabled = false;
-          window.alert(errorText(e));
-        });
-      },
-    },
-    action.label,
-  );
-  return button;
-}
-
 /** 閉じる 2 つと、任せるのをやめる（面の「閉じる」は面を閉じるだけ） */
 function tidySection(t: Ticket, running: boolean, refresh: () => void) {
   if (!canTidy(t, running)) return null;
   return el(
     'section',
     { class: 'pane-tidy' },
-    ...TIDY_ACTIONS.map((a) => tidyButton(a, t.id, refresh)),
+    ...TIDY_ACTIONS.map((a) =>
+      tidyButton(a, t.id, { class: 'secondary small', refresh }),
+    ),
   );
 }
 
@@ -324,6 +307,7 @@ function consultSection(
     id: t.id,
     tickets: [t],
     group: askGroupOf(reason),
+    closed: closedPrOf(reason, read) !== undefined,
     why: '',
     deferred: false,
   };
@@ -367,6 +351,8 @@ function paneHead(
   runNote: HTMLElement,
   /** 本人の答えを渡した後で、まだ実行が始まっていない（相談は隠している） */
   answered: boolean,
+  /** 閉じた PR のマージ確認に答えているところ */
+  closedPr: boolean,
 ): HTMLElement {
   const { detail } = args;
   const running = args.phase !== undefined;
@@ -404,6 +390,7 @@ function paneHead(
         pullRequests: detail.pullRequests,
         askReason: currentEscalation(detail.comments)?.marker?.attrs.reason,
         answered,
+        closedPr,
         kinds: currentKinds(),
       }),
     ),
@@ -417,6 +404,8 @@ function paneBody(
   record: HTMLElement,
   consult: HTMLElement | undefined,
   prsInConsult: boolean,
+  /** 閉じた PR の相談は、片付けを答えとして出しているので、面の下の片付けは出さない */
+  tidyAsAnswer: boolean,
 ): HTMLElement {
   const { detail, openState } = args;
   const t = detail.ticket;
@@ -460,7 +449,9 @@ function paneBody(
           el('ol', { class: 'comments' }, ...detail.comments.map(commentItem)),
         )
       : null,
-    tidySection(t, args.phase !== undefined, args.refresh),
+    tidyAsAnswer
+      ? null
+      : tidySection(t, args.phase !== undefined, args.refresh),
   );
 }
 
@@ -527,12 +518,18 @@ export function ticketPane(args: PaneArgs): Pane {
         : null;
     },
   });
-  const group = askGroupOf(escalation?.marker?.attrs.reason);
+  const reason = escalation?.marker?.attrs.reason;
+  const group = askGroupOf(reason);
+  const closedPr =
+    answering &&
+    Boolean(escalation) &&
+    closedPrOf(reason, readConsult(detail, escalation!)) !== undefined;
   const body = paneBody(
     args,
     record.root,
     consult?.node,
     Boolean(consult) && showsPullRequests(group),
+    closedPr,
   );
 
   return {
@@ -544,6 +541,7 @@ export function ticketPane(args: PaneArgs): Pane {
         running ? stopButton : runButton,
         runNote,
         waitingForOwner && answered,
+        closedPr,
       ),
       body,
       consult?.foot,
