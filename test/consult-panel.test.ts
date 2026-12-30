@@ -168,6 +168,7 @@ describe('panelApplies: どの相談を事前の検討に回すか', () => {
       'merge_to_base',
       'external_send',
       'request_cap',
+      'spec_approval',
     ])
       expect(panelApplies(r, undefined, undefined)).toBe(false);
     expect(

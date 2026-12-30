@@ -120,6 +120,11 @@ describe('手順', () => {
     expect(widenKind('refactor', 'review', routes, kinds)).toBeUndefined();
   });
 
+  it('仕様の段階が要る戻りは、既定の feature（仕様を含む唯一の種類）へ広げる', () => {
+    expect(feature.route).toContain('spec');
+    expect(widenKind('refactor', 'spec', routes, kinds)).toBe('feature');
+  });
+
   it('変更を作らない種類から広げるときは、コードを変える種類のうち、いちばん長い手順へ（名前でなく changes で決まる）', () => {
     expect(widenKind('research', 'implementation', routes, kinds)).toBe(
       'feature',

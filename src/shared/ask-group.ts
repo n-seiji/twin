@@ -70,6 +70,8 @@ export const REASON_POLICY = {
   max_turns: 'never',
   no_route: 'never',
   investigation_widen: 'never',
+  // 仕様の承認。文面は固定だが、1 件ごとに仕様の中身が違う
+  spec_approval: 'never',
   // PR をアプリが作れなかった。1 件ごとに、GitHub のエラーが違う
   pr_failed: 'never',
   // 本人が閉じた PR がある。新しい PR は作らず、再オープンか方針かを本人が決める

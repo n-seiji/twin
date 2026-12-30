@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentRunOptions } from '../src/core/agent';
 import { TwinHome } from '../src/core/home';
 import { KeyedLock } from '../src/core/keyed-lock';
+import { PROFILE_UPDATE_MARK } from '../src/core/profile-feedback';
 import type { GhApi } from '../src/core/tracker';
 import {
   advance,
@@ -100,6 +101,9 @@ function ticket(
     const { agent } = scriptedAgent(steps);
     let first = true;
     return async (opts: AgentRunOptions) => {
+      // profile の更新案の呼び出し（実行の始め）は、実装役の最初の呼び出しではない
+      if (opts.noTools && opts.prompt.includes(PROFILE_UPDATE_MARK))
+        return agent(opts);
       if (first) {
         first = false;
         started();

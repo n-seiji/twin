@@ -13,11 +13,19 @@ import {
   appAnswer,
   approve,
   fakeExec,
-  fakeGitHub,
+  NO_SPEC_WORKFLOW,
+  fakeGitHub as baseFakeGitHub,
   fakeWorkspaces,
   scriptedAgent,
   type Script,
 } from './helpers';
+
+/** この台本は、仕様を含まない feature の手順で走る */
+const fakeGitHub = () => {
+  const g = baseFakeGitHub();
+  g.setWorkflow(NO_SPEC_WORKFLOW);
+  return g;
+};
 import type { RunEvent } from '../src/shared/types';
 
 let home: TwinHome;

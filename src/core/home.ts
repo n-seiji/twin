@@ -101,6 +101,20 @@ export class TwinHome {
     });
   }
 
+  /** 行を読んで、変えたものを一時ファイルに書いてから置き換える（書き換えの途中で壊れないように） */
+  rewriteJsonl<T>(name: string, change: (rows: T[]) => T[]): void {
+    const file = this.file(name);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(
+      tmp,
+      change(this.readJsonl<T>(name))
+        .map((r) => JSON.stringify(r) + '\n')
+        .join(''),
+      { mode: 0o600 },
+    );
+    fs.renameSync(tmp, file);
+  }
+
   readJsonl<T>(name: string): T[] {
     try {
       return fs

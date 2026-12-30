@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_ROUTES,
+  STAGES,
   branchName,
   belongsToTicket,
   kindFromLabels,
+  labelDefs,
   labelsForKind,
   labelsForStage,
   marker,
@@ -18,6 +20,12 @@ import {
 } from '../src/core/domain';
 
 describe('ステージとラベル', () => {
+  it('仕様の段階は選択と実装のあいだにあり、ラベルがある', () => {
+    expect(STAGES.indexOf('spec')).toBe(STAGES.indexOf('selection') + 1);
+    expect(STAGES.indexOf('implementation')).toBe(STAGES.indexOf('spec') + 1);
+    expect(labelDefs([]).map((l) => l.name)).toContain('twin:spec');
+  });
+
   it('ラベルからステージを求める。無ければ problem', () => {
     expect(stageFromLabels(['twin', 'twin:selection'])).toBe('selection');
     expect(stageFromLabels(['twin'])).toBe('problem');
@@ -169,6 +177,7 @@ describe('種類と手順（route）', () => {
     expect(skippedStages(DEFAULT_ROUTES.bug)).toEqual([
       'solutions',
       'selection',
+      'spec',
     ]);
     expect(skippedStages(DEFAULT_ROUTES.feature)).toEqual([]);
   });

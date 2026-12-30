@@ -5,6 +5,7 @@ import {
   disagreementEscalation,
   maxTurnsEscalation,
   reviewerEscalation,
+  specApprovalEscalation,
   uncertainEscalation,
   wontdoEscalation,
 } from '../src/core/escalation-fallbacks';
@@ -208,6 +209,7 @@ describe('どのフォールバックも、勧める案とその理由か、勧�
     maxTurns: maxTurnsEscalation('implementation', 60),
     disagreement: disagreementEscalation('review', 3, '指摘'),
     reviewer: reviewerEscalation('review', '指摘'),
+    specApproval: specApprovalEscalation('指摘'),
   };
   for (const [name, e] of Object.entries(all))
     it(name, () => {
@@ -376,5 +378,24 @@ describe('止めた操作の説明は、200 文字で切った表示ではなく
   it('許可できる操作の宛先は、受け入れた URL のホストから決める', () => {
     const e = blockedEscalation('implementation', [{ op }], out(), true);
     expect(e.question).toMatch(/github\.com\.evil\.example に/);
+  });
+});
+
+describe('specApprovalEscalation（仕様の承認の相談）', () => {
+  const e = specApprovalEscalation('基準が曖昧');
+
+  it('選択肢は固定で、承認する・直してほしい（指摘を書く）・やめる の順', () => {
+    expect(e.options.map((o) => o.label)).toEqual([
+      '承認する',
+      '直してほしい',
+      'やめる',
+    ]);
+    expect(e.options[1]?.needs_input).toBe(true);
+    expect(e.options[1]?.input_hint?.trim()).toBeTruthy();
+  });
+
+  it('AI レビュアーの指摘を背景に含み、勧める案は無い（AI が決められなかった仕様なので）', () => {
+    expect(e.background).toContain('基準が曖昧');
+    expect(e.recommended).toBeUndefined();
   });
 });

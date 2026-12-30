@@ -30,6 +30,7 @@ describe('stageMarks（チケットの面の段階の線）', () => {
       'passed',
       'passed',
       'passed',
+      'passed',
       'working',
       'todo',
       'todo',
@@ -54,11 +55,12 @@ describe('stageMarks（チケットの面の段階の線）', () => {
   });
 
   it('完了したチケットは、手順のすべてが済み', () => {
-    expect(marks(t('done'), 'finished')).toEqual(Array(7).fill('passed'));
+    expect(marks(t('done'), 'finished')).toEqual(Array(8).fill('passed'));
   });
 
   it('完了前に閉じたものは、いまの段階までを済みにして、あとは中空のまま', () => {
     expect(marks(t('review', { state: 'closed' }), 'finished')).toEqual([
+      'passed',
       'passed',
       'passed',
       'passed',

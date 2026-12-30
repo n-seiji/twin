@@ -12,6 +12,7 @@ export const STAGE_ORDER: readonly Stage[] = [
   'problem',
   'solutions',
   'selection',
+  'spec',
   'implementation',
   'review',
   'report',

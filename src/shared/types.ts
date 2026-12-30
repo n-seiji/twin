@@ -114,6 +114,7 @@ export type Stage =
   | 'problem'
   | 'solutions'
   | 'selection'
+  | 'spec'
   | 'implementation'
   | 'review'
   | 'report'
@@ -124,6 +125,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   problem: '課題',
   solutions: '解決策',
   selection: '選択',
+  spec: '仕様',
   implementation: '実装',
   review: 'レビュー',
   report: '共有',

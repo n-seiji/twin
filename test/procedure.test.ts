@@ -12,12 +12,13 @@ const stops = (line: { cells: { stage: string; stops: boolean }[] }) =>
   line.cells.filter((c) => c.stops).map((c) => c.stage);
 
 describe('手順（repo ごとの、種類ごとの段階）', () => {
-  it('既定の手順なら、4 つの種類が機能・バグ・記載の修正・調査の順に並び、段階は 7 つ', () => {
+  it('既定の手順なら、4 つの種類が機能・バグ・記載の修正・調査の順に並び、段階は 8 つ', () => {
     const p = buildProcedure([ok('a/one')]);
     expect(p.stations).toEqual([
       'problem',
       'solutions',
       'selection',
+      'spec',
       'implementation',
       'review',
       'report',
@@ -33,7 +34,7 @@ describe('手順（repo ごとの、種類ごとの段階）', () => {
     ]);
     expect(stops(block.lines[3]!)).toEqual(['problem', 'report', 'done']);
     // どの行も、段階の列は同じ（止まらない段階は stops: false で残る）
-    expect(block.lines.every((l) => l.cells.length === 7)).toBe(true);
+    expect(block.lines.every((l) => l.cells.length === 8)).toBe(true);
   });
 
   it('WORKFLOW.md で上書きした手順を、その repo の行にそのまま出す', () => {
@@ -68,6 +69,7 @@ describe('手順（repo ごとの、種類ごとの段階）', () => {
     expect(through(3)).toEqual([
       'solutions',
       'selection',
+      'spec',
       'implementation',
       'review',
     ]);

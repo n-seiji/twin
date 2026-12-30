@@ -4,6 +4,7 @@ import type {
   StageOutput,
   TriageOutput,
 } from '../src/core/prompts';
+import { PROFILE_UPDATE_MARK } from '../src/core/profile-feedback';
 import type { GhApi } from '../src/core/tracker';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -46,6 +47,16 @@ export const headAt = (sha: string) => ({
   ref: BRANCH,
   repo: { full_name: 'me/app' },
 });
+
+/**
+ * 仕様の段階を含まない feature の手順を指す WORKFLOW.md。既定の feature は仕様を含むので、
+ * ③ から ④ へ直接進む台本の既存のテストには、`g.setWorkflow(NO_SPEC_WORKFLOW)` で明示して渡す
+ */
+export const NO_SPEC_WORKFLOW = `---
+routes:
+  feature: [problem, solutions, selection, implementation, review, report]
+---
+`;
 
 /** GitHub の Issue 1 件（と、その作業ブランチの PR）を真似る */
 export function fakeGitHub() {
@@ -349,9 +360,28 @@ export type Script =
     })
   | (StageOutput | ReviewOutput | TriageOutput);
 
-export function scriptedAgent(script: Script[]) {
+/**
+ * 台本どおりに答えるエージェント。profile の更新案の呼び出し（道具なしの 1 回）は、段階の台本を消費せず、calls にも入れず、
+ * profileCalls に残す。既定は失敗を返す（台本に無い呼び出し）。更新案を返したいテストは、profile に答えを渡す
+ */
+export function scriptedAgent(
+  script: Script[],
+  opts: { profile?: (o: AgentRunOptions) => Partial<AgentRunResult> } = {},
+) {
   const calls: AgentRunOptions[] = [];
+  const profileCalls: AgentRunOptions[] = [];
   const agent = async (o: AgentRunOptions): Promise<AgentRunResult> => {
+    if (o.noTools && o.prompt.includes(PROFILE_UPDATE_MARK)) {
+      profileCalls.push(o);
+      return {
+        ok: Boolean(opts.profile),
+        error: opts.profile ? undefined : 'profile の更新案は台本に無い',
+        costUsd: 0,
+        turns: 1,
+        blocked: [],
+        ...opts.profile?.(o),
+      };
+    }
     calls.push(o);
     const next = script.shift();
     if (!next)
@@ -365,7 +395,7 @@ export function scriptedAgent(script: Script[]) {
     const r = typeof next === 'function' ? next(o) : { output: next };
     return { ok: true, costUsd: 0.01, turns: 1, blocked: [], ...r };
   };
-  return { agent, calls };
+  return { agent, calls, profileCalls };
 }
 
 export const advance = (

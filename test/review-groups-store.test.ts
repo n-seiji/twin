@@ -141,3 +141,66 @@ describe('state/review-groups.jsonl は、チケットごとに最新の 1 行�
     expect(env.home.readJsonl('state/review-groups.jsonl')).toHaveLength(1);
   });
 });
+
+describe('仕様のゲートのレビュアー（gate spec）', () => {
+  const base = {
+    ticket: { id: 'me/app#1', title: 't', body: 'b' } as never,
+    comments: [],
+    workspace: '/w',
+    baseBranch: 'main',
+  };
+
+  it('受け入れ基準が判定できる形か、タスクが基準を覆うかを見て、迷えば本人に聞くよう求める', () => {
+    const p = reviewerPrompt({ ...base, gate: 'spec' });
+    expect(p).toContain('仕様の判定');
+    expect(p).toContain('迷えば');
+    expect(p).toContain('escalate');
+    expect(p).toContain('profile');
+    expect(p).not.toContain('review_groups');
+  });
+
+  it('判定は approve / revise / escalate だけ（選び直しは無い）。review_groups も人が見るべきかも求めない', () => {
+    const s = reviewSchema('spec');
+    expect((s.properties as Record<string, any>).verdict.enum).toEqual([
+      'approve',
+      'revise',
+      'escalate',
+    ]);
+    expect(s.required).toEqual(['verdict', 'findings_markdown']);
+  });
+});
+
+describe('⑤ の受け入れ基準の照合', () => {
+  const base = {
+    ticket: { id: 'me/app#1', title: 't', body: 'b' } as never,
+    comments: [],
+    workspace: '/w',
+    baseBranch: 'main',
+  };
+  const spec = {
+    acceptance_criteria: [
+      {
+        id: 'AC-1',
+        condition: 'Given A, When B, Then C',
+        verification: 'pnpm test',
+      },
+    ],
+    tasks: [],
+  };
+
+  it('承認済みの仕様があるときだけ、基準ごとの判定（acceptance）を求める', () => {
+    expect(reviewSchema('review').required).not.toContain('acceptance');
+    const s = reviewSchema('review', true);
+    expect(s.required).toContain('acceptance');
+    const items = (s.properties as Record<string, any>).acceptance.items;
+    expect(items.properties.result.enum).toEqual([
+      'met',
+      'not_met',
+      'unverifiable',
+    ]);
+    expect(reviewerPrompt({ ...base, gate: 'review', spec })).toContain('AC-1');
+    expect(reviewerPrompt({ ...base, gate: 'review' })).not.toContain(
+      'acceptance',
+    );
+  });
+});

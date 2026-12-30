@@ -36,6 +36,8 @@ export const GATED_LABELS: readonly string[] = [
   PR_REOPENED_LABEL,
   MAX_TURNS_RERUN_LABEL,
   '機能として進める',
+  // 仕様の承認。選ぶと実装が始まる
+  '承認する',
 ];
 
 export type ReplyRule =
@@ -131,6 +133,11 @@ export const REPLY_POLICY = {
     options: 'fixed',
     text: ['報告だけで終える'],
     button: ['機能として進める'],
+  },
+  spec_approval: {
+    options: 'fixed',
+    text: ['直してほしい', 'やめる'],
+    button: ['承認する'],
   },
   pr_failed: { options: 'fixed', text: [WRITE], button: [PR_RETRY_LABEL] },
   pr_closed: { options: 'fixed', text: [WRITE], button: [PR_REOPENED_LABEL] },
@@ -276,6 +283,10 @@ export const DIRECTION_POLICY = {
   investigation_widen: {
     unclear: WIDEN_NO_DIRECTION,
     why: '広がるのは、アプリで「機能として進める」を選んだ記録があるときだけ。「報告だけで終える」は報告に進む。ほかの返答は、文を読まずにもう一度聞く（orchestrator の chosenFor）',
+  },
+  spec_approval: {
+    option: '直してほしい',
+    why: '承認して実装に進むのは、アプリで「承認する」を選んだ記録があるときだけ（orchestrator の仕様の承認）。選ばない文は、承認でもやめるでもなく、仕様を直す指示として渡す',
   },
   pr_failed: {
     option: WRITE,

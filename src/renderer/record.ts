@@ -45,7 +45,9 @@ function stationOf(c: TicketComment): Stage | undefined {
   if (kind === 'stage' && attrs.stage && order(attrs.stage as Stage) >= 0)
     return attrs.stage as Stage;
   if (kind === 'review')
-    return attrs.gate === 'selection' ? 'selection' : 'review';
+    return attrs.gate === 'selection' || attrs.gate === 'spec'
+      ? attrs.gate
+      : 'review';
   return undefined;
 }
 

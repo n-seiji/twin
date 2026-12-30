@@ -57,9 +57,10 @@ describe('stationRecords', () => {
       'problem',
       'solutions',
       'selection',
+      'spec',
       'implementation',
     ]);
-    expect(r.map((x) => x.current)).toEqual([false, false, false, true]);
+    expect(r.map((x) => x.current)).toEqual([false, false, false, false, true]);
   });
 
   it('終わったチケットは、手順の全部が通った段階で、いまの段階は無い', () => {
@@ -68,6 +69,7 @@ describe('stationRecords', () => {
       'problem',
       'solutions',
       'selection',
+      'spec',
       'implementation',
       'review',
       'report',
@@ -132,6 +134,40 @@ describe('stationRecords', () => {
     const by = (s: Stage) => r.find((x) => x.stage === s)!;
     expect(by('review').outcome).toBe('AI レビュー: 承認');
     expect(by('selection').outcome).toBe('AI レビュー: 要修正');
+  });
+
+  it('仕様のコメントの成果の 1 行は、読み戻し用の JSON ではなく、成果の文になる', () => {
+    const r = stationRecords(
+      ticket('implementation'),
+      [
+        comment(
+          'stage',
+          { stage: 'spec', outcome: 'advance' },
+          '<!-- twin:spec-detail %7B%22a%22%3A1%7D -->\n### 仕様\n\nキーワード検索を足す仕様にした\n\n#### 受け入れ基準\n| ID | 条件 |',
+        ),
+      ],
+      [],
+    );
+    expect(r.find((x) => x.stage === 'spec')!.outcome).toBe(
+      'キーワード検索を足す仕様にした',
+    );
+  });
+
+  it('仕様のゲートの AI レビューは、仕様の段階に付く', () => {
+    const r = stationRecords(
+      ticket('implementation'),
+      [
+        comment(
+          'review',
+          { gate: 'spec', verdict: 'approve' },
+          '### AI レビュー',
+        ),
+      ],
+      [],
+    );
+    expect(r.find((x) => x.stage === 'spec')!.outcome).toBe(
+      'AI レビュー: 承認',
+    );
   });
 
   it('実行の記録は、段階ごとに分ける。同じ段階に戻ってきた分も、1 つの段階にまとめる', () => {

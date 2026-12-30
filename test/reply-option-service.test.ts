@@ -9,6 +9,7 @@ import type { RunEvent, RunState } from '../src/shared/types';
 import {
   advance,
   approve,
+  NO_SPEC_WORKFLOW,
   fakeGitHub,
   fakeWorkspaces,
   scriptedAgent,
@@ -71,6 +72,7 @@ describe('disagreement: アプリの答えで、指摘の回数を数え直す',
   const asked = async () => {
     env.setAutonomy('supervised');
     const g = env.gitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.issue.labels = [
       { name: 'twin' },
       { name: 'twin:kind/feature' },
@@ -144,6 +146,7 @@ describe('review_gap: アプリの答えで、レビューを飛ばして報告�
   it('ボタンで「変更を捨てて調査として報告する」を選ぶと、結果共有に進む', async () => {
     env.setAutonomy('supervised');
     const g = env.gitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.setWorkflow('---\nroutes:\n  bug: [problem, report, done]\n---\n');
     g.issue.labels = [
       { name: 'twin' },
@@ -169,6 +172,7 @@ describe('investigation_widen: アプリの答えで、調査を機能に広げ�
   it('ボタンで「機能として進める」を選ぶと、広げる', async () => {
     env.setAutonomy('supervised');
     const g = env.gitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.issue.labels = [
       { name: 'twin' },
       { name: 'twin:kind/investigation' },
@@ -222,6 +226,7 @@ describe('PR の確認: アプリの答えで、PR を作り直す・閉じた P
 
   it('「PR を作れなかった」に、ボタンで「もう一度試す」と答えると、実装をやり直さず PR を作る', async () => {
     const g = env.gitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.state.branchAhead = 1;
     g.state.createErrors = Array.from({ length: 2 }, () => 'HTTP 403');
     expect(await runFirst(g)).toBe('escalated');
@@ -244,6 +249,7 @@ describe('PR の確認: アプリの答えで、PR を作り直す・閉じた P
 
   it('「閉じた PR がある」に、書いた方針（answerTicket）で答えると、実装をやり直す', async () => {
     const g = env.gitHub();
+    g.setWorkflow(NO_SPEC_WORKFLOW);
     g.state.branchAhead = 1;
     g.openPull({ number: 5, state: 'closed' });
     expect(await runFirst(g)).toBe('escalated');
