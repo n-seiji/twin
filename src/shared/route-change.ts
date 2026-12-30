@@ -158,25 +158,25 @@ export const commitTargetLine = (
 
 /** 外れるステージごとの、本人に見せる文。コードの動き（orchestrator、landing）に合わせてある */
 const REMOVED: Partial<Record<Stage, string>> = {
-  problem: '課題の深掘り（①）をしなくなります。',
-  solutions: '解決策の検討（②）をしなくなります。',
-  selection: '解決策の選択の AI レビュー（③）をしなくなります。',
-  spec: '仕様（受け入れ基準とタスク）の作成と承認をしなくなります。実装は受け入れ基準なしで始まり、AI レビュー（⑤）での受け入れ基準の照合は、すでに仕様が承認されているチケットだけになります。',
-  report: '結果共有（⑥）をしなくなります。',
+  problem: '課題の深掘りをしなくなります。',
+  solutions: '解決策の検討をしなくなります。',
+  selection: '解決策の選択の AI レビューをしなくなります。',
+  spec: '仕様（受け入れ基準とタスク）の作成と承認をしなくなります。実装は受け入れ基準なしで始まり、AI レビューでの受け入れ基準の照合は、すでに仕様が承認されているチケットだけになります。',
+  report: '結果共有をしなくなります。',
 };
 
 const ADDED: Partial<Record<Stage, string>> = {
-  problem: '課題の深掘り（①）が入ります。',
-  solutions: '解決策の検討（②）が入ります。',
-  selection: '解決策の選択の AI レビュー（③）が入ります。',
+  problem: '課題の深掘りが入ります。',
+  solutions: '解決策の検討が入ります。',
+  selection: '解決策の選択の AI レビューが入ります。',
   spec: '仕様（受け入れ基準とタスク）の作成と承認が入ります。実装のあとのレビューで、受け入れ基準ごとに照合します。',
-  implementation: '実装（④）が入ります。実装の変更は AI レビューを通ります。',
-  review: 'AI レビュー（⑤）が入ります。',
-  report: '結果共有（⑥）が入ります。',
+  implementation: '実装が入ります。実装の変更は AI レビューを通ります。',
+  review: '実装の AI レビューが入ります。',
+  report: '結果共有が入ります。',
 };
 
 /**
- * PR のマージの判断（landing）は、結果共有（⑥）の終わりに、手順に実装があるときだけ動く
+ * PR のマージの判断（landing）は、結果共有の終わりに、手順に実装があるときだけ動く
  * （orchestrator の `stage === 'report' && next === 'done' && route.includes('implementation')`）
  */
 const runsMerge = (route: Stage[]): boolean =>
@@ -191,7 +191,7 @@ function reviewRemovedLine(before: Stage[], after: Stage[]): string {
   const atReport = after.includes('report')
     ? `結果共有の段階にいるチケットは、確認なしでそのまま結果共有を終えて完了します${before.includes('implementation') ? '（PR はマージされず、開いたままです）' : ''}。`
     : '結果共有の段階にいるチケットは、実装済みの記録があれば確認が出て、無ければ完了へ進みます。';
-  return `AI レビュー（⑤）をしなくなります。実装またはレビューの段階にいるチケットは、手順にレビューが無いので、続ける前にあなたへ確認が出ます。${atReport}`;
+  return `実装の AI レビューをしなくなります。実装またはレビューの段階にいるチケットは、手順にレビューが無いので、続ける前にあなたへ確認が出ます。${atReport}`;
 }
 
 /**
@@ -225,14 +225,14 @@ export function routeConsequences(
     if (s === 'implementation')
       lines.push(
         runsMerge(before)
-          ? '実装（④）をしなくなります。コードを書く段階が無くなるので、PR のマージの判断（結果共有の終わりに行う）も動きません。'
-          : '実装（④）をしなくなります。コードを書く段階が無くなります。',
+          ? '実装をしなくなります。コードを書く段階が無くなるので、PR のマージの判断（結果共有の終わりに行う）も動きません。'
+          : '実装をしなくなります。コードを書く段階が無くなります。',
       );
     else if (s === 'review') lines.push(reviewRemovedLine(before, after));
     else if (s === 'report')
       lines.push(
         runsMerge(before) && after.includes('implementation')
-          ? '結果共有（⑥）をしなくなります。PR のマージの判断はこの段階の終わりに行うので、分身は PR をマージせず、確認も出しません（PR は開いたままです）。'
+          ? '結果共有をしなくなります。PR のマージの判断はこの段階の終わりに行うので、分身は PR をマージせず、確認も出しません（PR は開いたままです）。'
           : (REMOVED.report as string),
       );
     else lines.push(REMOVED[s] as string);
