@@ -94,6 +94,21 @@ export function newTaskForm(deps: {
     ),
   );
 
+  // 作っている・任せている最中は閉じない（失敗の文が、この欄の中に出る）
+  const closable = () =>
+    root.open && !createButton.disabled && !adoptButton.disabled;
+  // click ではなく pointerdown: 欄の字を選ぶドラッグを外で放しても閉じない
+  document.addEventListener('pointerdown', (e) => {
+    if (closable() && !root.contains(e.target as Node)) root.open = false;
+  });
+  document.addEventListener('keydown', (e) => {
+    // 変換中の Escape は、変換の取り消し
+    if (e.key !== 'Escape' || e.isComposing || !closable()) return;
+    const hadFocus = root.contains(document.activeElement);
+    root.open = false;
+    if (hadFocus) root.querySelector('summary')?.focus();
+  });
+
   return {
     root,
     /** 読み直しのたびに呼ばれる。選んでいるリポジトリは、まだ一覧にあれば保つ */
