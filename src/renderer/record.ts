@@ -107,6 +107,10 @@ export function stationRecords(
     : stations;
 }
 
+/** 段階の見出しを押して開くと、出るものがあるか。いまの段階は、記録が無くても案内の文が出る */
+export const hasRecord = (r: StationRecord): boolean =>
+  r.current || r.comments.length > 0 || r.events.length > 0;
+
 /**
  * 段階の記録を開いて描くか。本人に聞いているあいだ、いまの段階では何も動いておらず、相談が大事なことを持つので、畳んで始める。
  * 本人が開いたら、その選び（openState の true）を覚える

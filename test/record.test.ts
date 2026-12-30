@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stationOpen, stationRecords } from '../src/renderer/record';
+import { hasRecord, stationOpen, stationRecords } from '../src/renderer/record';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import type {
   RunEvent,
@@ -209,5 +209,30 @@ describe('stationOpen（段階の記録を開いて描くか）', () => {
   it('通った段階は、本人が開いたときだけ開く', () => {
     expect(stationOpen(false, true, undefined)).toBe(false);
     expect(stationOpen(false, false, true)).toBe(true);
+  });
+});
+
+describe('hasRecord（段階の見出しを押して開けるか）', () => {
+  it('コメントも実行の記録も無い、通った段階は開けない', () => {
+    const [passed] = stationRecords(ticket('review'), [], []);
+    expect(hasRecord(passed!)).toBe(false);
+  });
+
+  it('コメントか実行の記録がある、通った段階は開ける', () => {
+    const t = ticket('review');
+    const [withComment] = stationRecords(
+      t,
+      [comment('stage', { stage: 'problem' }, '課題を書いた')],
+      [],
+    );
+    const [withEvent] = stationRecords(t, [], [ev('problem', '調べた')]);
+    expect(hasRecord(withComment!)).toBe(true);
+    expect(hasRecord(withEvent!)).toBe(true);
+  });
+
+  it('いまの段階は、記録が無くても案内の文が出るので開ける', () => {
+    const current = stationRecords(ticket('review'), [], []).at(-1);
+    expect(current?.current).toBe(true);
+    expect(hasRecord(current!)).toBe(true);
   });
 });
