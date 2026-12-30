@@ -101,6 +101,7 @@ const api: TwinApi = {
   removeMcp: (name) => ipcRenderer.invoke('twin:removeMcp', name),
   loginMcp: (name) => ipcRenderer.invoke('twin:loginMcp', name),
   speak: (text) => ipcRenderer.invoke('twin:speak', text),
+  transcribe: (samples) => ipcRenderer.invoke('twin:transcribe', samples),
 };
 
 contextBridge.exposeInMainWorld('twin', api);

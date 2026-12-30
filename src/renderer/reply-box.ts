@@ -1,5 +1,10 @@
 import { el } from './dom';
 import { statusSlot } from './conversation-view';
+import {
+  createDictation,
+  startMicrophone,
+  type DictationState,
+} from './dictation';
 import type { Place, ReplyFlow, ReplyTarget } from './reply-flow';
 
 /**
@@ -54,12 +59,24 @@ export function replyBox(
     el('kbd', { 'aria-hidden': 'true' }, '↵'),
   );
   const later = el('button', { type: 'button', class: 'link' }, 'あとで');
+  // 声の入力（R-33）。押して録り、もう一度押すか 20 秒で止めて、文字にして欄に入れる
+  const mic = el(
+    'button',
+    { type: 'button', class: 'voice-toggle', 'aria-pressed': 'false' },
+    '声で入力',
+  );
+  const micNote = el('p', {
+    class: 'dictation-note',
+    role: 'status',
+    hidden: true,
+  });
   const chips = el('div', { class: 'chat-examples', hidden: true });
   const form = el(
     'form',
     { class: 'chat-form' },
     chips,
-    el('div', { class: 'chat-ask' }, input, later, send),
+    el('div', { class: 'chat-ask' }, input, mic, later, send),
+    micNote,
   );
   // 受け取った内容と、数える行と「取り消す」は、この入力の真上に出す（スクロールする会話の中には入れない）
   const slot = statusSlot(flow, place);
@@ -115,7 +132,8 @@ export function replyBox(
   const stop = flow.subscribe((change) => {
     if (change === 'phase') syncBusy();
     if (change === 'draft') syncInput();
-    // 画面から外れた欄は、聞くのをやめる
+    // 画面から外れた欄は、録音を捨てて（マイクを手放して）、聞くのをやめる
+    dictation.check();
     if (!root.isConnected && connectedOnce) stop();
     else connectedOnce ||= root.isConnected;
   });
@@ -134,6 +152,35 @@ export function replyBox(
     void submit();
   });
   later.addEventListener('click', () => postpone?.());
+
+  const MIC_LABEL = {
+    idle: '声で入力',
+    starting: '声で入力',
+    recording: '止める',
+    working: '声で入力',
+  };
+  const showDictation = ({ phase, note }: DictationState) => {
+    mic.textContent = MIC_LABEL[phase];
+    mic.setAttribute('aria-pressed', String(phase === 'recording'));
+    mic.disabled = phase === 'starting' || phase === 'working';
+    micNote.textContent = note;
+    micNote.hidden = !note;
+  };
+  const dictation = createDictation({
+    start: startMicrophone,
+    target: () => ({ connected: root.isConnected, key: draftId }),
+    transcribe: (samples) => window.twin.transcribe(samples),
+    // カーソルの位置に入れる（選んでいる文字は置き換える）。欄を触っていなければ末尾
+    insert(text) {
+      // 欄が使い回されて別の相談に付け替えられていても、いまの相談の下書きから組む
+      syncInput();
+      input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+      flow.setDraft(draftId, input.value);
+      input.focus();
+    },
+    change: showDictation,
+  });
+  mic.addEventListener('click', () => void dictation.toggle());
   syncBusy();
 
   return {
@@ -146,6 +193,7 @@ export function replyBox(
       if (loaded) flow.carryDraft('', draftId);
       slot.follow(draftId);
       syncInput();
+      dictation.check();
       postpone = next.later;
       later.hidden = !next.later || scope.kind === 'none';
       input.placeholder =

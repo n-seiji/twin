@@ -8,7 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { resolve, urlOf } from 'chibi-runtime';
 
 // 読み込み側（chibi-runtime の base）が探す並び: <dir>/<モデル名>/<ファイル>
-const NAMES = ['chibi-tts:int4', 'chibi-yomi:int4', 'chibi-yomi:words'];
+const NAMES = [
+  'chibi-tts:int4',
+  'chibi-yomi:int4',
+  'chibi-yomi:words',
+  // 声の入力（R-33）
+  'chibi-asr',
+];
 
 export const VOICE_MODELS_DIR = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
