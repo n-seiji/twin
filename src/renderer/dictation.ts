@@ -43,6 +43,15 @@ export interface DictationDeps {
   change(state: DictationState): void;
 }
 
+/** 録音中・文字起こし中は送れない。送ると、先に打った文だけが出て、あとから文字になった結果が空の欄に残る */
+export const SEND_WAIT_NOTE = '声の入力が終わるまで、送れません';
+
+/** 送ってよいのは、声の入力が何もしていないときだけ。送れないときは、欄の近くに出す 1 行を返す */
+export function sendBlock(phase: DictationPhase): string | undefined {
+  if (phase === 'idle') return undefined;
+  return phase === 'working' ? WORKING_NOTE : SEND_WAIT_NOTE;
+}
+
 export const WORKING_NOTE = '文字にしています…';
 export const NOTHING_HEARD = '聞き取れませんでした';
 export const MIC_LOST = 'マイクが切れました。もう一度押してください';

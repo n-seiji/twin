@@ -5,6 +5,7 @@ import {
   sameTarget,
   type DictationState,
 } from '../src/renderer/dictation';
+import { createReplyFlow } from '../src/renderer/reply-flow';
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
@@ -302,5 +303,117 @@ describe('マイクの失敗の言葉', () => {
       '見つかりません',
     );
     expect(dictationError(new Error('boom'))).toContain('boom');
+  });
+});
+
+describe('声の入力が終わったら、送れる状態に戻る', () => {
+  const flowWith = () => {
+    const interpretReply = vi.fn(async () => {
+      throw new Error('stop here');
+    });
+    const flow = createReplyFlow(
+      {
+        interpretReply,
+        sendTypedReply: vi.fn(),
+        cancelTypedReply: vi.fn(),
+        askTwin: vi.fn(),
+      } as never,
+      { isShown: () => true, later() {}, reload() {}, answered() {} },
+    );
+    return { flow, interpretReply };
+  };
+  const tgt = {
+    key: 'a',
+    ticketId: 't',
+    consultationId: 1,
+    bundle: false,
+    title: '',
+    mark: 'judgement',
+  } as never;
+  const wired = (
+    over: Parameters<typeof setup>[0],
+    flow: ReturnType<typeof flowWith>['flow'],
+  ) => {
+    const token = {};
+    const s = setup(over);
+    const dictation = createDictation(
+      {
+        ...s.deps,
+        change: (st) => flow.setDictating(token, st.phase !== 'idle'),
+      },
+      20_000,
+    );
+    return { ...s, dictation };
+  };
+  const ends: Array<[string, Parameters<typeof setup>[0], boolean]> = [
+    ['成功', {}, true],
+    ['聞き取れなかった', { transcribe: async () => '' }, true],
+    [
+      '文字起こしの失敗',
+      { transcribe: async () => Promise.reject(new Error('x')) },
+      true,
+    ],
+    [
+      '録音の開始に失敗',
+      { start: async () => Promise.reject(new Error('x')) },
+      false,
+    ],
+  ];
+  for (const [name, over, stops] of ends) {
+    it(`${name}: 途中は送れず、終わると送れる`, async () => {
+      const { flow, interpretReply } = flowWith();
+      const { dictation } = wired(over, flow);
+      await dictation.toggle();
+      await flush();
+      if (stops) {
+        await flow.submit('a', tgt, { place: 'home' });
+        expect(interpretReply).toHaveBeenCalledTimes(0);
+        await dictation.toggle();
+      }
+      await flush();
+      await flow.submit('a', tgt, { place: 'home' });
+      expect(interpretReply).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('マイクが切れた', async () => {
+    const { flow, interpretReply } = flowWith();
+    let ended = () => {};
+    const { dictation } = wired(
+      {
+        start: async (onEnded) => {
+          ended = onEnded;
+          return { stop: async () => new Int16Array(1), cancel() {} };
+        },
+      },
+      flow,
+    );
+    await dictation.toggle();
+    ended();
+    await flow.submit('a', tgt, { place: 'home' });
+    expect(interpretReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('20 秒の自動停止', async () => {
+    const { flow, interpretReply } = flowWith();
+    const { dictation } = wired({}, flow);
+    await dictation.toggle();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flow.submit('a', tgt, { place: 'home' });
+    expect(interpretReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('録音中に欄が付け替わる', async () => {
+    const { flow, interpretReply } = flowWith();
+    let key = 'a';
+    const { dictation } = wired(
+      { target: () => ({ connected: true, key }) },
+      flow,
+    );
+    await dictation.toggle();
+    key = 'b';
+    dictation.check();
+    await flow.submit('a', tgt, { place: 'home' });
+    expect(interpretReply).toHaveBeenCalledTimes(1);
   });
 });

@@ -16,7 +16,6 @@ import {
   type RunState,
   type RunStatus,
   type Ticket,
-  type TicketAsk,
   type TicketDetail,
   type TicketKind,
   type TwinConfig,
@@ -37,7 +36,7 @@ import {
   parseTypedReplyRequest,
   type ReplyInterpretation,
 } from '../shared/reply';
-import { escalationAsk, parseEscalation } from '../shared/escalation';
+import { parseEscalation } from '../shared/escalation';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
 import { DefinitionsStore } from './definitions';
@@ -510,15 +509,6 @@ export class TwinService implements CoreRpc {
           consultationId: asked.id,
         };
     }
-  }
-
-  /** ホームに出す、いまの相談の要約。Issue のコメントだけを読む（getTicket は PR や checks まで読むので、チケットの数だけ呼ぶには重い） */
-  async ticketAsk(id: string): Promise<TicketAsk> {
-    const ref = this.ref(id);
-    this.assertRepo(ref.repo);
-    return (
-      escalationAsk(await this.tracker.getComments(ref)) ?? { headline: '' }
-    );
   }
 
   /** 画面を開き直したあとに実行の記録を見せるため、logs から読み戻す（直近 7 日、最後の 500 件） */

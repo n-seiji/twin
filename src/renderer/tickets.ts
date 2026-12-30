@@ -59,6 +59,7 @@ import {
   isRunning,
   phaseOf,
   stoppedBetween,
+  touchedBetween,
 } from './run-state';
 import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
@@ -124,7 +125,7 @@ export function mountTickets(
         escalation.marker?.attrs.reason,
       ),
   });
-  const { askOf, detailOf, loadHeadlines, loadDetails } = loader;
+  const { askOf, detailOf, loadDetails } = loader;
 
   // 画面を開いているあいだだけ覚える、あとでとまとめから外したもの
   let queueMemory = EMPTY_MEMORY;
@@ -347,7 +348,7 @@ export function mountTickets(
   const listStatus = el('span', { class: 'muted' });
   const newTask = newTaskForm({
     refresh: () => renderList(),
-    start: (id) => startRun(id),
+    start: (id) => resumeRun(id),
     open: (id) => openTicket(id),
   });
 
@@ -405,7 +406,6 @@ export function mountTickets(
         if (view === 'tickets') void renderPane();
       }
       drawList();
-      loadHeadlines();
       loadDetails();
       if (reviewAtStart && selected) {
         reviewAtStart = false;
@@ -503,11 +503,15 @@ export function mountTickets(
     kinds: currentKinds(),
   });
 
+  // 始める・止めるの失敗。記録の「その他」は畳まれていて見えないので、ボタンの横に出す
+  const runErrors = new Map<string, string>();
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
   const runNoteText = (id: string) => {
     const phase = phaseOf(runState, id);
     if (phase === 'running') return '実行中…';
     if (phase === 'queued') return QUEUED_TEXT;
+    const failed = runErrors.get(id);
+    if (failed) return failed;
     if (ciGaveUp.has(id))
       return AUTO_WAIT_TEXT[autoWaitOf(runState.last[id]) ?? 'ci'].giveUp;
     const status = runState.last[id];
@@ -772,12 +776,16 @@ export function mountTickets(
   const startRun = (id: string) => {
     ciWatches.delete(id);
     ciGaveUp.delete(id);
-    events.set(id, []);
+    runErrors.delete(id);
+    // 動いている・順番待ちなら core が断る。断られる前に、いま見ている記録を消さない
+    if (!isActive(runState, id)) events.set(id, []);
     return window.twin.runTicket(id);
   };
 
-  /** 始める、止めるの失敗を、そのチケットの実行の記録に出す（握りつぶさない） */
+  /** 始める、止めるの失敗を、実行の記録と「始める」の横の 1 行に出す（記録の「その他」は畳まれて見えない。握りつぶさない） */
   const showRunError = (id: string, e: unknown) => {
+    runErrors.set(id, errorText(e));
+    refreshRunRow();
     addEvent({
       ticket: id,
       kind: 'error',
@@ -825,6 +833,8 @@ export function mountTickets(
     const prev = runState;
     runState = s;
     noteRunning(s);
+    // 始める経路は startRun だけではない。実行が動いた課題の前の失敗は、描き直す前に消す
+    for (const id of touchedBetween(prev, s)) runErrors.delete(id);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
     for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）

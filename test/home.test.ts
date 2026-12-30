@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   agoLabel,
   answeredFor,
-  headlineDue,
   isWaiting,
   needsOwner,
   localizeStages,
@@ -251,30 +250,5 @@ describe('stationName（段階の名前）', () => {
     expect(stationName('implementation', 'investigation')).toBe('実装');
     expect(stationName('problem', 'bug')).toBe('課題');
     expect(stationName('problem')).toBe('課題');
-  });
-});
-
-describe('headlineDue', () => {
-  const now = 1_000_000;
-  const waiting = t(1, 'problem', { needsHuman: true });
-  it('閉じた Issue と完了したものは、要判断のラベルが残っていても読まない', () => {
-    expect(
-      headlineDue({ ...waiting, state: 'closed' }, undefined, undefined, now),
-    ).toBe(false);
-    expect(
-      headlineDue({ ...waiting, stage: 'done' }, undefined, undefined, now),
-    ).toBe(false);
-  });
-  it('判断待ちで、まだ読んでいなければ読む', () => {
-    expect(headlineDue(waiting, undefined, undefined, now)).toBe(true);
-    expect(headlineDue(t(2, 'problem'), undefined, undefined, now)).toBe(false);
-  });
-  it('同じ更新日時のものは読み直さない', () => {
-    expect(headlineDue(waiting, waiting.updatedAt, undefined, now)).toBe(false);
-    expect(headlineDue(waiting, 'older', undefined, now)).toBe(true);
-  });
-  it('読めなかったら 5 分は試さず、過ぎたらまた試す', () => {
-    expect(headlineDue(waiting, undefined, now - 4 * 60_000, now)).toBe(false);
-    expect(headlineDue(waiting, undefined, now - 5 * 60_000, now)).toBe(true);
   });
 });

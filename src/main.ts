@@ -55,7 +55,6 @@ if (process.env.TWIN_NO_SANDBOX === '1')
   app.commandLine.appendSwitch('no-sandbox');
 
 let mainWindow: BrowserWindow | undefined;
-let previewView: WebContentsView | undefined;
 let core: UtilityProcess | undefined;
 let coreReady: Promise<void> | undefined;
 const pending = new Map<string, (results: CheckResult[]) => void>();
@@ -138,32 +137,65 @@ async function cdpEndpoint(timeoutMs = 5000): Promise<string | undefined> {
   return undefined;
 }
 
-const PREVIEW_HIDDEN = { x: 0, y: 0, width: 0, height: 0 };
+/**
+ * ブラウザの確認の間だけ、プレビューのページを窓に付ける。常駐させない（renderer プロセスが 1 つ、約 100 MB 増えるため）。
+ * 大きさ 0 や窓の外では Playwright が押せない（見えない要素は操作できない）ので、800x600 で付ける。
+ * 画面の「確認を実行」は実行中に押せないので、ふつうは同時に 1 つだけ（確認中に窓を閉じて開き直すと、重なりうる）
+ */
+async function withPreview<T>(
+  fn: (preview: WebContentsView) => Promise<T>,
+): Promise<T> {
+  const win = mainWindow;
+  if (!win) throw new Error('窓がありません');
+  const view = new WebContentsView({
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      // 付いていない WebContents は描画を止められるので、確認の間は止めない
+      backgroundThrottling: false,
+    },
+  });
+  win.contentView.addChildView(view);
+  view.setBounds({ x: 0, y: 0, width: 800, height: 600 });
+  try {
+    await view.webContents.loadURL(PREVIEW_FIXTURE_URL);
+    return await fn(view);
+  } finally {
+    // 確認の途中で窓が閉じられても、view は窓と一緒に消えているので外さない
+    if (!win.isDestroyed()) win.contentView.removeChildView(view);
+    view.webContents.close();
+  }
+}
 
-async function runChecks(only?: CheckId[]): Promise<CheckResult[]> {
+async function runChecks(
+  only?: CheckId[],
+  beforePreviewClose?: (preview: Electron.WebContents) => Promise<void>,
+): Promise<CheckResult[]> {
   await coreReady;
   const requestId = randomUUID();
+  const cdpEndpointUrl = await cdpEndpoint();
   const request: CoreRequest = {
     type: 'runChecks',
     requestId,
     only,
     auth: await getAuthCredentials(),
-    cdpEndpoint: await cdpEndpoint(),
+    cdpEndpoint: cdpEndpointUrl,
     previewTitle: PREVIEW_TITLE,
   };
-  // 大きさ 0 や窓の外では Playwright が押せない（見えない要素は操作できない）。ブラウザの確認の間だけ表示する。
-  // 起動時の自動確認（tools と entire）のように、ブラウザを使わない確認では画面に出さない
-  const usesPreview = !only || only.includes('browser');
-  if (usesPreview)
-    previewView?.setBounds({ x: 0, y: 0, width: 800, height: 600 });
-  try {
-    return await new Promise((resolve) => {
+  const send = () =>
+    new Promise<CheckResult[]>((resolve) => {
       pending.set(requestId, resolve);
       core?.postMessage(request);
     });
-  } finally {
-    if (usesPreview) previewView?.setBounds(PREVIEW_HIDDEN);
-  }
+  // CDP が無いと browser の確認は skipped になるので、プレビューも作らない。
+  // 起動時の自動確認（tools と entire）のように、ブラウザを使わない確認でも作らない
+  const usesPreview = (!only || only.includes('browser')) && !!cdpEndpointUrl;
+  if (!usesPreview) return send();
+  return withPreview(async (view) => {
+    const results = await send();
+    await beforePreviewClose?.(view.webContents);
+    return results;
+  });
 }
 
 async function rpc<M extends CoreRpcMethod>(
@@ -243,19 +275,6 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  // 画面には出さない。「browser」の確認が CDP でこのページを操作するために、読み込んだままにしておく。
-  // 大きさ 0 で window に付けておくのは、付けない WebContents が非表示扱いで描画を止められるのを避けるため
-  previewView = new WebContentsView({
-    webPreferences: {
-      sandbox: true,
-      contextIsolation: true,
-      backgroundThrottling: false,
-    },
-  });
-  win.contentView.addChildView(previewView);
-  previewView.setBounds(PREVIEW_HIDDEN);
-  void previewView.webContents.loadURL(PREVIEW_FIXTURE_URL);
-
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     void win.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {
@@ -316,9 +335,6 @@ ipcMain.handle('twin:listTickets', async () =>
 );
 ipcMain.handle('twin:getTicket', (_e, id: string) =>
   rpc('getTicket', String(id)),
-);
-ipcMain.handle('twin:ticketAsk', (_e, id: string) =>
-  rpc('ticketAsk', String(id)),
 );
 ipcMain.handle('twin:runLog', (_e, id: string) => rpc('runLog', String(id)));
 ipcMain.handle('twin:ticketDiff', (_e, id: string) =>
@@ -452,28 +468,34 @@ function waitForLoad(contents: Electron.WebContents): Promise<void> {
 
 /** 確認をすべて実行して結果を出力し、終了する（コンテナや CI での確認用） */
 async function spikeReport(): Promise<void> {
-  if (!mainWindow || !previewView) return;
-  await Promise.all([
-    waitForLoad(mainWindow.webContents),
-    waitForLoad(previewView.webContents),
-  ]);
+  if (!mainWindow) return;
+  await waitForLoad(mainWindow.webContents);
   const only = process.env.TWIN_SPIKE_ONLY?.split(',') as CheckId[] | undefined;
-  const results = await runChecks(only);
+  const shot = process.env.TWIN_SPIKE_SCREENSHOT;
+  // プレビューは確認のあとに閉じられるので、その前に撮る
+  const results = await runChecks(only, async (preview) => {
+    if (!shot) return;
+    await new Promise((r) => setTimeout(r, 800));
+    // 窓を出していないと撮れない。画像のために、確認の結果まで失わない
+    try {
+      fs.writeFileSync(
+        shot.replace(/\.png$/, '-preview.png'),
+        (await preview.capturePage()).toPNG(),
+      );
+    } catch (error) {
+      console.error('プレビューの画像を撮れませんでした', error);
+    }
+  });
   fs.writeFileSync(
     path.join(app.getPath('userData'), 'spike-report.json'),
     JSON.stringify(results, null, 2),
   );
   console.log(`TWIN_SPIKE_REPORT ${JSON.stringify(results)}`);
-  const shot = process.env.TWIN_SPIKE_SCREENSHOT;
   if (shot) {
     await new Promise((r) => setTimeout(r, 800));
     fs.writeFileSync(
       shot,
       (await mainWindow.webContents.capturePage()).toPNG(),
-    );
-    fs.writeFileSync(
-      shot.replace(/\.png$/, '-preview.png'),
-      (await previewView.webContents.capturePage()).toPNG(),
     );
   }
   app.exit(results.some((r) => r.status === 'fail') ? 1 : 0);
