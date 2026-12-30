@@ -141,6 +141,9 @@ export class TwinService implements CoreRpc {
   private readonly definitionsStore: DefinitionsStore;
   private readonly agent?: typeof runAgent;
   private readonly voice?: { speak(text: string): Promise<Speech | null> };
+  private readonly listener?: {
+    transcribe(samples: Int16Array): Promise<string>;
+  };
   /** テスト用に差し替えられる、チケットの実行のエージェントと外部コマンド */
   private readonly runDeps: Partial<
     Pick<
@@ -162,6 +165,8 @@ export class TwinService implements CoreRpc {
       agent?: typeof runAgent;
       /** 声（R-31）。無ければ speak は断る */
       voice?: { speak(text: string): Promise<Speech | null> };
+      /** 声の入力（R-33）。無ければ transcribe は断る */
+      listener?: { transcribe(samples: Int16Array): Promise<string> };
       run?: Partial<
         Pick<
           OrchestratorDeps,
@@ -173,6 +178,7 @@ export class TwinService implements CoreRpc {
     home.ensure();
     this.agent = deps?.agent;
     this.voice = deps?.voice;
+    this.listener = deps?.listener;
     this.runDeps = deps?.run ?? {};
     this.definitionsStore = new DefinitionsStore(home);
     const kinds = () => this.definitionsStore.state().definitions.kinds;
@@ -1098,6 +1104,11 @@ export class TwinService implements CoreRpc {
   async speak(text: string): Promise<Speech | null> {
     if (!this.voice) throw new Error('声は使えません');
     return this.voice.speak(text);
+  }
+
+  async transcribe(samples: Int16Array): Promise<string> {
+    if (!this.listener) throw new Error('声の入力は使えません');
+    return this.listener.transcribe(samples);
   }
 
   private ref(id: string) {
