@@ -163,6 +163,17 @@ describe('routeRows（今と新しいの 2 行）', () => {
 });
 
 describe('routeConsequences（本体が手順の前後から作る文）', () => {
+  it('どの段階を外しても足しても、文に円数字を出さない', () => {
+    for (const stage of STAGES.filter((s) => s !== 'done')) {
+      const without = STAGES.filter((s) => s !== stage);
+      const text = [
+        ...routeConsequences(STAGES, without, 'supervised'),
+        ...routeConsequences(without, STAGES, 'supervised'),
+      ].join('\n');
+      expect(text).not.toMatch(/[①-⑳]/);
+    }
+  });
+
   it('どの段階を外しても足しても、文に undefined が入らない（仕様を含む）', () => {
     for (const stage of STAGES.filter((s) => s !== 'done')) {
       const without = STAGES.filter((s) => s !== stage);
@@ -197,7 +208,7 @@ describe('routeConsequences（本体が手順の前後から作る文）', () =>
 
   it('review を外すと、レビューが無くなること、実装・レビューにいるチケットに確認が出ることを言う', () => {
     const t = text(FULL, ['problem', 'report', 'done']);
-    expect(t).toContain('AI レビュー（⑤）をしなくなります');
+    expect(t).toContain('実装の AI レビューをしなくなります');
     expect(t).toContain(
       '実装またはレビューの段階にいるチケットは、手順にレビューが無いので、続ける前にあなたへ確認が出ます',
     );
@@ -232,7 +243,7 @@ describe('routeConsequences（本体が手順の前後から作る文）', () =>
       ['implementation', 'review', 'report', 'done'],
       ['report', 'done'],
     );
-    expect(t).toContain('実装（④）をしなくなります');
+    expect(t).toContain('実装をしなくなります');
     expect(t).toContain('PR のマージの判断');
     expect(t).not.toContain('マージの前の確認は残ります');
   });
@@ -240,7 +251,7 @@ describe('routeConsequences（本体が手順の前後から作る文）', () =>
   it('結果共有が元から無い手順から実装が外れても、マージの判断が止まるとは言わない（元から動いていない）', () => {
     const t = text(['implementation', 'review', 'done'], ['problem', 'done']);
     expect(t).toContain(
-      '実装（④）をしなくなります。コードを書く段階が無くなります。',
+      '実装をしなくなります。コードを書く段階が無くなります。',
     );
     expect(t).not.toContain('マージの判断');
   });
@@ -319,7 +330,7 @@ describe('routeConsequences（本体が手順の前後から作る文）', () =>
         FULL,
         'supervised',
       ),
-    ).toEqual(['課題の深掘り（①）が入ります。']);
+    ).toEqual(['課題の深掘りが入ります。']);
   });
 
   it('外れるステージがあれば、そこにいるチケットは次のステージへ進むと言う', () => {
