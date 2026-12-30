@@ -1254,7 +1254,8 @@ async function runTicketOnce(
 
     // 予算（9.4）
     const spent = monthSpend(home);
-    const budget = config.claude.monthly_budget_usd;
+    // 動いているあいだに本人が下げることがあるので、段階ごとに読み直す
+    const budget = home.loadConfig().claude.monthly_budget_usd;
     if (spent >= budget) {
       log(
         'error',

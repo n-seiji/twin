@@ -60,7 +60,7 @@ function budgetSection(): {
   runBudget: HTMLInputElement;
   model: HTMLInputElement;
 } {
-  const budget = el('input', { type: 'number', min: '1', step: '1' });
+  const budget = el('input', { type: 'number', min: '0', step: '1' });
   const runBudget = el('input', { type: 'number', min: '0.5', step: '0.5' });
   const model = el('input', {
     type: 'text',
@@ -80,7 +80,7 @@ function budgetSection(): {
       el(
         'p',
         { class: 'muted' },
-        '1 回の上限を超えると、その実行は止まります。1 か月の上限に達すると、新しい実行を始めません',
+        '1 回の上限を超えると、その実行は止まります。1 か月の上限に達すると、新しい実行も「分身に聞く」も始めません。動いている実行は、いまの段階が終わると止まります。0 にもできます',
       ),
       field('モデル', model),
     ],
@@ -148,7 +148,9 @@ function edited(f: Fields, base: Config): Config {
     .map((r) => r.trim())
     .filter(Boolean);
   config.claude.monthly_budget_usd =
-    Number(f.budget.value) || config.claude.monthly_budget_usd;
+    f.budget.valueAsNumber >= 0
+      ? f.budget.valueAsNumber
+      : config.claude.monthly_budget_usd;
   config.claude.run_budget_usd =
     Number(f.runBudget.value) || config.claude.run_budget_usd;
   config.autonomy = f.autonomy.value as Autonomy;

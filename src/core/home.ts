@@ -172,10 +172,14 @@ export function normalizeConfig(raw: unknown): TwinConfig {
         typeof r.claude?.model === 'string' && r.claude.model
           ? r.claude.model
           : undefined,
-      monthly_budget_usd: num(
-        r.claude?.monthly_budget_usd,
-        DEFAULT_CONFIG.claude.monthly_budget_usd,
-      ),
+      // 0 は「使わない」。既定値に戻すと、止めたつもりで費用が出る
+      monthly_budget_usd:
+        r.claude?.monthly_budget_usd === 0
+          ? 0
+          : num(
+              r.claude?.monthly_budget_usd,
+              DEFAULT_CONFIG.claude.monthly_budget_usd,
+            ),
       run_budget_usd: num(
         r.claude?.run_budget_usd,
         DEFAULT_CONFIG.claude.run_budget_usd,

@@ -132,6 +132,14 @@ describe('TWIN_HOME', () => {
     expect(c.claude.monthly_budget_usd).toBe(100);
     expect(c.defaults.base_branch).toBe('develop');
   });
+
+  it('月の上限の 0 は「使わない」として残す。1 回の上限の 0 は動けないので既定値にする', () => {
+    const c = normalizeConfig({
+      claude: { monthly_budget_usd: 0, run_budget_usd: 0 },
+    });
+    expect(c.claude.monthly_budget_usd).toBe(0);
+    expect(c.claude.run_budget_usd).toBe(10);
+  });
 });
 
 describe('WORKFLOW.md の merge', () => {
