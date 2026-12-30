@@ -206,6 +206,19 @@ export const doneTodayRows = (
     (r) => r.ticket.closedAt && sameDay(r.ticket.closedAt, now),
   );
 
+/** 途中で止まったまま、押さないと進まないもの。始めていないもの、自動で続くもの、答えだけ届いているもの（ホームに別に出る）は含めない */
+export const stoppedRows = (
+  groups: readonly ListGroup[],
+  ctx: ListContext,
+): ListRow[] =>
+  rowsOfGroup(groups, 'waiting').filter(
+    ({ ticket: t }) =>
+      t.kind &&
+      // 待っている組で needsHuman が付くのは、答え終えた相談だけ
+      !t.needsHuman &&
+      !ctx.autoWaiting.has(t.id),
+  );
+
 /** ホームの上の帯に出す件数。組と同じ数え方（一覧と食い違わない） */
 export function countsOf(tickets: readonly Ticket[], ctx: ListContext): Counts {
   const groups = buildTicketList(tickets, ctx);

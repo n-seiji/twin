@@ -41,6 +41,7 @@ import { latestWins, shouldRedrawDetail } from './latest';
 import { newTaskForm } from './new-task-form';
 import {
   buildTicketList,
+  stoppedRows,
   countsOf,
   rowStateOf,
   type ListContext,
@@ -544,6 +545,10 @@ export function mountTickets(
         answeredStopped: tickets.filter(
           (t) => needsOwner(t, runState) && answeredFor(t, escalationIdOf(t)),
         ),
+        stopped: stoppedRows(
+          buildTicketList(tickets, listContext()),
+          listContext(),
+        )[0]?.ticket,
         resume: (id) => resumeRun(id),
         counts: countsOf(tickets, listContext()),
         briefing: ticketsLoaded
