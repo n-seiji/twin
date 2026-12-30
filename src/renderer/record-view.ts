@@ -15,7 +15,7 @@ import {
   stripMarkers,
   currentActivity,
 } from './run-view';
-import { stationOpen, type StationRecord } from './record';
+import { hasRecord, stationOpen, type StationRecord } from './record';
 
 /** 段階ごとの記録の描画（チケットの面）。分身の文章は必ず textContent で入れる（commentBody も同じ） */
 
@@ -165,10 +165,12 @@ export function recordView(args: RecordArgs): {
 
   const item = (r: StationRecord, last: boolean): HTMLElement => {
     const key = stageKey(ticketId, r.stage);
-    const open = stationOpen(r.current, args.asking, openState.get(key));
-    const fixedOpen = r.current && !args.asking;
+    const openable = hasRecord(r);
+    const open =
+      openable && stationOpen(r.current, args.asking, openState.get(key));
+    const fixed = !openable || (r.current && !args.asking);
     const name = r.stage ? stationName(r.stage, kind, args.kinds) : 'その他';
-    const head = fixedOpen
+    const head = fixed
       ? el('div', { class: 'rec-head' }, el('b', {}, name))
       : el(
           'button',
