@@ -520,6 +520,7 @@ button:hover:not(
     .nav-item,
     .tl-row,
     .tl-menu-btn,
+    .tl-stages-btn,
     .tl-menu-item,
     .tl-filter-btn,
     .conv-status-owner,
@@ -2631,7 +2632,7 @@ button.chat-example {
   padding: 8px 10px;
 }
 
-.tl-item {
+.tl-head {
   position: relative;
   display: flex;
   align-items: center;
@@ -2646,7 +2647,7 @@ button.chat-example {
   min-width: 0;
   width: 100%;
   height: auto;
-  padding: 7px 36px 7px 10px;
+  padding: 7px 62px 7px 10px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -2658,7 +2659,7 @@ button.chat-example {
 }
 
 .tl-row:hover,
-.tl-item:hover .tl-row {
+.tl-head:hover .tl-row {
   background: var(--step);
 }
 
@@ -2731,6 +2732,45 @@ button.chat-example {
   color: var(--ink);
 }
 
+.tl-stages-btn {
+  position: absolute;
+  top: 50%;
+  right: 32px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sub);
+  transform: translateY(-50%);
+}
+
+.tl-stages-btn:hover,
+.tl-stages-btn[aria-expanded='true'] {
+  background: var(--step2);
+  color: var(--ink);
+}
+
+/* 閉じているときは右向き、開くと下向き */
+.tl-chevron {
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--fast);
+}
+
+.tl-stages-btn[aria-expanded='true'] .tl-chevron {
+  margin-right: 0;
+  margin-bottom: 2px;
+  transform: rotate(45deg);
+}
+
 .tl-menu {
   position: absolute;
   top: calc(50% + 14px);
@@ -2771,6 +2811,158 @@ button.chat-example {
   margin: 4px 0;
   border: 0;
   border-top: 1px solid var(--line);
+}
+
+/* 段階の線（行を開いたとき）。高さは 0fr から 1fr へ動かす。閉じている間は visibility で、読み上げと Tab の対象からも外す */
+.tl-track-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 200ms var(--ease),
+    visibility 0s linear 200ms;
+}
+
+.tl-item.expanded .tl-track-wrap {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition:
+    grid-template-rows 200ms var(--ease),
+    visibility 0s;
+}
+
+.tl-track-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tl-track {
+  margin: 0;
+  padding: 2px 10px 8px 82px;
+  list-style: none;
+}
+
+.tl-step {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  padding-bottom: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+/* 点から次の点へ引く縦の線。最後の段階には引かない */
+.tl-step::before {
+  content: '';
+  position: absolute;
+  top: 15px;
+  bottom: -2px;
+  left: 5.5px;
+  width: 1px;
+  background: var(--hair2);
+}
+
+.tl-step:last-child {
+  padding-bottom: 0;
+}
+
+.tl-step:last-child::before {
+  display: none;
+}
+
+.tl-step.done {
+  color: var(--sub);
+}
+
+.tl-step.current {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.tl-dot {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+  height: 19px;
+}
+
+.tl-step-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tl-step-line {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--sub);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 段階の線の下に状態の 1 行を出しているときは、行の方の 1 行は隠す（同じ文が 2 つ並ばない） */
+.tl-item.expanded.in-track .tl-line {
+  display: none;
+}
+
+.tl-spin {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--hair2);
+  border-top-color: var(--ink);
+  border-radius: 50%;
+  animation: tl-spin 0.8s linear infinite;
+}
+
+/* 動いている段階の名前に、ゆっくり光が流れる */
+.tl-step.running .tl-step-name {
+  background: linear-gradient(
+      90deg,
+      var(--ink) 35%,
+      var(--faint) 50%,
+      var(--ink) 65%
+    )
+    0 0 / 250% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: tl-shimmer 2.4s linear infinite;
+}
+
+@keyframes tl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tl-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-track-wrap,
+  .tl-item.expanded .tl-track-wrap,
+  .tl-chevron {
+    transition: none;
+  }
+
+  .tl-spin {
+    border-color: var(--ink);
+    animation: none;
+  }
+
+  .tl-step.running .tl-step-name {
+    background: none;
+    color: var(--ink);
+    animation: none;
+  }
 }
 
 /* 手順の線: 1px の線と小さな印（手順の画面と、種類の編集で使う）。--kc は種類の色（朱ではない） */
