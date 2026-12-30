@@ -693,3 +693,62 @@ describe('元が別の所に残る文（「PR を見る」の指摘）は、入�
     expect(flow.draft(target.key)).toBe('2. 指摘');
   });
 });
+
+describe('声の入力中は送らない', () => {
+  const mic = {};
+  const offered = (flow: ReturnType<typeof setup>['flow']) => {
+    flow.say('x');
+    const entry = flow.state().entries[0];
+    return {
+      ...entry,
+      direction: { target, place: 'home' as const, text: '方針', owner: entry },
+    } as never;
+  };
+
+  it('入力の submit は渡さず、下書きも消さない。終われば渡せる', async () => {
+    const { api, flow } = setup();
+    flow.anchor(target.key);
+    flow.setDraft(target.key, '1 で');
+    flow.setDictating(mic, true);
+    for (const place of ['home', 'pane'] as const)
+      await flow.submit('1 で', target, { place });
+    expect(api.interpretReply).not.toHaveBeenCalled();
+    expect(flow.draft(target.key)).toBe('1 で');
+    flow.setDictating(mic, false);
+    await flow.submit('1 で', target, HOME);
+    expect(api.interpretReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('「PR を見る」の submit は別の入力なので止めない', async () => {
+    const { api, flow } = setup();
+    flow.anchor(target.key);
+    flow.setDictating(mic, true);
+    await flow.submit('指摘', target, { place: 'review', keep: true });
+    expect(api.interpretReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('direct も渡さない。終われば渡せる', async () => {
+    const { api, flow } = setup();
+    flow.anchor(target.key);
+    const from = offered(flow);
+    flow.setDictating(mic, true);
+    await flow.direct(from);
+    expect(api.interpretReply).not.toHaveBeenCalled();
+    flow.setDictating(mic, false);
+    await flow.direct(from);
+    expect(api.interpretReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('欄が 2 つあっても、片方が終わっただけでは戻らない', async () => {
+    const { api, flow } = setup();
+    const other = {};
+    flow.setDictating(mic, true);
+    flow.setDictating(other, true);
+    flow.setDictating(mic, false);
+    await flow.submit('a', target, HOME);
+    expect(api.interpretReply).not.toHaveBeenCalled();
+    flow.setDictating(other, false);
+    await flow.submit('a', target, HOME);
+    expect(api.interpretReply).toHaveBeenCalledTimes(1);
+  });
+});
