@@ -96,7 +96,7 @@ app.innerHTML = `
           <p class="muted">ブラウザでログインを続けてください。終わると自動でここに戻ります。</p>
           <p class="muted">ブラウザが開かないときは <a href="#" id="loginLink">ログインのページを開く</a>。ログイン後にコードが表示されたら、下に貼ってください。</p>
           <div class="row">
-            <input type="text" id="loginCode" placeholder="表示されたコード" autocomplete="off" />
+            <input type="text" id="loginCode" aria-label="表示されたコード" placeholder="表示されたコード" autocomplete="off" />
             <button type="button" id="loginCodeButton">送信</button>
             <button type="button" id="loginCancelButton" class="secondary">中止</button>
           </div>
@@ -110,7 +110,7 @@ app.innerHTML = `
           <small>Claude Console で発行した API キーを使います（従量課金）</small>
         </span>
       </label>
-      <input type="password" id="apiKey" placeholder="sk-ant-…" autocomplete="off" />
+      <input type="password" id="apiKey" aria-label="API キー" placeholder="sk-ant-…" autocomplete="off" />
 
       <div class="row">
         <button type="submit">保存</button>
