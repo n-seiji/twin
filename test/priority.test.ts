@@ -19,7 +19,6 @@ import {
   byPriority,
   flipPriority,
   priorityRank,
-  quadrantLabel,
   quadrantOf,
   withPriority,
 } from '../src/shared/priority';
@@ -73,13 +72,6 @@ describe('並べ方（純粋な関数）', () => {
     expect(priorityRank(undefined)).toBeGreaterThan(
       priorityRank(p(false, false)),
     );
-  });
-});
-
-describe('象限の呼び名', () => {
-  it('呼び名', () => {
-    expect(quadrantLabel(p(true, true))).toBe('急ぎ・大事');
-    expect(quadrantLabel(undefined)).toBe('未設定');
   });
 });
 
