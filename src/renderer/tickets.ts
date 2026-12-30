@@ -108,6 +108,8 @@ export function mountTickets(
   let tickets: Ticket[] = [];
   // 最初の読み込みが成功するまで、一覧は空。空の一覧から事実を言わないための印（読み込めなかったときは、最後に読めた一覧のまま）
   let ticketsLoaded = false;
+  /** 今月の費用が上限に達しているか。一覧と同じときに読み直す */
+  let budgetReached = false;
   const detailReq = latestWins();
   const listReq = latestWins();
   // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
@@ -378,7 +380,11 @@ export function mountTickets(
     if (!listReq.isLatest(seq)) return;
     const repos = o?.config.repos ?? [];
     newTask.setRepos(repos);
-    if (o) newTask.setAutonomy(o.config.autonomy);
+    if (o) {
+      newTask.setAutonomy(o.config.autonomy);
+      budgetReached = o.spentThisMonthUsd >= o.config.claude.monthly_budget_usd;
+      window.dispatchEvent(new CustomEvent('twin:overview', { detail: o }));
+    }
     if (!repos.length) {
       tickets = [];
       ticketsLoaded = Boolean(o);
@@ -552,7 +558,7 @@ export function mountTickets(
         resume: (id) => resumeRun(id),
         counts: countsOf(tickets, listContext()),
         briefing: ticketsLoaded
-          ? briefingOf(tickets, listContext(), queue[0])
+          ? briefingOf(tickets, listContext(), queue[0], budgetReached)
           : undefined,
         showOwnerTurn,
         queue,
