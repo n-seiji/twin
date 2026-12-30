@@ -197,15 +197,23 @@ export function mountConfig(
     showBar();
   };
 
+  const showSpent = (o: Overview) => {
+    overviewText.textContent = [
+      o.viewer ? `@${o.viewer}` : 'gh 未ログイン',
+      `今月 ${usd(o.spentThisMonthUsd)} / ${usd(o.config.claude.monthly_budget_usd)}`,
+    ].join(' ・ ');
+  };
+  // 一覧の読み直しが読んだ、いまの費用。欄は打ちかけの値があるので触らない
+  window.addEventListener('twin:overview', (event) =>
+    showSpent((event as CustomEvent<Overview>).detail),
+  );
+
   const render = (o: Overview) => {
     show(fields, o.config);
     delegation.showMeaning();
     saved = values();
     slots.home.textContent = `データの置き場所: ${o.home}`;
-    overviewText.textContent = [
-      o.viewer ? `@${o.viewer}` : 'gh 未ログイン',
-      `今月 ${usd(o.spentThisMonthUsd)} / ${usd(o.config.claude.monthly_budget_usd)}`,
-    ].join(' ・ ');
+    showSpent(o);
   };
 
   let current: Overview | undefined;
