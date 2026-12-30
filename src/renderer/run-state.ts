@@ -30,6 +30,11 @@ export const isRunning = (s: RunState, ticket: string): boolean =>
 export const stoppedBetween = (prev: RunState, next: RunState): string[] =>
   prev.active.map((a) => a.ticket).filter((t) => !isActive(next, t));
 
+/** 前か後のどちらかで、動いている・順番待ちだったチケット。実行の始まりと終わりの両方を拾い、前の失敗の文を消す対象にする */
+export const touchedBetween = (prev: RunState, next: RunState): string[] => [
+  ...new Set([...prev.active, ...next.active].map((a) => a.ticket)),
+];
+
 /** 画面に並べる、動いているものと順番待ち。動いているものが先で、順番待ちは順番の並びのまま。一覧に無いチケットは出さない */
 export function activeTickets(
   tickets: Ticket[],
