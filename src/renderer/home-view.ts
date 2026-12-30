@@ -2,7 +2,7 @@ import type { RunEvent, RunState, Ticket } from '../shared/types';
 import type { Briefing } from './briefing';
 import {
   entryViews,
-  refButton,
+  refLink,
   type ConversationDeps,
 } from './conversation-view';
 import {
@@ -307,7 +307,7 @@ export function mountHome(
           'p',
           {},
           ...args.briefing.map((s) =>
-            'ref' in s ? refButton(s, args.open) : s.text,
+            'ref' in s ? refLink(s, args.open) : s.text,
           ),
         ),
         voiceBox,

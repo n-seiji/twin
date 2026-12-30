@@ -275,6 +275,9 @@ function createWindow(): BrowserWindow {
     },
   });
 
+  // リンク（href="#"）を中クリックすると、同じ画面の窓がもう 1 枚開く。click の preventDefault では止まらない
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     void win.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   } else {

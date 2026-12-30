@@ -528,7 +528,6 @@ button:hover:not(
     .conv-status-owner,
     .working-row,
     .rec-head,
-    .chat-ref,
     .chat-example,
     .kind-tag
   ) {
@@ -2256,20 +2255,8 @@ code {
 }
 
 .chat-ref {
-  height: auto;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--text);
   font-weight: 500;
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-  text-underline-offset: 3px;
-}
-
-.chat-ref:hover {
-  text-decoration-color: currentColor;
+  white-space: nowrap;
 }
 
 .chat-examples {
