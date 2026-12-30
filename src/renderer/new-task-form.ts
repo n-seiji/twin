@@ -2,12 +2,12 @@ import type { Autonomy } from '../shared/types';
 import { afterCreateNote } from './autonomy';
 import { clear, el, errorText } from './dom';
 
-/** 上の帯の「新しい課題を渡す」。Issue を作ったら、そのまま分身を始める */
+/** 上の帯の「新しい課題を渡す」。Issue を作っても、既存の Issue を任せても、そのまま分身を始める */
 export function newTaskForm(deps: {
-  /** Issue を作ったあと、一覧を読み直す */
+  /** 任せたあと、一覧を読み直す */
   refresh: () => Promise<void>;
-  /** 分身を始める（開始の失敗は reject） */
-  start: (id: string) => Promise<unknown>;
+  /** 分身を始める。失敗は開いたチケットの「始める」の横に出る（この欄は閉じるので、ここには書かない） */
+  start: (id: string) => void;
   open: (id: string) => void;
 }) {
   const repoSelect = el('select');
@@ -24,6 +24,26 @@ export function newTaskForm(deps: {
     placeholder: 'owner/repo#123 か Issue の URL',
     'aria-label': '任せる既存の Issue',
   });
+  const adoptButton = el(
+    'button',
+    {
+      type: 'button',
+      class: 'secondary',
+      onclick: () => {
+        adoptButton.disabled = true;
+        formStatus.textContent = '分身に任せる準備をしています…';
+        void window.twin
+          .adoptTicket(adoptInput.value)
+          .then((t) => {
+            adoptInput.value = '';
+            return begin(t.id);
+          })
+          .catch((e: unknown) => (formStatus.textContent = errorText(e)))
+          .finally(() => (adoptButton.disabled = false));
+      },
+    },
+    '任せる',
+  );
   const note = el('p', { class: 'muted form-note' });
   const formStatus = el('span', { class: 'muted' });
   const createButton = el(
@@ -38,15 +58,7 @@ export function newTaskForm(deps: {
           .then(async (t) => {
             title.value = '';
             body.value = '';
-            formStatus.textContent = '分身を始めています…';
-            await deps.refresh();
-            const started = await deps.start(t.id).then(
-              () => '',
-              (e: unknown) =>
-                `Issue は作りましたが、分身を始められませんでした: ${errorText(e)}`,
-            );
-            formStatus.textContent = started;
-            openIssue(t.id);
+            await begin(t.id);
           })
           .catch((e: unknown) => (formStatus.textContent = errorText(e)))
           .finally(() => (createButton.disabled = false));
@@ -55,10 +67,14 @@ export function newTaskForm(deps: {
     'Issue を作って任せる',
   );
 
-  // 開いたら、帯の上に開いたままの欄を残さない
-  const openIssue = (id: string) => {
+  const begin = async (id: string) => {
+    formStatus.textContent = '分身を始めています…';
+    await deps.refresh();
+    formStatus.textContent = '';
+    // 開いたら、帯の上に開いたままの欄を残さない
     root.open = false;
     deps.open(id);
+    deps.start(id);
   };
 
   const root = el(
@@ -74,30 +90,7 @@ export function newTaskForm(deps: {
       el('div', { class: 'row' }, createButton, formStatus),
       note,
       el('p', { class: 'muted' }, 'または、既存の Issue を任せる'),
-      el(
-        'div',
-        { class: 'adopt' },
-        adoptInput,
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'secondary',
-            onclick: () => {
-              formStatus.textContent = '分身に任せる準備をしています…';
-              void window.twin
-                .adoptTicket(adoptInput.value)
-                .then((t) => {
-                  adoptInput.value = '';
-                  formStatus.textContent = '';
-                  void deps.refresh().then(() => openIssue(t.id));
-                })
-                .catch((e: unknown) => (formStatus.textContent = errorText(e)));
-            },
-          },
-          '任せる',
-        ),
-      ),
+      el('div', { class: 'adopt' }, adoptInput, adoptButton),
     ),
   );
 
