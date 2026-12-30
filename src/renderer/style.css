@@ -282,6 +282,15 @@ h3 {
   overflow-wrap: anywhere;
 }
 
+.budget {
+  margin-top: auto;
+  padding: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sub);
+  white-space: pre-line;
+}
+
 /* 狭いウィンドウ: サイドバーは上の 1 本の帯になり、行き先と道具が横に並ぶ（折り返す） */
 @media (max-width: 760px) {
   .layout {
@@ -342,15 +351,8 @@ h3 {
   .budget {
     margin: 0 0 0 auto;
     padding: 4px 8px;
+    white-space: normal;
   }
-}
-
-.budget {
-  margin-top: auto;
-  padding: 8px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--sub);
 }
 
 .main {
@@ -3231,7 +3233,7 @@ button.rec-head:hover {
 }
 
 .rec-body {
-  padding: 0 0 12px 80px;
+  padding: 0 0 12px;
   font-size: 14px;
 }
 
@@ -3245,7 +3247,7 @@ button.rec-head:hover {
 
 /* 段階の見出しの下の操作（レビューの段階の「PR を見る」） */
 .rec-action {
-  padding: 0 0 12px 80px;
+  padding: 0 0 12px;
 }
 
 /* マージの確認の PR の一覧と、その下の「PR を見る」 */
