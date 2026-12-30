@@ -913,10 +913,6 @@ button.conv-status-owner:hover:not(:disabled) {
   font-weight: 500;
 }
 
-.msg-status {
-  color: var(--text-2);
-}
-
 /* 答えた相談は、題と、何と答えたかの 1 行 */
 .past {
   display: flex;
@@ -1535,18 +1531,10 @@ button.conv-status-owner:hover:not(:disabled) {
   margin-top: 8px;
 }
 
-.answer-blocked pre {
-  margin: 4px 0 0;
-}
-
 .blocked-raw summary {
   cursor: pointer;
   font-size: 12px;
   color: var(--muted);
-}
-
-.answer-blocked .body p {
-  margin: 0;
 }
 
 /* 許可する操作の全文。折りたたまず、切らず、折り返して全部見せる */

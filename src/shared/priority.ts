@@ -35,14 +35,6 @@ export const quadrantOf = (
         ? 'urgent'
         : 'neither';
 
-export const QUADRANT_LABEL: Record<Quadrant | 'unset', string> = {
-  both: '急ぎ・大事',
-  important: '大事',
-  urgent: '急ぎ',
-  neither: 'どちらでもない',
-  unset: '未設定',
-};
-
 export const priorityRank = (
   p: Pick<TicketPriority, 'urgent' | 'important'> | undefined,
 ): number => QUADRANT_ORDER.indexOf(p ? quadrantOf(p) : 'unset');
@@ -52,10 +44,6 @@ export const byPriority = (
   a: { priority?: TicketPriority },
   b: { priority?: TicketPriority },
 ): number => priorityRank(a.priority) - priorityRank(b.priority);
-
-/** 「急ぎ・大事」のような、いまの象限の呼び名。未設定は「未設定」 */
-export const quadrantLabel = (p: TicketPriority | undefined): string =>
-  QUADRANT_LABEL[p ? quadrantOf(p) : 'unset'];
 
 /** 押した方だけ反転した、次の急ぎ・大事。もう一方は、渡された値のまま */
 export const flipPriority = (
