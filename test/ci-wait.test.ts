@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CI_GIVE_UP_MS,
   CI_GIVE_UP_TEXT,
@@ -8,6 +8,8 @@ import {
   MERGEABLE_WAIT_TEXT,
   autoWaitOf,
   ciWaitStep,
+  attemptCiStart,
+  type CiWatch,
 } from '../src/renderer/ci-wait';
 
 const T0 = 1_000_000;
@@ -61,6 +63,140 @@ describe('ciWaitStep（CI 待ちを、アプリを開いているあいだ自動
     expect(r.action).toBe('give_up');
   });
 
+  it.each(['waiting_ci', 'waiting_mergeable'] as const)(
+    '%s の再開に失敗した間だけを除き、復旧前の待ち時間は保つ',
+    async (last) => {
+      const failedAt = T0 + CI_GIVE_UP_MS - CI_RETRY_MS;
+      const watch = {
+        since: T0,
+        lastRunAt: failedAt,
+        failure: { since: failedAt, reason: '設定' },
+      };
+      const step = (now: number) =>
+        ciWaitStep({ last, running: false, watch, now });
+      expect(step(failedAt + CI_RETRY_MS - 1).action).toBe('idle');
+      const recoveredAt = failedAt + CI_GIVE_UP_MS - 1;
+      const retry = step(recoveredAt);
+      expect(retry.action).toBe('run');
+      const watches = new Map([['id', retry.watch!]]);
+      await attemptCiStart(watches, 'id', async () => {}, vi.fn());
+      const after = (elapsed: number) =>
+        ciWaitStep({
+          last,
+          running: false,
+          watch: retry.watch,
+          now: recoveredAt + elapsed,
+        });
+      expect(after(CI_RETRY_MS - 1).action).toBe('idle');
+      expect(after(CI_RETRY_MS).action).toBe('give_up');
+    },
+  );
+  it('開始できない間は同じ理由を繰り返さず、最初の拒否から30分で止まる', async () => {
+    const watches = new Map<string, CiWatch>();
+    const notify = vi.fn();
+    const starts: number[] = [];
+    for (let minute = 0; minute <= 240; minute++) {
+      const step = ciWaitStep({
+        last: waiting,
+        running: false,
+        watch: watches.get('id'),
+        now: minute * 60000,
+      });
+      watches.set('id', step.watch!);
+      if (step.action === 'run') {
+        starts.push(minute);
+        await attemptCiStart(
+          watches,
+          'id',
+          async () => {
+            throw new Error(minute < 10 ? '設定' : '対象外');
+          },
+          notify,
+        );
+      }
+      if (minute >= 32) {
+        expect(step.action).toBe('give_up');
+        expect(step.watch?.failure?.reason).toBe('対象外');
+      }
+    }
+    expect(starts).toEqual(Array.from({ length: 15 }, (_, i) => 2 * (i + 1)));
+    expect(notify.mock.calls).toEqual([['設定'], ['対象外']]);
+  });
+
+  it.each(['手動再開', '期限切れ'])(
+    '%s の後に古い拒否が届いても今の待ちと表示を変えない',
+    async (why) => {
+      const old = { since: 0, lastRunAt: CI_GIVE_UP_MS - CI_RETRY_MS };
+      const watches = new Map<string, CiWatch>([['id', old]]);
+      const notify = vi.fn();
+      const delayed = attemptCiStart(
+        watches,
+        'id',
+        async () => {
+          throw new Error('古い拒否');
+        },
+        notify,
+      );
+      const next = ciWaitStep({
+        last: waiting,
+        running: false,
+        watch: why === '期限切れ' ? old : undefined,
+        now: CI_GIVE_UP_MS,
+      });
+      watches.set('id', next.watch!);
+      await delayed;
+      expect(notify).not.toHaveBeenCalled();
+      expect(next.watch?.failure).toBeUndefined();
+      expect(
+        ciWaitStep({
+          last: waiting,
+          running: false,
+          watch: next.watch,
+          now: CI_GIVE_UP_MS + 60000,
+        }).action,
+      ).toBe(next.action);
+    },
+  );
+
+  it('すでに実行中か順番待ちなら開始失敗に数えない', async () => {
+    const watch: CiWatch = { since: 0, lastRunAt: CI_GIVE_UP_MS - CI_RETRY_MS };
+    const notify = vi.fn();
+    await attemptCiStart(
+      new Map([['id', watch]]),
+      'id',
+      async () => {
+        throw new Error('id はすでに実行中か、順番を待っています');
+      },
+      notify,
+    );
+    expect(notify).not.toHaveBeenCalled();
+    expect(
+      ciWaitStep({ last: waiting, running: false, watch, now: CI_GIVE_UP_MS })
+        .action,
+    ).toBe('give_up');
+  });
+
+  it('壁時計だけが進んでも期限を使い切らない', () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(T0);
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(T0);
+    try {
+      const first = ciWaitStep({ last: waiting, running: false });
+      wall.mockReturnValue(T0 + CI_GIVE_UP_MS);
+      clock.mockReturnValue(T0 + CI_RETRY_MS - 1);
+      expect(
+        ciWaitStep({ last: waiting, running: false, watch: first.watch })
+          .action,
+      ).toBe('idle');
+      clock.mockReturnValue(T0 + CI_RETRY_MS);
+      expect(
+        ciWaitStep({ last: waiting, running: false, watch: first.watch })
+          .action,
+      ).toBe('run');
+    } finally {
+      clock.mockRestore();
+      wall.mockRestore();
+    }
+  });
   it('CI 待ちでなくなったら、待ちの記録を消す', () => {
     const r = ciWaitStep({
       last: 'done',

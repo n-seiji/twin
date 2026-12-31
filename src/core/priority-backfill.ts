@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Priority } from '../shared/definitions';
 import type { AuthCredentials, Ticket } from '../shared/types';
 import { runAgent } from './agent';
@@ -5,12 +7,17 @@ import type { TwinHome } from './home';
 import { priorityCriteria } from './prompts';
 import {
   ModelBusyError,
+  ModelCostWriteError,
   ModelLock,
   remainingBudget,
   runReadOnlyModel,
 } from './readonly-model';
 import { redact } from './redact';
-import { recordTwinPriority, storedPriorities } from './ticket-priority';
+import {
+  TICKET_PRIORITY_FILE,
+  recordTwinPriority,
+  storedPriorities,
+} from './ticket-priority';
 
 /**
  * 優先度の補完（仕様書 4.8）。振り分けのときに付かなかった（この機能より前に振り分けた）チケットに、
@@ -136,10 +143,14 @@ export class PriorityBackfill {
    */
   private readonly lock = new ModelLock();
   private readonly now: () => Date;
-  /** モデルが答えを返したチケット。付かなくても、この起動では試し直さない（一覧は 60 秒ごとに読み込まれ、毎回モデルを呼ぶことになる） */
+  /** 処理済みか、モデルが飛ばしたチケット。この起動では試し直さない（一覧は 60 秒ごとに読み込まれ、毎回モデルを呼ぶことになる） */
   private readonly attempted = new Set<string>();
   /** 呼び出しが失敗したあと、この時刻まで呼ばない */
   private pausedUntil = 0;
+  private readonly pending = new Map<
+    string,
+    { entry: BackfillEntry; prompt: string }
+  >();
 
   constructor(private readonly deps: BackfillDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -152,26 +163,54 @@ export class PriorityBackfill {
     auth: AuthCredentials,
   ): Promise<void> {
     if (this.now().getTime() < this.pausedUntil) return;
-    const batch = ticketsNeedingPriority(tickets, this.attempted).slice(
-      0,
-      BACKFILL_MAX_TICKETS,
-    );
-    if (!batch.length) return;
+    const eligible = ticketsNeedingPriority(tickets, this.attempted);
+    if (!eligible.length && !this.pending.size) return;
     try {
-      await this.lock.run(() => this.backfill(batch, priority, auth));
+      await this.lock.run(() => this.backfill(eligible, priority, auth));
     } catch (error) {
       // 前の補完がまだ動いている。次の一覧の読み込みでやり直す
       if (error instanceof ModelBusyError) return;
       this.fail(describe(error));
+      if (error instanceof ModelCostWriteError) this.pausedUntil = Infinity;
     }
   }
 
   private async backfill(
-    batch: Ticket[],
+    eligible: Ticket[],
     priority: Priority,
     auth: AuthCredentials,
   ): Promise<void> {
     const { home } = this.deps;
+    const stored = storedPriorities(home, true);
+    const available = eligible.filter((t) => !stored[t.id]);
+    if (this.pending.size) {
+      const current = new Map(available.map((t) => [t.id, t]));
+      for (const [id, answer] of this.pending) {
+        const ticket = current.get(id);
+        if (ticket && backfillPrompt([ticket], priority) === answer.prompt)
+          continue;
+        this.pending.delete(id);
+        this.attempted.add(id);
+      }
+      if (this.pending.size) {
+        this.save();
+        return;
+      }
+    }
+    const batch = available
+      .filter((t) => !this.attempted.has(t.id))
+      .slice(0, BACKFILL_MAX_TICKETS);
+    if (!batch.length) return;
+    const file = home.file(TICKET_PRIORITY_FILE);
+    const target = fs.lstatSync(file, { throwIfNoEntry: false })
+      ? fs.realpathSync(file)
+      : undefined;
+    if (target) fs.accessSync(target, fs.constants.W_OK);
+    fs.accessSync(
+      path.dirname(target ?? file),
+      fs.constants.W_OK | fs.constants.X_OK,
+    );
+
     const remaining = remainingBudget(
       home,
       this.now(),
@@ -198,28 +237,46 @@ export class PriorityBackfill {
       result.text,
       new Set(batch.map((t) => t.id)),
     );
-    // 答えが読めた時点で試したことにする。飛ばされたチケットは、再起動まで試し直さない
-    for (const t of batch) this.attempted.add(t.id);
-    // 呼び出しのあいだに振り分けや本人が付けたものは、後から書いて上書きしない
-    const stored = storedPriorities(home);
-    const recorded = entries.filter(
-      (e) =>
-        !stored[e.ticket] &&
-        recordTwinPriority(
-          home,
-          e.ticket,
-          { urgent: e.urgent, important: e.important, reason: e.reason },
-          this.now(),
-        ),
-    );
-    this.log(
-      'info',
-      `優先度を ${recorded.length} 件付けました（対象 ${batch.length} 件。付かなかったものは、アプリを再起動するまで試しません）`,
-    );
-    if (recorded.length) this.deps.onRecorded();
+    const answers = new Map(entries.map((e) => [e.ticket, e]));
+    for (const t of batch) {
+      const entry = answers.get(t.id);
+      if (entry)
+        this.pending.set(t.id, {
+          entry,
+          prompt: backfillPrompt([t], priority),
+        });
+      else this.attempted.add(t.id);
+    }
+    this.save();
   }
 
-  /** 呼び出しの失敗。チケットは試したことにせず、休みのあとにやり直す */
+  private save(): void {
+    const { home } = this.deps;
+    const stored = storedPriorities(home, true);
+    let recorded = 0;
+    try {
+      for (const [id, { entry }] of this.pending) {
+        if (!stored[id] && recordTwinPriority(home, id, entry, this.now()))
+          recorded++;
+        this.pending.delete(id);
+        this.attempted.add(id);
+      }
+    } finally {
+      if (recorded) {
+        try {
+          this.deps.onRecorded();
+        } catch (error) {
+          this.log(
+            'error',
+            `優先度の更新を画面に知らせられません: ${describe(error)}`,
+          );
+        }
+      }
+    }
+    this.log('info', `優先度を ${recorded} 件付けました`);
+  }
+
+  /** 呼び出しや保存の失敗。未処理のチケットは休みのあとにやり直す */
   private fail(reason: string): void {
     this.pausedUntil = this.now().getTime() + BACKFILL_RETRY_PAUSE_MS;
     this.log('error', `優先度の補完に失敗しました: ${reason}`);
