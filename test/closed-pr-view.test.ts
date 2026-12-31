@@ -1,3 +1,4 @@
+import { createTicketActions } from '../src/renderer/ticket-tidy';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { closedPrOf } from '../src/renderer/closed-pr';
 import { createConsultLoader } from '../src/renderer/consult-loader';
@@ -165,6 +166,12 @@ const setup = async (prState: () => string) => {
     answered: vi.fn(),
     reread: (x: { id: string }) => api.getTicket(x.id),
     errorOf: () => undefined,
+    actions: createTicketActions({
+      redrawList() {},
+      paneOf: () => undefined,
+      refresh: async () => loader.loadDetails(),
+      setKind: vi.fn(),
+    }),
     refresh: () => loader.loadDetails(),
     forget,
     flow,

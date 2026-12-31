@@ -4,7 +4,9 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TwinHome } from '../src/core/home';
 import { TwinService } from '../src/core/service';
-import type { Tracker } from '../src/core/tracker';
+import { labelDefs } from '../src/core/domain';
+import { DEFAULT_KINDS } from '../src/shared/definitions';
+import { Tracker } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
 import type { RunState } from '../src/shared/types';
 
@@ -404,6 +406,29 @@ describe('TwinService.closeTicket / releaseTicket', () => {
     } as unknown as Tracker;
     return { tracker, log };
   };
+
+  it('操作の先頭で Issue の取得を重ねない', async () => {
+    const methods: string[] = [];
+    const service = make(
+      new Tracker(async (method, path) => {
+        methods.push(method);
+        if (path.includes('/labels?')) return labelDefs(DEFAULT_KINDS);
+        return {
+          number: 1,
+          labels: ['twin'],
+          state: method === 'PATCH' ? 'closed' : 'open',
+        };
+      }),
+    );
+    await service.setTicketKind('me/app#1', 'bug');
+    expect(methods).toEqual(['GET', 'GET', 'PUT']);
+    methods.length = 0;
+    await service.releaseTicket('me/app#1');
+    expect(methods).toEqual(['GET', 'PUT']);
+    methods.length = 0;
+    await service.closeTicket('me/app#1', 'completed');
+    expect(methods).toEqual(['PATCH']);
+  });
 
   it('実行していなければ、理由をつけて閉じる', async () => {
     const { tracker, log } = lifecycleTracker();

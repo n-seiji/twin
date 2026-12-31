@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TIDY_ACTIONS, createTicketActions } from '../src/renderer/ticket-tidy';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import {
   NOT_STARTED_TEXT,
@@ -314,5 +315,107 @@ describe('countsOf と barParts（ホームの上の帯）', () => {
       { id: 'active', text: '動いている 2 件' },
     ]);
     expect(barParts({ owner: 0, active: 0, doneToday: 0 })).toEqual([]);
+  });
+});
+
+describe('片付け中の表示', () => {
+  it('押したチケットだけ処理中にして、成功後の読み直しまで二重に送らない', async () => {
+    const work = Promise.withResolvers<void>();
+    const reload = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const action = {
+      ...TIDY_ACTIONS[0]!,
+      run: async () => {
+        events.push('送る');
+        await work.promise;
+      },
+    };
+    let pane = { redrawActions: () => events.push('古い面') };
+    const actions = createTicketActions({
+      setKind: async () => {},
+      paneOf: () => pane,
+      redrawList: () =>
+        events.push(actions.pendingTidy('a')?.progress ?? '元に戻す'),
+      refresh: async () => {
+        events.push('読み直す');
+        await reload.promise;
+      },
+    });
+    const done = actions.runTidy('a', action);
+    await actions.runTidy('a', action);
+    expect(events).toEqual(['閉じています…', '古い面', '送る']);
+    expect(actions.pendingTidy('b')).toBeUndefined();
+    work.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events.at(-1)).toBe('読み直す');
+    expect(actions.pendingTidy('a')).toBe(action);
+    pane = { redrawActions: () => events.push('今の面') };
+    reload.resolve();
+    await done;
+    expect(events.slice(-2)).toEqual(['元に戻す', '今の面']);
+    expect(actions.pendingTidy('a')).toBeUndefined();
+  });
+
+  it('一覧から閉じ、印を外せなくても、一覧を読み直し、途中で開いた面の操作を戻す', async () => {
+    const result = Promise.withResolvers<void>();
+    const events: string[] = [];
+    let opened = false;
+    const actions = createTicketActions({
+      setKind: async () => {},
+      redrawList: () =>
+        events.push(actions.pendingTidy('a')?.progress ?? '一覧を戻す'),
+      paneOf: () =>
+        opened ? { redrawActions: () => events.push('面を戻す') } : undefined,
+      refresh: async () => {
+        events.push('読み直す');
+      },
+    });
+    const done = actions.runTidy('a', {
+      ...TIDY_ACTIONS[0]!,
+      run: () => result.promise,
+    });
+    opened = true;
+    result.reject(new Error('HTTP 403'));
+    await expect(done).rejects.toThrow('HTTP 403');
+    expect(events).toEqual([
+      '閉じています…',
+      '読み直す',
+      '一覧を戻す',
+      '面を戻す',
+    ]);
+    expect(actions.pendingTidy('a')).toBeUndefined();
+  });
+
+  it('種類を変える途中で面を開き直しても二重に送らない。失敗後は今の面で選び直せる', async () => {
+    const result = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const sends: string[] = [];
+    let pane = { redrawActions: () => events.push('古い面') };
+    const actions = createTicketActions({
+      setKind: async (_, kind) => {
+        sends.push(kind);
+        if (kind === 'docs') await result.promise;
+      },
+      redrawList: () => {},
+      paneOf: () => pane,
+      refresh: async () => {
+        events.push('読み直す');
+      },
+    });
+    const first = actions.changeKind('a', 'docs');
+    pane = {
+      redrawActions: () => events.push(actions.pendingKind('a') ?? '今の種類'),
+    };
+    await actions.changeKind('a', 'feature');
+    expect(actions.pendingKind('a')).toBe('docs');
+    expect(actions.pendingKind('b')).toBeUndefined();
+    expect(sends).toEqual(['docs']);
+    result.reject(new Error('HTTP 403'));
+    await expect(first).rejects.toThrow('HTTP 403');
+    expect(events).toEqual(['古い面', '今の種類']);
+    await actions.changeKind('a', 'feature');
+    expect(sends).toEqual(['docs', 'feature']);
+    expect(events.slice(-3)).toEqual(['feature', '読み直す', '今の種類']);
   });
 });

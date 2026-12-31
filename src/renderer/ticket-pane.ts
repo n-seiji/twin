@@ -27,7 +27,7 @@ import { entryViews, type ConversationDeps } from './conversation-view';
 import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
 import { answeredFor, stationName } from './home';
 import { currentMark, markEl, stageMarks } from './stage-mark';
-import { TIDY_ACTIONS, canTidy } from './ticket-tidy';
+import { TIDY_ACTIONS, canTidy, type TicketActions } from './ticket-tidy';
 import { tidyButton } from './tidy-button';
 import { ticketLabel, type RowState } from './ticket-list';
 import { currentKinds } from './kinds';
@@ -49,49 +49,49 @@ const KIND_CHANGE_CONFIRM =
   '種類を変えると、段階を組み直して進め直します。変えますか？';
 
 /** 閉じる 2 つと、任せるのをやめる（面の「閉じる」は面を閉じるだけ） */
-function tidySection(t: Ticket, running: boolean, refresh: () => void) {
+function tidySection(t: Ticket, running: boolean, actions: TicketActions) {
   if (!canTidy(t, running)) return null;
-  return el(
-    'section',
-    { class: 'pane-tidy' },
-    ...TIDY_ACTIONS.map((a) =>
-      tidyButton(a, t.id, { class: 'secondary small', refresh }),
-    ),
-  );
+  const section = el('section', { class: 'pane-tidy' });
+  const redraw = () =>
+    clear(
+      section,
+      ...TIDY_ACTIONS.map((a) =>
+        tidyButton(a, t.id, { class: 'secondary small', actions }),
+      ),
+    );
+  redraw();
+  return { section, redraw };
 }
 
 /** 種類の選択。選び直すと手順が変わるので、確かめてから変える。実行中は変えられない。種類が無い（振り分け前の）チケットには出さない */
-function kindSelect(
-  t: Ticket,
-  running: boolean,
-  refresh: () => void,
-): HTMLElement | null {
+function kindSelect(t: Ticket, running: boolean, actions: TicketActions) {
   if (!t.kind) return null;
   const select = el(
     'select',
     {
       class: 'kind-tag',
       'aria-label': '種類',
-      disabled: running,
       onchange: () => {
         if (!window.confirm(KIND_CHANGE_CONFIRM)) {
           select.value = t.kind ?? '';
           return;
         }
-        select.disabled = true;
-        window.twin
-          .setTicketKind(t.id, select.value as TicketKind)
-          .then(refresh, (e: unknown) => {
-            select.value = t.kind ?? '';
-            select.disabled = false;
+        void actions
+          .changeKind(t.id, select.value as TicketKind)
+          .catch((e: unknown) => {
             window.alert(errorText(e));
           });
       },
     },
     ...currentKinds().map((k) => el('option', { value: k.id }, k.name)),
   );
-  select.value = t.kind;
-  return select;
+  const redraw = () => {
+    const pending = actions.pendingKind(t.id);
+    select.disabled = running || pending !== undefined;
+    select.value = pending ?? t.kind ?? '';
+  };
+  redraw();
+  return { select, redraw };
 }
 
 /** Issue 本人の文章（依頼）。長いときは数行で畳み、「全文を読む」で開く */
@@ -196,7 +196,7 @@ export interface PaneArgs {
   state: RowState;
   events: () => RunEvent[];
   started: boolean;
-  runNote: string;
+  runNote: () => string;
   /** CI の結果、またはマージできるかの判定を待って止まっているか */
   autoWait: AutoWait | undefined;
   /** 動いているか、順番を待っているか（実行の状態から。Issue を閉じたあとも動いていることがある） */
@@ -213,8 +213,6 @@ export interface PaneArgs {
   close: () => void;
   start: () => void;
   stop: () => void;
-  /** 種類を変えたあと、閉じたあと、任せるのをやめたあと、読み直す */
-  refresh: () => void;
   /** 優先度を記録したあと。一覧の持っている値に当てる（読み直さない） */
   prioritySaved: (id: string, priority: TicketPriority) => void;
   /** 「PR を見る」画面を開く */
@@ -239,6 +237,7 @@ export interface Pane {
   consult: PaneConsult | undefined;
   runButton: HTMLButtonElement | undefined;
   runNote: HTMLElement;
+  redrawActions: () => void;
   /** 実行の記録が増えたので、段階の記録を作り直す */
   redrawRecord: () => void;
 }
@@ -347,6 +346,7 @@ function consultSection(
 
 function paneHead(
   args: PaneArgs,
+  kind: HTMLSelectElement | undefined,
   runControl: HTMLElement | undefined,
   runNote: HTMLElement,
   /** 本人の答えを渡した後で、まだ実行が始まっていない（相談は隠している） */
@@ -355,7 +355,6 @@ function paneHead(
   closedPr: boolean,
 ): HTMLElement {
   const { detail } = args;
-  const running = args.phase !== undefined;
   const t = detail.ticket;
   return el(
     'header',
@@ -365,7 +364,7 @@ function paneHead(
       { class: 'pane-meta' },
       kindMark(t.kind),
       el('span', { class: 'pane-id' }, ticketLabel(t)),
-      kindSelect(t, running, args.refresh),
+      kind,
       openLink('Issue', t.url),
       ...detail.pullRequests.map((p) => openLink(`PR #${p.number}`, p.url)),
       t.state === 'closed' ? el('span', {}, '閉じています') : null,
@@ -404,8 +403,7 @@ function paneBody(
   record: HTMLElement,
   consult: HTMLElement | undefined,
   prsInConsult: boolean,
-  /** 閉じた PR の相談は、片付けを答えとして出しているので、面の下の片付けは出さない */
-  tidyAsAnswer: boolean,
+  tidy: HTMLElement | undefined,
 ): HTMLElement {
   const { detail, openState } = args;
   const t = detail.ticket;
@@ -449,9 +447,7 @@ function paneBody(
           el('ol', { class: 'comments' }, ...detail.comments.map(commentItem)),
         )
       : null,
-    tidyAsAnswer
-      ? null
-      : tidySection(t, args.phase !== undefined, args.refresh),
+    tidy,
   );
 }
 
@@ -468,7 +464,11 @@ export function ticketPane(args: PaneArgs): Pane {
   );
   const answering = waitingForOwner && !answered;
 
-  const runNote = el('span', { class: 'muted' }, args.runNote);
+  const runNote = el(
+    'span',
+    { class: 'muted', role: 'status' },
+    args.runNote(),
+  );
   const runButton =
     running || t.stage === 'done' || t.state === 'closed' || answering
       ? undefined
@@ -524,12 +524,15 @@ export function ticketPane(args: PaneArgs): Pane {
     answering &&
     Boolean(escalation) &&
     closedPrOf(reason, readConsult(detail, escalation!)) !== undefined;
+  const kind = kindSelect(t, running, args.consult.actions);
+  // 閉じた PR の相談では片付けが答えになっているので、面の下には重ねて出さない。
+  const tidy = closedPr ? null : tidySection(t, running, args.consult.actions);
   const body = paneBody(
     args,
     record.root,
     consult?.node,
     Boolean(consult) && showsPullRequests(group),
-    closedPr,
+    tidy?.section,
   );
 
   return {
@@ -538,6 +541,7 @@ export function ticketPane(args: PaneArgs): Pane {
       { class: 'pane-ticket' },
       paneHead(
         args,
+        kind?.select,
         running ? stopButton : runButton,
         runNote,
         waitingForOwner && answered,
@@ -550,6 +554,11 @@ export function ticketPane(args: PaneArgs): Pane {
     consult,
     runButton,
     runNote,
+    redrawActions: () => {
+      kind?.redraw();
+      tidy?.redraw();
+      runNote.textContent = args.runNote();
+    },
     redrawRecord: record.redraw,
   };
 }

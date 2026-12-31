@@ -58,7 +58,12 @@ import { openPrButton } from './open-pr-button';
 import { reviewEntryLabel } from './review-entry';
 import type { Mark, ReplyFlow, ReplyTarget } from './reply-flow';
 import { stripMarkers } from './run-view';
-import { TIDY_ACTIONS, canTidy, type TidyAction } from './ticket-tidy';
+import {
+  TIDY_ACTIONS,
+  canTidy,
+  type TicketActions,
+  type TidyAction,
+} from './ticket-tidy';
 import { tidyButton } from './tidy-button';
 import { track } from './track-view';
 
@@ -91,7 +96,8 @@ export interface ConsultDeps {
   /** 相談の中身を読めなかった理由（読めていれば undefined） */
   errorOf: (t: Ticket) => string | undefined;
   /** 一覧を読み直す */
-  refresh: () => void;
+  refresh: () => Promise<void>;
+  actions: TicketActions;
   flow: ReplyFlow;
   /** 「PR を見る」画面を開く（マージの確認の PR の隣） */
   openReview: (id: string) => void;
@@ -541,7 +547,7 @@ function quietTidy(c: Consultation, deps: ConsultDeps): HTMLElement | null {
         tidyButton(a, t.id, {
           class: 'secondary small',
           disabled: deps.flow.state().phase.kind !== 'idle' || isApplying(),
-          refresh: deps.refresh,
+          actions: deps.actions,
           failed: (m) => reportFailure(t.id, `${t.id}: ${m}`, deps.redraw),
         }),
       ),

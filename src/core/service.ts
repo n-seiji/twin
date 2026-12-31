@@ -23,7 +23,6 @@ import {
 import type { TicketDiffResult } from '../shared/ticket-diff';
 import {
   belongsToTicket,
-  KIND_LABEL_PREFIX,
   branchName,
   parseTicketId,
   ticketId,
@@ -570,7 +569,7 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     this.assertIdle(id, ticketId(ref));
-    return this.tracker.closeIssue(await this.tracker.getTicket(ref), reason);
+    return this.tracker.closeIssue(ref, reason);
   }
 
   /** 分身に任せるのをやめる（`twin` と `twin:*` のラベルを外す）。Issue は開いたまま */
@@ -578,7 +577,7 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     this.assertIdle(id, ticketId(ref));
-    return this.tracker.release(await this.tracker.getTicket(ref));
+    return this.tracker.release(ref);
   }
 
   /** 種類を変える。実行中のチケットは、実行が種類のラベルを読み書きしているので触らない */
@@ -589,15 +588,7 @@ export class TwinService implements CoreRpc {
     this.assertRepo(ref.repo);
     if (this.runs.has(ticketId(ref)))
       throw new Error(`${id} は実行中か順番待ちなので、種類は変えられません`);
-    const ticket = await this.tracker.getTicket(ref);
-    const stale =
-      !ticket.kind &&
-      ticket.labels.some((l) => l.startsWith(KIND_LABEL_PREFIX));
-    const set = await this.tracker.setKind(ticket, kind);
-    // 定義から消えた種類で止めた（本人に種類を選んでもらう）チケットは、選んだら返答待ちを解く。返事のコメントは無いので、そのままでは待ち続ける
-    return stale && set.needsHuman
-      ? this.tracker.setNeedsHuman(set, false)
-      : set;
+    return this.tracker.setKind(ref, kind, 'owner');
   }
 
   /**
