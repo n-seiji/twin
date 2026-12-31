@@ -17,7 +17,6 @@ import {
 } from '../src/renderer/consultation-queue';
 import {
   byPriority,
-  flipPriority,
   priorityRank,
   quadrantOf,
   withPriority,
@@ -178,26 +177,6 @@ describe('ホームの相談の並び', () => {
 });
 
 describe('切り替えの状態（純粋な関数）', () => {
-  it('押した方だけ反転し、もう一方はそのまま', () => {
-    expect(flipPriority({ urgent: false, important: false }, 'urgent')).toEqual(
-      { urgent: true, important: false },
-    );
-    expect(
-      flipPriority({ urgent: true, important: true }, 'important'),
-    ).toEqual({ urgent: true, important: false });
-  });
-
-  it('急ぎのあとに大事を押しても、急ぎは戻らない（返ってきた値から続ける）', () => {
-    const afterUrgent = flipPriority(
-      { urgent: false, important: false },
-      'urgent',
-    );
-    expect(flipPriority(afterUrgent, 'important')).toEqual({
-      urgent: true,
-      important: true,
-    });
-  });
-
   it('記録した優先度を、一覧の該当チケットだけに当てる（元の配列は変えない）', () => {
     const list = [{ id: 'a' }, { id: 'b', priority: p(false, false) }];
     const saved = { ...p(true, true), by: 'owner' as const };

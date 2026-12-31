@@ -23,7 +23,13 @@ import {
   type ConsultDeps,
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
-import { entryViews, type ConversationDeps } from './conversation-view';
+import {
+  chatScroll,
+  followBottom,
+  chatPreview,
+  entryViews,
+  type ConversationDeps,
+} from './conversation-view';
 import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
 import { answeredFor, stationName } from './home';
 import { currentMark, markEl, stageMarks } from './stage-mark';
@@ -224,7 +230,7 @@ export interface PaneConsult {
   /** どの相談の答える欄か。同じなら、描き直しても同じ欄を使う */
   key: string;
   /** 文で答えるときの相談の鍵（reply-flow の ReplyTarget.key と同じ） */
-  targetKey: string | undefined;
+  targetKey: string;
   node: HTMLElement;
   foot: HTMLElement;
   /** 会話や答えの状態が変わったので、相談の表示を作り直す（打ちかけの文は、foot に残る） */
@@ -285,6 +291,7 @@ function paneConsultNodes(
     reportNotice(redraw, ticket.id),
     isApplyingTicket(ticket.id) ? applyingView() : consultationView(c, deps),
     ...entryViews(entries.slice(at), conversation),
+    target ? chatPreview(deps.flow, target.key) : null,
   ];
 }
 
@@ -324,6 +331,12 @@ function consultSection(
   const target = replyTarget(c, deps);
   const slot = el('div', { class: 'consult-slot' });
   const redraw = () => {
+    const scroll = slot.closest<HTMLElement>('.pane-body');
+    const { phase } = deps.flow.state();
+    const busy =
+      phase.kind === 'busy' &&
+      phase.place === 'pane' &&
+      phase.key === target?.key;
     clear(slot, ...paneConsultNodes(c, deps, target, conversation, redraw));
     // 答えている最中は、どの相談にも向けない（打った文は「分身に聞く」へ）
     box.update({
@@ -333,6 +346,7 @@ function consultSection(
           ? { kind: 'ready', target }
           : { kind: 'loading' },
     });
+    if (scroll && busy && chatScroll(scroll).following) followBottom(scroll);
   };
   redraw();
   return {

@@ -340,6 +340,7 @@ export interface CoreRpc {
     question: string,
     history: ChatTurn[],
     auth: AuthCredentials,
+    id: string,
   ): Promise<ChatMessage>;
   /**
    * 本人が打った 1 文の振り分け。読むだけ（道具を渡さない）。answer のときは、送る文ではなく、core が預かった返答の id（interpretationId）を返す。
@@ -377,7 +378,8 @@ export interface CoreRpc {
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   setTicketPriority(
     id: string,
-    priority: { urgent: boolean; important: boolean },
+    key: 'urgent' | 'important',
+    on: boolean,
   ): Promise<TicketPriority>;
   runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
   answerTicket(
@@ -451,6 +453,7 @@ export type CoreEvent =
     }
   | { type: 'run'; event: RunEvent }
   | { type: 'runState'; state: RunState }
+  | { type: 'chatPreview'; id: string; text: string }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
 
 /** preload が renderer に公開する API */
@@ -493,7 +496,11 @@ export interface TwinApi {
   /** 「PR を見る」のための、作業ブランチの変更。失敗は例外ではなく、種類つきのエラーで返る。中身はエージェントが書いたコードそのまま */
   ticketDiff(id: string): Promise<TicketDiffResult>;
   /** 「分身に聞く」。会話のこれまでのやり取りを添えて送る。答えは文字として返るだけで、何も実行しない */
-  askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
+  askTwin(
+    question: string,
+    history: ChatTurn[],
+    onPreview: (text: string) => void,
+  ): Promise<ChatMessage>;
   /** 本人が打った 1 文の振り分け。読むだけで、何も送らない（仕様書 11.3 章）。direction が true なら、モデルを呼ばず、選択肢を選ばない方針として渡す返答にする */
   interpretReply(
     id: string,
@@ -521,7 +528,8 @@ export interface TwinApi {
   /** 急ぎ・大事を本人の判断として変える。分身は、あとから書き換えない */
   setTicketPriority(
     id: string,
-    priority: { urgent: boolean; important: boolean },
+    key: 'urgent' | 'important',
+    on: boolean,
   ): Promise<TicketPriority>;
   runTicket(id: string): Promise<RunState>;
   answerTicket(

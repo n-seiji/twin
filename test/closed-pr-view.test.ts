@@ -135,6 +135,7 @@ const setup = async (prState: () => string, ids = [13]) => {
     pullRequests: [pr(14, prState())],
   }));
   const loader = createConsultLoader({
+    getTicket: api.getTicket,
     tickets: () => tickets,
     runState: () => ({ active: [], last: {} }) as never,
     changed() {},

@@ -3,6 +3,7 @@ import type {
   Ticket,
   TicketAsk,
   TicketComment,
+  TicketDetail,
 } from '../shared/types';
 import type { ConsultDetail } from './consultation-send';
 import { currentEscalation, parseEscalation } from './escalation-view';
@@ -21,6 +22,7 @@ const DETAIL_RETRY_MS = 5 * 60_000;
 const DETAIL_CONCURRENCY = 3;
 
 export interface ConsultLoaderDeps {
+  getTicket: (id: string) => Promise<TicketDetail>;
   tickets: () => Ticket[];
   runState: () => RunState;
   /** 読み終えた（一覧を描き直す） */
@@ -58,7 +60,7 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
   };
 
   const read = (t: Ticket): Promise<void> =>
-    window.twin
+    deps
       .getTicket(t.id)
       .then((d) => {
         asks.set(t.id, escalationAsk(d.comments) ?? { headline: '' });
@@ -89,6 +91,10 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
     while (running < DETAIL_CONCURRENCY) {
       const t = queue.shift();
       if (!t) return;
+      if (!deps.tickets().some((x) => x.id === t.id)) {
+        detailsLoading.delete(t.id);
+        continue;
+      }
       running++;
       void read(t).finally(() => {
         running--;

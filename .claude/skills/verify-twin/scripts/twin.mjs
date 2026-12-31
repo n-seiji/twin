@@ -151,6 +151,7 @@ function childEnv(port) {
     TWIN_HOME: path.join(dir, 'home'),
     TWIN_CDP_PORT: String(port),
     TWIN_VERIFY_DIR: dir,
+    TWIN_VERIFY_GH_DELAY_MS: process.env.TWIN_VERIFY_GH_DELAY_MS ?? '0',
     CLAUDE_CONFIG_DIR: path.join(dir, 'claude'),
   };
 }
