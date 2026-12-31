@@ -16,6 +16,7 @@ import {
   SkipSend,
   applyInOrder,
   summarizeApply,
+  type ApplyItem,
   type ApplyVerb,
   type ApplyProgress,
   type ItemState,
@@ -58,7 +59,12 @@ import { openPrButton } from './open-pr-button';
 import { reviewEntryLabel, type ReviewPreview } from './review-entry';
 import type { Mark, ReplyFlow, ReplyTarget } from './reply-flow';
 import { stripMarkers } from './run-view';
-import { TIDY_ACTIONS, canTidy, type TidyAction } from './ticket-tidy';
+import {
+  TIDY_ACTIONS,
+  canTidy,
+  type TicketActions,
+  type TidyAction,
+} from './ticket-tidy';
 import { tidyButton } from './tidy-button';
 import { track } from './track-view';
 
@@ -91,7 +97,8 @@ export interface ConsultDeps {
   /** 相談の中身を読めなかった理由（読めていれば undefined） */
   errorOf: (t: Ticket) => string | undefined;
   /** 一覧を読み直す */
-  refresh: () => void;
+  refresh: () => Promise<void>;
+  actions: TicketActions;
   flow: ReplyFlow;
   /** 「PR を見る」画面を開く（マージの確認の PR の隣） */
   openReview: (visible: ReviewPreview) => void;
@@ -414,7 +421,7 @@ function applyAll(
   deps: ConsultDeps,
   view: ConsultState,
   verb: ApplyVerb,
-  send: (t: Ticket) => () => Promise<void>,
+  send: (t: Ticket) => ApplyItem['send'],
 ): void {
   // 送っている最中（数秒）に、もう一度押されても、2 回目は送らない
   if (applying) return;
@@ -434,7 +441,7 @@ function applyAll(
     deps.redraw();
   })
     .then((p) => {
-      report = p.every((i) => i.state === 'done')
+      report = p.every((i) => i.state === 'done' && !i.note)
         ? undefined
         : { lines: summarizeApply(p, verb), ticketIds };
       applying = undefined;
@@ -489,8 +496,10 @@ function tidyWith(
       deps.forget(t);
       throw new SkipSend(check.reason);
     }
-    await action.run(t.id);
+    const result = await action.run(t.id);
     deps.answered(ticketKey(t, read.escalation));
+    deps.actions.applyClose(action, result);
+    return result.labelError;
   });
 }
 
@@ -541,7 +550,7 @@ function quietTidy(c: Consultation, deps: ConsultDeps): HTMLElement | null {
         tidyButton(a, t.id, {
           class: 'secondary small',
           disabled: deps.flow.state().phase.kind !== 'idle' || isApplying(),
-          refresh: deps.refresh,
+          actions: deps.actions,
           failed: (m) => reportFailure(t.id, `${t.id}: ${m}`, deps.redraw),
         }),
       ),

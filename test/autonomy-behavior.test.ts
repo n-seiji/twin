@@ -63,9 +63,10 @@ const ctx = (autonomy: Autonomy) => ({
 });
 
 describe('assist の文: ブランチの中だけ。PR は出さず、マージもしない', () => {
-  const sentence = autonomyMeaning('assist');
+  const { summary: sentence, details } = autonomyMeaning('assist');
 
   it('文が言っていること', () => {
+    expect(details).toEqual([]);
     expect(sentence).toContain('ブランチの中に作るだけ');
     expect(sentence).toContain('PR は出さず、マージもしません');
     expect(sentence).toContain('PR を出そうとしたら止めて、あなたに聞きます');
@@ -96,11 +97,12 @@ describe('assist の文: ブランチの中だけ。PR は出さず、マージ�
 });
 
 describe('supervised の文: PR を出すまで聞かずに進み、マージの前に聞く', () => {
-  const sentence = autonomyMeaning('supervised');
+  const { summary, details } = autonomyMeaning('supervised');
 
   it('文が言っていること', () => {
-    expect(sentence).toContain('PR にして出すところまで、聞かずに進めます');
-    expect(sentence).toContain('マージするかを毎回あなたに聞きます');
+    expect(summary).toContain('PR にして出すところまで、聞かずに進めます');
+    expect(summary).toContain('PR ごとにマージするかをあなたに聞きます');
+    const sentence = details.join('');
     // 例外の条件を、言い漏らさない
     for (const condition of [
       'アプリで「マージする」と答えたあと',
@@ -131,11 +133,18 @@ describe('supervised の文: PR を出すまで聞かずに進み、マージの
 });
 
 describe('dark の文: マージまで聞かずに進む。人が見るべきときだけ聞く', () => {
-  const sentence = autonomyMeaning('dark');
+  const { summary, details } = autonomyMeaning('dark');
 
   it('文が言っていること', () => {
-    expect(sentence).toContain('マージまで、聞かずに進めます');
-    expect(sentence).toContain('AI レビュアーが人の確認を求めたとき');
+    expect(summary).toContain('マージまで、聞かずに進めます');
+    expect(summary).toContain('AI レビュアーが人の確認を求めたとき');
+    expect(summary).toContain('マージせずに聞きます');
+    const sentence = details.join('');
+    expect(sentence).toContain(
+      'WORKFLOW.md の merge の基準（行数、ファイル数、守るパス）',
+    );
+    expect(sentence).toContain('確かめる手段が無いとき');
+    expect(sentence).toContain('チェックの失敗があるとき');
     expect(sentence).toContain(
       'ベースブランチの状態ごとに 1 回、1 つの PR で最大 3 回まで',
     );

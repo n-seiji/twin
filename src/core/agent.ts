@@ -61,6 +61,8 @@ export interface AgentRunOptions {
    * systemAppend は、Claude Code の既定のシステムプロンプトに足さず、そのままシステムプロンプトにする
    */
   noTools?: boolean;
+  /** null は新しい応答の開始。再試行で前の応答の末尾をつながないため。 */
+  onTextDelta?: (text: string | null) => void;
   maxTurns: number;
   model?: string;
   /** 予算の残り（この実行で使ってよい上限） */
@@ -301,6 +303,7 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
         hooks: { PreToolUse: [{ hooks: [preToolUse] }] },
         ...(o.noTools
           ? {
+              ...(o.onTextDelta ? { includePartialMessages: true } : {}),
               tools: [],
               strictMcpConfig: true,
               settingSources: [],
@@ -321,6 +324,19 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
       },
     });
     for await (const m of q) {
+      if (
+        o.noTools &&
+        m.type === 'stream_event' &&
+        m.parent_tool_use_id === null &&
+        !abortController.signal.aborted
+      ) {
+        if (m.event.type === 'message_start') o.onTextDelta?.(null);
+        else if (
+          m.event.type === 'content_block_delta' &&
+          m.event.delta.type === 'text_delta'
+        )
+          o.onTextDelta?.(m.event.delta.text);
+      }
       // 道具なしの呼び出しで、セッションが道具か MCP サーバーを持っていたら、答えを使わずに止める（二重の備え）
       if (o.noTools && m.type === 'system' && m.subtype === 'init') {
         const loaded = [

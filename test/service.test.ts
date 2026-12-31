@@ -4,7 +4,9 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TwinHome } from '../src/core/home';
 import { TwinService } from '../src/core/service';
-import type { Tracker } from '../src/core/tracker';
+import { labelDefs } from '../src/core/domain';
+import { DEFAULT_KINDS } from '../src/shared/definitions';
+import { Tracker } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
 import type { RunState } from '../src/shared/types';
 
@@ -316,10 +318,7 @@ describe('TwinService.setTicketPriority', () => {
 
   it('本人の変更を記録して、一覧のチケットに付く', async () => {
     const service = withTickets();
-    const set = await service.setTicketPriority('me/app#1', {
-      urgent: true,
-      important: false,
-    });
+    const set = await service.setTicketPriority('me/app#1', 'urgent', true);
     expect(set).toMatchObject({ urgent: true, important: false, by: 'owner' });
     expect((await service.listTickets())[0]?.priority).toMatchObject({
       urgent: true,
@@ -329,10 +328,12 @@ describe('TwinService.setTicketPriority', () => {
 
   it('Issue の URL で渡されても、owner/repo#番号の形で記録する', async () => {
     const service = withTickets();
-    await service.setTicketPriority('https://github.com/me/app/issues/1', {
-      urgent: true,
-      important: true,
-    });
+    await service.setTicketPriority('me/app#1', 'urgent', true);
+    await service.setTicketPriority(
+      'https://github.com/me/app/issues/1',
+      'important',
+      true,
+    );
     expect((await service.listTickets())[0]?.priority).toMatchObject({
       urgent: true,
       important: true,
@@ -340,19 +341,39 @@ describe('TwinService.setTicketPriority', () => {
     });
   });
 
-  it('真偽値でないもの、設定に無い repo は断る', async () => {
+  it('画面が古くても押していない方の保存値を消さない', async () => {
     const service = withTickets();
+    await service.setTicketPriority('me/app#1', 'important', true);
+    await service.setTicketPriority('me/app#1', 'urgent', true);
+    expect(
+      await service.setTicketPriority('me/app#1', 'important', false),
+    ).toMatchObject({ urgent: true, important: false });
+  });
+
+  it('表示がオフで保存はオンなら、オンにする要求を重ねてもオフにならない', async () => {
+    const service = withTickets();
+    await service.setTicketPriority('me/app#1', 'urgent', true);
+    await service.setTicketPriority('me/app#1', 'important', true);
+    expect(
+      await service.setTicketPriority('me/app#1', 'urgent', true),
+    ).toMatchObject({ urgent: true, important: true });
+  });
+
+  it('項目以外の値、真偽値でない指定、設定に無い repo は断る', async () => {
+    const service = withTickets();
+    for (const invalid of ['other', { urgent: true, important: true }, null]) {
+      await expect(
+        service.setTicketPriority('me/app#1', invalid as never, true),
+      ).rejects.toThrow('急ぎ');
+    }
+    for (const invalid of ['false', 0, null, undefined]) {
+      await expect(
+        service.setTicketPriority('me/app#1', 'urgent', invalid as never),
+      ).rejects.toThrow('true');
+    }
+    expect((await service.listTickets())[0]?.priority).toBeUndefined();
     await expect(
-      service.setTicketPriority('me/app#1', {
-        urgent: 'x',
-        important: true,
-      } as never),
-    ).rejects.toThrow('急ぎと大事');
-    await expect(
-      service.setTicketPriority('other/repo#1', {
-        urgent: true,
-        important: true,
-      }),
+      service.setTicketPriority('other/repo#1', 'urgent', true),
     ).rejects.toThrow('設定の repos にありません');
   });
 });
@@ -404,6 +425,29 @@ describe('TwinService.closeTicket / releaseTicket', () => {
     } as unknown as Tracker;
     return { tracker, log };
   };
+
+  it('操作の先頭で Issue の取得を重ねない', async () => {
+    const methods: string[] = [];
+    const service = make(
+      new Tracker(async (method, path) => {
+        methods.push(method);
+        if (path.includes('/labels?')) return labelDefs(DEFAULT_KINDS);
+        return {
+          number: 1,
+          labels: ['twin'],
+          state: method === 'PATCH' ? 'closed' : 'open',
+        };
+      }),
+    );
+    await service.setTicketKind('me/app#1', 'bug');
+    expect(methods).toEqual(['GET', 'GET', 'PUT']);
+    methods.length = 0;
+    await service.releaseTicket('me/app#1');
+    expect(methods).toEqual(['GET', 'PUT']);
+    methods.length = 0;
+    await service.closeTicket('me/app#1', 'completed');
+    expect(methods).toEqual(['PATCH']);
+  });
 
   it('実行していなければ、理由をつけて閉じる', async () => {
     const { tracker, log } = lifecycleTracker();

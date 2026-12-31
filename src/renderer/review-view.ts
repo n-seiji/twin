@@ -304,7 +304,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   }
 
   const stop = flow.subscribe((change) => {
-    if (disposed || change === 'tick') return;
+    if (disposed || change === 'tick' || change === 'preview') return;
     syncBand();
   });
 

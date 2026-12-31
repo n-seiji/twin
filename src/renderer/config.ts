@@ -34,11 +34,20 @@ function autonomySection(): {
     { 'aria-label': '任せ方' },
     ...AUTONOMY_OPTIONS.map((o) => el('option', { value: o.value }, o.label)),
   );
-  const meaning = el('p', { class: 'deleg-meaning' });
+  const meaning = el('div', { class: 'deleg-meaning' });
   const caveat = el('p', { class: 'muted' });
+  const conditions = el('details');
   const showMeaning = () => {
     const level = select.value as Autonomy;
-    meaning.textContent = autonomyMeaning(level);
+    const { summary, heading, details } = autonomyMeaning(level);
+    if (heading) {
+      clear(
+        conditions,
+        el('summary', {}, heading),
+        ...details.map((text) => el('p', {}, text)),
+      );
+    }
+    clear(meaning, summary, heading && conditions);
     caveat.textContent =
       AUTONOMY_OPTIONS.find((o) => o.value === level)?.caveat ?? '';
   };

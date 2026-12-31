@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '../src/shared/chat';
+import type { ChatMessage, ChatTurn } from '../src/shared/chat';
 import type { ReplyInterpretation } from '../src/shared/reply';
 import {
   BUNDLE_LINE,
@@ -45,11 +45,17 @@ function setup(
     }),
     sendTypedReply: vi.fn(async () => ({})),
     cancelTypedReply: vi.fn(async () => undefined),
-    askTwin: vi.fn(async (q: string): Promise<ChatMessage> => ({
-      role: 'assistant',
-      text: `答え: ${q}`,
-      at: '2026-12-09T00:00:00.000Z',
-    })),
+    askTwin: vi.fn(
+      async (
+        q: string,
+        _history: ChatTurn[],
+        _preview: (s: string) => void,
+      ): Promise<ChatMessage> => ({
+        role: 'assistant',
+        text: `答え: ${q}`,
+        at: '2026-12-09T00:00:00.000Z',
+      }),
+    ),
   };
   const host = {
     isShown: vi.fn(over.shown ?? (() => true)),
@@ -286,9 +292,11 @@ describe('answer 以外の振り分け', () => {
     });
     flow.loadHistory([{ role: 'user', text: '前の質問', at: 'a' }]);
     await flow.submit('これはなぜ？', target, HOME);
-    expect(api.askTwin).toHaveBeenCalledWith('これはなぜ？', [
-      { role: 'user', text: '前の質問' },
-    ]);
+    expect(api.askTwin).toHaveBeenCalledWith(
+      'これはなぜ？',
+      [{ role: 'user', text: '前の質問' }],
+      expect.any(Function),
+    );
     expect(lines()).toEqual([
       'user:前の質問',
       'user:これはなぜ？',
@@ -296,11 +304,15 @@ describe('answer 以外の振り分け', () => {
     ]);
     // 聞いた文は、あとの質問の履歴に入る
     await flow.submit('それで？', undefined, HOME);
-    expect(api.askTwin).toHaveBeenLastCalledWith('それで？', [
-      { role: 'user', text: '前の質問' },
-      { role: 'user', text: 'これはなぜ？' },
-      { role: 'assistant', text: '答え: これはなぜ？' },
-    ]);
+    expect(api.askTwin).toHaveBeenLastCalledWith(
+      'それで？',
+      [
+        { role: 'user', text: '前の質問' },
+        { role: 'user', text: 'これはなぜ？' },
+        { role: 'assistant', text: '答え: これはなぜ？' },
+      ],
+      expect.any(Function),
+    );
   });
 
   it('procedure: 手順の変更のカード付きの答えを、そのまま会話に載せる', async () => {
@@ -390,6 +402,24 @@ describe('まとめた相談', () => {
 });
 
 describe('相談が出ていないとき', () => {
+  it.each([true, false])(
+    '途中の返事は会話に入れず、完了時に消す（成功=%s）',
+    async (ok) => {
+      const { api, flow, lines } = setup();
+      api.askTwin.mockImplementationOnce(async (_, __, preview) => {
+        preview('途中');
+        if (!ok) throw new Error('時間切れ');
+        return { role: 'assistant', text: '確定', at: 'now' };
+      });
+      const pending = flow.submit('聞く', undefined, HOME);
+      expect(flow.state().preview).toBe('途中');
+      expect(lines()).toEqual(['user:聞く']);
+      await pending;
+      expect(flow.state().preview).toBeUndefined();
+      expect(lines().at(-1)).toBe(ok ? 'assistant:確定' : 'assistant:時間切れ');
+    },
+  );
+
   it('文は「分身に聞く」に送る。失敗したら入力に残す', async () => {
     const { api, flow, lines } = setup();
     await flow.submit('いま何をしてる？', undefined, HOME);
@@ -551,6 +581,16 @@ describe('入力の下書き', () => {
 });
 
 describe('動きの宛先', () => {
+  it('本人の送信を 1 回だけ知らせ、返事が届いても再送扱いにしない', async () => {
+    const { flow } = setup();
+    const seen: string[] = [];
+    flow.subscribe((change) => seen.push(change));
+    const done = flow.submit('何をしてる？', undefined, { place: 'pane' });
+    expect(seen).toContain('sent');
+    await done;
+    expect(seen.filter((change) => change === 'sent')).toHaveLength(1);
+  });
+
   it('振り分け中も数えている間も、動きは、その相談の鍵を持つ', async () => {
     const { flow } = setup();
     const pending = flow.submit('1 で', target, HOME);

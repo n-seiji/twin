@@ -165,6 +165,7 @@ describe('sendTypedReply', () => {
 
   it('預かった返答の id だけで送れる。書かれる文は、interpretReply が決めたものだけ', async () => {
     const { g, comment } = await raise();
+    const gh = vi.spyOn(g, 'gh');
     const service = serviceFor(
       g,
       pick2,
@@ -172,7 +173,19 @@ describe('sendTypedReply', () => {
     );
     const r = await answerFor(service, comment.id);
     expect(JSON.stringify(r)).not.toContain('それはやめて');
+    gh.mockClear();
     await service.sendTypedReply(ID, r.interpretationId, auth);
+    const posted = gh.mock.calls.findIndex(
+      ([method, path]) => method === 'POST' && path.endsWith('/comments'),
+    );
+    expect(posted).toBeGreaterThan(0);
+    expect(
+      gh.mock.calls
+        .slice(0, posted)
+        .filter(
+          ([method, path]) => method === 'GET' && path.includes('/comments'),
+        ),
+    ).toHaveLength(1);
     await vi.waitFor(() =>
       expect(Object.keys(states.at(-1)?.last ?? {})).not.toEqual([]),
     );

@@ -36,7 +36,7 @@ import {
   remainingBudget,
   runReadOnlyModel,
 } from './readonly-model';
-import { redact } from './redact';
+import { envSecrets, redact } from './redact';
 import { validateProposal } from './route-proposal';
 import { readRunLogs } from './run-log';
 import { attachAnswered } from './ticket-answered';
@@ -102,6 +102,7 @@ export interface ChatDeps {
   tracker: Tracker;
   home: TwinHome;
   auth: AuthCredentials;
+  onPreview?: (text: string) => void;
   /** 動いている、または順番を待っている実行 */
   active?: RunState['active'];
   /** テスト用に差し替えられるエージェント */
@@ -121,25 +122,18 @@ export function chatErrorMessage(error: string | undefined): string {
   return `モデルの呼び出しに失敗しました: ${redact(e || '原因不明')}`;
 }
 
-export async function askTwin(
+async function readChatTickets(
   deps: ChatDeps,
-  rawQuestion: unknown,
-  rawHistory: unknown,
-): Promise<ChatMessage> {
-  const { question, history } = parseChatRequest(rawQuestion, rawHistory);
+  repos: string[],
+  question: string,
+  history: ChatTurn[],
+) {
   const { tracker, home } = deps;
-  const kinds = deps.kinds ?? DEFAULT_KINDS;
-  const now = deps.now ?? (() => new Date());
-  const askedAt = now().toISOString();
-
-  const config = home.loadConfig();
-  const remaining = remainingBudget(home, now(), '聞けません');
-
   let tickets: Ticket[];
   let viewer: string;
   try {
     [tickets, viewer] = await Promise.all([
-      tracker.listTickets(config.repos).then((l) => attachAnswered(home, l)),
+      tracker.listTickets(repos).then((l) => attachAnswered(home, l)),
       tracker.viewer(),
     ]);
   } catch (error) {
@@ -193,21 +187,80 @@ export async function askTwin(
     }),
   );
 
+  return { tickets, viewer, mentioned, comments, unreadable };
+}
+
+// ヘッダーは句点や改行をまたぐことがあるため、確定した範囲を先頭からまとめて伏せる。
+function previewLines(show: (text: string) => void, extra: string[]) {
+  const secrets = [...envSecrets(), ...extra];
+  if (secrets.some((s) => s.includes('\n'))) return;
+  const sentence = !secrets.some((s) => s.includes('。'));
+  let raw = '';
+  let shown = '';
+  let stopped = false;
+  return (part: string | null) => {
+    if (part === null) {
+      raw = '';
+      stopped = false;
+      if (shown) show('');
+      shown = '';
+      return;
+    }
+    if (stopped) return;
+    raw += part;
+    if (
+      !part.includes('\n') &&
+      !(sentence && part.includes('。')) &&
+      raw.length < CHAT_TURN_MAX_CHARS * 2
+    )
+      return;
+    const body = raw
+      .split(PROPOSAL_OPEN, 1)[0]!
+      .split('-----BEGIN', 1)[0]!
+      .slice(0, CHAT_TURN_MAX_CHARS * 2);
+    stopped = body.length < raw.length;
+    const end =
+      Math.max(body.lastIndexOf('\n'), sentence ? body.lastIndexOf('。') : -1) +
+      1;
+    if (!end) return;
+    const text = [...redact(body.slice(0, end), extra).trim()]
+      .slice(0, CHAT_TURN_MAX_CHARS)
+      .join('');
+    if (text && text !== shown) {
+      shown = text;
+      show(text);
+    }
+  };
+}
+
+export async function askTwin(
+  deps: ChatDeps,
+  rawQuestion: unknown,
+  rawHistory: unknown,
+): Promise<ChatMessage> {
+  const { question, history } = parseChatRequest(rawQuestion, rawHistory);
+  const { tracker, home } = deps;
+  const kinds = deps.kinds ?? DEFAULT_KINDS;
+  const now = deps.now ?? (() => new Date());
+  const askedAt = now().toISOString();
+
+  const config = home.loadConfig();
+  const remaining = remainingBudget(home, now(), '聞けません');
+
+  // 手順は、「手順と任せ方」と同じ方法で GitHub の WORKFLOW.md から読む。読めない repo があっても、答えは続ける
+  const [{ tickets, viewer, mentioned, comments, unreadable }, repoRoutes] =
+    await Promise.all([
+      readChatTickets(deps, config.repos, question, history),
+      readRepoRoutes(tracker, config.repos, config.defaults.base_branch, kinds),
+    ]);
+
   // ログは 1 度だけ読み、一覧に載せる本人のチケットの分を取り出す
   const allLogs = readRunLogs(home, now());
   const runLogs = new Map<string, RunEvent[]>();
   for (const t of listedTickets(tickets)) {
     const events = allLogs.get(t.id);
-    if (own(t) && events) runLogs.set(t.id, events);
+    if (t.author === viewer && events) runLogs.set(t.id, events);
   }
-
-  // 手順は、実行が読むのと同じ GitHub のベースブランチの WORKFLOW.md から。読めない repo があっても、答えは続ける
-  const repoRoutes = await readRepoRoutes(
-    tracker,
-    config.repos,
-    config.defaults.base_branch,
-    kinds,
-  );
 
   // 読めなかった理由は、ほかのエラーと同じ logs に残す（材料には短い 1 行だけ入る）
   for (const r of repoRoutes)
@@ -234,6 +287,7 @@ export async function askTwin(
   });
   const fullContext = `${context}\n\n${routesContext(repoRoutes, loadChat(home, CHAT_MAX_STORED), kinds)}`;
 
+  const extra = deps.auth.apiKey ? [deps.auth.apiKey] : [];
   const { result, timedOut } = await runReadOnlyModel({
     home,
     auth: deps.auth,
@@ -241,12 +295,13 @@ export async function askTwin(
     now,
     prompt: chatPrompt(fullContext, history, question),
     systemAppend: CHAT_SYSTEM_PROMPT,
+    onTextDelta: deps.onPreview && previewLines(deps.onPreview, extra),
     remaining,
   });
 
   if (timedOut) throw new Error(CHAT_TIMEOUT_MESSAGE);
   if (!result.ok) throw new Error(chatErrorMessage(result.error));
-  const answer = redact(result.text?.trim() ?? '');
+  const answer = redact(result.text?.trim() ?? '', extra);
   if (!answer)
     throw new Error('モデルの返答が空でした。もう一度聞いてください');
 
