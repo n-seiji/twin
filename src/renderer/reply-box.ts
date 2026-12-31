@@ -169,7 +169,7 @@ export function replyBox(
   };
   const showDictation = ({ phase, note }: DictationState) => {
     voicePhase = phase;
-    flow.setDictating(mic, phase !== 'idle');
+    flow.setDictating(dictation, phase !== 'idle');
     syncBusy();
     mic.textContent = MIC_LABEL[phase];
     mic.setAttribute('aria-pressed', String(phase === 'recording'));
@@ -180,6 +180,7 @@ export function replyBox(
   const dictation = createDictation({
     start: startMicrophone,
     target: () => ({ connected: root.isConnected, key: draftId }),
+    visible: () => !root.closest('[hidden]'),
     transcribe: (samples) => window.twin.transcribe(samples),
     // カーソルの位置に入れる（選んでいる文字は置き換える）。欄を触っていなければ末尾
     insert(text) {

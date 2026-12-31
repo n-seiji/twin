@@ -736,7 +736,7 @@ describe('元が別の所に残る文（「PR を見る」の指摘）は、入�
 });
 
 describe('声の入力中は送らない', () => {
-  const mic = {};
+  const mic = { check: vi.fn() };
   const offered = (flow: ReturnType<typeof setup>['flow']) => {
     flow.say('x');
     const entry = flow.state().entries[0];
@@ -755,6 +755,9 @@ describe('声の入力中は送らない', () => {
       await flow.submit('1 で', target, { place });
     expect(api.interpretReply).not.toHaveBeenCalled();
     expect(flow.draft(target.key)).toBe('1 で');
+    expect(flow.state().entries.at(-1)).toMatchObject({
+      message: { text: '声の入力が終わるまで、送れません' },
+    });
     flow.setDictating(mic, false);
     await flow.submit('1 で', target, HOME);
     expect(api.interpretReply).toHaveBeenCalledTimes(1);
@@ -782,7 +785,7 @@ describe('声の入力中は送らない', () => {
 
   it('欄が 2 つあっても、片方が終わっただけでは戻らない', async () => {
     const { api, flow } = setup();
-    const other = {};
+    const other = { check: vi.fn() };
     flow.setDictating(mic, true);
     flow.setDictating(other, true);
     flow.setDictating(mic, false);
