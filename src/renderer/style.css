@@ -1370,6 +1370,10 @@ button.conv-status-owner:hover:not(:disabled) {
   gap: 12px;
 }
 
+.run-row:has(button) {
+  margin-top: 12px;
+}
+
 /* ---- 何の件か・いまの状況（頭に固定。分身の文は自分の段落、状況の文は必ず最後の別の段落） ---- */
 .pane-summary {
   margin: 4px 0 8px;
@@ -1563,8 +1567,6 @@ button.conv-status-owner:hover:not(:disabled) {
 }
 
 .answer-links {
-  margin: 0;
-  padding-left: 16px;
   overflow-wrap: anywhere;
 }
 
@@ -1742,21 +1744,16 @@ button.conv-status-owner:hover:not(:disabled) {
   color: var(--muted);
 }
 
-/* ---- 手順と任せ方の画面: 左寄せの 1 列。フォームは 880px まで、手順の線はもう少し広く使える ---- */
+/* ---- 手順と任せ方の画面 ---- */
 .settings {
-  max-width: 1040px;
+  max-width: 880px;
   margin: 0;
 }
 
 .settings section {
-  max-width: 880px;
   margin-bottom: 24px;
   padding-bottom: 24px;
   border-bottom: 1px solid var(--line);
-}
-
-.settings section#procedure {
-  max-width: none;
 }
 
 .settings section:last-of-type {
@@ -1895,7 +1892,7 @@ p.rt-repo-name {
   margin-top: 4px;
 }
 
-/* 種類の編集: 1 種類が 1 行（印・名前・定義の頭）。開くと入力が出る。線は 1px、角は 6px */
+/* 種類の編集: 1 種類が 1 行（印・名前・定義）。開くと入力が出る。線は 1px、角は 6px */
 .ke-intro {
   max-width: 72ch;
   margin: 0 0 8px;
@@ -1935,10 +1932,12 @@ div.ke-errors p {
 
 .ke-sum {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-height: 40px;
-  padding: 0 64px 0 4px;
+  padding: 10px 64px 10px 4px;
+  /* 名前と定義は字の大きさが違う。行の高さを同じにして、1 行目の中央を揃える */
+  line-height: 20px;
   border-radius: var(--radius);
   cursor: pointer;
   list-style: none;
@@ -1952,6 +1951,10 @@ div.ke-errors p {
   background: var(--hover);
 }
 
+.ke-sum > .ki {
+  margin-top: 1px;
+}
+
 .ke-name {
   flex: none;
   min-width: 6em;
@@ -1961,9 +1964,8 @@ div.ke-errors p {
 .ke-def {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 .ke-moves {
@@ -2124,7 +2126,7 @@ button.ke-move {
   width: 16px;
   height: 16px;
   margin-right: 4px;
-  vertical-align: -4px;
+  vertical-align: -1.5px;
 }
 
 /* 設定の保存の帯。変更があるあいだ、画面の下に残る */
@@ -2135,7 +2137,6 @@ button.ke-move {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  max-width: 880px;
   margin-bottom: -24px;
   padding: 8px 0 24px;
   border-top: 1px solid var(--line-strong);
