@@ -107,6 +107,7 @@ const tick = async () => {
 beforeEach(() => {
   vi.useFakeTimers();
   api = {
+    answerTicket: vi.fn(),
     closeTicket: vi.fn(async () => ({})),
     releaseTicket: vi.fn(async () => ({})),
     getTicket: vi.fn(),
@@ -195,6 +196,26 @@ const setup = async (prState: () => string, ids = [13]) => {
 };
 const btn = (v: N, s: string) =>
   v.all((n) => n.tag === 'button' && n.textContent.includes(s))[0]!;
+
+it.each([
+  ['open', '#15 にも答える', 'マージする', 'answerTicket'],
+  ['closed', '#15 も片付ける', '完了にして', 'closeTicket'],
+])(
+  '%s のまとめから外した課題は操作せず、単独の相談に戻す',
+  async (state, label, action, method) => {
+    const h = await setup(() => state, [13, 15]);
+    const box = h.view().all((n) => n.attrs['aria-label'] === label)[0]!;
+    box.ls.change!({ target: { checked: false } });
+    const send = btn(h.view(), action);
+    expect(send.textContent).toContain('（1 件）');
+    send.click();
+    await tick();
+    expect(api[method].mock.calls.map(([id]: [string]) => id)).toEqual([
+      'me/app#13',
+    ]);
+    expect(h.deps.leaveOut).toHaveBeenCalledWith([tk(15)]);
+  },
+);
 
 it('再オープンで片付けを断ったら、読み直しの記憶を捨てて、次は開いた PR のマージ確認として出る', async () => {
   let st = 'closed';

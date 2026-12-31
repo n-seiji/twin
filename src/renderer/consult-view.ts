@@ -637,20 +637,21 @@ function gateBody(
   ];
 }
 
+/** まとめた相談の、チケットごとの行。閉じた PR では閉じられた事実だけを添える */
 function bundleList(
   c: Consultation,
   deps: ConsultDeps,
   view: ConsultState,
   details: (ConsultDetail | undefined)[],
 ): HTMLElement {
-  const facts = lineFacts(c.group, details);
+  const facts = c.closed ? [] : lineFacts(c.group, details);
   return el(
     'ul',
     { class: 'consult-tickets' },
     ...c.tickets.map((t, i) => {
       const box = el('input', {
         type: 'checkbox',
-        'aria-label': `#${t.number} にも答える`,
+        'aria-label': `#${t.number} ${c.closed ? 'も片付ける' : 'にも答える'}`,
         checked: !view.unchecked.has(t.id),
         onchange: (e: Event) => {
           if ((e.target as HTMLInputElement).checked)
@@ -659,9 +660,14 @@ function bundleList(
           deps.redraw();
         },
       });
+      const lead = el('label', { class: 'consult-check' }, box);
+      if (c.closed) {
+        const pr = closedPrOf(deps.reasonOf(t), details[i]);
+        return ticketLine(t, lead, pr ? [closedPrHeadline(pr)] : []);
+      }
       return ticketLine(
         t,
-        el('label', { class: 'consult-check' }, box),
+        lead,
         lineNotes(facts[i], {
           bundle: true,
           group: c.group,
@@ -846,10 +852,6 @@ function closedView(
 ): HTMLElement {
   const title = titleOf(c, deps);
   const bundle = c.tickets.length > 1;
-  const facts = details.map((d, i) => {
-    const pr = closedPrOf(deps.reasonOf(c.tickets[i]!), d);
-    return pr ? { agree: closedPrHeadline(pr) } : undefined;
-  });
   return el(
     'section',
     { class: 'cv judgement' },
@@ -857,34 +859,7 @@ function closedView(
     el('h3', { class: 'cv-title', title }, title),
     c.why ? el('p', { class: 'cv-why' }, c.why) : null,
     bundle
-      ? el(
-          'ul',
-          { class: 'consult-tickets' },
-          ...c.tickets.map((t, i) =>
-            ticketLine(
-              t,
-              el(
-                'label',
-                { class: 'consult-check' },
-                el('input', {
-                  type: 'checkbox',
-                  'aria-label': `#${t.number} も片付ける`,
-                  checked: !view.unchecked.has(t.id),
-                  onchange: (e: Event) => {
-                    if ((e.target as HTMLInputElement).checked)
-                      view.unchecked.delete(t.id);
-                    else view.unchecked.add(t.id);
-                    deps.redraw();
-                  },
-                }),
-              ),
-              lineNotes(facts[i], {
-                bundle: true,
-                group: c.group,
-              }),
-            ),
-          ),
-        )
+      ? bundleList(c, deps, view, details)
       : prFacts(details[0], c.tickets[0]!, deps),
     section('どうしますか？', tidyAnswers(c, deps, view)),
     bundle ? splitButton(c, deps) : null,
