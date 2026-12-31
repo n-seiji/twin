@@ -36,7 +36,8 @@ import {
   parseTypedReplyRequest,
   type ReplyInterpretation,
 } from '../shared/reply';
-import { parseEscalation } from '../shared/escalation';
+import { currentEscalation, parseEscalation } from '../shared/escalation';
+import { askGroupOf } from '../shared/ask-group';
 import type { ChatProposal } from '../shared/route-change';
 import { askTwin } from './chat';
 import { DefinitionsStore } from './definitions';
@@ -162,6 +163,7 @@ export class TwinService implements CoreRpc {
       onRunEvent(e: RunEvent): void;
       onRunState(s: RunState): void;
       onChatPreview?(id: string, text: string): void;
+      onMergeAsk?(requestId: string, reason: string): void;
     },
     deps?: {
       tracker?: Tracker;
@@ -307,7 +309,12 @@ export class TwinService implements CoreRpc {
     }
   }
 
-  async getTicket(id: string): Promise<TicketDetail> {
+  async getTicket(id: string, requestId?: string): Promise<TicketDetail> {
+    if (
+      requestId !== undefined &&
+      (typeof requestId !== 'string' || !requestId || requestId.length > 64)
+    )
+      throw new Error('相談の読み取りの ID が正しくありません');
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     const { repos, defaults } = this.home.loadConfig();
@@ -325,7 +332,15 @@ export class TwinService implements CoreRpc {
               attachPriorities(this.home, [t as Ticket]),
             )[0] as Ticket,
         ),
-      this.tracker.getComments(ref),
+      this.tracker.getComments(ref).then((comments) => {
+        // 先に知らせるのは並びを決めるための種類だけ。許可や選択肢は詳細が揃ってから決める。
+        if (requestId) {
+          const reason = currentEscalation(comments)?.marker?.attrs.reason;
+          if (reason && askGroupOf(reason) === 'merge')
+            this.hooks.onMergeAsk?.(requestId, reason);
+        }
+        return comments;
+      }),
       this.tracker.listPullRequests(
         repos,
         branchName(ref, defaults.branch_prefix),

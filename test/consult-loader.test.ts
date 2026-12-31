@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { EMPTY_MEMORY } from '../src/renderer/consultation-queue';
 import { createConsultLoader } from '../src/renderer/consult-loader';
 import type {
   RunState,
@@ -47,7 +48,10 @@ const detail = (headline: string): TicketDetail =>
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 function setup(
-  getTicket: (id: string) => Promise<TicketDetail>,
+  getTicket: (
+    id: string,
+    onMerge: (reason: string) => void,
+  ) => Promise<TicketDetail>,
   tickets: Ticket[],
 ) {
   const changed = vi.fn();
@@ -128,7 +132,7 @@ describe('createConsultLoader', () => {
     expect(getTicket).toHaveBeenCalledTimes(3);
   });
 
-  it('更新日時が変わって読み直しているあいだは、前の見出しが残る。forget で読み直せる', async () => {
+  it('更新日時が変わって読み直しているあいだは、前の見出しが残る。同じ日時でも送信前の情報に更新できる', async () => {
     let headline = '前の見出し';
     let gate: Promise<void> = Promise.resolve();
     const getTicket = vi.fn(async () => {
@@ -152,9 +156,233 @@ describe('createConsultLoader', () => {
     await flush();
     expect(loader.askOf(ts[0]!)?.headline).toBe('新しい見出し');
 
+    loader.accept({ ...detail('送信前'), ticket: ts[0]! });
+    expect(loader.askOf(ts[0]!)?.headline).toBe('送信前');
+    loader.loadDetails();
+    await flush();
+    expect(getTicket).toHaveBeenCalledTimes(2);
     loader.forget(ts[0]!);
     loader.loadDetails();
     await flush();
     expect(getTicket).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('相談の先頭の確定', () => {
+  function load(ts: Ticket[]) {
+    const notices: ((reason: string) => void)[] = [];
+    const reads: ((d: TicketDetail) => void)[] = [];
+    const failures: ((e: Error) => void)[] = [];
+    const { loader } = setup((_id, notify) => {
+      notices.push(notify);
+      return new Promise<TicketDetail>((resolve, reject) => {
+        reads.push(resolve);
+        failures.push(reject);
+      });
+    }, ts);
+    loader.loadDetails();
+    return {
+      loader,
+      notices,
+      reads,
+      failures,
+      first: () => loader.homeQueue(EMPTY_MEMORY, () => false)?.[0],
+    };
+  }
+
+  function merge(state: 'open' | 'closed' = 'open') {
+    const d = detail('マージするか');
+    const c = d.comments[0]!;
+    c.marker!.attrs.reason = 'merge';
+    const url = 'https://github.com/me/app/pull/7';
+    c.body += '\n\n#### 見てほしいもの\n- [PR](' + url + ')';
+    d.pullRequests = [
+      { url, state, number: 7 } as TicketDetail['pullRequests'][number],
+    ];
+    return d;
+  }
+
+  it.each(['追加', '日時だけ更新', '回答済みの更新', '失敗'])(
+    '別件の%sでも、選択肢と返答先を変えない',
+    async (change) => {
+      const other = ticket(2);
+      if (change === '回答済みの更新') other.answeredConsultation = 1;
+      const ts = change === '追加' ? [ticket(1)] : [ticket(1), other];
+      const { loader, reads, failures, first } = load(ts);
+      reads[0]!(detail('A'));
+      reads[1]?.(merge());
+      await flush();
+      const shown = first()!;
+      expect(shown.id).toBe(ts[0]!.id);
+      ts[1] = { ...other, updatedAt: 'v2' };
+      loader.loadDetails();
+      expect(first()).toEqual(shown);
+      if (change === '失敗') {
+        const logger = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          failures.at(-1)!(new Error('接続失敗'));
+          await flush();
+        } finally {
+          logger.mockRestore();
+        }
+      } else {
+        reads.at(-1)!(detail('B'));
+        await flush();
+      }
+      expect(first()).toEqual(shown);
+      expect(loader.detailOf(ts[0]!)?.parsed.headline).toBe('A');
+    },
+  );
+
+  it('初回の1499msでは待ち、1500msで未読を含めた通常順に戻す', async () => {
+    vi.useFakeTimers();
+    try {
+      const { reads, first } = load([ticket(1), ticket(2)]);
+      reads[1]!(detail('B'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(first()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first()?.id).toBe('me/app#1');
+      reads[0]!(merge());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first()?.id).toBe('me/app#2');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('判断待ちが一度ゼロなら、その後は待たない', () => {
+    const ts: Ticket[] = [];
+    const { loader, first } = load(ts);
+    expect(first()).toBeUndefined();
+    ts.push(ticket(1));
+    loader.loadDetails();
+    expect(first()?.id).toBe(ts[0]!.id);
+  });
+
+  it('優先度、古い順で最初の3件を読み始める', () => {
+    const ts = [4, 3, 2, 1].map((n) => ticket(n, '2026-01-0' + n));
+    ts[0]!.priority = {
+      urgent: true,
+      important: true,
+      reason: '',
+      by: 'owner',
+      at: '',
+    };
+    const get = vi.fn(() => new Promise<TicketDetail>(() => {}));
+    setup(get, ts).loader.loadDetails();
+    expect(get.mock.calls.map((c) => c.at(0))).toEqual([
+      'me/app#4',
+      'me/app#1',
+      'me/app#2',
+    ]);
+  });
+
+  it('同じ課題の更新中に古い詳細を出さず、確認が変われば並べ直す', async () => {
+    const ts = [ticket(1), ticket(2)];
+    const { loader, reads, first } = load(ts);
+    reads[0]!(detail('A'));
+    reads[1]!(detail('B'));
+    await flush();
+    expect(first()?.id).toBe('me/app#1');
+    ts[0] = ticket(1, 'v2');
+    loader.loadDetails();
+    expect(first()?.id).toBe('me/app#1');
+    expect(first()?.tickets[0]).toBe(ts[0]);
+    const newer = merge();
+    newer.comments[0]!.id = 99;
+    reads[2]!(newer);
+    await flush();
+    expect(first()?.id).toBe('me/app#2');
+  });
+
+  it('閉じた PR は読み終わるたびまとめ直す', async () => {
+    const ts = [ticket(1), ticket(2)];
+    const { loader, reads, first } = load(ts);
+    reads[0]!(merge('closed'));
+    reads[1]!(merge('closed'));
+    await flush();
+    expect(first()?.id).toBe('me/app#1 me/app#2');
+    ts.push(ticket(3));
+    loader.loadDetails();
+    reads[2]!(merge('closed'));
+    await flush();
+
+    expect(first()?.id).toBe('me/app#1 me/app#2 me/app#3');
+    ts[1]!.state = 'closed';
+    expect(first()?.id).toBe('me/app#1 me/app#3');
+    ts[0]!.needsHuman = false;
+    expect(first()?.id).toBe('me/app#3');
+  });
+
+  it('未読の間は先頭を出さず、残りがマージ確認と分かったら、他の PR を待たずに出す', async () => {
+    const { notices, reads, first } = load([ticket(1), ticket(2), ticket(3)]);
+    reads[2]!(detail('選ぶ'));
+    await flush();
+    notices[0]!('merge');
+    expect(first()).toBeUndefined();
+    notices[1]!('merge');
+    expect(first()?.id).toBe('me/app#3');
+    reads[0]!(merge('closed'));
+    await flush();
+    expect(first()?.id).toBe('me/app#3');
+    reads[1]!(merge('closed'));
+    await flush();
+    expect(first()?.id).toBe('me/app#3');
+  });
+
+  it('優先度が上のマージは待ち、閉じた PR のまとまりを最初から正しく出す', async () => {
+    const one = ticket(1);
+    one.priority = {
+      urgent: true,
+      important: true,
+      at: '',
+      reason: '',
+      by: 'owner',
+    };
+    const { notices, reads, first } = load([one, ticket(2), ticket(3)]);
+    notices[0]!('merge');
+    notices[1]!('merge');
+    reads[2]!(detail('選ぶ'));
+    await flush();
+    expect(first()).toBeUndefined();
+    reads[0]!(merge('closed'));
+    await flush();
+    expect(first()).toBeUndefined();
+    reads[1]!(merge('closed'));
+    await flush();
+    expect(first()).toMatchObject({ id: 'me/app#1 me/app#2', closed: true });
+  });
+
+  it('答え済みに見える課題も、新しい別の相談かもしれない間は待つ', async () => {
+    const one = ticket(1);
+    one.answeredConsultation = 90;
+    const { reads, first } = load([one, ticket(2)]);
+    reads[1]!(detail('先に読めたもの'));
+    await flush();
+    expect(first()).toBeUndefined();
+    reads[0]!(detail('新しい相談'));
+    await flush();
+    expect(first()?.id).toBe(one.id);
+  });
+
+  it('一覧が途中で更新されたら古い途中通知を使わず、新しい版を読む', async () => {
+    const ts = [ticket(1), ticket(2)];
+    const { loader, notices, reads, first } = load(ts);
+    ts[0] = ticket(1, 'v2');
+    loader.loadDetails();
+    notices[0]!('merge');
+    reads[1]!(detail('先に読めたもの'));
+    await flush();
+    expect(first()).toBeUndefined();
+    reads[0]!(merge());
+    await flush();
+    expect(first()).toBeUndefined();
+    expect(reads).toHaveLength(3);
+    reads[2]!(detail('別の相談'));
+    await flush();
+    expect(first()?.id).toBe(ts[0]!.id);
   });
 });

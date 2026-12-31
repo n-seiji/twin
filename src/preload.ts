@@ -40,7 +40,19 @@ const api: TwinApi = {
     ipcRenderer.invoke('twin:saveDefinitions', definitions, version),
   saveConfig: (config) => ipcRenderer.invoke('twin:saveConfig', config),
   listTickets: () => ipcRenderer.invoke('twin:listTickets'),
-  getTicket: (id) => ipcRenderer.invoke('twin:getTicket', id),
+  getTicket: async (id, onMerge) => {
+    if (!onMerge) return ipcRenderer.invoke('twin:getTicket', id);
+    const requestId = crypto.randomUUID();
+    const receive = (_: IpcRendererEvent, key: string, reason: string) => {
+      if (key === requestId) onMerge(reason);
+    };
+    ipcRenderer.on('twin:mergeAsk', receive);
+    try {
+      return await ipcRenderer.invoke('twin:getTicket', id, requestId);
+    } finally {
+      ipcRenderer.off('twin:mergeAsk', receive);
+    }
+  },
   runLog: (id) => ipcRenderer.invoke('twin:runLog', id),
   ticketDiff: (id) => ipcRenderer.invoke('twin:ticketDiff', id),
   askTwin: async (question, history, onPreview) => {

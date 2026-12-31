@@ -4,7 +4,9 @@ import {
   type Escalation,
 } from './escalation-view';
 import { answeredFor } from './home';
-import type { AskGroup } from '../shared/ask-group';
+import { askGroupOf, type AskGroup } from '../shared/ask-group';
+import { closedPrOf, linkedPullRequestOf } from './closed-pr';
+import { CLOSED_PR_LINE } from './reply-flow';
 import type { RecordedOperation } from '../shared/operations';
 import {
   isPermitOption,
@@ -51,6 +53,8 @@ export interface ShownOption {
   needsInput: boolean;
   /** 許可の選択肢のとき、見せた許可の中身の印（permitKey）。読み直したものと違えば送らない */
   permitKey?: string;
+  /** マージ確認で表示した PR。作り直された別の PR に答えない */
+  pr?: Pick<PullRequest, 'repo' | 'number'>;
 }
 
 export type SendCheck =
@@ -74,7 +78,7 @@ const skip = (reason: string): SendCheck => ({ ok: false, reason });
 export function checkSend(
   shownEscalationId: number,
   shown: ShownOption,
-  fresh: Pick<TicketDetail, 'comments' | 'permit'> & {
+  fresh: Pick<TicketDetail, 'comments' | 'permit' | 'pullRequests'> & {
     ticket: Pick<TicketDetail['ticket'], 'needsHuman' | 'answeredConsultation'>;
   },
 ): SendCheck {
@@ -86,7 +90,18 @@ export function checkSend(
     return skip('この相談には、もう答えています');
   if (escalation.id !== shownEscalationId)
     return skip('相談が新しくなっています（読んだものと違います）');
-  const own = parseOptions(escalation).find((o) => o.number === shown.number);
+  const parsed = parseEscalation(escalation.body);
+  const reason = escalation.marker?.attrs.reason;
+  const detail = { parsed, pullRequests: fresh.pullRequests };
+  if (closedPrOf(reason, detail)) return skip(CLOSED_PR_LINE);
+  if (shown.pr && askGroupOf(reason) === 'merge') {
+    const now = pullRequestOf(detail);
+    if (now?.repo !== shown.pr.repo || now.number !== shown.pr.number)
+      return skip(
+        '対象の PR が変わったため、マージの返答は送りませんでした。読み直してください。',
+      );
+  }
+  const own = parsed.options.find((o) => o.number === shown.number);
   if (!own) return skip(`${shown.number} の選択肢が相談に見つかりません`);
   if (own.text !== shown.text)
     return skip(`${shown.number} の選択肢の文が、見せたものと違います`);
@@ -112,9 +127,6 @@ export function checkSend(
   };
 }
 
-const parseOptions = (c: TicketComment): Option[] =>
-  parseEscalation(c.body).options;
-
 /** まとめた相談の 1 件ごとに、本人が何に「はい」と言うのかを見せるための文 */
 export interface LineFacts {
   /** マージの確認なら PR の番号と変更の大きさ、許可の確認なら止めた操作の 1 文 */
@@ -126,29 +138,12 @@ export interface LineFacts {
 }
 
 /**
- * 着地の確認が「見てほしいもの」に置く URL は PR の files（または commits）画面で、PR の URL そのものではない。
- * 末尾の画面名と、クエリ・ハッシュを外して突き合わせる（外さないと、本番の確認はどれも一致しない）
- */
-const prBase = (url: string): string =>
-  url
-    .replace(/[?#].*$/, '')
-    .replace(/\/(files|commits)(\/.*)?$/, '')
-    .replace(/\/$/, '');
-
-/** 確認が指している PR（見てほしいものの URL に合うもの）。合わなければ undefined。「開いている PR が 1 つだけなら」の代わりは使わない */
-export function linkedPullRequestOf(
-  d: Pick<ConsultDetail, 'parsed' | 'pullRequests'>,
-): PullRequest | undefined {
-  return d.pullRequests.find((p) =>
-    d.parsed.lookAt.some((l) => prBase(l.url) === prBase(p.url)),
-  );
-}
-
-/**
  * 確認が見せている PR。指している PR が開いていればそれ、無ければ開いている PR が 1 つだけのときそれ、無ければ指している PR。
  * 指している PR が閉じ、同じブランチに作り直した PR が開いているとき、core が着地で見るのは開いている方なので、画面もそちらを言う
  */
-export function pullRequestOf(d: ConsultDetail): PullRequest | undefined {
+export function pullRequestOf(
+  d: Pick<ConsultDetail, 'parsed' | 'pullRequests'>,
+): PullRequest | undefined {
   const linked = linkedPullRequestOf(d);
   const isOpen = (p: PullRequest) => p.state === 'open' || p.state === 'draft';
   if (linked && isOpen(linked)) return linked;
@@ -245,6 +240,7 @@ export function planSend(
       text: pick.text,
       consequence: pick.consequence,
       needsInput: pick.needsInput,
+      pr: pullRequestOf(read),
       ...(isPermit && read.permit ? { permitKey: permitKey(read.permit) } : {}),
     },
     fresh,

@@ -30,16 +30,13 @@ import {
 } from './consult-view';
 import {
   EMPTY_MEMORY,
-  buildQueue,
   deferConsultation,
   pinFirst,
   separateTickets,
-  type QueueEntry,
 } from './consultation-queue';
 import { createConsultLoader } from './consult-loader';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { clear, el, errorText, restoreFocus, type OpenState } from './dom';
-import { permitSignature } from '../shared/permit';
 import {
   AUTO_WAIT_TEXT,
   autoWaitOf,
@@ -148,9 +145,9 @@ export function mountTickets(
   const openState: OpenState = new Map();
   // 読めた詳細。相談と右の面のどちらで読んでも入れ、次に選んだときに先に見せる
   const details = createTicketDetails();
-  const getTicket = async (id: string) => {
+  const getTicket = async (id: string, onMerge?: (reason: string) => void) => {
     const save = details.begin(id);
-    const detail = await window.twin.getTicket(id);
+    const detail = await window.twin.getTicket(id, onMerge);
     save(detail);
     return detail;
   };
@@ -182,35 +179,6 @@ export function mountTickets(
     const d = loader.lastDetailOf(t);
     return Boolean(d && answeredKeys.has(ticketKey(t, d.escalation)));
   };
-  const queueNow = () => {
-    const entries: QueueEntry[] = tickets
-      .filter(
-        (t) => isWaiting(t, runState, escalationIdOf(t)) && !answeredAlready(t),
-      )
-      .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
-      .map((ticket) => {
-        const d = detailOf(ticket);
-        const reason =
-          d?.escalation.marker?.attrs.reason ?? askOf(ticket)?.reason;
-        return {
-          ticket,
-          ask: d
-            ? {
-                reason,
-                options: d.parsed.options,
-                // 許可の相談は、操作の全文と入力の印（コアの記録）が同じものだけを 1 つにまとめる
-                blocked: d.permit
-                  ? permitSignature(d.permit)
-                  : d.parsed.blocked?.command,
-                closedPr: closedPrOf(reason, d) !== undefined,
-              }
-            : askOf(ticket)
-              ? { reason }
-              : undefined,
-        };
-      });
-    return buildQueue(entries, queueMemory);
-  };
   const ticketsOf = (key: string): Ticket[] =>
     key
       .split(' ')
@@ -218,8 +186,11 @@ export function mountTickets(
   // ホームに出す相談の列。文を渡す途中のあいだは、その相談を先頭に固定する（読み直しで入れ替わらないように）
   const homeQueue = () => {
     const phase = flow.state().phase;
+    if (!ticketsLoaded) return [];
+    const queue = loader.homeQueue(queueMemory, answeredAlready);
+    if (!queue) return undefined;
     return pinFirst(
-      queueNow(),
+      queue,
       phase.kind === 'idle' ? undefined : phase.key,
       (c) => replyTarget(c, consultDeps)?.key,
     );
@@ -234,7 +205,7 @@ export function mountTickets(
         reviewShows: (k) => review.isShown(k),
         view: () => view,
         homeKey: () => {
-          const first = homeQueue()[0];
+          const first = homeQueue()?.[0];
           return !isApplying() && first
             ? replyTarget(first, consultDeps)?.key
             : undefined;
@@ -305,7 +276,13 @@ export function mountTickets(
     answered: (key) => answeredKeys.add(key),
     reread: (t) => window.twin.getTicket(t.id),
     errorOf: loader.errorOf,
-    forget: loader.forget,
+    accept: (detail) => {
+      const { id } = detail.ticket;
+      details.begin(id)(detail);
+      loader.accept(detail);
+      if (view === 'tickets' && selected === id && renderedId === id)
+        showPane(id, detail);
+    },
     refresh: () => renderList(true),
     flow,
     openReview: (visible) => void openReview(visible.ticket.id, visible),
@@ -628,7 +605,7 @@ export function mountTickets(
         resume: (id) => resumeRun(id),
         counts: countsOf(tickets, listContext()),
         briefing: ticketsLoaded
-          ? briefingOf(tickets, listContext(), queue[0], budgetReached)
+          ? briefingOf(tickets, listContext(), queue?.[0], budgetReached)
           : undefined,
         showOwnerTurn,
         queue,
