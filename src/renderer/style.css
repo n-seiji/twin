@@ -1151,6 +1151,13 @@ button.conv-status-owner:hover:not(:disabled) {
   background: var(--hover);
 }
 
+.working-row .live-line {
+  height: 1.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .working-id {
   font: 12px/1.5 var(--mono);
   color: var(--muted);

@@ -80,7 +80,6 @@ import {
   touchedBetween,
 } from './run-state';
 import {
-  liveLine,
   runResultText,
   runFailed,
   createPaneUpdates,
@@ -561,7 +560,6 @@ export function mountTickets(
       }),
     );
 
-  const liveLineOf = (id: string) => liveLine(events.get(id) ?? []);
   const listContext = (): ListContext => ({
     runState,
     askOf,
@@ -582,10 +580,7 @@ export function mountTickets(
   // 始める・止めるの失敗。記録の「その他」は畳まれていて見えないので、ボタンの横に出す
   const runErrors = new Map<string, string>();
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
-  const runNoteText = (
-    id: string,
-    kind = tickets.find((t) => t.id === id)?.kind,
-  ) => {
+  const runNoteText = (id: string, kind: Ticket['kind']) => {
     if (actions.pendingKind(id)) return '種類を変えています…';
     const phase = phaseOf(runState, id);
     if (phase === 'running') return '実行中…';
@@ -601,7 +596,7 @@ export function mountTickets(
   };
   const refreshRunRow = () => {
     if (!selected || !pane || selected !== renderedId) return;
-    pane.runNote.textContent = runNoteText(selected);
+    pane.redrawRunNote();
   };
 
   // ---- ホーム ----
@@ -619,7 +614,7 @@ export function mountTickets(
       {
         tickets,
         runState,
-        eventsOf: (id) => events.get(id) ?? [],
+        liveLine: events.liveLine,
         open: openTicket,
         stop: (id) => stopRun(id),
         // 答えは投稿済みなのに、実行が動いていないもの（本人が止めた、または失われた）
@@ -670,7 +665,7 @@ export function mountTickets(
     start: (id) => resumeRun(id),
     stop: (id) => stopRun(id),
     actions,
-    liveLine: (id) => liveLineOf(id),
+    liveLine: events.liveLine,
   });
   const listBox = el('div', { class: 'tickets-list' }, listView.root);
   const paneBox = el('aside', {
@@ -919,13 +914,14 @@ export function mountTickets(
     void startRun(id).catch((e: unknown) => showRunError(id, e));
 
   const addEvent = (e: RecordEvent) => {
-    const list = events.append(e);
+    events.append(e);
     if (view === 'tickets' && selected === e.ticket)
       paneUpdates.redraw(e.ticket);
     // 行の「いま何をしているか」は、描き直さず文だけ差し替える（畳んだ記録の開閉を保つ）
     if (isRunning(runState, e.ticket))
       for (const n of detailRoot.querySelectorAll<HTMLElement>('.live-line'))
-        if (n.dataset.ticket === e.ticket) n.textContent = liveLine(list);
+        if (n.dataset.ticket === e.ticket)
+          n.textContent = events.liveLine(e.ticket);
     // ステージが変わったら Issue を読み直す
     if (
       view === 'tickets' &&
