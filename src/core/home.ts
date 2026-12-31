@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
-import { replaceFile } from './atomic-file';
+import { replaceFile, saveFile, writeAdvice } from './atomic-file';
 import type { TwinConfig } from '../shared/types';
 import { DEFINITIONS_FILE, defaultDefinitionsText } from './definitions';
 
@@ -46,7 +46,9 @@ const PROFILE_TEMPLATE = `# 判断基準（profile）
 （未記入）
 `;
 
-export class ConfigError extends Error {
+export class ConfigError extends Error {}
+
+class ConfigReadError extends ConfigError {
   constructor(
     file: string,
     reason: string,
@@ -64,7 +66,7 @@ function configText(config: TwinConfig): string {
 }
 
 function readConfig(text: string, file: string): TwinConfig {
-  const invalid = (reason: string) => new ConfigError(file, reason);
+  const invalid = (reason: string) => new ConfigReadError(file, reason);
   // YAML の例外と警告には設定の原文が入る。画面にもログにも渡さない。
   const doc = YAML.parseDocument(text, {
     logLevel: 'silent',
@@ -111,6 +113,9 @@ function readConfig(text: string, file: string): TwinConfig {
   const base = raw.defaults?.base_branch;
   if (base !== undefined && (typeof base !== 'string' || !base.trim()))
     throw invalid('defaults.base_branch にブランチ名を指定してください');
+  const prefix = raw.defaults?.branch_prefix;
+  if (prefix != null && typeof prefix !== 'string')
+    throw invalid('defaults.branch_prefix は文字列で指定してください');
   const id = raw.agentApp?.appId;
   if (id !== undefined && typeof id !== 'string')
     throw invalid('agentApp.appId は文字列か整数で指定してください');
@@ -147,30 +152,54 @@ export class TwinHome {
     return path.join(this.dir, ...parts);
   }
 
+  private startupError?: ConfigError;
+
+  get startupProblem(): string | undefined {
+    return this.startupError?.message;
+  }
+
   ensure(): void {
-    for (const sub of ['', 'logs', 'state'])
-      fs.mkdirSync(this.file(sub), { recursive: true });
-    if (!fs.existsSync(this.file('config.yaml'))) {
-      try {
-        fs.writeFileSync(this.file('config.yaml'), configText(DEFAULT_CONFIG), {
-          flag: 'wx',
-        });
-      } catch (error) {
-        // 既存ファイル（リンク切れを含む）を上書きしない。読み取りの問題は起動後に画面で伝える。
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
-          console.error(
-            'config.yaml を作成できません',
-            (error as NodeJS.ErrnoException).code,
-          );
+    let target = this.dir;
+    try {
+      for (const sub of ['', 'logs', 'state']) {
+        target = this.file(sub);
+        fs.mkdirSync(target, { recursive: true });
       }
+      for (const [name, contents] of [
+        ['config.yaml', () => configText(DEFAULT_CONFIG)],
+        ['profile.md', () => PROFILE_TEMPLATE],
+        [DEFINITIONS_FILE, defaultDefinitionsText],
+      ] as const) {
+        target = this.file(name);
+        if (fs.lstatSync(target, { throwIfNoEntry: false })) continue;
+        try {
+          replaceFile(target, contents(), { exclusive: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      }
+    } catch (error) {
+      const { code, syscall } = error as NodeJS.ErrnoException;
+      const what = syscall === 'mkdir' ? 'フォルダ' : '初期ファイル';
+      if (!this.startupError)
+        console.error('初期設定の準備に失敗しました', target, code);
+      this.startupError = new ConfigError(
+        what +
+          '「' +
+          path.resolve(target) +
+          '」を作成できません。' +
+          writeAdvice(code, '親フォルダ') +
+          'その後「GitHub から読み直す」を押してください。',
+      );
+      return;
     }
-    if (!fs.existsSync(this.file('profile.md')))
-      fs.writeFileSync(this.file('profile.md'), PROFILE_TEMPLATE);
-    if (!fs.existsSync(this.file(DEFINITIONS_FILE)))
-      fs.writeFileSync(this.file(DEFINITIONS_FILE), defaultDefinitionsText());
+    this.startupError = undefined;
   }
 
   loadConfig(): TwinConfig {
+    // 起動時の準備が完了していない間だけ再試行する。起動後に消した設定は作り直さない。
+    if (this.startupError) this.ensure();
+    if (this.startupError) throw this.startupError;
     const file = this.file('config.yaml');
     let data: Buffer;
     try {
@@ -178,30 +207,33 @@ export class TwinHome {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT')
-        throw new ConfigError(
+        throw new ConfigReadError(
           file,
           'ファイルがありません',
           'ファイルを戻して「GitHub から読み直す」を押すか、twin を開き直して初期設定から始めてください。',
         );
-      throw new ConfigError(file, code ?? 'ファイルを開けません');
+      throw new ConfigReadError(file, code ?? 'ファイルを開けません');
     }
     let text: string;
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(data);
     } catch {
-      throw new ConfigError(file, 'UTF-8 として読めません');
+      throw new ConfigReadError(file, 'UTF-8 として読めません');
     }
     try {
       return readConfig(text, file);
     } catch (error) {
       if (error instanceof ConfigError) throw error;
-      throw new ConfigError(file, 'YAML に誤りがあります');
+      throw new ConfigReadError(file, 'YAML に誤りがあります');
     }
   }
 
   saveConfig(config: TwinConfig): void {
     this.loadConfig();
-    replaceFile(this.file('config.yaml'), configText(config));
+    const text = configText(config);
+    saveFile('設定（config.yaml）', () =>
+      replaceFile(this.file('config.yaml'), text),
+    );
   }
 
   profile(): string {

@@ -88,4 +88,68 @@ describe('replaceFile', () => {
     expect(fs.readlinkSync(file)).toBe('missing');
     expect(fs.readdirSync(dir)).toEqual(['config.yaml']);
   });
+  it.each(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'])(
+    'リンク非対応なら直接作成する %s',
+    (code) => {
+      vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+        throw Object.assign(new Error(code), { code });
+      });
+      replaceFile(file, '初期値', { exclusive: true });
+      expect(() => replaceFile(file, '上書き', { exclusive: true })).toThrow(
+        /EEXIST/,
+      );
+      expect(fs.readFileSync(file, 'utf8')).toBe('初期値');
+      expect(fs.readdirSync(dir)).toEqual(['config.yaml']);
+    },
+  );
+  it.each([false, true])(
+    '直接作成が途中で失敗したら、自分のファイルだけ消す（差し替え %s）',
+    (replaced) => {
+      const write = fs.writeFileSync;
+      vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+        vi.spyOn(fs, 'writeFileSync').mockImplementationOnce((fd) => {
+          write(fd, '途中');
+          if (replaced) {
+            fs.unlinkSync(file);
+            write(file, '他の設定');
+          }
+          throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+        });
+        throw Object.assign(new Error('ENOTSUP'), { code: 'ENOTSUP' });
+      });
+      expect(() => replaceFile(file, '初期値', { exclusive: true })).toThrow(
+        'ENOSPC',
+      );
+      expect(fs.readdirSync(dir)).toEqual(replaced ? ['config.yaml'] : []);
+      if (replaced) expect(fs.readFileSync(file, 'utf8')).toBe('他の設定');
+    },
+  );
+  it('書くまで inode が決まらないディスクでも、書いたあとの失敗で残さない', () => {
+    vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+      const stat = fs.fstatSync;
+      // exFAT と FAT32 は、空のファイルに仮の inode を返す
+      vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number) => {
+        const s = stat(fd, { bigint: true });
+        if (s.size === 0n) s.ino = 2n ** 64n - 1n;
+        return s;
+      }) as never);
+      vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      });
+      throw Object.assign(new Error('ENOTSUP'), { code: 'ENOTSUP' });
+    });
+    expect(() => replaceFile(file, '初期値', { exclusive: true })).toThrow(
+      'EIO',
+    );
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+  it('リンク時の容量不足を直接作成でやり直さない', () => {
+    vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    expect(() => replaceFile(file, '初期値', { exclusive: true })).toThrow(
+      'ENOSPC',
+    );
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
 });
