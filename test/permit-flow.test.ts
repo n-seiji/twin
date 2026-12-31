@@ -508,24 +508,58 @@ describe('本人が許可を答える', () => {
     expect(readGrants(home)).toEqual([]);
   });
 
-  it('返答の投稿に失敗したら、作った許可は失効させる', async () => {
+  it('許可を付けたあと、実行本体に入る前に例外が起きても許可と枠を残さない', async () => {
     const { g, comment } = await raise();
-    const inner = g.gh;
-    const failing = (async (method: string, p: string, body?: unknown) => {
-      if (method === 'POST' && p.endsWith('/comments'))
-        throw new Error('HTTP 500');
-      return inner(method as 'GET', p, body);
-    }) as typeof g.gh;
     const service = new TwinService(
       home,
-      { onRunEvent: () => {}, onRunState: () => {} },
-      { tracker: new Tracker(failing), workspaces },
+      { onRunEvent: () => {}, onRunState: (s) => states.push(s) },
+      {
+        tracker: new Tracker(g.gh),
+        workspaces,
+        run: {
+          get agent(): never {
+            throw new Error('実行の準備に失敗');
+          },
+        },
+      },
     );
-    await expect(
-      service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1),
-    ).rejects.toThrow('500');
-    expect(readGrants(home).every((x) => x.status === 'expired')).toBe(true);
+    await service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
+    await finished();
+    expect(states.at(-1)?.last[ID]).toBe('failed');
+    expect(readGrants(home)[0]?.status).toBe('expired');
   });
+
+  it.each([false, true])(
+    '投稿失敗なら全操作を失効させ、投稿エラーを返す（ログ障害 %s）',
+    async (logFailure) => {
+      const { g, comment } = await raise([
+        ['Bash', SEND],
+        ['Bash', { ...SEND, command: SEND.command + ' --verbose' }],
+      ]);
+      const inner = g.gh;
+      const failing = (async (method: string, p: string, body?: unknown) => {
+        if (method === 'POST' && p.endsWith('/comments')) {
+          if (logFailure)
+            fs.renameSync(home.file('logs'), home.file('logs-off'));
+          throw new Error('HTTP 500');
+        }
+        return inner(method as 'GET', p, body);
+      }) as typeof g.gh;
+      const service = new TwinService(
+        home,
+        { onRunEvent: () => {}, onRunState: () => {} },
+        { tracker: new Tracker(failing), workspaces },
+      );
+      await expect(
+        service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1),
+      ).rejects.toThrow('500');
+      expect(readGrants(home)[0]?.entries.map((e) => e.status)).toEqual([
+        'expired',
+        'expired',
+      ]);
+      expect((await service.runState()).active).toEqual([]);
+    },
+  );
 
   describe('続きの実行', () => {
     const answerAndRun = async (
