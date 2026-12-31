@@ -60,7 +60,7 @@ import {
   isRunning,
   phaseOf,
   stoppedBetween,
-  touchedBetween,
+  startedBetween,
 } from './run-state';
 import { RUN_STATUS_TEXT, liveLine } from './run-view';
 import {
@@ -546,11 +546,11 @@ export function mountTickets(
   const runErrors = new Map<string, string>();
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
   const runNoteText = (id: string) => {
+    const failed = runErrors.get(id);
+    if (failed) return failed;
     const phase = phaseOf(runState, id);
     if (phase === 'running') return '実行中…';
     if (phase === 'queued') return QUEUED_TEXT;
-    const failed = runErrors.get(id);
-    if (failed) return failed;
     if (ciGaveUp.has(id))
       return AUTO_WAIT_TEXT[autoWaitOf(runState.last[id]) ?? 'ci'].giveUp;
     const status = runState.last[id];
@@ -876,8 +876,8 @@ export function mountTickets(
     const prev = runState;
     runState = s;
     noteRunning(s);
-    // 始める経路は startRun だけではない。実行が動いた課題の前の失敗は、描き直す前に消す
-    for (const id of touchedBetween(prev, s)) runErrors.delete(id);
+    // 始める経路は startRun だけではない。新たに動き始めた課題の前の失敗は、描き直す前に消す
+    for (const id of startedBetween(prev, s)) runErrors.delete(id);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
     for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）

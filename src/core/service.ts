@@ -45,6 +45,8 @@ import { TicketRoutes } from './ticket-routes';
 import type { TicketPriority } from '../shared/priority';
 import {
   attachAnswered,
+  lastAnswerStart,
+  recordPosted,
   recordStarted,
   recordStopped,
   startedForAnswer,
@@ -73,6 +75,7 @@ import {
   recordedOperationsFor,
   readGrants,
   trustedDenial,
+  sha256Hex,
   type DenialRecord,
 } from './grants';
 import { mintAgentToken } from './agent-identity';
@@ -125,6 +128,11 @@ export class TwinService implements CoreRpc {
   private last: RunState['last'] = {};
   /** アプリを開いてから、自動で始め直した「チケット@相談」。同じ相談を、死に続ける実行のために毎回始め直さない */
   private readonly restarted = new Set<string>();
+  private readonly postedWithoutStart = new Map<
+    string,
+    { consultation: number; digest: string }
+  >();
+  private readonly blockedRestarts = new Set<string>();
   /** 同じ repo の共有クローンへの git 操作と、マージを、チケットをまたいで 1 つずつにする */
   private readonly locks = new KeyedLock();
   /** 読むだけのモデル呼び出し（分身に聞く、返答の振り分け）を、同時に 1 つにする */
@@ -255,6 +263,7 @@ export class TwinService implements CoreRpc {
           defaults.base_branch,
         ),
       ),
+      this.postedWithoutStart,
     );
     if (auth)
       void this.priorityBackfill.run(
@@ -293,6 +302,7 @@ export class TwinService implements CoreRpc {
         this.assertRepo(ref.repo);
         const key = ticketId(ref);
         if (
+          this.blockedRestarts.has(key) ||
           this.runs.has(key) ||
           !startedForAnswer(this.home, key, consultation)
         )
@@ -301,13 +311,13 @@ export class TwinService implements CoreRpc {
         await this.prepareRun(ref, auth, (entry) => {
           entry.consultation = consultation;
         });
-        this.logInfo(
+        this.reportRecovery(
           key,
           '本人の返答が実行に渡っていないので、自動で続きを始めます',
         );
       } catch (error) {
         if (error instanceof ConfigError) throw error;
-        this.logInfo(
+        this.reportRecovery(
           t.id,
           `本人の返答のあとの実行を始め直せません: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -331,6 +341,7 @@ export class TwinService implements CoreRpc {
             attachAnswered(
               this.home,
               attachPriorities(this.home, [t as Ticket]),
+              this.postedWithoutStart,
             )[0] as Ticket,
         ),
       this.tracker.getComments(ref),
@@ -617,9 +628,10 @@ export class TwinService implements CoreRpc {
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    return this.prepareRun(ref, auth, (_, key) =>
-      recordStarted(this.home, key),
-    );
+    return this.prepareRun(ref, auth, (_, key) => {
+      recordStarted(this.home, key);
+      this.blockedRestarts.delete(key);
+    });
   }
 
   private async prepareRun(
@@ -674,7 +686,16 @@ export class TwinService implements CoreRpc {
       running++;
       entry.start?.();
     }
-    this.hooks.onRunState(this.state());
+    this.notifyRuns();
+  }
+
+  private notifyRuns(): void {
+    try {
+      this.hooks.onRunState(this.state());
+    } catch {
+      // 通知先が閉じても、投稿や停止の成否は変わらない。
+      console.error('実行の状態を画面に通知できませんでした');
+    }
   }
 
   /** 終わった結果を残す */
@@ -700,7 +721,13 @@ export class TwinService implements CoreRpc {
         locks: this.locks,
         ...this.runDeps,
       });
-      this.finish(id, status);
+      this.finish(
+        id,
+        entry.abort.signal.aborted &&
+          (status === 'waiting_ci' || status === 'waiting_mergeable')
+          ? 'canceled'
+          : status,
+      );
     } catch (error) {
       this.finish(id, 'failed');
       this.expireAfterFailure(id, 'run_ended');
@@ -758,6 +785,7 @@ export class TwinService implements CoreRpc {
   ): Promise<void> {
     const answer = text.trim();
     let grantId: string | undefined;
+    let posted = false;
     try {
       // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
       const comments = await this.tracker.getComments(ref);
@@ -770,6 +798,19 @@ export class TwinService implements CoreRpc {
         throw new Error(
           '答えようとした確認より新しい確認が出ています。画面を開き直して、新しい確認に答えてください',
         );
+      const previous = this.postedWithoutStart.get(id);
+      if (latest && previous?.consultation === latest.id) {
+        if (previous.digest !== sha256Hex(answer))
+          throw new Error(
+            '前の答えは投稿済みです。変えるなら「続きを進める」のあとで答えてください。',
+          );
+        entry.abort.abort();
+        this.reportRecovery(
+          id,
+          '返答は投稿済みです。再送は不要です。「続きを進める」を押してください。',
+        );
+        return;
+      }
       // 許可: 止めた時点の入力を残したコアの記録がある確認にだけ、その番号の選択肢で許可できる。返答の文もコアが決める
       let denial: DenialRecord | undefined;
       if (permitOption !== undefined) {
@@ -851,24 +892,64 @@ export class TwinService implements CoreRpc {
       this.home.appendJsonl('state/answers.jsonl', {
         ticket: id,
         pendingId,
+        requireCommentId: true,
         text: redact(answer),
         at: new Date().toISOString(),
         ...consultation,
       } satisfies AnswerRecord);
-      const posted = await this.tracker.comment(ref, answer);
-      // 返答が書けてから、許可に答えの印を付ける（付くまで、許可は実行に渡らない）
-      if (grantId) armGrant(this.home, grantId, posted.id);
+      const comment = await this.tracker.comment(ref, answer);
+      posted = true;
       this.home.appendJsonl('state/answers.jsonl', {
         ticket: id,
-        commentId: posted.id,
+        commentId: comment.id,
         pendingId,
         ...consultation,
       } satisfies AnswerRecord);
-      // 投稿まで済んでから書く。送れなかった答えが、前の止めた記録を取り消さないように
-      recordStarted(this.home, id, escalation?.id);
+      if (grantId) {
+        if (entry.abort.signal.aborted)
+          this.expireAfterFailure(id, 'answer_failed');
+        else armGrant(this.home, grantId, comment.id);
+      }
     } catch (error) {
       if (grantId) this.expireAfterFailure(id, 'answer_failed');
-      throw error;
+      if (!posted) throw error;
+      entry.abort.abort();
+      this.blockedRestarts.add(id);
+      if (entry.consultation !== undefined) {
+        this.postedWithoutStart.set(id, {
+          consultation: entry.consultation,
+          digest: sha256Hex(answer),
+        });
+        try {
+          recordPosted(this.home, id, entry.consultation);
+        } catch {
+          // 記録先がどちらも書けない間も、投稿済みの相談を再表示しない。
+        }
+      }
+      this.reportRecovery(
+        id,
+        `返答は投稿済みです。再送は不要です。返答や許可の記録を保存できませんでした。「続きを進める」を押してください（${error instanceof Error ? error.message : String(error)}）`,
+      );
+      return;
+    }
+    if (entry.abort.signal.aborted) return;
+    try {
+      recordStarted(this.home, id, entry.consultation);
+      this.blockedRestarts.delete(id);
+    } catch (error) {
+      this.blockedRestarts.add(id);
+      this.reportRecovery(
+        id,
+        `返答は投稿済みです。再送は不要です。続きを進めますが、自動再開の印を保存できませんでした（${error instanceof Error ? error.message : String(error)}）`,
+      );
+    }
+  }
+
+  private reportRecovery(id: string, text: string): void {
+    try {
+      this.logInfo(id, text);
+    } catch {
+      // 一覧の取得や投稿済みの返答を、ログの失敗でやり直させない
     }
   }
 
@@ -1042,15 +1123,27 @@ export class TwinService implements CoreRpc {
     // 起動済みの処理を止めるだけなので、設定が読めないときも名簿から止められる。
     const key = ticketId(ref);
     const entry = this.runs.get(key);
-    if (!entry) return this.state();
-    // 本人が止めたことを残す。アプリを開き直したときの自動の始め直しが、止めたものを動かさないように
-    recordStopped(this.home, key, entry.consultation);
-    entry.abort.abort();
-    // 準備の途中（返答の投稿、PR の作成）は、その処理が止められたことに気づいて枠を返す。
-    // ここで外すと、処理が続いているうちに同じチケットの枠が取り直され、二重に動く
-    if (entry.phase === 'queued') {
-      this.finish(key, 'canceled');
-      this.release(key, entry);
+    entry?.abort.abort();
+    this.blockedRestarts.add(key);
+    const waiting =
+      this.last[key] === 'waiting_ci' || this.last[key] === 'waiting_mergeable';
+    if (waiting || entry?.phase === 'queued') this.finish(key, 'canceled');
+    const consultation = entry?.consultation ?? lastAnswerStart(this.home, key);
+    try {
+      if (entry || consultation !== undefined)
+        recordStopped(this.home, key, consultation);
+    } catch (error) {
+      const warning =
+        consultation === undefined
+          ? ''
+          : 'アプリの再起動後に自動で再開することがあります。';
+      throw new Error(
+        `中止を受け付けましたが、停止の記録を保存できませんでした。${warning}（${redact(error instanceof Error ? error.message : String(error))}）`,
+        { cause: error },
+      );
+    } finally {
+      if (entry?.phase === 'queued') this.release(key, entry);
+      else if (waiting) this.notifyRuns();
     }
     return this.state();
   }
