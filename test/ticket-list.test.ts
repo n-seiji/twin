@@ -421,7 +421,10 @@ describe('一覧を描き直したあとのキーボード操作', () => {
         addEventListener: vi.fn(),
       }),
     );
+    const cancel = vi.fn();
+    const warm = vi.fn(() => cancel);
     const view = createTicketListView({
+      warm,
       select: vi.fn(),
       start: vi.fn(),
       stop: vi.fn(),
@@ -446,6 +449,8 @@ describe('一覧を描き直したあとのキーボード操作', () => {
     button(trigger).listeners.click({ target: button(trigger) });
     return {
       render,
+      warm,
+      cancel,
       button,
       state,
       scroll,
@@ -456,6 +461,21 @@ describe('一覧を描き直したあとのキーボード操作', () => {
       focused: () => doc.activeElement?.dataset.focus,
     };
   }
+
+  it.each([
+    ['pointerenter', 'pointerleave'],
+    ['focus', 'blur'],
+    ['focus', 'render'],
+    ['pointerenter', 'render'],
+  ])('%s から %s で先読みの予約を取り消す', (enter, leave) => {
+    const { warm, cancel, button, render } = setup();
+    const row = button('row:' + id);
+    row.listeners[enter]({ target: row });
+    expect(warm).toHaveBeenCalledOnce();
+    if (leave === 'render') render();
+    else row.listeners[leave]({ target: row });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
 
   it.each([
     '開く',

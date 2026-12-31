@@ -58,6 +58,7 @@ import { paneResizeHandle } from './pane-resize';
 import { afterClose, createTicketActions } from './ticket-tidy';
 import {
   createTicketDetails,
+  type DetailPreview,
   sameDetail,
   withLatestPriority,
 } from './ticket-details';
@@ -144,16 +145,10 @@ export function mountTickets(
   // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
   const openState: OpenState = new Map();
   // 読めた詳細。相談と右の面のどちらで読んでも入れ、次に選んだときに先に見せる
-  const details = createTicketDetails();
-  const getTicket = async (id: string, onMerge?: (reason: string) => void) => {
-    const save = details.begin(id);
-    const detail = await window.twin.getTicket(id, onMerge);
-    save(detail);
-    return detail;
-  };
+  const details = createTicketDetails(window.twin.getTicket);
   // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームと一覧に出す
   const loader = createConsultLoader({
-    getTicket,
+    getTicket: details.load,
     tickets: () => tickets,
     runState: () => runState,
     changed: () => drawList(),
@@ -278,7 +273,7 @@ export function mountTickets(
     errorOf: loader.errorOf,
     accept: (detail) => {
       const { id } = detail.ticket;
-      details.begin(id)(detail);
+      details.put(detail);
       loader.accept(detail);
       if (view === 'tickets' && selected === id && renderedId === id)
         showPane(id, detail);
@@ -638,6 +633,17 @@ export function mountTickets(
   // ---- チケット ----
   // 左の一覧と右の面は、別々に描き直す（一覧は一覧や実行が変わるたびに、右の面は選び直したときなどだけ）
   const listView = createTicketListView({
+    warm: (t, row) =>
+      details.warm(
+        t,
+        () =>
+          document.visibilityState === 'visible' &&
+          view === 'tickets' &&
+          !review.isOpen() &&
+          !detailRoot.hidden &&
+          row.isConnected &&
+          selected !== t.id,
+      ),
     select: (id) => select(id),
     start: (id) => resumeRun(id),
     stop: (id) => stopRun(id),
@@ -734,11 +740,14 @@ export function mountTickets(
   };
 
   /** チケットの詳細を読む。アプリを起動し直すと画面の記録は空になるので、無いときだけ、保存したログから読み戻す */
-  const loadDetail = async (id: string): Promise<TicketDetail> => {
+  const loadDetail = async (
+    id: string,
+    preview?: DetailPreview,
+  ): Promise<TicketDetail> => {
     const restored = events.get(id)
       ? undefined
       : window.twin.runLog(id).catch(() => [] as RunEvent[]);
-    const detail = await getTicket(id);
+    const detail = await details.load(id, undefined, preview);
     if (restored) events.restore(id, await restored);
     return detail;
   };
@@ -795,8 +804,8 @@ export function mountTickets(
     }
     const seq = detailReq.begin();
     const ticket = tickets.find((t) => t.id === id);
-    const cached =
-      renderedId !== id && ticket ? details.get(ticket) : undefined;
+    const first = renderedId !== id ? ticket : undefined;
+    let cached = first ? details.get(first) : undefined;
     const restoring = !events.get(id);
     if (cached) showPane(id, cached);
     else if (renderedId !== id) {
@@ -813,7 +822,24 @@ export function mountTickets(
     }
     let detail: TicketDetail;
     try {
-      detail = await loadDetail(id);
+      detail = await loadDetail(
+        id,
+        first && !cached
+          ? {
+              current: () =>
+                detailReq.isLatest(seq) &&
+                view === 'tickets' &&
+                selected === id &&
+                !pane
+                  ? tickets.find((t) => t.id === id)
+                  : undefined,
+              show: (early) => {
+                cached = early;
+                showPane(id, early);
+              },
+            }
+          : undefined,
+      );
     } catch (error) {
       if (!detailReq.isLatest(seq)) return;
       if (pane) {
