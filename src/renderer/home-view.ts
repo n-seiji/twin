@@ -17,7 +17,7 @@ import {
   type ConsultDeps,
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
-import { clear, el } from './dom';
+import { clear, el, focusByKey, trackKeyboardFocus } from './dom';
 import { chatScrollTarget, repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
 import { replyBox, type ReplyScope } from './reply-box';
@@ -86,6 +86,7 @@ function workingItem(
       {
         type: 'button',
         class: 'working-row',
+        'data-focus': `open:${t.id}`,
         onclick: () => args.open(t.id),
       },
       el('span', { class: 'working-id' }, `${repoName(t.repo)}#${t.number}`),
@@ -118,6 +119,7 @@ function workingRows(args: HomeArgs, consulting: boolean): HTMLElement | null {
           {
             type: 'button',
             class: 'danger small',
+            'data-focus': `${phase}:${t.id}`,
             onclick: () => args.stop(t.id),
           },
           phase === 'running' ? STOP_LABEL : UNQUEUE_LABEL,
@@ -134,6 +136,7 @@ function workingRows(args: HomeArgs, consulting: boolean): HTMLElement | null {
           {
             type: 'button',
             class: 'small',
+            'data-focus': `resume:${t.id}`,
             onclick: () => args.resume(t.id),
           },
           '続きを進める',
@@ -226,6 +229,7 @@ export function mountHome(
   const col = el('div', { class: 'conv-col' });
   const scroll = el('div', { class: 'conv-scroll' }, col);
   const position = chatScroll(scroll);
+  const keyboardFocus = trackKeyboardFocus(col);
   const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
   const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
   // 件数の帯と同じく、会話のスクロールの外に固定する（履歴が長くても、いつも見える）。読み上げの対象にはしない（帯が role="status" で、同じ件数を読む）
@@ -318,6 +322,17 @@ export function mountHome(
     const top = scroll.scrollTop;
     const end = entries.at(-1);
     const key = target?.key;
+    const focused = keyboardFocus()?.dataset.focus;
+    if (shown && current) {
+      for (const button of shown.querySelectorAll('button')) {
+        button.dataset.focus = JSON.stringify([
+          key ?? current.id,
+          current.closed,
+          button.dataset.focus ?? button.className,
+          button.textContent,
+        ]);
+      }
+    }
     const destination = chatScrollTarget({
       newConsult: !!shown && (key !== last.key || change === 'history'),
       newEntry: end !== last.end && change !== 'history',
@@ -333,6 +348,7 @@ export function mountHome(
       chatPreview(flow),
       workingRows(args, !!shown),
     );
+    if (focused) focusByKey(col, [focused]);
     box.update({
       scope: scopeOf(current, target),
       later:

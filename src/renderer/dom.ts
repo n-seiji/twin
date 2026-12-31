@@ -71,6 +71,43 @@ export function rememberedDetails(
   return node;
 }
 
+export function trackKeyboardFocus(root: HTMLElement) {
+  // 別の窓に移ると :focus-visible が外れる。同じボタンでマウスからキーへ移ると focusin は来ない。
+  let keyboardFocus = false;
+  const rememberFocus = (event: Event) => {
+    keyboardFocus = (event.target as HTMLElement).matches(':focus-visible');
+  };
+  root.addEventListener('focusin', rememberFocus);
+  root.addEventListener('keydown', rememberFocus);
+
+  return () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (
+      active &&
+      root.contains(active) &&
+      (document.hasFocus() ? active.matches(':focus-visible') : keyboardFocus)
+    )
+      return active;
+    return undefined;
+  };
+}
+
+export function focusByKey(root: HTMLElement, keys: string[]) {
+  for (const key of keys) {
+    const target = root.querySelector<HTMLElement>(
+      `[data-focus="${CSS.escape(key)}"]:not(:disabled)`,
+    );
+    if (target) {
+      // 「片付ける」を開いた直後は、開閉を記憶する toggle がまだ届かないことがある。
+      const details = target.closest('details');
+      if (details) details.open = true;
+      target.focus({ preventScroll: true });
+      return target;
+    }
+  }
+  return undefined;
+}
+
 /** 面を描き直したあと、触っていたものにフォーカスを戻す（使い回した欄はそのもの、作り直した見出しは同じキーのもの） */
 export function restoreFocus(
   root: HTMLElement,

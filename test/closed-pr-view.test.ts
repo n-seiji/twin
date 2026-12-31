@@ -175,7 +175,7 @@ const setup = async (prState: () => string, ids = [13]) => {
       refresh: async () => loader.loadDetails(),
       setKind: vi.fn(),
     }),
-    refresh: () => loader.loadDetails(),
+    refresh: vi.fn(() => loader.loadDetails()),
     forget,
     flow,
     openReview() {},
@@ -222,6 +222,9 @@ it.each([{ ids: [13] }, { ids: [13, 15] }])(
     });
     btn(h.view(), '完了にして').click();
     await tick();
+    expect(h.deps.refresh).toHaveBeenCalledWith(
+      new Set(ids.map((n) => 'me/app#' + n)),
+    );
     expect(api.closeTicket.mock.calls.map(([id]: [string]) => id)).toEqual(
       ids.map((n) => 'me/app#' + n),
     );

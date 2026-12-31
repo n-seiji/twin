@@ -687,20 +687,31 @@ describe('元が別の所に残る文（「PR を見る」の指摘）は、入�
   const REVIEW = { place: 'review', keep: true } as const;
 
   it('取り消したら、文は戻さない（指摘は一覧に残してある）。ほかの下書きも消さない', async () => {
-    const { flow } = setup();
+    const { flow, lines } = setup();
     flow.setDraft(target.key, '書きかけ');
     await flow.submit('2. 指摘', target, REVIEW);
     expect(flow.draft(target.key)).toBe('書きかけ');
     await flow.cancel();
     expect(flow.draft(target.key)).toBe('書きかけ');
+    expect(lines().at(-1)).toContain('指摘は「PR を見る」の一覧に残っています');
   });
 
   it('場所を離れて取り消されても、戻さない', async () => {
-    const { api, flow } = setup();
+    const { api, flow, lines } = setup();
     await flow.submit('2. 指摘', target, REVIEW);
     flow.leave();
     await vi.advanceTimersByTimeAsync(0);
     expect(api.cancelTypedReply).toHaveBeenCalled();
+    expect(flow.draft(target.key)).toBe('');
+    expect(lines().at(-1)).toContain('指摘は「PR を見る」の一覧に残っています');
+    expect(lines().at(-1)).not.toContain('入力に戻しました');
+  });
+
+  it('解釈中に差分が替わっても、指摘が残る場所を知らせる', async () => {
+    const { flow, lines } = setup();
+    await flow.submit('2. 指摘', target, { ...REVIEW, isCurrent: () => false });
+    expect(lines().at(-1)).toContain('指摘は「PR を見る」の一覧に残っています');
+    expect(lines().at(-1)).not.toContain('入力に戻しました');
     expect(flow.draft(target.key)).toBe('');
   });
 

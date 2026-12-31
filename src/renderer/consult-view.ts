@@ -96,8 +96,8 @@ export interface ConsultDeps {
   reread: (t: Ticket) => Promise<TicketDetail>;
   /** 相談の中身を読めなかった理由（読めていれば undefined） */
   errorOf: (t: Ticket) => string | undefined;
-  /** 一覧を読み直す */
-  refresh: () => Promise<void>;
+  /** 一覧と、片付けたチケットを開いていればその面を読み直す */
+  refresh: (tidied?: ReadonlySet<string>) => Promise<void>;
   actions: TicketActions;
   flow: ReplyFlow;
   /** 「PR を見る」画面を開く（マージの確認の PR の隣） */
@@ -316,6 +316,7 @@ function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
       {
         type: 'button',
         class: 'link cv-ref',
+        'data-focus': `ticket:${t.id}`,
         onclick: () => deps.open(t.id),
       },
       `${repoName(t.repo)}#${t.number}`,
@@ -446,7 +447,7 @@ function applyAll(
         : { lines: summarizeApply(p, verb), ticketIds };
       applying = undefined;
       deps.redraw();
-      deps.refresh();
+      deps.refresh(verb === 'tidy' ? ticketIds : undefined);
     })
     .catch((e: unknown) => {
       report = {
@@ -576,6 +577,7 @@ function confirmButtons(
         type: 'button',
         class: 'cv-confirm',
         disabled: busy || n === 0,
+        'data-focus': `answer:${o.number}`,
         onclick: () => answerWith(c, deps, o, view),
       },
       `${isPermitOption(o) ? PERMIT_SUBMIT_LABEL : o.text}${count}`,
