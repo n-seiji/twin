@@ -65,6 +65,15 @@ export function retryTransient(
   };
 }
 
+export function ghNeedsLogin(error: unknown): boolean {
+  return (
+    (error instanceof Error && 'code' in error && error.code === 4) ||
+    /HTTP 401\b|bad credentials|gh auth login|not logged in|requires authentication/i.test(
+      String(error),
+    )
+  );
+}
+
 /** 実際の gh を呼ぶ */
 export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
   return retryTransient(
@@ -89,8 +98,11 @@ export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
           (error, stdout, stderr) => {
             if (error) {
               reject(
-                new Error(
-                  `gh api ${method} ${path}: ${(stderr || error.message).trim()}`,
+                Object.assign(
+                  new Error(
+                    `gh api ${method} ${path}: ${(stderr || error.message).trim()}`,
+                  ),
+                  { code: error.code },
                 ),
               );
               return;
@@ -266,7 +278,7 @@ export interface BranchPull {
 
 export class Tracker {
   private labelsReady = new Map<string, string>();
-  private viewerLogin?: Promise<string>;
+  private viewerLogin?: { request: Promise<string>; name?: string };
   /** withKinds の元。本人の名前は元の Tracker が 1 度だけ読む */
   private parent?: Tracker;
   private secrets: string[] = [];
@@ -287,7 +299,7 @@ export class Tracker {
   withKinds(kinds: readonly KindDef[]): Tracker {
     const bound = new Tracker(this.gh, () => kinds);
     bound.labelsReady = this.labelsReady;
-    bound.parent = this;
+    bound.parent = this.parent ?? this;
     return bound;
   }
 
@@ -302,6 +314,8 @@ export class Tracker {
   ): Promise<Ticket[]> {
     const since = new Date(now.getTime() - CLOSED_WINDOW_MS).toISOString();
     const kinds = this.kinds(); // 定義のファイルを Issue ごとに読まない
+    const owner = this.parent ?? this;
+    const identity = owner.viewerLogin;
     const lists = await Promise.all(
       repos.map(async (repo) => {
         const base = `repos/${repo}/issues?labels=${BASE_LABEL}&per_page=100`;
@@ -322,7 +336,11 @@ export class Tracker {
             })),
         ];
       }),
-    );
+    ).catch((error: unknown) => {
+      if (ghNeedsLogin(error) && owner.viewerLogin === identity)
+        owner.viewerLogin = undefined;
+      throw error;
+    });
     return lists.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -865,18 +883,26 @@ export class Tracker {
     );
   }
 
+  get cachedViewer(): string | undefined {
+    return (this.parent ?? this).viewerLogin?.name;
+  }
+
   /** gh でログインしているユーザー（本人の返信を見分けるのに使う） */
   viewer(): Promise<string> {
     if (this.parent) return this.parent.viewer();
-    this.viewerLogin ??= (
-      this.gh('GET', 'user') as Promise<{ login: string }>
-    ).then(
-      (u) => u.login,
-      (error: unknown) => {
-        this.viewerLogin = undefined; // 失敗は覚えない
+    if (this.viewerLogin) return this.viewerLogin.request;
+    const request = (this.gh('GET', 'user') as Promise<{ login: string }>)
+      .then(({ login }) => {
+        if (!login) throw new Error('gh の本人名を取得できませんでした');
+        if (this.viewerLogin?.request === request)
+          this.viewerLogin.name = login;
+        return login;
+      })
+      .catch((error: unknown) => {
+        if (this.viewerLogin?.request === request) this.viewerLogin = undefined;
         throw error;
-      },
-    );
-    return this.viewerLogin;
+      });
+    this.viewerLogin = { request };
+    return request;
   }
 }

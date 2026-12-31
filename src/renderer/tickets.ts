@@ -379,18 +379,45 @@ export function mountTickets(
   };
   const loadList = async (background: boolean) => {
     const seq = listReq.begin();
-    const o = await window.twin.overview().catch(() => undefined);
+    const o = await window.twin
+      .overview('cached')
+      .catch((error: unknown) => ({ error }));
     if (!listReq.isLatest(seq)) return;
-    const repos = o?.config.repos ?? [];
-    newTask.setRepos(repos);
-    if (o) {
-      newTask.setAutonomy(o.config.autonomy);
-      budgetReached = o.spentThisMonthUsd >= o.config.claude.monthly_budget_usd;
-      window.dispatchEvent(new CustomEvent('twin:overview', { detail: o }));
+    if ('error' in o) {
+      listStatus.textContent = '';
+      window.dispatchEvent(
+        new CustomEvent('twin:overview', {
+          detail: { error: errorText(o.error) },
+        }),
+      );
+      return;
     }
+    window.dispatchEvent(new CustomEvent('twin:overview', { detail: o }));
+    if (o.viewerPending) {
+      // 本人の確認が遅くても一覧を先に出す。あとから届くのは準備の案内とサイドバーだけ。
+      void window.twin.overview().then(
+        (detail) => {
+          if (listReq.isLatest(seq))
+            window.dispatchEvent(new CustomEvent('twin:overview', { detail }));
+        },
+        (error: unknown) => {
+          if (!listReq.isLatest(seq)) return;
+          console.error('本人の確認に失敗しました', error);
+          window.dispatchEvent(
+            new CustomEvent('twin:overview', {
+              detail: { error: errorText(error) },
+            }),
+          );
+        },
+      );
+    }
+    const { repos, autonomy, claude } = o.config;
+    newTask.setRepos(repos);
+    newTask.setAutonomy(autonomy);
+    budgetReached = o.spentThisMonthUsd >= claude.monthly_budget_usd;
     if (!repos.length) {
       tickets = [];
-      ticketsLoaded = Boolean(o);
+      ticketsLoaded = true;
       drawList();
       listStatus.textContent =
         '「手順と任せ方」で扱うリポジトリを追加してください';
@@ -479,7 +506,9 @@ export function mountTickets(
         refreshRunRow();
       } else if (step.action === 'run') {
         // 記録は消さず、続きを足す
-        void window.twin.runTicket(ticket).catch(() => undefined);
+        void window.twin
+          .runTicket(ticket)
+          .catch((error: unknown) => showRunError(ticket, error));
       }
     }
   };

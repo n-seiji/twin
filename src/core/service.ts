@@ -59,7 +59,7 @@ import { TypedReplyStore } from './typed-replies';
 import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
-import { normalizeConfig, type TwinHome } from './home';
+import { ConfigError, type TwinHome } from './home';
 import {
   lastTrustedEscalation,
   type AnswerRecord,
@@ -95,7 +95,7 @@ import {
   storedTicketSummary,
 } from './ticket-stored';
 import { computeTicketDiff } from './ticket-diff';
-import { Tracker, ghCli } from './tracker';
+import { Tracker, ghCli, ghNeedsLogin } from './tracker';
 import { execTool, Workspaces } from './workspace';
 
 /** 同時に動かすチケットの数。ほかは順番を待つ（Claude の利用枠と CPU・メモリが、これ以上は見合わない） */
@@ -127,7 +127,6 @@ export class TwinService implements CoreRpc {
   private readonly restarted = new Set<string>();
   /** 同じ repo の共有クローンへの git 操作と、マージを、チケットをまたいで 1 つずつにする */
   private readonly locks = new KeyedLock();
-  private viewerLogin?: string;
   /** 読むだけのモデル呼び出し（分身に聞く、返答の振り分け）を、同時に 1 つにする */
   private readonly modelLock = new ModelLock();
   /** 打った文の振り分けが決めた、送れる返答（画面には id だけを返す） */
@@ -192,20 +191,31 @@ export class TwinService implements CoreRpc {
     });
   }
 
-  async overview(): Promise<Overview> {
-    if (!this.viewerLogin)
-      this.viewerLogin = await this.tracker.viewer().catch(() => undefined);
-    return {
+  async overview(mode?: 'cached'): Promise<Overview> {
+    const local = {
       config: this.home.loadConfig(),
       home: this.home.dir,
       spentThisMonthUsd: monthSpend(this.home),
-      viewer: this.viewerLogin,
     };
+    const viewer = this.tracker.cachedViewer;
+    if (viewer) return { ...local, viewer };
+    if (mode === 'cached') return { ...local, viewerPending: true };
+    try {
+      return { ...local, viewer: await this.tracker.viewer() };
+    } catch (error) {
+      const viewerError = ghNeedsLogin(error) ? 'login' : 'unknown';
+      if (viewerError === 'unknown')
+        console.error(
+          'GitHub の本人確認に失敗しました',
+          redact(error instanceof Error ? error.message : String(error)),
+        );
+      return { ...local, viewerError };
+    }
   }
 
   async saveConfig(config: TwinConfig): Promise<Overview> {
-    this.home.saveConfig(normalizeConfig(config));
-    return this.overview();
+    this.home.saveConfig(config);
+    return this.overview('cached');
   }
 
   /** 手順の画面用。「分身に聞く」の材料と同じ読み方。読めない repo があっても、ほかは読む */
@@ -293,6 +303,7 @@ export class TwinService implements CoreRpc {
           '本人の返答が実行に渡っていないので、自動で続きを始めます',
         );
       } catch (error) {
+        if (error instanceof ConfigError) throw error;
         this.logInfo(
           t.id,
           `本人の返答のあとの実行を始め直せません: ${error instanceof Error ? error.message : String(error)}`,
@@ -816,6 +827,8 @@ export class TwinService implements CoreRpc {
             '許可には補足を付けられません（許可するのは、見せた操作だけです）。補足を消して、もう一度送ってください',
           );
       }
+      // コメントと本人の照合中に設定が読めなくなったら、許可や返答の記録を変える前に止める。
+      this.assertRepo(ref.repo);
       // 新しい答えは、前の確認への許可を置き換える
       expireGrants(this.home, id, 'superseded', (t) => this.logInfo(id, t));
       if (denial) {
@@ -1007,7 +1020,6 @@ export class TwinService implements CoreRpc {
   ): Promise<void> {
     const req = parseTypedReplyRequest(id, interpretationId);
     const ref = this.ref(req.ticket);
-    this.assertRepo(ref.repo);
     this.typedReplies.discard(req.interpretationId, ticketId(ref));
   }
 
@@ -1045,7 +1057,7 @@ export class TwinService implements CoreRpc {
    */
   async stopRun(id: string): Promise<RunState> {
     const ref = this.ref(id);
-    this.assertRepo(ref.repo);
+    // 起動済みの処理を止めるだけなので、設定が読めないときも名簿から止められる。
     const key = ticketId(ref);
     const entry = this.runs.get(key);
     if (!entry) return this.state();

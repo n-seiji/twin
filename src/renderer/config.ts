@@ -1,4 +1,5 @@
 import type { Overview } from '../shared/types';
+import type { OverviewResult } from './readiness';
 import { AUTONOMY_OPTIONS, autonomyMeaning } from './autonomy';
 import { agentAppSection } from './agent-app';
 import { clear, el, errorText } from './dom';
@@ -121,24 +122,16 @@ interface Fields {
 
 type Config = Overview['config'];
 
-const valuesOf = (f: Fields): string =>
-  JSON.stringify([
-    f.repos.value,
-    f.budget.value,
-    f.runBudget.value,
-    f.autonomy.value,
-    f.model.value,
-    f.appId.value,
-  ]);
+type Values = Record<keyof Fields, string>;
 
-function show(f: Fields, config: Config): void {
-  f.repos.value = config.repos.join('\n');
-  f.budget.value = String(config.claude.monthly_budget_usd);
-  f.runBudget.value = String(config.claude.run_budget_usd);
-  f.autonomy.value = config.autonomy;
-  f.model.value = config.claude.model ?? '';
-  f.appId.value = config.agentApp?.appId ?? '';
-}
+const configValues = (config: Config): Values => ({
+  repos: config.repos.join('\n'),
+  budget: String(config.claude.monthly_budget_usd),
+  runBudget: String(config.claude.run_budget_usd),
+  autonomy: config.autonomy,
+  model: config.claude.model ?? '',
+  appId: config.agentApp?.appId ?? '',
+});
 
 /** いまの欄の値を、読んだ設定に重ねた新しい設定にする（読んだ設定は書き換えない） */
 function edited(f: Fields, base: Config): Config {
@@ -167,6 +160,7 @@ function edited(f: Fields, base: Config): Config {
 export function mountConfig(
   slots: ConfigSlots,
   overviewText: HTMLElement,
+  onOverview: (result: OverviewResult) => void,
 ): void {
   const delegation = autonomySection();
   const costs = budgetSection();
@@ -183,59 +177,83 @@ export function mountConfig(
   const status = el('span', { class: 'muted' });
   const saveButton = el('button', { type: 'button' }, '保存');
 
-  const values = () => valuesOf(fields);
-  // 最後に読んだか保存した値。いまの欄の値と違うあいだが「保存していない変更」
-  let saved = '';
+  const keys = Object.keys(fields) as (keyof Fields)[];
+  const values = () =>
+    Object.fromEntries(keys.map((k) => [k, fields[k].value])) as Values;
+  let saved = values();
+  let current: Overview | undefined;
+  let problem = '';
+  let saving = false;
+  const dirty = () => keys.some((k) => fields[k].value !== saved[k]);
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   const showBar = () => {
+    saveButton.disabled = saving || !!problem;
     slots.bar.hidden = !status.textContent;
   };
   const noteEdit = () => {
     clearTimeout(hideTimer);
     status.textContent =
-      values() === saved ? '' : '保存していない変更があります';
+      problem ||
+      (saving ? '保存中…' : dirty() ? '保存していない変更があります' : '');
     showBar();
   };
 
   const showSpent = (o: Overview) => {
     overviewText.textContent = [
-      o.viewer ? `@${o.viewer}` : 'gh 未ログイン',
+      o.viewer
+        ? `@${o.viewer}`
+        : o.viewerPending
+          ? 'gh 確認中'
+          : o.viewerError === 'login'
+            ? 'gh 未ログイン'
+            : 'gh 確認できず',
       `今月 ${usd(o.spentThisMonthUsd)} / ${usd(o.config.claude.monthly_budget_usd)}`,
     ].join('\n');
   };
-  // 一覧の読み直しが読んだ、いまの費用。欄は打ちかけの値があるので触らない
-  window.addEventListener('twin:overview', (event) =>
-    showSpent((event as CustomEvent<Overview>).detail),
-  );
 
-  const render = (o: Overview) => {
-    show(fields, o.config);
+  const render = (o: Overview, before: Values) => {
+    // 本人確認中も設定と費用は新しい値にし、案内とサイドバーには前回の確認結果を使う。
+    if (o.viewerPending && current && !current.viewerPending)
+      o = {
+        ...o,
+        viewerPending: undefined,
+        viewer: current.viewer,
+        viewerError: current.viewerError,
+      };
+    current = o;
+    saved = configValues(o.config);
+    // 保存中や再読み込み中に打った値は、その欄だけ未保存のまま残す。
+    for (const k of keys) {
+      const field = fields[k];
+      field.disabled = false;
+      if (field.value === before[k] && field.value !== saved[k])
+        field.value = saved[k];
+    }
     delegation.showMeaning();
-    saved = values();
     slots.home.textContent = `データの置き場所: ${o.home}`;
     showSpent(o);
+    onOverview(o);
   };
 
-  let current: Overview | undefined;
   const save = async () => {
-    if (!current) return;
-    clearTimeout(hideTimer);
-    status.textContent = '保存中…';
-    saveButton.disabled = true;
-    showBar();
+    if (!current || problem || saving) return;
+    const submitted = values();
+    saving = true;
+    noteEdit();
     try {
-      current = await window.twin.saveConfig(edited(fields, current.config));
-      render(current);
-      status.textContent = '保存しました';
-      hideTimer = setTimeout(() => {
-        status.textContent = '';
-        showBar();
-      }, SAVED_SHOWN_MS);
+      const result = await window.twin.saveConfig(
+        edited(fields, current.config),
+      );
+      render(result, submitted);
+      if (!dirty()) {
+        status.textContent = '保存しました';
+        hideTimer = setTimeout(noteEdit, SAVED_SHOWN_MS);
+      } else status.textContent = '保存していない変更があります';
       window.dispatchEvent(new CustomEvent('twin:config'));
     } catch (error) {
       status.textContent = `保存できませんでした: ${errorText(error)}`;
     } finally {
-      saveButton.disabled = false;
+      saving = false;
       showBar();
     }
   };
@@ -251,14 +269,18 @@ export function mountConfig(
   clear(slots.agentApp, agentApp.node);
   clear(slots.bar, status, saveButton);
 
-  void window.twin
-    .overview()
-    .then((o) => {
-      current = o;
-      render(o);
-    })
-    .catch((error: unknown) => {
-      status.textContent = errorText(error);
-      showBar();
-    });
+  for (const input of Object.values(fields)) input.disabled = true;
+  window.addEventListener('twin:overview', (event) => {
+    const o = (event as CustomEvent<OverviewResult>).detail;
+    if ('error' in o) {
+      problem = o.error;
+      onOverview(o);
+      noteEdit();
+      return;
+    }
+    const recovering = !!problem;
+    problem = '';
+    render(o, saved);
+    if (recovering) noteEdit();
+  });
 }

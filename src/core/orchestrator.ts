@@ -393,6 +393,7 @@ async function runTicketOnce(
   lane: Lane,
 ): Promise<RunStatus> {
   const { workspaces, home, signal } = deps;
+  const config = home.loadConfig();
   const locks = deps.locks ?? new KeyedLock();
   const agent = deps.agent ?? runAgent;
   const { kinds, priority } = deps.definitions ?? DEFAULT_DEFINITIONS;
@@ -467,7 +468,6 @@ async function runTicketOnce(
     } satisfies RunRecord);
   };
 
-  const config = home.loadConfig();
   if (!config.repos.includes(ref.repo)) {
     log(
       'error',
@@ -853,7 +853,8 @@ async function runTicketOnce(
         `振り分けは済んでいるので、種類を「${markedKind.name}」に付け直します`,
       );
     } else {
-      const remaining = config.claude.monthly_budget_usd - monthSpend(home);
+      const remaining =
+        home.loadConfig().claude.monthly_budget_usd - monthSpend(home);
       if (remaining <= 0) {
         log(
           'error',
@@ -2059,7 +2060,20 @@ async function runTicketOnce(
         // 順番を取ったあとに、コメントと、それに結びつく返答・記録をすべて読み直す
         const fresh = await getComments();
         const current = readLanding(fresh);
+        const checkMergeConfig = () => {
+          const latest = home.loadConfig();
+          if (
+            !latest.repos.includes(ref.repo) ||
+            latest.autonomy !== config.autonomy ||
+            latest.defaults.base_branch !== config.defaults.base_branch
+          )
+            throw new Error(
+              'マージの設定が変わりました。設定を確認して、もう一度実行してください',
+            );
+        };
+        checkMergeConfig();
         landing = await landPullRequest({
+          checkMergeConfig,
           ref,
           branch,
           baseBranch: config.defaults.base_branch,
