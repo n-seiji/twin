@@ -566,6 +566,10 @@ button.link {
   border-radius: 4px;
 }
 
+.new .link {
+  text-decoration: underline;
+}
+
 button.link:hover:not(:disabled) {
   color: var(--text);
 }
