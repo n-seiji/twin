@@ -678,12 +678,19 @@ export class TwinService implements CoreRpc {
     let running = [...this.runs.values()].filter(
       (e) => e.phase === 'running',
     ).length;
-    for (const entry of this.runs.values()) {
+    for (const [id, entry] of this.runs) {
       if (running >= MAX_PARALLEL_RUNS) break;
       if (entry.phase !== 'queued') continue;
       entry.phase = 'running';
-      running++;
-      entry.start?.();
+      try {
+        entry.start?.();
+        running++;
+      } catch (error) {
+        // release は pump を呼び直すので、開始前の失敗はこの周で次に枠を渡す。
+        this.runs.delete(id);
+        this.finish(id, 'failed');
+        this.recordRunError(id, error);
+      }
     }
     this.hooks.onRunState(this.state());
   }
@@ -691,6 +698,30 @@ export class TwinService implements CoreRpc {
   /** 終わった結果を残す */
   private finish(key: string, status: RunStatus): void {
     this.last = { ...this.last, [key]: status };
+  }
+
+  private recordRunError(id: string, error: unknown): void {
+    const event: RunEvent = {
+      ticket: id,
+      kind: 'error',
+      text: redact(error instanceof Error ? error.message : String(error)),
+      at: new Date().toISOString(),
+    };
+    // 画面に知らせられない、空き容量不足でログに書けない、のどちらでも、実行の枠は返す。
+    try {
+      this.hooks.onRunEvent(event);
+      this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+        ticket: id,
+        event: 'error',
+        text: event.text,
+        at: event.at,
+      });
+    } catch (cause) {
+      console.error(
+        '[twin] 実行の失敗を記録に残せませんでした',
+        redact(String(cause)),
+      );
+    }
   }
 
   private execute(
@@ -718,27 +749,7 @@ export class TwinService implements CoreRpc {
             error instanceof SandboxAbortedError)
         )
           return 'canceled' as const;
-        const event: RunEvent = {
-          ticket: id,
-          kind: 'error',
-          text: redact(error instanceof Error ? error.message : String(error)),
-          at: new Date().toISOString(),
-        };
-        this.hooks.onRunEvent(event);
-        // 空き容量不足などでログにも書けないときも、実行の枠は返す。
-        try {
-          this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
-            ticket: id,
-            event: 'error',
-            text: event.text,
-            at: event.at,
-          });
-        } catch (cause) {
-          console.error(
-            '[twin] 実行の失敗をログに残せませんでした',
-            redact(String(cause)),
-          );
-        }
+        this.recordRunError(id, error);
         return canceled ? ('canceled' as const) : ('failed' as const);
       })
       .then((status) => {
