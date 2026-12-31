@@ -196,6 +196,7 @@ export interface PaneArgs {
   state: RowState;
   events: () => RunEvent[];
   started: boolean;
+  failed: () => boolean;
   runNote: string;
   /** CI の結果、またはマージできるかの判定を待って止まっているか */
   autoWait: AutoWait | undefined;
@@ -498,6 +499,7 @@ export function ticketPane(args: PaneArgs): Pane {
     // 相談を出していないのに畳むと、開いているものが 1 つも無くなる
     asking: Boolean(consult),
     started: args.started,
+    failed: args.failed,
     openState: args.openState,
     action: (stage) => {
       const label = reviewEntryLabel(t, detail.pullRequests, currentKinds());

@@ -1,4 +1,13 @@
-import type { RunEvent, Stage } from '../shared/types';
+import type {
+  RunEvent,
+  RunState,
+  RunStatus,
+  Stage,
+  TicketKind,
+} from '../shared/types';
+import type { KindDef } from '../shared/definitions';
+import { stationNoun } from './home';
+import { isActive } from './run-state';
 import { CI_WAIT_TEXT, MERGEABLE_WAIT_TEXT } from './ci-wait';
 
 export interface Activity {
@@ -156,3 +165,119 @@ export const RUN_STATUS_TEXT: Record<string, string> = {
   canceled: '中止しました',
   paused: '一区切りで止まりました。もう一度実行すると続きから進めます',
 };
+
+export type RecordEvent = RunEvent & { local?: true };
+
+export function createRunRecords() {
+  const logs = new Map<string, RecordEvent[]>();
+  // 時刻が同じ行や 500 件を超えて先頭が落ちる場合も、今回届いた末尾の件数で切り分けられる。
+  const counts = new Map<string, number>();
+  return {
+    get: (id: string) => logs.get(id),
+    begin(id: string) {
+      counts.set(id, 0);
+    },
+    clear(id: string) {
+      logs.set(id, []);
+    },
+    restore(id: string, log: RunEvent[]) {
+      if (!logs.has(id)) logs.set(id, log);
+    },
+    append(e: RecordEvent) {
+      const list = (logs.get(e.ticket) ?? []).concat(e).slice(-500);
+      logs.set(e.ticket, list);
+      counts.set(e.ticket, (counts.get(e.ticket) ?? 0) + 1);
+      return list;
+    },
+    current(id: string) {
+      const list = logs.get(id) ?? [];
+      const count = counts.get(id);
+      return count === undefined
+        ? list
+        : list.slice(Math.max(0, list.length - count));
+    },
+  };
+}
+
+export const runFailed = (state: RunState, id: string, localError: boolean) =>
+  !isActive(state, id) && (state.last[id] === 'failed' || localError);
+
+export function runResultText(
+  status: RunStatus,
+  events: readonly RecordEvent[],
+  kind?: TicketKind,
+  kinds?: readonly KindDef[],
+): string {
+  const result = RUN_STATUS_TEXT[status] ?? '';
+  if (status !== 'failed') return result;
+  const last = events.findLast((e) => !e.local && e.kind === 'error');
+  if (!last) return result;
+  const reason = last.text.replace(/\s+/g, ' ').trim();
+  if (!reason) return result;
+  const stage = last.stage ? stationNoun(last.stage, kind, kinds) + 'で' : '';
+  return stage + result + '。' + reason;
+}
+
+/** 画面が隠れている間はフレームが来ない。次の描画では最後に選んでいた面の記録を読み直す。 */
+export function recordFrame(
+  draw: (id: string) => void,
+  frame = requestAnimationFrame,
+) {
+  let pending: string | undefined;
+  return (id: string) => {
+    const scheduled = pending !== undefined;
+    pending = id;
+    if (scheduled) return;
+    frame(() => {
+      const ticket = pending!;
+      pending = undefined;
+      draw(ticket);
+    });
+  };
+}
+
+type ScrollBox = Pick<
+  HTMLElement,
+  'scrollHeight' | 'scrollTop' | 'clientHeight'
+>;
+
+export const atRecordEnd = (body: ScrollBox) =>
+  body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+
+type PaneChange = { reopened: boolean; hadConsult: boolean; consult: boolean };
+
+function paneScroll({
+  reopened,
+  hadConsult,
+  consult,
+  atBottom,
+}: PaneChange & { atBottom: boolean }) {
+  if (reopened || hadConsult !== consult) return consult ? 'top' : 'bottom';
+  return !consult && atBottom ? 'bottom' : 'keep';
+}
+
+/** 非表示中はフレームが来ない。未反映の位置を次の面にも引き継ぎ、最後の面だけで高さを測る。 */
+export function createPaneScroll(frame = requestAnimationFrame) {
+  let pending: { body: ScrollBox; atBottom: boolean; keep: number } | undefined;
+  return (
+    previous: ScrollBox | undefined,
+    body: ScrollBox,
+    change: PaneChange,
+  ) => {
+    const prior = pending?.body === previous ? pending : undefined;
+    const keep = prior?.keep ?? previous?.scrollTop ?? 0;
+    const atBottom =
+      prior?.atBottom ?? (previous !== undefined && atRecordEnd(previous));
+    const scroll = paneScroll({ ...change, atBottom });
+    pending = {
+      body,
+      atBottom: scroll === 'bottom',
+      keep: scroll === 'top' ? 0 : keep,
+    };
+    frame(() => {
+      if (pending?.body !== body) return;
+      body.scrollTop = pending.atBottom ? body.scrollHeight : pending.keep;
+      pending = undefined;
+    });
+  };
+}

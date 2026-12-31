@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createRunRecords,
+  runResultText,
+  recordFrame,
+  createPaneScroll,
+  runFailed,
   liveLine,
   describeAction,
   parseCommentBody,
@@ -18,6 +23,59 @@ const ev = (
   text,
   stage,
   at: new Date(2026, 0, 1, 0, 0, n++).toISOString(),
+});
+
+describe('実行ごとの記録', () => {
+  const id = 'o/r#1';
+
+  it('CI の自動再開では前の記録を残し、同じ時刻に届いた今回の失敗だけを理由にする', () => {
+    const records = createRunRecords();
+    const log = Array.from({ length: 59 }, () => ev('agent', '考え'));
+    const old = ev('error', '前の失敗');
+    records.restore(id, [...log, old]);
+    records.begin(id);
+    expect(records.get(id)).toEqual([...log, old]);
+    expect(runResultText('failed', records.current(id))).toBe('失敗しました');
+    records.append({ ...old, text: '今回の失敗' });
+    expect(runResultText('failed', records.current(id))).toBe(
+      '失敗しました。今回の失敗',
+    );
+  });
+
+  it('許可して答えた直後に実行が始まっても許可の記録を残す', () => {
+    const records = createRunRecords();
+    const permit = ev('info', '許可を作りました');
+    records.append(permit);
+    records.begin(id);
+    const next = ev('stage', '実装を進めています');
+    records.append(next);
+    expect(records.get(id)).toEqual([permit, next]);
+  });
+
+  it('開き直したときに実行中でも保存した記録を読み戻し、前の失敗を理由にしない', () => {
+    const records = createRunRecords();
+    records.begin(id);
+    expect(records.get(id)).toBeUndefined();
+    const log = [ev('error', '以前の失敗'), ev('agent', '作業中')];
+    records.restore(id, log);
+    expect(records.get(id)).toEqual(log);
+    expect(records.current(id)).toEqual([]);
+  });
+
+  it('500 件を超えて先頭を切り詰めても、今回の記録の範囲を保つ', () => {
+    const records = createRunRecords();
+    records.restore(
+      id,
+      Array.from({ length: 500 }, () => ev('error', '以前')),
+    );
+    records.begin(id);
+    const error = ev('error', '今回');
+    records.append(error);
+    expect(records.current(id)).toEqual([error]);
+    for (let i = 0; i < 500; i++) records.append(ev('info', '続き'));
+    expect(records.current(id)).toHaveLength(500);
+    expect(runResultText('failed', records.current(id))).toBe('失敗しました');
+  });
 });
 
 describe('currentActivity', () => {
@@ -172,4 +230,116 @@ describe('parseCommentBody', () => {
   it('空なら段落は無い', () => {
     expect(parseCommentBody('  \n\n ')).toEqual([]);
   });
+});
+
+describe('失敗で止まった理由', () => {
+  it('今回の最後のエラーだけを段階の名前と一緒に出す。元の文は記録に残す', () => {
+    const error = ev('error', '書き込みに失敗\n  [秘匿]', 'spec');
+    expect(runResultText('failed', [error])).toBe(
+      '仕様で失敗しました。書き込みに失敗 [秘匿]',
+    );
+    expect(error.text).toBe('書き込みに失敗\n  [秘匿]');
+    expect(runResultText('failed', [ev('error', '作業場所を作れません')])).toBe(
+      '失敗しました。作業場所を作れません',
+    );
+  });
+  it('失敗を伴わない終了や途中で回復したエラーに理由を付けない', () => {
+    expect(runResultText('done', [ev('error', '途中の失敗')])).toBe(
+      '完了しました',
+    );
+    expect(runResultText('failed', [ev('info', '再試行')])).toBe(
+      '失敗しました',
+    );
+    expect(runResultText('failed', [])).toBe('失敗しました');
+  });
+});
+
+it('フレームが止まっていても最後の描画を失わず、次のフレームも更新できる', () => {
+  const frames: FrameRequestCallback[] = [];
+  const drawn: string[] = [];
+  const queue = recordFrame(
+    (id) => drawn.push(id),
+    (f) => frames.push(f),
+  );
+  queue('app#1');
+  for (let i = 0; i < 200; i++) queue('app#4');
+  expect(frames).toHaveLength(1);
+  expect(drawn).toEqual([]);
+  frames.shift()!(0);
+  expect(drawn).toEqual(['app#4']);
+  queue('app#4');
+  frames.shift()!(16);
+  expect(drawn).toEqual(['app#4', 'app#4']);
+});
+
+it('失敗の後の情報や本人の操作エラーで原因を上書きせず、チケットの種類で段階を呼ぶ', () => {
+  const events = [
+    ev('error', '一時的な失敗'),
+    ev('error', '調べられません', 'problem'),
+    ev('info', '片付けました'),
+    { ...ev('error', '停止の通信失敗'), local: true },
+  ];
+  expect(runResultText('failed', events, 'investigation')).toBe(
+    '調査で失敗しました。調べられません',
+  );
+  expect(runResultText('failed', events.slice(-1))).toBe('失敗しました');
+  expect(runResultText('canceled', events)).toBe('中止しました');
+});
+
+it('失敗の案内は実行か操作に失敗して止まったときだけ。再実行と順番待ちでは前回の失敗を出さない', () => {
+  const id = 'x';
+  const state = { active: [], last: { x: 'failed' } } as const;
+  expect(runFailed({ active: [], last: state.last }, id, false)).toBe(true);
+  expect(runFailed({ active: [], last: {} }, id, true)).toBe(true);
+  expect(runFailed({ active: [], last: {} }, id, false)).toBe(false);
+  for (const phase of ['queued', 'running'] as const)
+    expect(
+      runFailed(
+        { active: [{ ticket: id, phase }], last: state.last },
+        id,
+        true,
+      ),
+    ).toBe(false);
+});
+
+it.each([
+  [900, 2600],
+  [120, 120],
+])(
+  '非表示中の記録と面の 2 回の差し替えが同じフレームに重なっても位置を引き継ぐ (%i)',
+  (top, want) => {
+    const frames: FrameRequestCallback[] = [];
+    const frame = (f: FrameRequestCallback) => frames.push(f);
+    const scroll = createPaneScroll(frame);
+    const box = (scrollTop: number, scrollHeight: number) => ({
+      scrollTop,
+      scrollHeight,
+      clientHeight: 100,
+    });
+    const first = box(top, 1000);
+    const next = box(0, 1500);
+    const last = box(0, 2000);
+    const move = { reopened: false, hadConsult: false, consult: false };
+    const record = recordFrame(() => {
+      last.scrollHeight = 2600;
+    }, frame);
+    record('x');
+    scroll(first, next, move);
+    scroll(next, last, move);
+    frames.forEach((f) => f(1));
+    expect(last.scrollTop).toBe(want);
+  },
+);
+
+it('相談が出れば末尾から先頭へ、消えれば末尾へ送る', () => {
+  const frames: FrameRequestCallback[] = [];
+  const scroll = createPaneScroll((f) => frames.push(f));
+  const next = { scrollHeight: 700, scrollTop: 415, clientHeight: 250 };
+  scroll(undefined, next, { reopened: true, hadConsult: false, consult: true });
+  frames.shift()!(0);
+  expect(next.scrollTop).toBe(0);
+  const last = { ...next };
+  scroll(next, last, { reopened: false, hadConsult: true, consult: false });
+  frames.shift()!(1);
+  expect(last.scrollTop).toBe(700);
 });

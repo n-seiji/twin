@@ -77,7 +77,8 @@ import {
 } from './grants';
 import { mintAgentToken } from './agent-identity';
 import { monthSpend, runTicket, type OrchestratorDeps } from './orchestrator';
-import { KeyedLock } from './keyed-lock';
+import { KeyedLock, LockAbortedError } from './keyed-lock';
+import { SandboxAbortedError } from './sandboxed-command';
 import {
   ensurePullRequestWithRetry,
   plainGitHubError,
@@ -704,6 +705,13 @@ export class TwinService implements CoreRpc {
       ...this.runDeps,
     })
       .catch((error: unknown) => {
+        const canceled = entry.abort.signal.aborted;
+        if (
+          canceled &&
+          (error instanceof LockAbortedError ||
+            error instanceof SandboxAbortedError)
+        )
+          return 'canceled' as const;
         const event: RunEvent = {
           ticket: id,
           kind: 'error',
@@ -711,13 +719,21 @@ export class TwinService implements CoreRpc {
           at: new Date().toISOString(),
         };
         this.hooks.onRunEvent(event);
-        this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
-          ticket: id,
-          event: 'error',
-          text: event.text,
-          at: event.at,
-        });
-        return 'failed' as const;
+        // 空き容量不足などでログにも書けないときも、実行の枠は返す。
+        try {
+          this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+            ticket: id,
+            event: 'error',
+            text: event.text,
+            at: event.at,
+          });
+        } catch (cause) {
+          console.error(
+            '[twin] 実行の失敗をログに残せませんでした',
+            redact(String(cause)),
+          );
+        }
+        return canceled ? ('canceled' as const) : ('failed' as const);
       })
       .then((status) => {
         this.finish(id, status);

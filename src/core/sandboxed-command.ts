@@ -173,6 +173,10 @@ export class SandboxUnavailableError extends Error {
   override name = 'SandboxUnavailableError';
 }
 
+export class SandboxAbortedError extends Error {
+  override name = 'SandboxAbortedError';
+}
+
 const SANDBOX_UNAVAILABLE =
   'サンドボックス（/usr/bin/sandbox-exec）を使えないため、コマンドを動かしていません。サンドボックスの外では動かしません';
 
@@ -205,6 +209,7 @@ const spawnReal: SandboxSpawn = (file, args, o) =>
     let stdout = '';
     let stderr = '';
     let failure: string | undefined;
+    let interrupted = false;
     const collect = (kind: 'out' | 'err') => (chunk: Buffer) => {
       if (kind === 'out') stdout += chunk;
       else stderr += chunk;
@@ -220,7 +225,10 @@ const spawnReal: SandboxSpawn = (file, args, o) =>
       killGroup();
     }, o.timeout);
     const abort = () => {
-      failure = 'twin の実行が中断されたため、コマンドを止めました';
+      if (failure || child.exitCode !== null || child.signalCode !== null)
+        return;
+      clearTimeout(timer);
+      interrupted = true;
       killGroup();
     };
     if (o.signal?.aborted) abort();
@@ -237,6 +245,13 @@ const spawnReal: SandboxSpawn = (file, args, o) =>
     });
     child.on('close', (code, sig) => {
       done();
+      // 中止より先にコマンド自体が終わっていたら、その終了結果を使う。
+      if (interrupted && sig === 'SIGKILL')
+        return reject(
+          new SandboxAbortedError(
+            'twin の実行が中断されたため、コマンドを止めました',
+          ),
+        );
       if (!failure && code === 0) return resolve(stdout);
       // merge.verify の失敗は、テストの結果が stdout に出るので、両方を残す
       reject(
@@ -349,6 +364,7 @@ export async function runSandboxedScripts(
         signal: o.signal,
       });
     } catch (error) {
+      if (error instanceof SandboxAbortedError) throw error;
       throw new SandboxUnavailableError(
         `${SANDBOX_UNAVAILABLE}（${error instanceof Error ? error.message.trim() : String(error)}）`,
       );
@@ -364,7 +380,7 @@ export async function runSandboxedScripts(
           signal: o.signal,
         });
       } catch (error) {
-        if (!name) throw error;
+        if (!name || error instanceof SandboxAbortedError) throw error;
         throw new Error(
           `${name} が失敗しました: ${error instanceof Error ? error.message : String(error)}`,
         );
