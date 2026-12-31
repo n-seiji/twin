@@ -374,7 +374,8 @@ export interface CoreRpc {
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   setTicketPriority(
     id: string,
-    priority: { urgent: boolean; important: boolean },
+    key: 'urgent' | 'important',
+    on: boolean,
   ): Promise<TicketPriority>;
   runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
   answerTicket(
@@ -518,7 +519,8 @@ export interface TwinApi {
   /** 急ぎ・大事を本人の判断として変える。分身は、あとから書き換えない */
   setTicketPriority(
     id: string,
-    priority: { urgent: boolean; important: boolean },
+    key: 'urgent' | 'important',
+    on: boolean,
   ): Promise<TicketPriority>;
   runTicket(id: string): Promise<RunState>;
   answerTicket(

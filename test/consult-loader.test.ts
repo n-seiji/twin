@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createConsultLoader } from '../src/renderer/consult-loader';
 import type {
   RunState,
@@ -50,9 +50,9 @@ function setup(
   getTicket: (id: string) => Promise<TicketDetail>,
   tickets: Ticket[],
 ) {
-  vi.stubGlobal('window', { twin: { getTicket } });
   const changed = vi.fn();
   const loader = createConsultLoader({
+    getTicket,
     tickets: () => tickets,
     runState: () => idle,
     changed,
@@ -60,8 +60,6 @@ function setup(
   });
   return { loader, changed };
 }
-
-afterEach(() => vi.unstubAllGlobals());
 
 describe('createConsultLoader', () => {
   it('1 件につき getTicket は 1 回で、見出しも詳細のコメントから作る', async () => {

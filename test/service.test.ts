@@ -316,10 +316,7 @@ describe('TwinService.setTicketPriority', () => {
 
   it('本人の変更を記録して、一覧のチケットに付く', async () => {
     const service = withTickets();
-    const set = await service.setTicketPriority('me/app#1', {
-      urgent: true,
-      important: false,
-    });
+    const set = await service.setTicketPriority('me/app#1', 'urgent', true);
     expect(set).toMatchObject({ urgent: true, important: false, by: 'owner' });
     expect((await service.listTickets())[0]?.priority).toMatchObject({
       urgent: true,
@@ -329,10 +326,12 @@ describe('TwinService.setTicketPriority', () => {
 
   it('Issue の URL で渡されても、owner/repo#番号の形で記録する', async () => {
     const service = withTickets();
-    await service.setTicketPriority('https://github.com/me/app/issues/1', {
-      urgent: true,
-      important: true,
-    });
+    await service.setTicketPriority('me/app#1', 'urgent', true);
+    await service.setTicketPriority(
+      'https://github.com/me/app/issues/1',
+      'important',
+      true,
+    );
     expect((await service.listTickets())[0]?.priority).toMatchObject({
       urgent: true,
       important: true,
@@ -340,19 +339,39 @@ describe('TwinService.setTicketPriority', () => {
     });
   });
 
-  it('真偽値でないもの、設定に無い repo は断る', async () => {
+  it('画面が古くても押していない方の保存値を消さない', async () => {
     const service = withTickets();
+    await service.setTicketPriority('me/app#1', 'important', true);
+    await service.setTicketPriority('me/app#1', 'urgent', true);
+    expect(
+      await service.setTicketPriority('me/app#1', 'important', false),
+    ).toMatchObject({ urgent: true, important: false });
+  });
+
+  it('表示がオフで保存はオンなら、オンにする要求を重ねてもオフにならない', async () => {
+    const service = withTickets();
+    await service.setTicketPriority('me/app#1', 'urgent', true);
+    await service.setTicketPriority('me/app#1', 'important', true);
+    expect(
+      await service.setTicketPriority('me/app#1', 'urgent', true),
+    ).toMatchObject({ urgent: true, important: true });
+  });
+
+  it('項目以外の値、真偽値でない指定、設定に無い repo は断る', async () => {
+    const service = withTickets();
+    for (const invalid of ['other', { urgent: true, important: true }, null]) {
+      await expect(
+        service.setTicketPriority('me/app#1', invalid as never, true),
+      ).rejects.toThrow('急ぎ');
+    }
+    for (const invalid of ['false', 0, null, undefined]) {
+      await expect(
+        service.setTicketPriority('me/app#1', 'urgent', invalid as never),
+      ).rejects.toThrow('true');
+    }
+    expect((await service.listTickets())[0]?.priority).toBeUndefined();
     await expect(
-      service.setTicketPriority('me/app#1', {
-        urgent: 'x',
-        important: true,
-      } as never),
-    ).rejects.toThrow('急ぎと大事');
-    await expect(
-      service.setTicketPriority('other/repo#1', {
-        urgent: true,
-        important: true,
-      }),
+      service.setTicketPriority('other/repo#1', 'urgent', true),
     ).rejects.toThrow('設定の repos にありません');
   });
 });
