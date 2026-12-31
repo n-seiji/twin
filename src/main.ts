@@ -411,12 +411,8 @@ ipcMain.handle('twin:setTicketKind', (_e, id: string, kind: string) =>
 );
 ipcMain.handle(
   'twin:setTicketPriority',
-  (_e, id: string, priority: { urgent: unknown; important: unknown }) =>
-    rpc('setTicketPriority', String(id), {
-      // 形は core が確かめる（真偽値でなければ断る）
-      urgent: priority?.urgent as boolean,
-      important: priority?.important as boolean,
-    }),
+  (_e, id: string, key: 'urgent' | 'important', on: boolean) =>
+    rpc('setTicketPriority', String(id), key, on),
 );
 // 認証情報は main で付ける（renderer には渡さない）
 ipcMain.handle('twin:runTicket', async (_e, id: string) =>

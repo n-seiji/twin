@@ -49,7 +49,11 @@ import {
   recordStopped,
   startedForAnswer,
 } from './ticket-answered';
-import { attachPriorities, recordOwnerPriority } from './ticket-priority';
+import {
+  attachPriorities,
+  recordOwnerPriority,
+  storedPriorities,
+} from './ticket-priority';
 import type { RepoRoutes } from '../shared/repo-routes';
 import { loadChat } from './chat-store';
 import { PriorityBackfill } from './priority-backfill';
@@ -607,12 +611,21 @@ export class TwinService implements CoreRpc {
    */
   async setTicketPriority(
     id: string,
-    priority: { urgent: boolean; important: boolean },
+    key: 'urgent' | 'important',
+    on: boolean,
   ): Promise<TicketPriority> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    // 記録の鍵は owner/repo#番号。URL のまま書くと、一覧のチケットに付かない
-    return recordOwnerPriority(this.home, ticketId(ref), priority);
+    if (key !== 'urgent' && key !== 'important')
+      throw new Error('変える優先度は「急ぎ」か「大事」を指定してください');
+    if (typeof on !== 'boolean')
+      throw new Error('優先度には true か false を指定してください');
+    const ticket = ticketId(ref);
+    const current = storedPriorities(this.home)[ticket] ?? {
+      urgent: false,
+      important: false,
+    };
+    return recordOwnerPriority(this.home, ticket, { ...current, [key]: on });
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
