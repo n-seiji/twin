@@ -643,11 +643,11 @@ export class TwinService implements CoreRpc {
     return entry;
   }
 
-  /** 始めずに枠を返し、画面へ知らせる。止められて名簿から外れたあとの枠は、触らない */
+  /** 枠を返す。止められて名簿から外れたあとの枠は、触らない */
   private release(key: string, entry: RunEntry): void {
     if (this.runs.get(key) !== entry) return;
     this.runs.delete(key);
-    this.hooks.onRunState(this.state());
+    this.pump();
   }
 
   /** 準備の途中で止められたものを、始めずに枠を返して終える（止める側は枠を外さない。準備の非同期処理がまだ続いているため） */
@@ -673,7 +673,7 @@ export class TwinService implements CoreRpc {
     return this.state();
   }
 
-  /** 空きの数だけ、順番待ちの先頭から始める。名簿が変わるたびに画面へ知らせる */
+  /** 空きの数だけ、順番待ちの先頭から始める。後続がなくても、枠を返した結果を一度だけ知らせる */
   private pump(): void {
     let running = [...this.runs.values()].filter(
       (e) => e.phase === 'running',
@@ -744,7 +744,6 @@ export class TwinService implements CoreRpc {
       .then((status) => {
         this.finish(id, status);
         this.release(id, entry);
-        this.pump();
       });
   }
 

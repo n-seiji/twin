@@ -4,8 +4,9 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TwinHome } from '../src/core/home';
 import { MAX_PARALLEL_RUNS, TwinService } from '../src/core/service';
-import type { Tracker } from '../src/core/tracker';
+import { Tracker } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
+import { stoppedBetween, touchedBetween } from '../src/renderer/run-state';
 import type { RunEvent, RunState, RunStatus } from '../src/shared/types';
 
 /** runTicket の代わり。チケットごとに、終わらせる手と中止の合図を預かり、テストが好きな順で終わらせる */
@@ -122,14 +123,59 @@ describe('TwinService: 複数のチケットを同時に動かす', () => {
     );
     expect(recorded.filter((r) => r.ticket === ID(4))).toHaveLength(2);
 
+    const before = states.length;
     finish(2);
     await vi.waitFor(() => expect(control.started).toContain(ID(4)));
+    expect(states.slice(before)).toHaveLength(1);
     expect(phases(states.at(-1)!)).toEqual({
       [ID(1)]: 'running',
       [ID(3)]: 'running',
       [ID(4)]: 'running',
     });
     expect(states.at(-1)!.last).toEqual({ [ID(2)]: 'done' });
+  });
+
+  it('後続がなくても、終了通知による一覧の読み直しは 1 回だけ', async () => {
+    const reads: string[] = [];
+    const tracker = new Tracker(async (_, endpoint) => {
+      reads.push(endpoint);
+      if (endpoint.includes('/contents/WORKFLOW.md'))
+        throw new Error('HTTP 404');
+      return [];
+    });
+    const service = make({
+      listTickets: tracker.listTickets.bind(tracker),
+      getFileWithSha: tracker.getFileWithSha.bind(tracker),
+    });
+    await service.runTicket(ID(1), auth);
+    const before = states.length;
+    finish(1);
+    await vi.waitFor(() => expect(states.at(-1)?.last[ID(1)]).toBe('done'));
+    await Promise.all(states.slice(before).map(() => service.listTickets()));
+    expect(reads).toHaveLength(3);
+    expect(reads).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('state=open'),
+        expect.stringContaining('state=closed'),
+        expect.stringContaining('/contents/WORKFLOW.md'),
+      ]),
+    );
+  });
+
+  it('同じ課題をすぐ再開しても、画面に停止と次の開始が別々に届く', async () => {
+    const service = make();
+    const first = await service.runTicket(ID(1), auth);
+    finish(1, 'waiting_ci');
+    await vi.waitFor(() =>
+      expect(states.at(-1)?.last[ID(1)]).toBe('waiting_ci'),
+    );
+    await service.runTicket(ID(1), auth);
+    expect(states).toHaveLength(3);
+    const [, stopped, restarted] = states;
+    expect(stoppedBetween(first, stopped)).toEqual([ID(1)]);
+    expect(touchedBetween(first, stopped)).toEqual([ID(1)]);
+    expect(stopped.active).toEqual([]);
+    expect(restarted.active).toEqual(first.active);
   });
 
   it('順番待ちは、並んだ順に始まる', async () => {
