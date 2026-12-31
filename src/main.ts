@@ -107,6 +107,13 @@ function startCore(): void {
         case 'run':
           mainWindow?.webContents.send('twin:runEvent', event.event);
           break;
+        case 'chatPreview':
+          mainWindow?.webContents.send(
+            'twin:chatPreview',
+            event.id,
+            event.text,
+          );
+          break;
         case 'runState':
           mainWindow?.webContents.send('twin:runState', event.state);
           break;
@@ -344,8 +351,10 @@ ipcMain.handle('twin:ticketDiff', (_e, id: string) =>
   rpc('ticketDiff', String(id)),
 );
 // 質問と履歴の検証は core（境界）。ここでは認証情報を付けるだけ
-ipcMain.handle('twin:askTwin', async (_e, question: string, history: unknown) =>
-  rpc('askTwin', question, history as never, await getAuthCredentials()),
+ipcMain.handle(
+  'twin:askTwin',
+  async (_e, question: string, history: unknown, id: string) =>
+    rpc('askTwin', question, history as never, await getAuthCredentials(), id),
 );
 // 型と大きさの検証は core（境界）。ここでは認証情報を付けるだけ。cancelTypedReply はモデルを呼ばないので付けない
 ipcMain.handle(

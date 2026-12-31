@@ -55,7 +55,7 @@ import { loadChat } from './chat-store';
 import { PriorityBackfill } from './priority-backfill';
 import { ModelLock } from './readonly-model';
 import { interpretReply, recheckTypedReply } from './reply-routing';
-import { TypedReplyStore } from './typed-replies';
+import { TypedReplyStore, type TypedReply } from './typed-replies';
 import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
@@ -156,6 +156,7 @@ export class TwinService implements CoreRpc {
     private readonly hooks: {
       onRunEvent(e: RunEvent): void;
       onRunState(s: RunState): void;
+      onChatPreview?(id: string, text: string): void;
     },
     deps?: {
       tracker?: Tracker;
@@ -762,17 +763,26 @@ export class TwinService implements CoreRpc {
     ref: TicketRef,
     id: string,
     entry: RunEntry,
-    text: string,
+    input: string | TypedReply,
     auth: AuthCredentials,
     consultationId?: number,
     permitOption?: number,
   ): Promise<RunState> {
-    const answer = text.trim();
+    const answer = (typeof input === 'string' ? input : input.text).trim();
     let grantId: string | undefined;
     try {
       // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
-      const comments = await this.tracker.getComments(ref);
-      const owner = await this.tracker.viewer();
+      const { comments, owner } =
+        typeof input === 'string'
+          ? {
+              comments: await this.tracker.getComments(ref),
+              owner: await this.tracker.viewer(),
+            }
+          : await recheckTypedReply(
+              { tracker: this.tracker, home: this.home },
+              ref,
+              input,
+            );
       // 画面が見せた確認が、いまの最新でなければ、古い確認への答えになる（別の確認が出たあとに、前の画面から答えた場合など）
       const latest = comments.findLast(
         (c) => c.author === owner && c.marker?.kind === 'escalation',
@@ -923,13 +933,19 @@ export class TwinService implements CoreRpc {
     question: unknown,
     history: unknown,
     auth: AuthCredentials,
+    id?: string,
   ): Promise<ChatMessage> {
+    if (id !== undefined && (typeof id !== 'string' || !id || id.length > 64))
+      throw new Error('質問の ID が正しくありません');
     return this.modelLock.run(() =>
       askTwin(
         {
           tracker: this.tracker,
           home: this.home,
           auth,
+          onPreview: id
+            ? (text) => this.hooks.onChatPreview?.(id, text)
+            : undefined,
           active: this.state().active,
           agent: this.agent,
           kinds: this.definitionsStore.state().definitions.kinds,
@@ -985,16 +1001,15 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(req.ticket);
     this.assertRepo(ref.repo);
     // 実行中か順番待ちなら、預かった返答を使い切らずに断る（実行が終われば、同じ返答をまた送れる）
-    this.assertNotActive(ticketId(ref));
-    const reply = this.typedReplies.take(req.interpretationId, ticketId(ref));
-    await recheckTypedReply(
-      { tracker: this.tracker, home: this.home },
+    const key = ticketId(ref);
+    this.assertNotActive(key);
+    const reply = this.typedReplies.take(req.interpretationId, key);
+    if (!reply.text.trim()) throw new Error('返答を入力してください');
+    return this.answer(
       ref,
+      key,
+      this.reserve(key),
       reply,
-    );
-    return this.answerTicket(
-      req.ticket,
-      reply.text,
       auth,
       reply.consultationId,
     );
