@@ -71,6 +71,16 @@ function setup(
 }
 
 describe('createConsultLoader', () => {
+  it('開いた面の読み取りを一覧にも使い、同じ課題を二重に読まない', async () => {
+    const read = vi.fn(async () => detail('別の課題'));
+    const ts = [ticket(1), ticket(2)];
+    const { loader } = setup(read, ts);
+    loader.loadDetails(ts[0]!.id);
+    loader.accept(detail('開いた課題'));
+    await flush();
+    expect(read.mock.calls.map((c) => c[0])).toEqual([ts[1]!.id]);
+    expect(loader.askOf(ts[0]!)?.headline).toBe('開いた課題');
+  });
   it('1 件につき getTicket は 1 回で、見出しも詳細のコメントから作る', async () => {
     const getTicket = vi.fn(async () => detail('どちらにするか'));
     const ts = [ticket(1), ticket(2)];
@@ -438,4 +448,72 @@ describe('相談の先頭の確定', () => {
     await flush();
     expect(first()?.id).toBe(ts[0]!.id);
   });
+});
+
+it('面で読んだ相談にコメントが無ければ理由を残す', () => {
+  const t = ticket(1);
+  const { loader } = setup(vi.fn(), [t]);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  loader.accept({ ...detail(''), comments: [] });
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining(t.id),
+    '相談のコメントがありません',
+  );
+  log.mockRestore();
+  expect(loader.errorOf(t)).toBe('相談のコメントがありません');
+});
+
+it('古い面の結果が一覧の新しい読み取りを取り消さない', async () => {
+  const t = ticket(1, 'v2');
+  const { loader } = setup(async () => ({ ...detail('新'), ticket: t }), [t]);
+  loader.loadDetails();
+  loader.accept(detail('旧'));
+  await flush();
+  expect(loader.detailOf(t)?.escalation.body).toContain('新');
+});
+
+it('同じ更新日時でも進行中の一覧の応答を捨てない', async () => {
+  const t = ticket(1);
+  const { loader } = setup(async () => detail('後から開始'), [t]);
+  loader.loadDetails();
+  loader.accept(detail('先に開始'));
+  await flush();
+  expect(loader.askOf(t)?.headline).toBe('後から開始');
+});
+
+it.each(['取得中', '取得済み'])(
+  '一覧が古い版の%sでも面で読んだ新しい相談を残す',
+  async (state) => {
+    const old = ticket(1, '2026-12-07T00:00:00Z');
+    const fresh = ticket(1, '2026-12-07T01:00:00Z');
+    const read = vi.fn(async () => ({ ...detail('古い相談'), ticket: old }));
+    const { loader } = setup(read, [old]);
+    loader.loadDetails();
+    if (state === '取得済み') await flush();
+    loader.accept({ ...detail('新しい相談'), ticket: fresh });
+    await flush();
+    loader.loadDetails();
+    await flush();
+    expect(loader.detailOf(fresh)?.escalation.body).toContain('新しい相談');
+    expect(read).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('一覧が遅れている間に古い面が返っても新しい相談を巻き戻さない', () => {
+  const old = ticket(1, '2026-12-07T00:00:00Z');
+  const fresh = ticket(1, '2026-12-07T01:00:00Z');
+  const { loader } = setup(vi.fn(), [old]);
+  loader.accept({ ...detail('新しい相談'), ticket: fresh });
+  loader.accept({ ...detail('古い相談'), ticket: old });
+  expect(loader.detailOf(fresh)?.escalation.body).toContain('新しい相談');
+});
+
+it('一覧より古い応答では相談を通知しない', () => {
+  const listed = ticket(1, '2026-12-08T00:00:00Z');
+  const { loader } = setup(vi.fn(), [listed]);
+  loader.accept({
+    ...detail('古い相談'),
+    ticket: ticket(1, '2026-12-07T00:00:00Z'),
+  });
+  expect(loader.askOf(listed)).toBeUndefined();
 });
