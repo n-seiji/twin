@@ -2726,7 +2726,8 @@ button.chat-example {
   right: 6px;
   width: 24px;
   height: 24px;
-  padding: 0;
+  /* 「…」の点は文字の下端にあるので、その分だけ上げて行の中央に置く */
+  padding: 0 0 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
