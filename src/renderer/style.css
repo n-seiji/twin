@@ -128,6 +128,17 @@ h4,
   text-wrap: balance;
 }
 
+/* 見出しと短い説明は、言葉の途中で折らない（「受け皿」「振る舞い」など）。長い本文や差分には、折る場所を調べる手間をかけない */
+h1,
+h2,
+h3,
+h4,
+.ticket-title,
+.muted,
+.deleg-meaning {
+  word-break: auto-phrase;
+}
+
 h1,
 h2,
 h3,
@@ -1964,7 +1975,6 @@ div.ke-errors p {
 .ke-def {
   flex: 1;
   min-width: 0;
-  text-wrap: balance;
   overflow-wrap: anywhere;
 }
 
