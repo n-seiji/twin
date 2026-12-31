@@ -7,6 +7,7 @@ import {
 import {
   type AuthCredentials,
   type CloseReason,
+  type CloseResult,
   type CoreRpc,
   type Speech,
   type McpAddRequest,
@@ -23,7 +24,6 @@ import {
 import type { TicketDiffResult } from '../shared/ticket-diff';
 import {
   belongsToTicket,
-  KIND_LABEL_PREFIX,
   branchName,
   parseTicketId,
   ticketId,
@@ -49,13 +49,17 @@ import {
   recordStopped,
   startedForAnswer,
 } from './ticket-answered';
-import { attachPriorities, recordOwnerPriority } from './ticket-priority';
+import {
+  attachPriorities,
+  recordOwnerPriority,
+  storedPriorities,
+} from './ticket-priority';
 import type { RepoRoutes } from '../shared/repo-routes';
 import { loadChat } from './chat-store';
 import { PriorityBackfill } from './priority-backfill';
 import { ModelLock } from './readonly-model';
 import { interpretReply, recheckTypedReply } from './reply-routing';
-import { TypedReplyStore } from './typed-replies';
+import { TypedReplyStore, type TypedReply } from './typed-replies';
 import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
@@ -156,6 +160,7 @@ export class TwinService implements CoreRpc {
     private readonly hooks: {
       onRunEvent(e: RunEvent): void;
       onRunState(s: RunState): void;
+      onChatPreview?(id: string, text: string): void;
     },
     deps?: {
       tracker?: Tracker;
@@ -564,13 +569,13 @@ export class TwinService implements CoreRpc {
   }
 
   /** 理由をつけて Issue を閉じる。相談の印も外す */
-  async closeTicket(id: string, reason: CloseReason): Promise<Ticket> {
+  async closeTicket(id: string, reason: CloseReason): Promise<CloseResult> {
     if (reason !== 'completed' && reason !== 'not_planned')
       throw new Error(`知らない理由です: ${String(reason)}`);
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     this.assertIdle(id, ticketId(ref));
-    return this.tracker.closeIssue(await this.tracker.getTicket(ref), reason);
+    return this.tracker.closeIssue(ref, reason);
   }
 
   /** 分身に任せるのをやめる（`twin` と `twin:*` のラベルを外す）。Issue は開いたまま */
@@ -578,7 +583,7 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     this.assertIdle(id, ticketId(ref));
-    return this.tracker.release(await this.tracker.getTicket(ref));
+    return this.tracker.release(ref);
   }
 
   /** 種類を変える。実行中のチケットは、実行が種類のラベルを読み書きしているので触らない */
@@ -589,15 +594,7 @@ export class TwinService implements CoreRpc {
     this.assertRepo(ref.repo);
     if (this.runs.has(ticketId(ref)))
       throw new Error(`${id} は実行中か順番待ちなので、種類は変えられません`);
-    const ticket = await this.tracker.getTicket(ref);
-    const stale =
-      !ticket.kind &&
-      ticket.labels.some((l) => l.startsWith(KIND_LABEL_PREFIX));
-    const set = await this.tracker.setKind(ticket, kind);
-    // 定義から消えた種類で止めた（本人に種類を選んでもらう）チケットは、選んだら返答待ちを解く。返事のコメントは無いので、そのままでは待ち続ける
-    return stale && set.needsHuman
-      ? this.tracker.setNeedsHuman(set, false)
-      : set;
+    return this.tracker.setKind(ref, kind, 'owner');
   }
 
   /**
@@ -606,12 +603,21 @@ export class TwinService implements CoreRpc {
    */
   async setTicketPriority(
     id: string,
-    priority: { urgent: boolean; important: boolean },
+    key: 'urgent' | 'important',
+    on: boolean,
   ): Promise<TicketPriority> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    // 記録の鍵は owner/repo#番号。URL のまま書くと、一覧のチケットに付かない
-    return recordOwnerPriority(this.home, ticketId(ref), priority);
+    if (key !== 'urgent' && key !== 'important')
+      throw new Error('変える優先度は「急ぎ」か「大事」を指定してください');
+    if (typeof on !== 'boolean')
+      throw new Error('優先度には true か false を指定してください');
+    const ticket = ticketId(ref);
+    const current = storedPriorities(this.home)[ticket] ?? {
+      urgent: false,
+      important: false,
+    };
+    return recordOwnerPriority(this.home, ticket, { ...current, [key]: on });
   }
 
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
@@ -762,17 +768,26 @@ export class TwinService implements CoreRpc {
     ref: TicketRef,
     id: string,
     entry: RunEntry,
-    text: string,
+    input: string | TypedReply,
     auth: AuthCredentials,
     consultationId?: number,
     permitOption?: number,
   ): Promise<RunState> {
-    const answer = text.trim();
+    const answer = (typeof input === 'string' ? input : input.text).trim();
     let grantId: string | undefined;
     try {
       // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
-      const comments = await this.tracker.getComments(ref);
-      const owner = await this.tracker.viewer();
+      const { comments, owner } =
+        typeof input === 'string'
+          ? {
+              comments: await this.tracker.getComments(ref),
+              owner: await this.tracker.viewer(),
+            }
+          : await recheckTypedReply(
+              { tracker: this.tracker, home: this.home },
+              ref,
+              input,
+            );
       // 画面が見せた確認が、いまの最新でなければ、古い確認への答えになる（別の確認が出たあとに、前の画面から答えた場合など）
       const latest = comments.findLast(
         (c) => c.author === owner && c.marker?.kind === 'escalation',
@@ -923,13 +938,19 @@ export class TwinService implements CoreRpc {
     question: unknown,
     history: unknown,
     auth: AuthCredentials,
+    id?: string,
   ): Promise<ChatMessage> {
+    if (id !== undefined && (typeof id !== 'string' || !id || id.length > 64))
+      throw new Error('質問の ID が正しくありません');
     return this.modelLock.run(() =>
       askTwin(
         {
           tracker: this.tracker,
           home: this.home,
           auth,
+          onPreview: id
+            ? (text) => this.hooks.onChatPreview?.(id, text)
+            : undefined,
           active: this.state().active,
           agent: this.agent,
           kinds: this.definitionsStore.state().definitions.kinds,
@@ -985,16 +1006,15 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(req.ticket);
     this.assertRepo(ref.repo);
     // 実行中か順番待ちなら、預かった返答を使い切らずに断る（実行が終われば、同じ返答をまた送れる）
-    this.assertNotActive(ticketId(ref));
-    const reply = this.typedReplies.take(req.interpretationId, ticketId(ref));
-    await recheckTypedReply(
-      { tracker: this.tracker, home: this.home },
+    const key = ticketId(ref);
+    this.assertNotActive(key);
+    const reply = this.typedReplies.take(req.interpretationId, key);
+    if (!reply.text.trim()) throw new Error('返答を入力してください');
+    return this.answer(
       ref,
+      key,
+      this.reserve(key),
       reply,
-    );
-    return this.answerTicket(
-      req.ticket,
-      reply.text,
       auth,
       reply.consultationId,
     );

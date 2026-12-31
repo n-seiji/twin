@@ -31,6 +31,7 @@ T() { mise x -- .claude/skills/verify-twin/scripts/twin.mjs "$@"; }
 T launch
 ```
 
+- `TWIN_VERIFY_GH_DELAY_MS=450 T launch` で、偽の gh が API 呼び出しごとにロックを取る前に 450 ms 待つ（既定は 0 ms）。
 - 毎回、空のデータと架空の Issue 6 件（`scripts/seed.mjs`）から始める。前の実行の続きにはならない。
 - `ready: port … , pid … , <コミット>` が出たら使える（約 10 秒）。先頭の相談の中身まで読めたことを見てから出す。出なければ、アプリのログの末尾を出して自分で片付ける。
 - コードを変えたら `T stop` と `T launch` をやり直す。画面のコードは自動で入れ替わるが、main と core は入れ替わらない。

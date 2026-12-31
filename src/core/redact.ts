@@ -20,13 +20,36 @@ const CLASSIC_TOKEN =
   /(\b(?:token|Bearer)\s+|\b(?:GH_TOKEN|GITHUB_TOKEN)=["']?)[0-9a-f]{40}\b/gi;
 
 /** ANTHROPIC_API_KEY など、今のプロセスに設定されている秘密の値 */
-const envSecrets = (): string[] =>
+export const envSecrets = (): string[] =>
   ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']
     .map((k) => process.env[k])
     .filter((v): v is string => typeof v === 'string' && v.length >= 8);
 
+// 次の見出しを越えて END を探すと、途中で切れた鍵が続く入力で同じ範囲を何度も走査する。
+const PRIVATE_KEY =
+  /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----([\s\S]*?)(?=-----BEGIN |$)/g;
+
+function maskPrivateKey(original: string, kind: string, rest: string): string {
+  const marker = '-----END ' + kind + '-----';
+  const close = rest.indexOf(marker);
+  if (close >= 0) {
+    return /[A-Za-z0-9+/=]{16}/.test(rest.slice(0, close))
+      ? MASK + rest.slice(close + marker.length)
+      : original;
+  }
+  // 文字列化した改行、引用や diff の印、行番号を飛ばす。見出しに言及しただけの文は残す。
+  const token =
+    /([A-Za-z0-9+/=]{16,}|(?:Proc-Type|DEK-Info):[^\r\n\\]*)|[\s"'>+\x60-]|\\+[nr]|\d{1,8}[:\t| ]/y;
+  let end = 0;
+  for (let part = token.exec(rest); part; part = token.exec(rest)) {
+    if (part[1]) end = token.lastIndex;
+  }
+  return end ? MASK + rest.slice(end) : original;
+}
+
 export function redact(text: string, extra: string[] = []): string {
-  let out = text.replace(AUTH_HEADER, `Authorization: ${MASK}`);
+  let out = text.replace(PRIVATE_KEY, maskPrivateKey);
+  out = out.replace(AUTH_HEADER, `Authorization: ${MASK}`);
   out = out.replace(BEARER, `Bearer ${MASK}`);
   out = out.replace(CLASSIC_TOKEN, `$1${MASK}`);
   for (const p of PATTERNS) out = out.replace(p, MASK);
