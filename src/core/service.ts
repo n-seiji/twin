@@ -7,6 +7,7 @@ import {
 import {
   type AuthCredentials,
   type CloseReason,
+  type CloseResult,
   type CoreRpc,
   type Speech,
   type McpAddRequest,
@@ -563,7 +564,7 @@ export class TwinService implements CoreRpc {
   }
 
   /** 理由をつけて Issue を閉じる。相談の印も外す */
-  async closeTicket(id: string, reason: CloseReason): Promise<Ticket> {
+  async closeTicket(id: string, reason: CloseReason): Promise<CloseResult> {
     if (reason !== 'completed' && reason !== 'not_planned')
       throw new Error(`知らない理由です: ${String(reason)}`);
     const ref = this.ref(id);

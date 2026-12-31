@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
   CloseReason,
+  CloseResult,
   PullRequest,
   Stage,
   Ticket,
@@ -819,7 +820,7 @@ export class Tracker {
    * 理由をつけて Issue を閉じ、相談の印を外す。閉じるのを先にする:
    * 閉じる前に印だけ外れて失敗すると、開いたまま相談だけが消える（閉じた Issue の印は、needsHuman に数えない）
    */
-  async closeIssue(ref: TicketRef, reason: CloseReason): Promise<Ticket> {
+  async closeIssue(ref: TicketRef, reason: CloseReason): Promise<CloseResult> {
     const issue = (await this.gh(
       'PATCH',
       `repos/${ref.repo}/issues/${ref.number}`,
@@ -833,10 +834,10 @@ export class Tracker {
     try {
       return await this.setNeedsHuman(closed, false);
     } catch (error) {
-      throw new Error(
-        `閉じました。返答待ちの印は外せませんでした（${error instanceof Error ? error.message : String(error)}）`,
-        { cause: error },
-      );
+      return {
+        ...closed,
+        labelError: `閉じました。返答待ちの印は外せませんでした（${error instanceof Error ? error.message : String(error)}）`,
+      };
     }
   }
 

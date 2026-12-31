@@ -1,4 +1,10 @@
-import type { Ticket, TicketKind } from '../shared/types';
+import type {
+  CloseReason,
+  CloseResult,
+  Ticket,
+  TicketKind,
+} from '../shared/types';
+import { errorText } from './dom';
 
 /** チケットの片付け（閉じる 2 つと、任せるのをやめる）。チケットの面の下と、一覧の行の操作が同じものを使う */
 
@@ -9,7 +15,35 @@ export interface TidyAction {
   confirm: string;
   /** 何件かをまとめて行うときの、確かめる文 */
   confirmMany: (n: number) => string;
-  run: (ticketId: string) => Promise<unknown>;
+  reason?: CloseReason;
+  run: (ticketId: string) => Promise<CloseResult>;
+}
+
+const close = (reason: CloseReason) => ({
+  reason,
+  run: (id: string) => window.twin.closeTicket(id, reason),
+});
+
+export function afterClose(
+  tickets: readonly Ticket[],
+  closed: Ticket,
+  reason: CloseReason,
+): Ticket[] {
+  if (reason === 'not_planned')
+    return tickets.filter((t) => t.id !== closed.id);
+  return tickets.map((t) =>
+    t.id === closed.id
+      ? {
+          ...t,
+          state: closed.state,
+          stage: closed.stage,
+          needsHuman: false,
+          closedAt: closed.closedAt,
+          updatedAt: closed.updatedAt,
+          labels: closed.labels,
+        }
+      : t,
+  );
 }
 
 export const TIDY_ACTIONS: TidyAction[] = [
@@ -19,7 +53,7 @@ export const TIDY_ACTIONS: TidyAction[] = [
     confirm: 'この Issue を、完了にして GitHub で閉じます。閉じますか？',
     confirmMany: (n) =>
       `${n} 件の Issue を、完了にして GitHub で閉じます。閉じますか？`,
-    run: (id) => window.twin.closeTicket(id, 'completed'),
+    ...close('completed'),
   },
   {
     label: 'やらないで閉じる',
@@ -28,7 +62,7 @@ export const TIDY_ACTIONS: TidyAction[] = [
       'この Issue を、やらないことにして GitHub で閉じます。閉じますか？',
     confirmMany: (n) =>
       `${n} 件の Issue を、やらないことにして GitHub で閉じます。閉じますか？`,
-    run: (id) => window.twin.closeTicket(id, 'not_planned'),
+    ...close('not_planned'),
   },
   {
     label: '任せるのをやめる',
@@ -47,6 +81,7 @@ export type TicketActions = ReturnType<typeof createTicketActions>;
 export function createTicketActions(view: {
   redrawList: () => void;
   paneOf: (id: string) => { redrawActions: () => void } | undefined;
+  closed: (ticket: Ticket, reason: CloseReason) => void;
   refresh: (id: string) => Promise<void>;
   setKind: (id: string, kind: TicketKind) => Promise<unknown>;
 }) {
@@ -56,23 +91,40 @@ export function createTicketActions(view: {
     view.redrawList();
     view.paneOf(id)?.redrawActions();
   };
+  const applyClose = (action: TidyAction, result: CloseResult) => {
+    if (action.reason && result.state === 'closed')
+      view.closed(result, action.reason);
+  };
   return {
+    applyClose,
     pendingTidy: (id: string) => tidying.get(id),
     pendingKind: (id: string) => changing.get(id),
-    async runTidy(id: string, action: TidyAction) {
+    async runTidy(
+      id: string,
+      action: TidyAction,
+      failed: (message: string) => void,
+    ) {
       if (tidying.has(id)) return;
       tidying.set(id, action);
-      try {
-        redraw(id);
-        try {
-          await action.run(id);
-        } finally {
-          // 閉じたあとの印の削除だけが失敗した場合も、閉じた状態を取り直す。
-          await view.refresh(id);
-        }
-      } finally {
+      const finish = () => {
         tidying.delete(id);
         redraw(id);
+      };
+      let result: CloseResult;
+      try {
+        redraw(id);
+        result = await action.run(id);
+      } catch (error) {
+        finish();
+        failed(errorText(error));
+        return view.refresh(id);
+      }
+      try {
+        if (result.labelError) failed(result.labelError);
+        applyClose(action, result);
+        await view.refresh(id);
+      } finally {
+        finish();
       }
     },
     async changeKind(id: string, kind: TicketKind) {

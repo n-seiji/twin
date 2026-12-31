@@ -16,6 +16,7 @@ import {
   SkipSend,
   applyInOrder,
   summarizeApply,
+  type ApplyItem,
   type ApplyVerb,
   type ApplyProgress,
   type ItemState,
@@ -420,7 +421,7 @@ function applyAll(
   deps: ConsultDeps,
   view: ConsultState,
   verb: ApplyVerb,
-  send: (t: Ticket) => () => Promise<void>,
+  send: (t: Ticket) => ApplyItem['send'],
 ): void {
   // 送っている最中（数秒）に、もう一度押されても、2 回目は送らない
   if (applying) return;
@@ -440,7 +441,7 @@ function applyAll(
     deps.redraw();
   })
     .then((p) => {
-      report = p.every((i) => i.state === 'done')
+      report = p.every((i) => i.state === 'done' && !i.note)
         ? undefined
         : { lines: summarizeApply(p, verb), ticketIds };
       applying = undefined;
@@ -495,8 +496,10 @@ function tidyWith(
       deps.forget(t);
       throw new SkipSend(check.reason);
     }
-    await action.run(t.id);
+    const result = await action.run(t.id);
     deps.answered(ticketKey(t, read.escalation));
+    deps.actions.applyClose(action, result);
+    return result.labelError;
   });
 }
 

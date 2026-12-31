@@ -48,7 +48,7 @@ import {
 } from './ticket-list';
 import { createTicketListView } from './ticket-list-view';
 import { paneResizeHandle } from './pane-resize';
-import { createTicketActions } from './ticket-tidy';
+import { afterClose, createTicketActions } from './ticket-tidy';
 import { ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
@@ -235,6 +235,10 @@ export function mountTickets(
   const actions = createTicketActions({
     redrawList: () => (view === 'home' ? renderHome() : drawRows()),
     paneOf: (id) => (renderedId === id ? pane : undefined),
+    closed: (ticket, reason) => {
+      tickets = afterClose(tickets, ticket, reason);
+      drawList();
+    },
     refresh: async (id) => {
       await Promise.all([
         renderList(true),

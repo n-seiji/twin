@@ -32,9 +32,10 @@ export function tidyButton(
         o.pressed?.();
         if (o.actions.pendingTidy(ticketId) || !window.confirm(action.confirm))
           return;
-        void o.actions.runTidy(ticketId, action).catch((e: unknown) => {
-          (o.failed ?? ((m) => window.alert(m)))(errorText(e));
-        });
+        const failed = o.failed ?? ((m: string) => window.alert(m));
+        void o.actions
+          .runTidy(ticketId, action, failed)
+          .catch((e: unknown) => failed(errorText(e)));
       },
     },
     pending === action ? action.progress : action.label,

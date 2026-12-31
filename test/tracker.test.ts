@@ -957,9 +957,13 @@ describe('Tracker: 閉じる・任せるのをやめる', () => {
           needsHuman: false,
         });
       else
-        await expect(result).rejects.toThrow(
-          /閉じました。返答待ちの印は外せませんでした.*403/,
-        );
+        await expect(result).resolves.toMatchObject({
+          state: 'closed',
+          needsHuman: false,
+          labelError: expect.stringMatching(
+            /閉じました。返答待ちの印は外せませんでした.*403/,
+          ),
+        });
       expect(gh).toHaveBeenCalledTimes(2);
     }
   });
