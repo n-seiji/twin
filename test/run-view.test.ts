@@ -3,13 +3,14 @@ import {
   createRunRecords,
   runResultText,
   recordFrame,
-  createPaneScroll,
+  createPaneUpdates,
   runFailed,
   liveLine,
   describeAction,
   parseCommentBody,
   currentActivity,
 } from '../src/renderer/run-view';
+import { createConsultPositions } from '../src/renderer/home';
 import type { RunEvent } from '../src/shared/types';
 
 let n = 0;
@@ -302,6 +303,12 @@ it('失敗の案内は実行か操作に失敗して止まったときだけ。�
     ).toBe(false);
 });
 
+const pane = (scrollTop: number, scrollHeight: number, consult = false) => ({
+  body: { scrollTop, scrollHeight, clientHeight: 100 },
+  consult,
+  redrawRecord() {},
+});
+
 it.each([
   [900, 2600],
   [120, 120],
@@ -309,37 +316,94 @@ it.each([
   '非表示中の記録と面の 2 回の差し替えが同じフレームに重なっても位置を引き継ぐ (%i)',
   (top, want) => {
     const frames: FrameRequestCallback[] = [];
-    const frame = (f: FrameRequestCallback) => frames.push(f);
-    const scroll = createPaneScroll(frame);
-    const box = (scrollTop: number, scrollHeight: number) => ({
-      scrollTop,
-      scrollHeight,
-      clientHeight: 100,
-    });
-    const first = box(top, 1000);
-    const next = box(0, 1500);
-    const last = box(0, 2000);
-    const move = { reopened: false, hadConsult: false, consult: false };
-    const record = recordFrame(() => {
-      last.scrollHeight = 2600;
-    }, frame);
-    record('x');
-    scroll(first, next, move);
-    scroll(next, last, move);
-    frames.forEach((f) => f(1));
-    expect(last.scrollTop).toBe(want);
+    const first = pane(top, 1000);
+    const next = pane(0, 1500);
+    const last = pane(0, 2000);
+    const updates = createPaneUpdates(
+      () => last,
+      (f) => frames.push(f),
+    );
+    last.redrawRecord = () => {
+      last.body.scrollHeight = 2600;
+    };
+    updates.redraw('x');
+    updates.restore('x', first, next, false);
+    updates.restore('x', next, last, false);
+    expect(frames).toHaveLength(1);
+    frames.shift()!(1);
+    expect(last.body.scrollTop).toBe(want);
   },
 );
 
 it('相談が出れば末尾から先頭へ、消えれば末尾へ送る', () => {
   const frames: FrameRequestCallback[] = [];
-  const scroll = createPaneScroll((f) => frames.push(f));
-  const next = { scrollHeight: 700, scrollTop: 415, clientHeight: 250 };
-  scroll(undefined, next, { reopened: true, hadConsult: false, consult: true });
+  const next = pane(415, 700, true);
+  let current = next;
+  const updates = createPaneUpdates(
+    () => current,
+    (f) => frames.push(f),
+  );
+  updates.restore('x', undefined, next, true, { following: false, top: 0 });
   frames.shift()!(0);
-  expect(next.scrollTop).toBe(0);
-  const last = { ...next };
-  scroll(next, last, { reopened: false, hadConsult: true, consult: false });
+  expect(next.body.scrollTop).toBe(0);
+  current = pane(0, 700);
+  updates.restore('x', next, current, false);
   frames.shift()!(1);
-  expect(last.scrollTop).toBe(700);
+  expect(current.body.scrollTop).toBe(700);
+});
+
+it.each([
+  [false, 410],
+  [true, 2100],
+] as const)(
+  '非表示の間に同じ相談の面を 2 回作り直しても、読んでいた位置か最後を保つ（追従 %s）',
+  (following, want) => {
+    const frames: FrameRequestCallback[] = [];
+    const positions = createConsultPositions();
+    const first = positions.forConsult('x', 'x@1');
+    first.top = 410;
+    first.following = following;
+    const old = pane(410, 1000, true);
+    const next = pane(0, 1700, true);
+    const last = pane(0, 2100, true);
+    const updates = createPaneUpdates(
+      () => last,
+      (f) => frames.push(f),
+    );
+    updates.restore('x', old, next, false, positions.forConsult('x', 'x@1'));
+    updates.redraw('x');
+    updates.restore('x', next, last, false, positions.forConsult('x', 'x@1'));
+    expect(frames).toHaveLength(1);
+    frames.shift()!(0);
+    expect(last.body.scrollTop).toBe(want);
+    expect(next.body.scrollTop).toBe(0);
+    updates.restore('x', last, last, false, positions.forConsult('x', 'x@2'));
+    frames.shift()!(1);
+    expect(last.body.scrollTop).toBe(0);
+  },
+);
+
+it('先に出した面で記録の復元と新しい記録が重なっても、1 回の描画後に新しい末尾へ送る', () => {
+  const frames: FrameRequestCallback[] = [];
+  const records = createRunRecords();
+  const drawn: string[][] = [];
+  const current = pane(0, 1000);
+  const id = 'o/r#1';
+  current.redrawRecord = () => {
+    drawn.push(records.get(id)!.map((e) => e.text));
+    current.body.scrollHeight = 1400;
+  };
+  const updates = createPaneUpdates(
+    () => current,
+    (f) => frames.push(f),
+  );
+  updates.restore(id, undefined, current, true);
+  records.restore(id, [ev('agent', '復元')]);
+  updates.redraw(id);
+  records.append(ev('agent', '新着'));
+  updates.redraw(id);
+  expect(frames).toHaveLength(1);
+  frames.shift()!(0);
+  expect(drawn).toEqual([['復元', '新着']]);
+  expect(current.body.scrollTop).toBe(1400);
 });

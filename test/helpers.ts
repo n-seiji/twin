@@ -164,6 +164,23 @@ export function fakeGitHub() {
       comments.push(c);
       return c;
     }
+    if (method === 'POST' && p === 'repos/me/app/issues/1/labels') {
+      const names = [
+        ...new Set([
+          ...issue.labels.map((l) => l.name),
+          ...(b!.labels as string[]),
+        ]),
+      ];
+      issue.labels = names.map((name) => ({ name }));
+      labelHistory.push(names);
+      return issue.labels;
+    }
+    if (method === 'DELETE' && p.startsWith('repos/me/app/issues/1/labels/')) {
+      const name = decodeURIComponent(p.split('/').at(-1)!);
+      issue.labels = issue.labels.filter((l) => l.name !== name);
+      labelHistory.push(issue.labels.map((l) => l.name));
+      return issue.labels;
+    }
     if (method === 'PUT' && p === 'repos/me/app/issues/1/labels') {
       issue.labels = (b!.labels as string[]).map((name) => ({ name }));
       labelHistory.push(b!.labels as string[]);

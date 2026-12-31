@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
   CloseReason,
+  CloseResult,
   PullRequest,
   Stage,
   Ticket,
@@ -16,6 +17,7 @@ import {
   labelsForKind,
   labelsForStage,
   LABEL_PREFIX,
+  KIND_LABEL_PREFIX,
   parseMarker,
   routeFor,
   routesOf,
@@ -88,9 +90,13 @@ export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
           },
           (error, stdout, stderr) => {
             if (error) {
+              // gh は HTTP ステータスを標準エラー、検証エラーの詳細を標準出力に分けて返す。
+              const duplicate =
+                /HTTP 422\b/.test(stderr) &&
+                /"code"\s*:\s*"already_exists"/.test(stdout);
               reject(
                 new Error(
-                  `gh api ${method} ${path}: ${(stderr || error.message).trim()}`,
+                  `gh api ${method} ${path}: ${(stderr || error.message).trim()}${duplicate ? ' already_exists' : ''}`,
                 ),
               );
               return;
@@ -206,16 +212,27 @@ function combineChecks(
   return 'none';
 }
 
-const labelNames = (issue: RawIssue): string[] =>
-  issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
+function labelFields(
+  raw: RawIssue['labels'],
+  kinds: readonly KindDef[],
+  closed: boolean,
+) {
+  const labels = raw.map((l) => (typeof l === 'string' ? l : l.name));
+  const kind = kindFromLabels(labels, kinds);
+  return {
+    labels,
+    stage: stageFromLabels(labels),
+    kind,
+    route: routeFor(kind, routesOf(kinds)),
+    needsHuman: !closed && labels.includes(NEEDS_HUMAN_LABEL),
+  };
+}
 
 function toTicket(
   repo: string,
   issue: RawIssue,
   kinds: readonly KindDef[],
 ): Ticket {
-  const labels = labelNames(issue);
-  const kind = kindFromLabels(labels, kinds);
   return {
     id: ticketId({ repo, number: issue.number }),
     repo,
@@ -225,13 +242,7 @@ function toTicket(
     author: issue.user?.login ?? '',
     url: issue.html_url,
     state: issue.state === 'closed' ? 'closed' : 'open',
-    labels,
-    stage: stageFromLabels(labels),
-    kind,
-    route: routeFor(kind, routesOf(kinds)),
-    // 閉じた Issue にラベルが残っていても、答える相手はもういない
-    // 閉じた Issue にラベルが残っていても、答える相手はもういない
-    needsHuman: issue.state !== 'closed' && labels.includes(NEEDS_HUMAN_LABEL),
+    ...labelFields(issue.labels, kinds, issue.state === 'closed'),
     updatedAt: issue.updated_at,
     ...(issue.closed_at ? { closedAt: issue.closed_at } : {}),
   };
@@ -265,7 +276,10 @@ export interface BranchPull {
 }
 
 export class Tracker {
-  private labelsReady = new Map<string, string>();
+  private labelsReady = new Map<
+    string,
+    { signature: string; pending: Promise<void> }
+  >();
   private viewerLogin?: Promise<string>;
   /** withKinds の元。本人の名前は元の Tracker が 1 度だけ読む */
   private parent?: Tracker;
@@ -728,25 +742,44 @@ export class Tracker {
     return all;
   }
 
-  /** 分身が使うラベルが無ければ作る（6.1） */
   async ensureLabels(repo: string): Promise<void> {
-    // 種類を足したあとも作り直せるよう、作り終えた種類の組を覚える
-    const signature = this.kinds()
-      .map((k) => `${k.id}:${k.name}`)
-      .join('\n');
-    if (this.labelsReady.get(repo) === signature) return;
-    const existing = new Set(
-      (
-        (await this.gh('GET', `repos/${repo}/labels?per_page=100`)) as {
-          name: string;
-        }[]
-      ).map((l) => l.name),
-    );
-    for (const def of labelDefs(this.kinds())) {
-      if (!existing.has(def.name))
-        await this.gh('POST', `repos/${repo}/labels`, def);
+    const kinds = this.kinds();
+    const signature = kinds.map((k) => k.id + ':' + k.name).join('\n');
+    const known = this.labelsReady.get(repo);
+    if (known?.signature === signature) return known.pending;
+    const pending = this.createMissingLabels(repo, kinds);
+    this.labelsReady.set(repo, { signature, pending });
+    try {
+      await pending;
+    } catch (error) {
+      if (this.labelsReady.get(repo)?.pending === pending)
+        this.labelsReady.delete(repo);
+      throw error;
     }
-    this.labelsReady.set(repo, signature);
+  }
+
+  private async createMissingLabels(repo: string, kinds: readonly KindDef[]) {
+    const path = 'repos/' + repo + '/labels';
+    const current = (await this.gh('GET', path + '?per_page=100')) as {
+      name: string;
+    }[];
+    const existing = new Set(current.map((l) => l.name));
+    const missing = labelDefs(kinds).filter((d) => !existing.has(d.name));
+    const results = await Promise.allSettled(
+      missing.map(async (def) => {
+        try {
+          await this.gh('POST', path, def);
+        } catch (error) {
+          if (
+            !/HTTP 422\b/.test(String(error)) ||
+            !/\balready_exists\b/.test(String(error))
+          )
+            throw error;
+        }
+      }),
+    );
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   async createTicket(
@@ -773,9 +806,13 @@ export class Tracker {
   }
 
   /** 任せるのをやめる。`twin` と `twin:*` をすべて外す。Issue は開いたまま */
-  release(ticket: Ticket): Promise<Ticket> {
-    return this.putLabels(ticket, (l) =>
-      l.filter((x) => x !== BASE_LABEL && !x.startsWith(LABEL_PREFIX)),
+  async release(ref: TicketRef): Promise<Ticket> {
+    const current = await this.getTicket(ref);
+    return this.writeLabels(
+      current,
+      current.labels.filter(
+        (l) => l !== BASE_LABEL && !l.startsWith(LABEL_PREFIX),
+      ),
     );
   }
 
@@ -783,13 +820,25 @@ export class Tracker {
    * 理由をつけて Issue を閉じ、相談の印を外す。閉じるのを先にする:
    * 閉じる前に印だけ外れて失敗すると、開いたまま相談だけが消える（閉じた Issue の印は、needsHuman に数えない）
    */
-  async closeIssue(ticket: Ticket, reason: CloseReason): Promise<Ticket> {
-    await this.gh('PATCH', `repos/${ticket.repo}/issues/${ticket.number}`, {
-      state: 'closed',
-      state_reason: reason,
-    });
-    const cleared = await this.setNeedsHuman(ticket, false);
-    return { ...cleared, state: 'closed' };
+  async closeIssue(ref: TicketRef, reason: CloseReason): Promise<CloseResult> {
+    const issue = (await this.gh(
+      'PATCH',
+      `repos/${ref.repo}/issues/${ref.number}`,
+      {
+        state: 'closed',
+        state_reason: reason,
+      },
+    )) as RawIssue;
+    const closed = toTicket(ref.repo, issue, this.kinds());
+    if (!closed.labels.includes(NEEDS_HUMAN_LABEL)) return closed;
+    try {
+      return await this.setNeedsHuman(closed, false);
+    } catch (error) {
+      return {
+        ...closed,
+        labelError: `閉じました。返答待ちの印は外せませんでした（${error instanceof Error ? error.message : String(error)}）`,
+      };
+    }
   }
 
   /** この実行で、Issue のコメントに出してはいけない値（gh のトークン、API キー） */
@@ -815,47 +864,71 @@ export class Tracker {
    * 書く直前に読み直した一覧から作る
    */
   private async putLabels(
-    ticket: Ticket,
-    change: (labels: string[]) => string[],
+    ref: TicketRef,
+    change: (current: Ticket) => string[],
   ): Promise<Ticket> {
-    await this.ensureLabels(ticket.repo);
-    const current = labelNames(
-      (await this.gh(
-        'GET',
-        `repos/${ticket.repo}/issues/${ticket.number}`,
-      )) as RawIssue,
-    );
-    const labels = change(current);
+    await this.ensureLabels(ref.repo);
+    const current = await this.getTicket(ref);
+    return this.writeLabels(current, change(current));
+  }
+
+  private async writeLabels(ticket: Ticket, labels: string[]): Promise<Ticket> {
     await this.gh(
       'PUT',
       `repos/${ticket.repo}/issues/${ticket.number}/labels`,
       { labels },
     );
-    const kind = kindFromLabels(labels, this.kinds());
     return {
       ...ticket,
-      labels,
-      stage: stageFromLabels(labels),
-      kind,
-      route: routeFor(kind, routesOf(this.kinds())),
-      needsHuman: labels.includes(NEEDS_HUMAN_LABEL),
+      ...labelFields(labels, this.kinds(), ticket.state === 'closed'),
     };
   }
 
   setStage(ticket: Ticket, stage: Stage): Promise<Ticket> {
-    return this.putLabels(ticket, (l) => labelsForStage(l, stage));
+    return this.putLabels(ticket, (t) => labelsForStage(t.labels, stage));
   }
 
-  setKind(ticket: Ticket, kind: TicketKind): Promise<Ticket> {
-    return this.putLabels(ticket, (l) => labelsForKind(l, kind));
+  setKind(
+    ref: TicketRef,
+    kind: TicketKind,
+    by: 'owner' | 'twin' = 'twin',
+  ): Promise<Ticket> {
+    return this.putLabels(ref, (t) => {
+      const labels = labelsForKind(t.labels, kind);
+      // 消えた種類の選び直しには確認コメントが無い。本人が選んだときだけ、返答待ちも一緒に外す。
+      return by === 'owner' &&
+        !t.kind &&
+        t.labels.some((l) => l.startsWith(KIND_LABEL_PREFIX))
+        ? labels.filter((l) => l !== NEEDS_HUMAN_LABEL)
+        : labels;
+    });
   }
 
-  setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
-    return this.putLabels(ticket, (l) =>
-      on
-        ? [...new Set([...l, NEEDS_HUMAN_LABEL])]
-        : l.filter((x) => x !== NEEDS_HUMAN_LABEL),
-    );
+  async setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
+    const path = `repos/${ticket.repo}/issues/${ticket.number}/labels`;
+    let labels: RawIssue['labels'];
+    if (on) {
+      await this.ensureLabels(ticket.repo);
+      labels = (await this.gh('POST', path, {
+        labels: [NEEDS_HUMAN_LABEL],
+      })) as RawIssue['labels'];
+    } else {
+      try {
+        labels = (await this.gh(
+          'DELETE',
+          path + '/' + encodeURIComponent(NEEDS_HUMAN_LABEL),
+        )) as RawIssue['labels'];
+      } catch (error) {
+        if (!/HTTP 404\b/.test(String(error))) throw error;
+        // 実行中は Issue 自体の消失を「印がもう無い」と取り違えない。
+        if (ticket.state !== 'closed') return this.getTicket(ticket);
+        labels = ticket.labels.filter((l) => l !== NEEDS_HUMAN_LABEL);
+      }
+    }
+    return {
+      ...ticket,
+      ...labelFields(labels, this.kinds(), ticket.state === 'closed'),
+    };
   }
 
   /** gh でログインしているユーザー（本人の返信を見分けるのに使う） */

@@ -1,4 +1,4 @@
-import { flipPriority, type TicketPriority } from '../shared/priority';
+import type { TicketPriority } from '../shared/priority';
 import { errorText, el } from './dom';
 import type { Ticket } from '../shared/types';
 
@@ -43,7 +43,7 @@ function priorityToggles(
   const press = (key: 'urgent' | 'important') => {
     error.textContent = '';
     show(true);
-    window.twin.setTicketPriority(t.id, flipPriority(current, key)).then(
+    window.twin.setTicketPriority(t.id, key, !current[key]).then(
       (saved) => {
         current = { urgent: saved.urgent, important: saved.important };
         show(false);

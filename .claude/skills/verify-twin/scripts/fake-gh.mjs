@@ -3,6 +3,7 @@
  * 呼ばれた内容は gh-calls.jsonl に残す。知らない呼び出しは、本物の gh には渡さず 404 で断る。
  */
 import fs from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 
 const dir = process.env.TWIN_VERIFY_DIR;
@@ -147,6 +148,12 @@ function handle(s) {
         },
       };
     }
+    if (sub === 'labels' && method === 'DELETE' && parts[3]) {
+      const name = decodeURIComponent(parts[3]);
+      const labels = issue.labels.filter((l) => l.name !== name);
+      if (labels.length === issue.labels.length) return { out: NOT_FOUND };
+      return { out: labels, next: replace(touched(issue, { labels })) };
+    }
     if (sub === 'labels' && (method === 'POST' || method === 'PUT')) {
       const given = named(body.labels);
       const labels =
@@ -198,6 +205,8 @@ function handle(s) {
   return { out: NOT_FOUND };
 }
 
+const ms = Number(process.env.TWIN_VERIFY_GH_DELAY_MS ?? 0);
+if (ms > 0) await delay(ms);
 const out = locked(() => {
   const result = handle(JSON.parse(fs.readFileSync(STATE, 'utf8')));
   if (result.next)

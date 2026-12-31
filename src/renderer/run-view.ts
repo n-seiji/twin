@@ -6,7 +6,8 @@ import type {
   TicketKind,
 } from '../shared/types';
 import type { KindDef } from '../shared/definitions';
-import { stationNoun } from './home';
+import { stationNoun, type ChatPosition } from './home';
+import { paneScroll } from './ticket-details';
 import { isActive } from './run-state';
 import { CI_WAIT_TEXT, MERGEABLE_WAIT_TEXT } from './ci-wait';
 
@@ -241,43 +242,77 @@ type ScrollBox = Pick<
   'scrollHeight' | 'scrollTop' | 'clientHeight'
 >;
 
-export const atRecordEnd = (body: ScrollBox) =>
+const atRecordEnd = (body: ScrollBox) =>
   body.scrollHeight - body.scrollTop - body.clientHeight < 24;
 
-type PaneChange = { reopened: boolean; hadConsult: boolean; consult: boolean };
-
-function paneScroll({
-  reopened,
-  hadConsult,
-  consult,
-  atBottom,
-}: PaneChange & { atBottom: boolean }) {
-  if (reopened || hadConsult !== consult) return consult ? 'top' : 'bottom';
-  return !consult && atBottom ? 'bottom' : 'keep';
+interface RecordPane {
+  body: ScrollBox;
+  consult?: unknown;
+  redrawRecord(): void;
 }
 
-/** 非表示中はフレームが来ない。未反映の位置を次の面にも引き継ぎ、最後の面だけで高さを測る。 */
-export function createPaneScroll(frame = requestAnimationFrame) {
-  let pending: { body: ScrollBox; atBottom: boolean; keep: number } | undefined;
-  return (
-    previous: ScrollBox | undefined,
-    body: ScrollBox,
-    change: PaneChange,
-  ) => {
-    const prior = pending?.body === previous ? pending : undefined;
-    const keep = prior?.keep ?? previous?.scrollTop ?? 0;
-    const atBottom =
-      prior?.atBottom ?? (previous !== undefined && atRecordEnd(previous));
-    const scroll = paneScroll({ ...change, atBottom });
-    pending = {
-      body,
-      atBottom: scroll === 'bottom',
-      keep: scroll === 'top' ? 0 : keep,
-    };
-    frame(() => {
-      if (pending?.body !== body) return;
-      body.scrollTop = pending.atBottom ? body.scrollHeight : pending.keep;
-      pending = undefined;
-    });
+/** 記録の描画で高さが変わるため、面の差し替えと同じフレームで、描いてからスクロールを決める。 */
+export function createPaneUpdates(
+  current: (id: string) => RecordPane | undefined,
+  frame = requestAnimationFrame,
+) {
+  let pending:
+    | {
+        body: ScrollBox;
+        atBottom: boolean;
+        keep: number;
+        position?: ChatPosition;
+      }
+    | undefined;
+  let dirty: string | undefined;
+  const schedule = recordFrame((id) => {
+    const pane = current(id);
+    const restore = pending?.body === pane?.body ? pending : undefined;
+    const redraw = dirty === id;
+    pending = undefined;
+    dirty = undefined;
+    if (!pane) return;
+
+    const { body } = pane;
+    const atBottom = restore?.atBottom ?? (!pane.consult && atRecordEnd(body));
+    if (redraw) pane.redrawRecord();
+    const position = restore?.position;
+    if (position) {
+      body.scrollTop = position.following ? body.scrollHeight : position.top;
+      if (position.following) position.top = body.scrollTop;
+    } else if (atBottom) body.scrollTop = body.scrollHeight;
+    else if (restore) body.scrollTop = restore.keep;
+  }, frame);
+  return {
+    redraw(id: string) {
+      dirty = id;
+      schedule(id);
+    },
+    restore(
+      id: string,
+      previous: RecordPane | undefined,
+      next: RecordPane,
+      reopened: boolean,
+      position?: ChatPosition,
+    ) {
+      // 非表示中に何度も作り直した場合、直前の面はまだ先頭にいる。
+      const prior = pending?.body === previous?.body ? pending : undefined;
+      const scroll = paneScroll({
+        reopened,
+        hadConsult: Boolean(previous?.consult),
+        consult: Boolean(next.consult),
+        atBottom:
+          prior?.atBottom ??
+          (previous !== undefined && atRecordEnd(previous.body)),
+      });
+      pending = {
+        body: next.body,
+        atBottom: scroll === 'bottom',
+        keep:
+          scroll === 'top' ? 0 : (prior?.keep ?? previous?.body.scrollTop ?? 0),
+        position,
+      };
+      schedule(id);
+    },
   };
 }

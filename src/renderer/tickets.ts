@@ -3,14 +3,24 @@ import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
 import { briefingOf } from './briefing';
 import { closedPrOf } from './closed-pr';
 import { mountHome } from './home-view';
-import { answeredFor, isWaiting, needsOwner } from './home';
+import {
+  answeredFor,
+  createConsultPositions,
+  isWaiting,
+  needsOwner,
+} from './home';
 import {
   createReplyFlow,
   type FlowChange,
   type Place,
   type ReplyFlow,
 } from './reply-flow';
-import type { ConversationDeps } from './conversation-view';
+import {
+  chatScroll,
+  followBottom,
+  updateChatPreview,
+  type ConversationDeps,
+} from './conversation-view';
 import {
   isApplying,
   reportFailure,
@@ -48,6 +58,12 @@ import {
 } from './ticket-list';
 import { createTicketListView } from './ticket-list-view';
 import { paneResizeHandle } from './pane-resize';
+import { afterClose, createTicketActions } from './ticket-tidy';
+import {
+  createTicketDetails,
+  sameDetail,
+  withLatestPriority,
+} from './ticket-details';
 import { ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
@@ -64,11 +80,9 @@ import {
 } from './run-state';
 import {
   liveLine,
-  recordFrame,
   runResultText,
   runFailed,
-  atRecordEnd,
-  createPaneScroll,
+  createPaneUpdates,
   createRunRecords,
   type RecordEvent,
 } from './run-view';
@@ -117,18 +131,32 @@ export function mountTickets(
   let view: ViewId = selected ? 'tickets' : loadView();
   let renderedId: string | undefined;
   let pane: Pane | undefined;
-  const restoreScroll = createPaneScroll();
+  const paneUpdates = createPaneUpdates((id) =>
+    view === 'tickets' && selected === id && renderedId === id
+      ? pane
+      : undefined,
+  );
   let tickets: Ticket[] = [];
   // 最初の読み込みが成功するまで、一覧は空。空の一覧から事実を言わないための印（読み込めなかったときは、最後に読めた一覧のまま）
   let ticketsLoaded = false;
   /** 今月の費用が上限に達しているか。一覧と同じときに読み直す */
   let budgetReached = false;
+  const consultScroll = createConsultPositions();
   const detailReq = latestWins();
   const listReq = latestWins();
   // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
   const openState: OpenState = new Map();
+  // 読めた詳細。相談と右の面のどちらで読んでも入れ、次に選んだときに先に見せる
+  const details = createTicketDetails();
+  const getTicket = async (id: string) => {
+    const save = details.begin(id);
+    const detail = await window.twin.getTicket(id);
+    save(detail);
+    return detail;
+  };
   // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームと一覧に出す
   const loader = createConsultLoader({
+    getTicket,
     tickets: () => tickets,
     runState: () => runState,
     changed: () => drawList(),
@@ -244,7 +272,23 @@ export function mountTickets(
       reloadAfter();
     },
   });
+  const actions = createTicketActions({
+    redrawList: () => (view === 'home' ? renderHome() : drawRows()),
+    paneOf: (id) => (renderedId === id ? pane : undefined),
+    closed: (ticket, reason) => {
+      tickets = afterClose(tickets, ticket, reason);
+      drawList();
+    },
+    refresh: async (id) => {
+      await Promise.all([
+        renderList(true),
+        view === 'tickets' && selected === id ? renderPane() : undefined,
+      ]);
+    },
+    setKind: (id, kind) => window.twin.setTicketKind(id, kind),
+  });
   const consultDeps: ConsultDeps = {
+    actions,
     detailOf,
     headlineOf: (t) => askOf(t)?.headline || undefined,
     reasonOf: (t) =>
@@ -262,7 +306,7 @@ export function mountTickets(
     reread: (t) => window.twin.getTicket(t.id),
     errorOf: loader.errorOf,
     forget: loader.forget,
-    refresh: () => void renderList(true),
+    refresh: () => renderList(true),
     flow,
     openReview: (id) => void openReview(id),
   };
@@ -296,8 +340,11 @@ export function mountTickets(
     }
   };
   const showView = () => {
-    detailReq.cancel();
-    if (view === 'home') review.close();
+    // 設定から同じ面に戻るときは、裏で読んでいる詳細をそのまま使う。選びが変われば renderPane が前の読み取りを無効にする。
+    if (view === 'home') {
+      detailReq.cancel();
+      review.close();
+    }
     syncHash();
     window.dispatchEvent(new CustomEvent('twin:view', { detail: { view } }));
     if (view === 'home') renderHome();
@@ -389,7 +436,12 @@ export function mountTickets(
   };
   const loadList = async (background: boolean) => {
     const seq = listReq.begin();
-    const o = await window.twin.overview().catch(() => undefined);
+    const overview = window.twin.overview().catch(() => undefined);
+    const list = window.twin.listTickets().then(
+      (items) => ({ items }),
+      (error: unknown) => ({ error }),
+    );
+    const o = await overview;
     if (!listReq.isLatest(seq)) return;
     const repos = o?.config.repos ?? [];
     newTask.setRepos(repos);
@@ -400,6 +452,8 @@ export function mountTickets(
     }
     if (!repos.length) {
       tickets = [];
+      details.retain(tickets);
+      consultScroll.retain(tickets);
       ticketsLoaded = Boolean(o);
       drawList();
       listStatus.textContent =
@@ -409,12 +463,13 @@ export function mountTickets(
     if (!background) listStatus.textContent = '読み込み中…';
     try {
       // 種類の名前や数は定義が決める。一覧と同じときに読み直し、一覧を描く前に揃える
-      const [fetched] = await Promise.all([
-        window.twin.listTickets(),
-        loadDefinitions(),
-      ]);
+      const [result] = await Promise.all([list, loadDefinitions()]);
       if (!listReq.isLatest(seq)) return;
-      tickets = fetched;
+      if ('error' in result) throw result.error;
+      const known = new Map(tickets.map((t) => [t.id, t.priority]));
+      tickets = result.items.map((t) => withLatestPriority(t, known.get(t.id)));
+      details.retain(tickets);
+      consultScroll.retain(tickets);
       ticketsLoaded = true;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
       if (selected && !tickets.some((t) => t.id === selected)) {
@@ -530,6 +585,7 @@ export function mountTickets(
     id: string,
     kind = tickets.find((t) => t.id === id)?.kind,
   ) => {
+    if (actions.pendingKind(id)) return '種類を変えています…';
     const phase = phaseOf(runState, id);
     if (phase === 'running') return '実行中…';
     if (phase === 'queued') return QUEUED_TEXT;
@@ -592,8 +648,13 @@ export function mountTickets(
   };
   flow.subscribe((change) => {
     if (change === 'tick') return;
+    if (change === 'preview')
+      return updateChatPreview(detailRoot, flow.state().preview!);
     if (view === 'home') renderHome(change);
-    else pane?.consult?.redraw();
+    else if (pane?.consult) {
+      pane.consult.redraw();
+      if (change === 'sent' && !review.isOpen()) followBottom(pane.body);
+    }
   });
   window.twin.chatHistory().then(
     (saved) => flow.loadHistory(saved),
@@ -607,10 +668,7 @@ export function mountTickets(
     select: (id) => select(id),
     start: (id) => resumeRun(id),
     stop: (id) => stopRun(id),
-    refresh: () => {
-      void renderList(true);
-      void renderPane();
-    },
+    actions,
     liveLine: (id) => liveLineOf(id),
   });
   const listBox = el('div', { class: 'tickets-list' }, listView.root);
@@ -650,10 +708,13 @@ export function mountTickets(
       flow.recheck();
     },
     // 相談の面（本文の先頭に置いている相談の頭）へ戻る
-    toConsult: () =>
-      requestAnimationFrame(() => {
-        if (pane?.consult) pane.body.scrollTop = 0;
-      }),
+    toConsult: () => {
+      if (!pane?.consult || !renderedId) return;
+      const position = chatScroll(pane.body);
+      position.following = false;
+      position.top = 0;
+      paneUpdates.restore(renderedId, pane, pane, false, position);
+    },
   });
 
   const applyPriority = (id: string, priority: TicketPriority) => {
@@ -704,7 +765,7 @@ export function mountTickets(
     const restored = events.get(id)
       ? undefined
       : window.twin.runLog(id).catch(() => [] as RunEvent[]);
-    const detail = await window.twin.getTicket(id);
+    const detail = await getTicket(id);
     if (restored) events.restore(id, await restored);
     return detail;
   };
@@ -736,7 +797,7 @@ export function mountTickets(
       failed: () => runFailed(runState, id, runErrors.has(id)),
       started,
       phase: phaseOf(runState, id),
-      runNote: runNoteText(id, t.kind),
+      runNote: () => runNoteText(id, t.kind),
       autoWait: autoWaitingIds().get(id),
       openState,
       answered: (key) => answeredKeys.has(key),
@@ -748,14 +809,11 @@ export function mountTickets(
       start: () => resumeRun(id),
       stop: () => stopRun(id),
       openReview: () => void openReview(id),
-      refresh: () => {
-        void renderList(true);
-        void renderPane();
-      },
       prioritySaved: applyPriority,
     });
   };
 
+  const refreshError = el('p', { class: 'muted pane-loading', role: 'alert' });
   const renderPane = async () => {
     const id = selected;
     if (!id) {
@@ -763,14 +821,32 @@ export function mountTickets(
       return renderIdle();
     }
     const seq = detailReq.begin();
-    // 同じチケットの描き直しでは、読み込み中の表示に差し替えない（画面が一瞬空になる）
-    if (renderedId !== id)
-      clear(paneBox, el('p', { class: 'muted pane-loading' }, '読み込み中…'));
+    const ticket = tickets.find((t) => t.id === id);
+    const cached =
+      renderedId !== id && ticket ? details.get(ticket) : undefined;
+    const restoring = !events.get(id);
+    if (cached) showPane(id, cached);
+    else if (renderedId !== id) {
+      pane = undefined;
+      renderedId = undefined;
+      clear(
+        paneBox,
+        el(
+          'p',
+          { class: 'muted pane-loading' },
+          ticket ? `${ticket.title} を読み込み中…` : '読み込み中…',
+        ),
+      );
+    }
     let detail: TicketDetail;
     try {
       detail = await loadDetail(id);
     } catch (error) {
-      if (detailReq.isLatest(seq))
+      if (!detailReq.isLatest(seq)) return;
+      if (pane) {
+        refreshError.textContent = `最新の情報を読めませんでした: ${errorText(error)}`;
+        paneBox.prepend(refreshError);
+      } else
         clear(
           paneBox,
           el('p', { class: 'muted pane-loading' }, errorText(error)),
@@ -778,18 +854,31 @@ export function mountTickets(
       return;
     }
     if (!detailReq.isLatest(seq) || view !== 'tickets') return;
+    refreshError.remove();
+    const priority = tickets.find((t) => t.id === id)?.priority;
+    detail = { ...detail, ticket: withLatestPriority(detail.ticket, priority) };
+    if (cached && sameDetail(cached, detail)) {
+      if (restoring && events.get(id)?.length) {
+        paneUpdates.redraw(id);
+        refreshRunRow();
+      }
+      return;
+    }
+    showPane(id, detail);
+  };
+
+  const showPane = (id: string, detail: TicketDetail) => {
     // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
     const reopened = renderedId !== id;
     const active = paneBox.contains(document.activeElement)
       ? (document.activeElement as HTMLElement)
       : undefined;
-    const hadConsult = Boolean(pane?.consult);
     const next = buildPane(id, detail);
-    restoreScroll(pane?.body, next.body, {
-      reopened,
-      hadConsult,
-      consult: Boolean(next.consult),
-    });
+    const { body, consult } = next;
+    const position =
+      consult &&
+      chatScroll(body, consultScroll.forConsult(id, consult.targetKey));
+    paneUpdates.restore(id, pane, next, reopened, position);
     pane = next;
     clear(paneBox, next.root);
     renderedId = id;
@@ -828,19 +917,10 @@ export function mountTickets(
   const resumeRun = (id: string) =>
     void startRun(id).catch((e: unknown) => showRunError(id, e));
 
-  const redrawRecord = recordFrame((id) => {
-    if (view !== 'tickets' || selected !== id || renderedId !== id || !pane)
-      return;
-    // 読み返している最中は一番下へ飛ばさない
-    const body = pane.body;
-    const atBottom = !pane.consult && atRecordEnd(body);
-    pane.redrawRecord();
-    if (atBottom) body.scrollTop = body.scrollHeight;
-  });
-
   const addEvent = (e: RecordEvent) => {
     const list = events.append(e);
-    if (view === 'tickets' && selected === e.ticket) redrawRecord(e.ticket);
+    if (view === 'tickets' && selected === e.ticket)
+      paneUpdates.redraw(e.ticket);
     // 行の「いま何をしているか」は、描き直さず文だけ差し替える（畳んだ記録の開閉を保つ）
     if (isRunning(runState, e.ticket))
       for (const n of detailRoot.querySelectorAll<HTMLElement>('.live-line'))

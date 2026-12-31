@@ -83,6 +83,7 @@ export interface Origin {
 }
 
 export interface FlowState {
+  preview?: string;
   entries: readonly Entry[];
   phase: Phase;
 }
@@ -96,7 +97,11 @@ export interface FlowApi {
   ): Promise<ReplyInterpretation>;
   sendTypedReply(id: string, interpretationId: string): Promise<unknown>;
   cancelTypedReply(id: string, interpretationId: string): Promise<void>;
-  askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
+  askTwin(
+    question: string,
+    history: ChatTurn[],
+    onPreview: (text: string) => void,
+  ): Promise<ChatMessage>;
 }
 
 export interface FlowHost {
@@ -175,6 +180,7 @@ const COUNTDOWN_TICK_MS = 1000;
 const UNCLEAR_BEFORE_OFFER = 2;
 
 interface Ctx {
+  preview?: string;
   api: FlowApi;
   host: FlowHost;
   log: ConversationLog;
@@ -326,10 +332,15 @@ async function ask(
 ) {
   setPhase(ctx, { kind: 'busy', what: 'asking', key, place });
   try {
-    const reply = await ctx.api.askTwin(text, turns);
+    const reply = await ctx.api.askTwin(text, turns, (value) => {
+      ctx.preview = value;
+      ctx.log.emit('preview');
+    });
     ctx.log.replace(owner, { ...owner, local: false });
+    ctx.preview = undefined;
     ctx.log.push({ kind: 'chat', message: reply, local: false });
   } catch (e) {
+    ctx.preview = undefined;
     ctx.log.retract(owner);
     ctx.log.say(errorText(e));
     restoreDraft(ctx, key, text);
@@ -562,7 +573,11 @@ export function createReplyFlow(
     if (ctx.held) void cancelHeld(ctx, line);
   };
   return {
-    state: () => ({ entries: log.entries(), phase: ctx.phase }),
+    state: () => ({
+      entries: log.entries(),
+      phase: ctx.phase,
+      preview: ctx.preview,
+    }),
     subscribe: log.subscribe,
     submit: (text, target, origin) => submit(ctx, text, target, origin),
     cancel: () => cancelHeld(ctx, CANCELED_LINE),

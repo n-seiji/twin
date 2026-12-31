@@ -16,6 +16,53 @@ import {
 import { answeredFor } from '../shared/answered';
 import { isActive } from './run-state';
 
+export interface ChatPosition {
+  top: number;
+  following: boolean;
+}
+
+export function createConsultPositions() {
+  const saved = new Map<string, { key: string; position: ChatPosition }>();
+  return {
+    forConsult(id: string, key: string): ChatPosition {
+      const last = saved.get(id);
+      // 外した面に遅れて届く scroll で、今の面の位置を変えない。
+      const position =
+        last?.key === key ? { ...last.position } : { top: 0, following: false };
+      saved.set(id, { key, position });
+      return position;
+    },
+    retain(tickets: readonly Pick<Ticket, 'id'>[]) {
+      const ids = new Set(tickets.map((t) => t.id));
+      for (const id of saved.keys()) if (!ids.has(id)) saved.delete(id);
+    },
+  };
+}
+
+export function followChat(
+  previous: ChatPosition,
+  top: number,
+  remaining: number,
+): boolean {
+  return remaining <= 1 || (previous.following && top >= previous.top);
+}
+
+export function chatScrollTarget({
+  newConsult,
+  newEntry,
+  busy,
+  following,
+}: {
+  newConsult: boolean;
+  newEntry: boolean;
+  busy: boolean;
+  following: boolean;
+}) {
+  if (busy) return following ? 'bottom' : 'keep';
+  if (newConsult) return 'consult';
+  return newEntry ? 'bottom' : 'keep';
+}
+
 export { answeredFor };
 
 // ホーム画面の一覧分け、段階の棒の状態、表示用の小さな純粋関数。

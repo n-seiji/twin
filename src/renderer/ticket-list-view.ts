@@ -5,7 +5,7 @@ import { stationName } from './home';
 import { currentKinds } from './kinds';
 import { markEl, stageMarks, type Mark } from './stage-mark';
 import type { ListGroup, ListRow, RunAction } from './ticket-list';
-import { TIDY_ACTIONS, canTidy } from './ticket-tidy';
+import { TIDY_ACTIONS, canTidy, type TicketActions } from './ticket-tidy';
 import { tidyButton } from './tidy-button';
 
 /** チケットの一覧（全チケットを、状態ごとの組に分けた行）の描画。値は必ず textContent で入れる。行の操作は、行の右の小さなメニューに置く */
@@ -24,8 +24,7 @@ export interface ListViewDeps {
   start: (id: string) => void;
   /** 実行を止める、順番から外す */
   stop: (id: string) => void;
-  /** 片付けたあと、読み直す */
-  refresh: () => void;
+  actions: TicketActions;
   /** 動いているチケットの、いま何をしているかの 1 行 */
   liveLine: (id: string) => string;
 }
@@ -107,7 +106,7 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
               class: 'tl-menu-item',
               role: 'menuitem',
               pressed: closeMenu,
-              refresh: deps.refresh,
+              actions: deps.actions,
             }),
           )
         : []),
@@ -150,8 +149,10 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     );
   };
 
-  const rowView = (row: ListRow): HTMLElement => {
-    const t = row.ticket;
+  const rowView = (data: ListRow): HTMLElement => {
+    const t = data.ticket;
+    const pending = deps.actions.pendingTidy(t.id);
+    const row = pending ? { ...data, line: pending.progress } : data;
     const selected = t.id === last.selected;
     const open = menuFor === t.id;
     const expanded = opened.has(t.id);
@@ -224,6 +225,7 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
           {
             type: 'button',
             class: 'tl-menu-btn',
+            disabled: !!pending,
             'aria-label': `${row.label} の操作`,
             'aria-haspopup': 'menu',
             'aria-expanded': String(open),
