@@ -368,6 +368,7 @@ export class Tracker {
               return {
                 repo,
                 number: pr.number,
+                head: pr.head.sha,
                 title: pr.title,
                 url: pr.html_url,
                 state: pr.merged

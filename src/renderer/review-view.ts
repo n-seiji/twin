@@ -14,7 +14,7 @@ import {
   type Band,
 } from './review-band';
 import { createComments } from './review-comments';
-import type { DiffBoxes, LineRef } from './review-diff';
+import type { LineRef } from './review-diff';
 import { UNCHANGED_TEXT, drawHead } from './review-head';
 import { decideLoad } from './review-load';
 import { drawMain } from './review-main';
@@ -49,8 +49,10 @@ export interface ReviewConsult {
 export interface ReviewDeps {
   ticket: Ticket;
   pr: PullRequest | undefined;
+  notice?: string;
   load(): Promise<TicketDiffResult>;
   consult(): ReviewConsult | undefined;
+  isMerge(): boolean;
   flow: ReplyFlow;
   conversation: ConversationDeps;
   store: KeyValueStore;
@@ -66,7 +68,7 @@ export interface ReviewView {
   input: HTMLElement;
   reload(silent: boolean): Promise<void>;
   /** 相談の有無や中身が変わったので、渡せるかを見直す */
-  refresh(): void;
+  refresh(updated?: boolean): void;
   /** 一覧にある指摘 */
   comments(): readonly ReviewComment[];
   /** 渡し終えた指摘を、一覧から外す（渡している間に足した指摘は、まだ渡していないので残す） */
@@ -83,6 +85,7 @@ const THREAD_MAX = 6;
 export function createReviewView(deps: ReviewDeps): ReviewView {
   const { ticket, flow, store } = deps;
   let diff: TicketDiff | undefined;
+  let lastHead: string | undefined;
   let failure: string | undefined;
   let loading = true;
   let pos: ReviewPosition = { current: 0, seen: new Set() };
@@ -90,7 +93,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   let selected: LineRef | undefined;
   let note: string | undefined;
   let checked: string | undefined;
-  let boxes: DiffBoxes | undefined;
+  let boxes: ReturnType<typeof drawMain>;
   let seq = 0;
   let nextId = 0;
   let disposed = false;
@@ -149,7 +152,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
       head: diff?.head ?? '',
       cannotSend: cannotSend(),
       busy: flow.state().phase.kind !== 'idle',
-      note,
+      note: deps.notice ?? note,
       key: deps.consult()?.target.key ?? '',
     });
     syncThread();
@@ -186,7 +189,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
         diff,
         failure,
         pos,
-        isMerge: deps.consult()?.isMerge ?? false,
+        isMerge: deps.isMerge(),
         prUrl: deps.pr?.url,
       },
       {
@@ -289,10 +292,15 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
     // 渡している途中に、もう 1 つ渡さない
     if (flow.state().phase.kind !== 'idle') return;
     if (!c || c.optionNumber === undefined || !comments.list().length) return;
-    const typed = composeFixReply(c.optionNumber, comments.list(), diff?.head);
+    const head = diff?.head;
+    const typed = composeFixReply(c.optionNumber, comments.list(), head);
     note = tooLong(typed) ? TOO_LONG_TEXT : undefined;
     if (note) return syncBand();
-    void flow.submit(typed, c.target, { place: 'review', keep: true });
+    void flow.submit(typed, c.target, {
+      place: 'review',
+      keep: true,
+      isCurrent: () => !disposed && diff?.head === head,
+    });
   }
 
   const stop = flow.subscribe((change) => {
@@ -303,7 +311,8 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   // ---- 読み込み ----
   function adopt(next: TicketDiff) {
     const first = !diff;
-    const headMoved = !first && diff!.head !== next.head;
+    const headMoved = lastHead !== undefined && lastHead !== next.head;
+    lastHead = next.head;
     const loaded = loadSeen(
       store,
       ticket.id,
@@ -346,12 +355,12 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
     const next = decideLoad(diff, result, silent);
     switch (next.kind) {
       case 'keep':
-        return drawHeadNow();
       case 'same':
-        checked = silent ? undefined : UNCHANGED_TEXT;
-        return drawHeadNow();
+        if (next.kind === 'same' && !silent) checked = UNCHANGED_TEXT;
+        return refresh(true);
       case 'failed':
         failure = next.text;
+        selected = undefined;
         diff = undefined;
         return drawAll();
       case 'adopt':
@@ -360,14 +369,19 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
     }
   }
 
+  function refresh(updated = false) {
+    if (updated) drawHeadNow();
+    boxes?.refreshFoot(deps.isMerge(), deps.pr?.url);
+    syncBand();
+  }
+
   drawAll();
-  void reload(true);
 
   return {
     root,
     input: band.root,
     reload,
-    refresh: syncBand,
+    refresh,
     comments: comments.list,
     removeSent(ids) {
       comments.drop(ids);

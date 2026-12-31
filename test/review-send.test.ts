@@ -124,6 +124,11 @@ describe('指摘を返答の文にする', () => {
 });
 
 describe('前の版に付けた指摘', () => {
+  it('行を付けた版が分からないときも前の版と同じ印を付ける', () => {
+    expect(
+      composeComments([comment({ path: 'a.ts', line: 1, head: '' })], 'h2'),
+    ).toContain('a.ts:1（前の版の行番号）');
+  });
   it('いまの版と違う版に付けた指摘は、行の番号に「前の版の行番号」の印を付けて送る', () => {
     const typed = composeFixReply(
       2,
