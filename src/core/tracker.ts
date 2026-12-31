@@ -382,6 +382,7 @@ export class Tracker {
               return {
                 repo,
                 number: pr.number,
+                head: pr.head.sha,
                 title: pr.title,
                 url: pr.html_url,
                 state: pr.merged
@@ -570,15 +571,15 @@ export class Tracker {
   }
 
   /**
-   * その sha のファイルの中身。無ければ undefined（404 のときだけ。ほかの失敗は投げる:
+   * 指定したブランチやコミットのファイルの中身。無ければ undefined（404 のときだけ。ほかの失敗は投げる:
    * 読めなかったのに「無い」と読むと、リポジトリの設定が黙って既定に戻る）
    */
   async getFile(
     repo: string,
     file: string,
-    sha: string,
+    ref: string,
   ): Promise<string | undefined> {
-    return (await this.readFile(repo, file, sha))?.text;
+    return (await this.readFile(repo, file, ref))?.text;
   }
 
   /** getFile に加えて、ファイルの blob sha（書き換えの前提条件に使う）。応答に無ければ投げる */
@@ -608,13 +609,15 @@ export class Tracker {
       sha?: string;
     };
     try {
+      const encoded = ref.split('/').map(encodeURIComponent).join('/');
       raw = (await this.gh(
         'GET',
-        `repos/${repo}/contents/${file}?ref=${ref}`,
+        `repos/${repo}/contents/${file}?ref=${encoded}`,
       )) as typeof raw;
     } catch (error) {
       // ブランチが無い（改名、打ち間違い）ときも 404 が返る。ファイルが無いと読むと、黙って既定に戻る
-      if (/No commit found for the ref/i.test(String(error))) throw error;
+      if (/No commit found for the ref|Branch not found/i.test(String(error)))
+        throw error;
       if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
       throw error;
     }

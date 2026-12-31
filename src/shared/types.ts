@@ -198,6 +198,7 @@ export interface TicketComment {
 
 export interface PullRequest {
   repo: string;
+  head: string;
   number: number;
   title: string;
   url: string;

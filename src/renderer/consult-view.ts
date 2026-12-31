@@ -56,7 +56,7 @@ import { currentKinds } from './kinds';
 import { kindMark } from './kind-mark';
 import { kindName } from '../shared/definitions';
 import { openPrButton } from './open-pr-button';
-import { reviewEntryLabel } from './review-entry';
+import { reviewEntryLabel, type ReviewPreview } from './review-entry';
 import type { Mark, ReplyFlow, ReplyTarget } from './reply-flow';
 import { stripMarkers } from './run-view';
 import {
@@ -101,7 +101,7 @@ export interface ConsultDeps {
   actions: TicketActions;
   flow: ReplyFlow;
   /** 「PR を見る」画面を開く（マージの確認の PR の隣） */
-  openReview: (id: string) => void;
+  openReview: (visible: ReviewPreview) => void;
 }
 
 // 描き直しで消さないよう、画面を開いているあいだだけ、ここに持つ。
@@ -606,7 +606,7 @@ function prFacts(
           {
             type: 'button',
             class: 'secondary small',
-            onclick: () => deps.openReview(t.id),
+            onclick: () => deps.openReview({ ticket: t, pullRequests: prs }),
           },
           review,
         )

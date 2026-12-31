@@ -17,6 +17,14 @@ const RUN_LABEL: Record<RunAction, string> = {
   unqueue: UNQUEUE_LABEL,
 };
 
+const menuItemKey = (id: string, label: string) => `menu:${id}:${label}`;
+
+// 同じ位置が「続きを進める」から「止める」に変わることがある。片付けの間は「…」も押せないので、同じ行の段階のボタンに戻す。
+const listFocusKeys = (focused: string) => {
+  const [kind, id] = focused.split(':');
+  return kind === 'menu' ? [focused, `menu:${id}`, `stages:${id}`] : [focused];
+};
+
 export interface ListViewDeps {
   /** 行を押す、またはメニューの「開く」。チケットの面を右に出す */
   select: (id: string) => void;
@@ -49,6 +57,25 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
   let menuFor: string | undefined;
   /** 段階の線を開いている行（読み直しで描き直しても開いたままにする。メモリだけで、複数開ける） */
   const opened = new Set<string>();
+
+  // 別の窓に移ると :focus-visible が外れる。同じボタンでマウスからキーへ移ると focusin は来ない。
+  let keyboardFocus = false;
+  const rememberFocus = (event: Event) => {
+    keyboardFocus = (event.target as HTMLElement).matches(':focus-visible');
+  };
+  root.addEventListener('focusin', rememberFocus);
+  root.addEventListener('keydown', rememberFocus);
+
+  const inView = (button: HTMLElement) => {
+    const bounds = (
+      root.closest('.tickets-list') ?? root
+    ).getBoundingClientRect();
+    const rect = button.getBoundingClientRect();
+    return (
+      rect.top >= Math.max(0, bounds.top) &&
+      rect.bottom <= Math.min(bounds.bottom, window.innerHeight)
+    );
+  };
 
   const redraw = () => render(last);
   const closeMenu = (refocus = true) => {
@@ -88,7 +115,7 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
         },
         label,
       );
-    return el(
+    const panel = el(
       'div',
       { class: 'tl-menu', role: 'menu' },
       item('開く', () => deps.select(t.id)),
@@ -111,6 +138,9 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
           )
         : []),
     );
+    for (const button of panel.querySelectorAll('button'))
+      button.dataset.focus = menuItemKey(t.id, button.textContent);
+    return panel;
   };
 
   /** 段階の線。チケットの面と同じ印と段階名。いまの段階の下に、動いていれば「いま何をしているか」、そうでなければ状態の 1 行を出す */
@@ -274,10 +304,14 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
 
   function render(args: ListViewArgs): void {
     last = args;
-    // ボタンごと作り直すので、キーボードで押したあとのフォーカスは同じボタンに戻す。
-    // マウスで押したあとは戻さない（プログラムからの focus() で、キーボード用の輪が出てしまう）
+    const active = document.activeElement as HTMLElement | null;
     const focused =
-      root.querySelector<HTMLElement>(':focus-visible')?.dataset.focus;
+      active &&
+      root.contains(active) &&
+      (document.hasFocus() ? active.matches(':focus-visible') : keyboardFocus)
+        ? active.dataset.focus
+        : undefined;
+    const visible = focused && active && inView(active);
     const groups = ownerOnly
       ? args.groups.filter((g) => g.id === 'owner')
       : args.groups;
@@ -306,17 +340,31 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
           )
         : null,
     );
-    if (focused)
-      root
-        .querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)
-        ?.focus();
     openMenuUp();
+    if (!focused) return;
+    for (const key of listFocusKeys(focused)) {
+      const target = root.querySelector<HTMLElement>(
+        `[data-focus="${CSS.escape(key)}"]:not(:disabled)`,
+      );
+      if (target) {
+        target.focus({ preventScroll: true });
+        // 項目だけを端に寄せるとメニューの残りと、どの行の操作かが隠れる。
+        if (visible && !inView(target))
+          (target.closest('.tl-head') ?? target).scrollIntoView({
+            block: 'nearest',
+          });
+        break;
+      }
+    }
   }
 
   /** 開いたメニューが、一覧のスクロール枠の下端（無ければ窓の下端）からはみ出すなら、上向きに開く */
   function openMenuUp(): void {
     const m = root.querySelector<HTMLElement>('.tl-menu');
-    if (!m) return;
+    if (!m) {
+      menuFor = undefined;
+      return;
+    }
     const box = (root.closest('.tickets-list') ?? root).getBoundingClientRect();
     const bottom = Math.min(box.bottom, window.innerHeight);
     m.classList.toggle('up', m.getBoundingClientRect().bottom > bottom);

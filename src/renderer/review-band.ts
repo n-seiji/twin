@@ -3,7 +3,7 @@ import { statusSlot } from './conversation-view';
 import { clear, el } from './dom';
 import type { ReplyFlow } from './reply-flow';
 import type { LineRef } from './review-diff';
-import { placeOf, type ReviewComment } from './review-send';
+import { onOldVersion, placeOf, type ReviewComment } from './review-send';
 
 /** 「PR を見る」画面の一番下（固定）の、指摘の入力。入力欄は 1 度だけ作り、状態が変わっても作り直さない（打ちかけの文と、フォーカスを残す） */
 
@@ -121,7 +121,7 @@ export function createBand(on: BandHandlers, flow: ReplyFlow): Band {
         ? el('code', {}, escapeHiddenChars(placeOf(c)!))
         : el('span', { class: 'rv-whole' }, 'PR 全体'),
       el('span', { class: 'rv-ctext' }, c.text),
-      state.head && c.head && c.head !== state.head
+      onOldVersion(c, state.head)
         ? el('span', { class: 'rv-stale' }, STALE_COMMENT_NOTE)
         : null,
       el(

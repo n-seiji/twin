@@ -247,6 +247,7 @@ export async function askTwin(
   const config = home.loadConfig();
   const remaining = remainingBudget(home, now(), '聞けません');
 
+  // 手順は、「手順と任せ方」と同じ方法で GitHub の WORKFLOW.md から読む。読めない repo があっても、答えは続ける
   const [{ tickets, viewer, mentioned, comments, unreadable }, repoRoutes] =
     await Promise.all([
       readChatTickets(deps, config.repos, question, history),

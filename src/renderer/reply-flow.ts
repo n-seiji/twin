@@ -80,6 +80,8 @@ export interface Origin {
    * 戻すと、同じ指摘が、一覧と返答の下書きの両方に出て二重になる
    */
   keep?: boolean;
+  /** 同じ相談でも、指摘の文を作ってから解釈を待つ間に差分の版が変わりうる。 */
+  isCurrent?: () => boolean;
 }
 
 export interface FlowState {
@@ -481,7 +483,10 @@ async function interpret(
     return;
   }
   // 振り分けを待っているあいだに、相談が見えなくなったり変わったりしていたら、その答えは使わない
-  if (!ctx.host.isShown(target.key, origin.place)) {
+  if (
+    origin.isCurrent?.() === false ||
+    !ctx.host.isShown(target.key, origin.place)
+  ) {
     if (r.kind === 'answer' || r.kind === 'direction')
       await discard(ctx, target, r.interpretationId);
     ctx.log.retract(owner);
