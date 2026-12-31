@@ -15,6 +15,7 @@ export type AuthMode = 'subscription' | 'apiKey';
 
 /** 画面に返す認証設定（秘密の値そのものは含めない） */
 export interface AuthSettingsView {
+  warning?: string;
   mode: AuthMode;
   /** API キーが保存済みか */
   hasApiKey: boolean;
