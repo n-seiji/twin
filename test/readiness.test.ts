@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readinessProblem } from '../src/renderer/readiness';
+import { activeAuthMode, readinessProblem } from '../src/renderer/readiness';
 import type { CheckResult, Overview } from '../src/shared/types';
 
 const overview = (over: Partial<Overview> = {}): Overview => ({
@@ -69,5 +69,17 @@ describe('readinessProblem', () => {
       }),
     )!;
     expect(msg.split('。').filter(Boolean)).toHaveLength(1);
+  });
+});
+
+describe('ログイン画面の「使用中」', () => {
+  it('サブスクリプションはログイン済みのときだけ使える', () => {
+    expect(activeAuthMode('subscription', false)).toBeUndefined();
+    expect(activeAuthMode('subscription', true)).toBe('subscription');
+  });
+
+  it('API キーを選んだときは Claude のログイン状態に左右されない', () => {
+    expect(activeAuthMode('apiKey', false)).toBe('apiKey');
+    expect(activeAuthMode('apiKey', true)).toBe('apiKey');
   });
 });

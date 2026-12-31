@@ -1,4 +1,11 @@
-import type { CheckResult, Overview } from '../shared/types';
+import type { AuthMode, CheckResult, Overview } from '../shared/types';
+
+export function activeAuthMode(
+  mode: AuthMode,
+  loggedIn: boolean,
+): AuthMode | undefined {
+  return mode === 'subscription' && !loggedIn ? undefined : mode;
+}
 
 /** 初回の準備ができているか。起動時に自動で確かめる安い確認（tools）と、設定・gh のログインから、最初の問題を 1 文で返す */
 export function readinessProblem(

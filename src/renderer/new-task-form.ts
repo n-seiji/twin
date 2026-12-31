@@ -126,9 +126,11 @@ export function newTaskForm(deps: {
   // 作っている・任せている最中は閉じない（失敗の文が、この欄の中に出る）
   const closable = () => root.open && !createButton.disabled;
   // click ではなく pointerdown: 欄の字を選ぶドラッグを外で放しても閉じない
-  document.addEventListener('pointerdown', (e) => {
+  const closeOutside = (e: Event) => {
     if (closable() && !root.contains(e.target as Node)) root.open = false;
-  });
+  };
+  document.addEventListener('pointerdown', closeOutside);
+  document.addEventListener('focusin', closeOutside);
   document.addEventListener('keydown', (e) => {
     // 変換中の Escape は、変換の取り消し
     if (e.key !== 'Escape' || e.isComposing || !closable()) return;
