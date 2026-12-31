@@ -57,15 +57,27 @@ describe('autonomy の言い方', () => {
 });
 
 describe('任せ方の意味（段階の言葉で）', () => {
+  it('PR を出すまで任せる場合は、再確認せずにマージする例外を開く前に知らせる', () => {
+    expect(autonomyMeaning('supervised').heading).toBe(
+      '詳しい条件（もう一度聞かずにマージする場合）',
+    );
+    expect(autonomyMeaning('dark').heading).toBe('詳しい条件');
+    expect(autonomyMeaning('assist').heading).toBeUndefined();
+  });
+
   it('どの任せ方も、聞く場所を段階の名前で言い、3 つとも違う文になる', () => {
     const text = (['assist', 'supervised', 'dark'] as const).map(
-      autonomyMeaning,
+      (level) => autonomyMeaning(level).summary,
     );
+    for (const summary of text) {
+      expect(summary.split('。').filter(Boolean)).toHaveLength(2);
+      expect(summary).not.toMatch(/コンフリクト|72 時間|WORKFLOW/);
+    }
     expect(new Set(text).size).toBe(3);
     for (const t of text.slice(1))
       expect(t).toContain(`「${STAGE_LABEL.report}」`);
     expect(text[0]).toContain('PR は出さず');
-    expect(text[1]).toContain('マージするかを毎回');
+    expect(text[1]).toContain('マージするか');
     expect(text[2]).toContain('聞かずに');
     expect(text[2]).toContain('AI レビュアー');
   });

@@ -46,6 +46,7 @@ beforeEach(() => {
 describe('runAgent の noTools（道具を渡さずに答えさせる）', () => {
   it('組み込みの道具、MCP、ユーザーの設定（フックなど）をすべて無効にし、文章の答えを返す', async () => {
     const r = await run({ noTools: true });
+    expect(sdk.options?.includePartialMessages).toBeUndefined();
     expect(sdk.options?.tools).toEqual([]);
     expect(sdk.options?.strictMcpConfig).toBe(true);
     expect(sdk.options?.mcpServers).toBeUndefined();
@@ -53,6 +54,43 @@ describe('runAgent の noTools（道具を渡さずに答えさせる）', () =>
     expect(sdk.options?.outputFormat).toBeUndefined();
     expect(sdk.options?.systemPrompt).toBe('S');
     expect(r).toMatchObject({ ok: true, text: '答え', costUsd: 0.02 });
+  });
+
+  it('途中の文を求めたときだけ、親の返答本文の断片を順に渡す', async () => {
+    const delta = (
+      text: string,
+      parent: string | null = null,
+      type = 'text_delta',
+    ) => ({
+      type: 'stream_event',
+      parent_tool_use_id: parent,
+      event: { type: 'content_block_delta', delta: { type, text } },
+    });
+    sdk.messages.unshift(
+      delta('切断'),
+      {
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: { type: 'message_start' },
+      },
+      delta('答'),
+      {
+        type: 'stream_event',
+        parent_tool_use_id: 'child',
+        event: { type: 'message_start' },
+      },
+      delta('別', 'child'),
+      delta('思考', null, 'thinking_delta'),
+      delta('え'),
+    );
+    const parts: (string | null)[] = [];
+    const reply = await run({
+      noTools: true,
+      onTextDelta: (part: string | null) => parts.push(part),
+    });
+    expect(sdk.options?.includePartialMessages).toBe(true);
+    expect(parts).toEqual(['切断', null, '答', 'え']);
+    expect(reply.text).toBe('答え');
   });
 
   it('それでも道具が呼ばれたら、読むだけの道具も含めて、すべて断る（二重の備え）', async () => {

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTicketListView } from '../src/renderer/ticket-list-view';
+import {
+  afterClose,
+  TIDY_ACTIONS,
+  createTicketActions,
+} from '../src/renderer/ticket-tidy';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import {
   NOT_STARTED_TEXT,
@@ -420,7 +425,13 @@ describe('一覧を描き直したあとのキーボード操作', () => {
       select: vi.fn(),
       start: vi.fn(),
       stop: vi.fn(),
-      refresh: vi.fn(),
+      actions: createTicketActions({
+        closed: vi.fn(),
+        setKind: vi.fn(),
+        paneOf: () => undefined,
+        redrawList: vi.fn(),
+        refresh: vi.fn(),
+      }),
       liveLine: () => '',
     });
     const root = view.root as unknown as Node;
@@ -470,6 +481,14 @@ describe('一覧を描き直したあとのキーボード操作', () => {
     expect(focused()).toBe(trigger);
   });
 
+  it('片付けの間に「…」が押せなくなったら、同じ行の段階のボタンに戻る', () => {
+    const { button, state, render, focused } = setup();
+    button(trigger).focus();
+    state.disabled = trigger;
+    render();
+    expect(focused()).toBe('stages:' + id);
+  });
+
   it('「続きを進める」が「止める」に替わったら行の「…」に戻る', () => {
     const { button, render, focused } = setup();
     button(resume).focus();
@@ -516,5 +535,175 @@ describe('一覧を描き直したあとのキーボード操作', () => {
     render([]);
     render();
     expect(button(resume)).toBeUndefined();
+  });
+});
+
+describe('片付け中の表示', () => {
+  it.each(['completed', 'not_planned'] as const)(
+    '閉じた後に一覧を読めなくても、ホームの数と一覧に反映する（%s）',
+    async (reason) => {
+      const first = t(1, 'review', { needsHuman: true });
+      const second = t(2, 'review', { needsHuman: true });
+      let tickets = [first, second];
+      const counts: number[] = [];
+      const actions = createTicketActions({
+        closed: (ticket, why) => {
+          tickets = afterClose(tickets, ticket, why);
+          counts.push(countsOf(tickets, ctx()).owner);
+        },
+        setKind: vi.fn(),
+        paneOf: () => undefined,
+        redrawList: vi.fn(),
+        refresh: async () => {
+          throw new Error('読み直せません');
+        },
+      });
+      expect(countsOf(tickets, ctx()).owner).toBe(2);
+      const result = t(1, 'done', {
+        state: 'closed',
+        closedAt: hoursAgo(0),
+        updatedAt: hoursAgo(0),
+      });
+      const action = {
+        ...TIDY_ACTIONS[reason === 'completed' ? 0 : 1]!,
+        run: async () => result,
+      };
+      await expect(
+        actions.runTidy(first.id, action, expect.fail),
+      ).rejects.toThrow('読み直せません');
+      expect(counts).toEqual([1]);
+      expect(tickets).toEqual(
+        reason === 'completed' ? [result, second] : [second],
+      );
+      expect(countsOf(tickets, ctx()).doneToday).toBe(
+        reason === 'completed' ? 1 : 0,
+      );
+    },
+  );
+
+  it('押したチケットだけ処理中にして、成功後の読み直しまで二重に送らない', async () => {
+    const work = Promise.withResolvers<void>();
+    const reload = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const action = {
+      ...TIDY_ACTIONS[0]!,
+      run: async () => {
+        events.push('送る');
+        await work.promise;
+        return t(1, 'done', { state: 'closed' });
+      },
+    };
+    let pane = { redrawActions: () => events.push('古い面') };
+    const actions = createTicketActions({
+      closed: vi.fn(),
+      setKind: async () => {},
+      paneOf: () => pane,
+      redrawList: () =>
+        events.push(actions.pendingTidy('a')?.progress ?? '元に戻す'),
+      refresh: async () => {
+        events.push('読み直す');
+        await reload.promise;
+      },
+    });
+    const done = actions.runTidy('a', action, expect.fail);
+    await actions.runTidy('a', action, expect.fail);
+    expect(events).toEqual(['閉じています…', '古い面', '送る']);
+    expect(actions.pendingTidy('b')).toBeUndefined();
+    work.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events.at(-1)).toBe('読み直す');
+    expect(actions.pendingTidy('a')).toBe(action);
+    pane = { redrawActions: () => events.push('今の面') };
+    reload.resolve();
+    await done;
+    expect(events.slice(-2)).toEqual(['元に戻す', '今の面']);
+    expect(actions.pendingTidy('a')).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    '読み直しが終わる前に理由を出す。閉じた後の印だけ失敗した場合は操作を戻さない（閉じた=%s）',
+    async (closed) => {
+      const result = Promise.withResolvers<Ticket & { labelError?: string }>();
+      const reload = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const events: string[] = [];
+      let opened = false;
+      const actions = createTicketActions({
+        closed: vi.fn(),
+        setKind: async () => {},
+        redrawList: () =>
+          events.push(actions.pendingTidy('a')?.progress ?? '一覧を戻す'),
+        paneOf: () =>
+          opened ? { redrawActions: () => events.push('面を戻す') } : undefined,
+        refresh: async () => {
+          events.push('読み直す');
+          started.resolve();
+          await reload.promise;
+        },
+      });
+      const action = { ...TIDY_ACTIONS[0]!, run: () => result.promise };
+      const done = actions.runTidy('a', action, (reason) =>
+        events.push(reason),
+      );
+      opened = true;
+      if (closed)
+        result.resolve({
+          ...t(1, 'done', { state: 'closed' }),
+          labelError: '印の削除に失敗',
+        });
+      else result.reject(new Error('通信できません'));
+      await started.promise;
+      if (closed) {
+        expect(events).toEqual(['閉じています…', '印の削除に失敗', '読み直す']);
+        expect(actions.pendingTidy('a')).toBe(action);
+      } else {
+        expect(events).toEqual([
+          '閉じています…',
+          '一覧を戻す',
+          '面を戻す',
+          '通信できません',
+          '読み直す',
+        ]);
+        expect(actions.pendingTidy('a')).toBeUndefined();
+      }
+      reload.resolve();
+      await done;
+      if (closed) expect(events.slice(-2)).toEqual(['一覧を戻す', '面を戻す']);
+      expect(actions.pendingTidy('a')).toBeUndefined();
+    },
+  );
+
+  it('種類を変える途中で面を開き直しても二重に送らない。失敗後は今の面で選び直せる', async () => {
+    const result = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const sends: string[] = [];
+    let pane = { redrawActions: () => events.push('古い面') };
+    const actions = createTicketActions({
+      closed: vi.fn(),
+      setKind: async (_, kind) => {
+        sends.push(kind);
+        if (kind === 'docs') await result.promise;
+      },
+      redrawList: () => {},
+      paneOf: () => pane,
+      refresh: async () => {
+        events.push('読み直す');
+      },
+    });
+    const first = actions.changeKind('a', 'docs');
+    pane = {
+      redrawActions: () => events.push(actions.pendingKind('a') ?? '今の種類'),
+    };
+    await actions.changeKind('a', 'feature');
+    expect(actions.pendingKind('a')).toBe('docs');
+    expect(actions.pendingKind('b')).toBeUndefined();
+    expect(sends).toEqual(['docs']);
+    result.reject(new Error('HTTP 403'));
+    await expect(first).rejects.toThrow('HTTP 403');
+    expect(events).toEqual(['古い面', '今の種類']);
+    await actions.changeKind('a', 'feature');
+    expect(sends).toEqual(['docs', 'feature']);
+    expect(events.slice(-3)).toEqual(['feature', '読み直す', '今の種類']);
   });
 });

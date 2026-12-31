@@ -1,6 +1,9 @@
 import type { RunEvent, RunState, Ticket } from '../shared/types';
 import type { Briefing } from './briefing';
 import {
+  chatScroll,
+  followBottom,
+  chatPreview,
   entryViews,
   refLink,
   type ConversationDeps,
@@ -15,7 +18,7 @@ import {
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
 import { clear, el } from './dom';
-import { repoName, stageNow } from './home';
+import { chatScrollTarget, repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
 import { replyBox, type ReplyScope } from './reply-box';
 import type { FlowChange, ReplyFlow, ReplyTarget } from './reply-flow';
@@ -172,23 +175,6 @@ interface ScrollMemory {
   end: unknown;
 }
 
-/**
- * 描いたあとの読んでいる位置。新しい相談や、読み込んだ会話では、相談の頭が見える所へ。発言が増えたら一番下へ。
- * それ以外（60 秒ごとの読み直しなど）は、いまの位置のまま
- */
-function placeScroll(
-  scroll: HTMLElement,
-  last: ScrollMemory,
-  now: ScrollMemory & { shown: HTMLElement | null; top: number },
-  change: FlowChange | undefined,
-): void {
-  if (now.shown && (now.key !== last.key || change === 'history'))
-    scroll.scrollTop = Math.max(0, now.shown.offsetTop - 8);
-  else if (now.end !== last.end && change !== 'history')
-    scroll.scrollTop = scroll.scrollHeight;
-  else scroll.scrollTop = now.top;
-}
-
 /** 会話の中の、分身の一番新しい返事（画面にだけある一言は除く）。履歴と区別するための印（時刻と文）も返す */
 function lastReply(flow: ReplyFlow): { key: string; text: string } | undefined {
   for (const e of flow.state().entries.toReversed())
@@ -240,6 +226,7 @@ export function mountHome(
 
   const col = el('div', { class: 'conv-col' });
   const scroll = el('div', { class: 'conv-scroll' }, col);
+  const position = chatScroll(scroll);
   const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
   const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
   // 件数の帯と同じく、会話のスクロールの外に固定する（履歴が長くても、いつも見える）。読み上げの対象にはしない（帯が role="status" で、同じ件数を読む）
@@ -318,7 +305,7 @@ export function mountHome(
   function render(args: HomeArgs, change?: FlowChange): void {
     renderBar(args);
     renderBriefing(args);
-    const { entries } = flow.state();
+    const { entries, phase } = flow.state();
     // 答えている最中は、先頭の相談は画面に出ていないので、打った文を向けない
     const applying = isApplying();
     const current = applying ? undefined : args.queue[0];
@@ -331,12 +318,20 @@ export function mountHome(
       : consultationView(current, args.consult, { tidy: true });
     const top = scroll.scrollTop;
     const end = entries.at(-1);
+    const key = target?.key;
+    const destination = chatScrollTarget({
+      newConsult: !!shown && (key !== last.key || change === 'history'),
+      newEntry: end !== last.end && change !== 'history',
+      busy: phase.kind === 'busy',
+      following: position.following,
+    });
     clear(
       col,
       reportNotice(args.consult.redraw),
       ...entryViews(entries.slice(0, at), conversation),
       shown,
       ...entryViews(entries.slice(at), conversation),
+      chatPreview(flow),
       !shown ? workingRows(args) : null,
     );
     box.update({
@@ -347,10 +342,17 @@ export function mountHome(
           : undefined,
       examples: examplesOf(args.stopped),
     });
-    const key = target?.key;
-    placeScroll(scroll, last, { key, end, shown, top }, change);
+    if (destination === 'bottom') followBottom(scroll);
+    else if (destination === 'consult' && shown)
+      scroll.scrollTop = Math.max(0, shown.offsetTop - 8);
+    else scroll.scrollTop = top;
     last = { key, end };
   }
 
-  return { root, input: box.root, render, prefill: box.prefill };
+  return {
+    root,
+    input: box.root,
+    render,
+    prefill: box.prefill,
+  };
 }

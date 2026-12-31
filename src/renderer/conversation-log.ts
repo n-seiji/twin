@@ -56,7 +56,14 @@ export type Entry =
   | { kind: 'done'; mark: Mark; title: string; said: string };
 
 /** history は、保存してあった会話を読み込んだとき（読んでいる位置を動かさない）。draft は、入力欄に戻す文が変わったとき */
-export type FlowChange = 'entries' | 'history' | 'phase' | 'tick' | 'draft';
+export type FlowChange =
+  | 'entries'
+  | 'sent'
+  | 'history'
+  | 'phase'
+  | 'tick'
+  | 'draft'
+  | 'preview';
 
 export interface ConversationLog {
   entries(): readonly Entry[];
@@ -99,7 +106,12 @@ export function createConversationLog(now: () => Date): ConversationLog {
     local,
   });
   const push = <T extends Entry>(entry: T): T => {
-    set([...entries, entry]);
+    set(
+      [...entries, entry],
+      entry.kind === 'chat' && entry.message.role === 'user'
+        ? 'sent'
+        : 'entries',
+    );
     return entry;
   };
 

@@ -2,6 +2,7 @@ import { splitTicketRefs } from '../shared/chat';
 import type { ChatProposal } from '../shared/route-change';
 import type { Ticket } from '../shared/types';
 import { commentBody } from './body-view';
+import { followChat, type ChatPosition } from './home';
 import { clampText } from './clamp-text';
 import { el, errorText } from './dom';
 import { proposalCard } from './proposal-card';
@@ -184,6 +185,62 @@ export function entryViews(
   );
 }
 
+export function chatPreview(flow: ReplyFlow, key?: string): HTMLElement | null {
+  const { phase, preview } = flow.state();
+  if (
+    phase.kind !== 'busy' ||
+    phase.what !== 'asking' ||
+    (key !== undefined && phase.key !== key)
+  )
+    return null;
+  return el(
+    'div',
+    {
+      class: 'msg assistant chat-preview',
+      'aria-hidden': 'true',
+      hidden: !preview,
+    },
+    el('span', { class: 'msg-who' }, WHO.assistant),
+    el('div', { class: 'msg-text' }, preview ?? ''),
+  );
+}
+
+const positions = new WeakMap<HTMLElement, ChatPosition>();
+
+// 入力欄の高さが変わっても、本人が上に戻らなければ末尾を追う。面を作り直すとスクロールの要素も変わる。
+export function chatScroll(scroll: HTMLElement, initial?: ChatPosition) {
+  const known = positions.get(scroll);
+  if (known) return known;
+  const position = initial ?? { following: true, top: scroll.scrollTop };
+  positions.set(scroll, position);
+  scroll.addEventListener('scroll', () => {
+    const top = scroll.scrollTop;
+    position.following = followChat(
+      position,
+      top,
+      scroll.scrollHeight - scroll.clientHeight - top,
+    );
+    position.top = top;
+  });
+  return position;
+}
+
+export function followBottom(scroll: HTMLElement) {
+  const position = chatScroll(scroll);
+  scroll.scrollTop = scroll.scrollHeight;
+  position.top = scroll.scrollTop;
+  position.following = true;
+}
+
+export function updateChatPreview(root: HTMLElement, text: string): void {
+  const row = root.querySelector<HTMLElement>('.chat-preview');
+  const scroll = row?.closest<HTMLElement>('.conv-scroll, .pane-body');
+  if (!row || !scroll) return;
+  row.hidden = !text;
+  row.querySelector('.msg-text')!.textContent = text;
+  if (chatScroll(scroll).following) followBottom(scroll);
+}
+
 const BUSY_TEXT = {
   interpreting: '読み取っています…',
   asking: '考え中…',
@@ -239,7 +296,9 @@ export function statusSlot(flow: ReplyFlow, place: Place): StatusSlot {
       ? countdownText(phase.secondsLeft)
       : BUSY_TEXT[phase.what];
   };
-  const stop: () => void = flow.subscribe(show);
+  const stop: () => void = flow.subscribe((change) => {
+    if (change !== 'preview') show();
+  });
   show();
   return {
     root,
