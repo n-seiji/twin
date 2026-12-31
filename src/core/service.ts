@@ -344,6 +344,7 @@ export class TwinService implements CoreRpc {
       this.tracker.listPullRequests(
         repos,
         branchName(ref, defaults.branch_prefix),
+        'display',
       ),
       this.tracker.viewer(),
     ]);

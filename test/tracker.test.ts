@@ -1155,3 +1155,270 @@ describe('Tracker: 待たなくてよい読み取りは同時に始める', () =
     ]);
   });
 });
+describe('表示用の PR と安全判定用の REST', () => {
+  const branch = 'twin/app-1',
+    repo = 'me/app';
+  const page = (nodes: unknown[], hasNextPage = false) => ({
+    nodes,
+    pageInfo: { hasNextPage },
+  });
+  const response = (...nodes: unknown[]) => ({
+    data: { repository: { pullRequests: page(nodes) } },
+  });
+  const node = (n: number, contexts: unknown[] = [], more = false) => {
+    const p = rawPr(n);
+    return {
+      number: n,
+      title: p.title,
+      body: p.body,
+      url: p.html_url,
+      state: 'OPEN',
+      merged: false,
+      isDraft: false,
+      updatedAt: p.updated_at,
+      additions: 10,
+      deletions: 2,
+      changedFiles: 3,
+      headRefOid: p.head.sha,
+      headRefName: branch,
+      headRepository: { nameWithOwner: repo },
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid: p.head.sha,
+              statusCheckRollup: {
+                state: 'SUCCESS',
+                contexts: page(contexts, more),
+              },
+            },
+          },
+        ],
+      },
+    };
+  };
+  it.each([
+    ['open', 'SUCCESS', 'SUCCESS', 'passing'],
+    ['closed', 'SKIPPED', null, 'none'],
+    ['merged', 'NEUTRAL', 'EXPECTED', 'pending'],
+    ['draft', 'FAILURE', 'PENDING', 'failing'],
+    ['open', 'STALE', 'ERROR', 'failing'],
+    ['open', null, 'SUCCESS', 'pending'],
+    ['open', 'SUCCESS', 'FAILURE', 'failing'],
+    ['open', 'SUCCESS', null, 'pending', true],
+  ] as const)(
+    '%s / %s / %s',
+    async (state, conclusion, status, checks, more = false) => {
+      const run = {
+        __typename: 'CheckRun',
+        name: 'build',
+        status: conclusion ? 'COMPLETED' : 'IN_PROGRESS',
+        conclusion,
+      };
+      const contexts: unknown[] = [run];
+      if (status)
+        contexts.push({
+          __typename: 'StatusContext',
+          context: 'ci',
+          state: status,
+        });
+      const merged = state === 'merged',
+        draft = state === 'draft';
+      const f = fakePulls({
+        [repo]: {
+          prs: [
+            rawPr(1, {
+              state: merged || state === 'closed' ? 'closed' : 'open',
+              merged,
+              draft,
+            }),
+          ],
+        },
+      });
+      const rest: GhApi = async (m, p) =>
+        p.endsWith('/status')
+          ? {
+              statuses: status
+                ? [
+                    {
+                      state:
+                        status === 'EXPECTED'
+                          ? 'pending'
+                          : status.toLowerCase(),
+                    },
+                  ]
+                : [],
+            }
+          : p.includes('check-runs')
+            ? {
+                total_count: more ? 101 : 1,
+                check_runs: [
+                  {
+                    status: run.status.toLowerCase(),
+                    conclusion: conclusion?.toLowerCase() ?? null,
+                  },
+                ],
+              }
+            : f.gh(m, p);
+      const display = vi.fn(async () =>
+        response({
+          ...node(1, contexts, more),
+          merged,
+          isDraft: draft,
+          state: draft ? 'OPEN' : state.toUpperCase(),
+        }),
+      );
+      const tracker = new Tracker(Object.assign(rest, { display }));
+      const expected = await tracker.listPullRequests([repo], branch);
+      expect(display).not.toHaveBeenCalled();
+      expect(expected.pullRequests[0]).toMatchObject({ state, checks });
+      f.paths.length = 0;
+      expect(await tracker.listPullRequests([repo], branch, 'display')).toEqual(
+        expected,
+      );
+      expect(f.paths).toEqual([]);
+      expect(display).toHaveBeenCalledOnce();
+    },
+  );
+  it('fork と別ブランチを除き、作り直しと閉じた PR が新しい順で残る', async () => {
+    const f = fakePulls({
+      [repo]: { prs: [rawPr(3), rawPr(1, { state: 'closed' })] },
+    });
+    const tracker = new Tracker(
+      Object.assign(f.gh, {
+        display: async () =>
+          response(
+            { ...node(5), headRepository: { nameWithOwner: 'fork/app' } },
+            { ...node(4), headRefName: 'else' },
+            node(3),
+            { ...node(1), state: 'CLOSED' },
+          ),
+      }),
+    );
+    const expected = await tracker.listPullRequests([repo], branch);
+    f.paths.length = 0;
+    expect(await tracker.listPullRequests([repo], branch, 'display')).toEqual(
+      expected,
+    );
+    expect(f.paths).toEqual([]);
+  });
+  it.each([
+    new Error('HTTP 503'),
+    { ...response(), errors: [{ message: 'oops' }] },
+    response({ ...node(1), title: null }),
+    response({ ...node(1), headRefOid: 'moved' }),
+    { data: { repository: { pullRequests: page([], true) } } },
+  ])('不完全な応答は REST、次回は再試行 %j', async (bad) => {
+    const f = fakePulls({ [repo]: { prs: [rawPr(1)] } });
+    const display = vi
+      .fn()
+      .mockResolvedValueOnce(bad)
+      .mockResolvedValue(response());
+    const tracker = new Tracker(Object.assign(f.gh, { display }));
+    expect(
+      (await tracker.listPullRequests([repo], branch, 'display')).pullRequests,
+    ).toHaveLength(1);
+    expect(
+      (await tracker.listPullRequests([repo], branch, 'display')).pullRequests,
+    ).toHaveLength(0);
+  });
+  it('権限の拒否だけ repo 別に覚え、REST も失敗したときだけ errors', async () => {
+    const f = fakePulls({ 'me/bad': new Error('offline') });
+    const display = vi.fn(async (r: string) =>
+      r === 'me/bad' ? { errors: [{ type: 'FORBIDDEN' }] } : response(node(1)),
+    );
+    const tracker = new Tracker(Object.assign(f.gh, { display }));
+    for (let i = 0; i < 2; i++) {
+      const result = await tracker.listPullRequests(
+        [repo, 'me/bad'],
+        branch,
+        'display',
+      );
+      expect(result.errors).toEqual(['me/bad: offline']);
+      expect(result.pullRequests).toHaveLength(1);
+    }
+    expect(display.mock.calls.map((c) => c[0])).toEqual([repo, 'me/bad', repo]);
+  });
+});
+
+it.each([
+  ['gh: Forbidden (HTTP 403)', 1],
+  ['gh: Bad credentials (HTTP 401)', 2],
+  ['gh: rate limit exceeded (HTTP 403)', 2],
+  ['gh: HTTP 503', 2],
+])('表示の拒否と一時エラーを区別する（%s）', async (message, count) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-display-'));
+  try {
+    const log = path.join(dir, 'queries');
+    fs.writeFileSync(
+      path.join(dir, 'gh'),
+      `#!/bin/sh
+if [ "$2" = graphql ]; then
+ echo query >> "$LOG"
+ echo "$MESSAGE" >&2
+ exit 1
+fi
+echo '[]'
+`,
+      { mode: 0o755 },
+    );
+    const tracker = new Tracker(
+      ghCli({ PATH: dir, LOG: log, MESSAGE: message }),
+    );
+    for (let i = 0; i < 2; i++)
+      expect(
+        await tracker.listPullRequests(['me/app'], 'twin/app-1', 'display'),
+      ).toEqual({ pullRequests: [], errors: [] });
+    expect(fs.readFileSync(log, 'utf8').trim().split('\n')).toHaveLength(count);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('まとめて読む応答が返らなければ、待ちきらずに REST で読む', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-display-'));
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'gh'),
+      `#!/bin/sh
+[ "$2" = graphql ] && exec sleep 20
+echo '[]'
+`,
+      { mode: 0o755 },
+    );
+    const tracker = new Tracker(ghCli({ PATH: dir }, 200));
+    const started = Date.now();
+    expect(
+      await tracker.listPullRequests(['me/app'], 'twin/app-1', 'display'),
+    ).toEqual({ pullRequests: [], errors: [] });
+    expect(Date.now() - started).toBeLessThan(4000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('checks だけ権限がないときも PR 本体は残し、none にする', async () => {
+  const f = fakePulls({ 'me/app': { prs: [rawPr(1)] } });
+  const rest: GhApi = async (m, p) => {
+    if (p.includes('/commits/')) throw new Error('denied');
+    return f.gh(m, p);
+  };
+  const tracker = new Tracker(
+    Object.assign(rest, {
+      display: async () => ({
+        errors: [
+          {
+            type: 'FORBIDDEN',
+            path: ['repository', 'pullRequests', 'nodes', 0, 'commits'],
+          },
+        ],
+      }),
+    }),
+  );
+  expect(
+    await tracker.listPullRequests(['me/app'], 'twin/app-1', 'display'),
+  ).toMatchObject({
+    pullRequests: [{ number: 1, checks: 'none' }],
+    errors: [],
+  });
+});

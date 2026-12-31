@@ -26,6 +26,13 @@ import {
   type TicketRef,
 } from './domain';
 import { augmentedPath } from './env';
+import {
+  type RawCheckRun,
+  checksOf,
+  combineChecks,
+  queryPulls,
+  displayPulls,
+} from './pull-display';
 import { redact } from './redact';
 
 /**
@@ -33,11 +40,13 @@ import { redact } from './redact';
  * gh は本人のアカウントでログイン済みであること。
  */
 
-export type GhApi = (
+export type GhApi = ((
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
-) => Promise<unknown>;
+) => Promise<unknown>) & {
+  display?: (repo: string, branch: string) => Promise<unknown>;
+};
 
 /** 相手に届く前の失敗（名前解決、接続、TLS）。届いていないので、書き込みでもやり直してよい */
 const NOT_SENT =
@@ -68,8 +77,11 @@ export function retryTransient(
 }
 
 /** 実際の gh を呼ぶ */
-export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
-  return retryTransient(
+export function ghCli(
+  env: NodeJS.ProcessEnv = process.env,
+  displayTimeoutMs?: number,
+): GhApi {
+  const rest = retryTransient(
     (method, path, body) =>
       new Promise((resolve, reject) => {
         const args = [
@@ -114,6 +126,10 @@ export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
         }
       }),
   );
+  return Object.assign(rest, {
+    display: (repo: string, branch: string) =>
+      queryPulls(env, repo, branch, displayTimeoutMs),
+  });
 }
 
 interface RawIssue {
@@ -172,45 +188,7 @@ export interface PullStatus {
   changedFiles: number;
 }
 
-interface RawCheckRun {
-  status: string;
-  conclusion: string | null;
-}
-
 const CLOSED_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
-
-const FAILED_CONCLUSIONS = [
-  'failure',
-  'cancelled',
-  'timed_out',
-  'action_required',
-  'startup_failure',
-];
-
-// 動かなかっただけのチェック（skipped、neutral）は、確かめた証拠にならない。draft の PR は CI が飛ばされがち
-const NOT_EVIDENCE = ['skipped', 'neutral'];
-
-function checksOf(allRuns: RawCheckRun[]): PullRequest['checks'] {
-  const runs = allRuns.filter(
-    (r) =>
-      !(r.status === 'completed' && NOT_EVIDENCE.includes(r.conclusion ?? '')),
-  );
-  if (!runs.length) return 'none';
-  if (runs.some((r) => FAILED_CONCLUSIONS.includes(r.conclusion ?? '')))
-    return 'failing';
-  if (runs.some((r) => r.status !== 'completed' || r.conclusion === 'stale'))
-    return 'pending';
-  return 'passing';
-}
-
-/** check-runs と従来の commit status をあわせる。失敗が 1 つでもあれば failing、次に pending */
-function combineChecks(
-  ...parts: PullRequest['checks'][]
-): PullRequest['checks'] {
-  for (const state of ['failing', 'pending', 'passing'] as const)
-    if (parts.includes(state)) return state;
-  return 'none';
-}
 
 function labelFields(
   raw: RawIssue['labels'],
@@ -276,6 +254,7 @@ export interface BranchPull {
 }
 
 export class Tracker {
+  private readonly deniedDisplay = new Set<string>();
   private labelsReady = new Map<
     string,
     { signature: string; pending: Promise<void> }
@@ -342,16 +321,32 @@ export class Tracker {
 
   /**
    * 作業ブランチを head にした PR（draft・マージ済み・クローズも含む）。
-   * 一覧の応答には additions などが無いので、1 件ずつ詳細を読む。
+   * 判定用は REST の一覧から 1 件ずつ詳細を読む。表示用だけ GraphQL でまとめて読む。
    * ある repo が読めなくても（権限が無いなど）他の repo の PR は返し、エラーは errors に残す
    */
   async listPullRequests(
     repos: string[],
     branch: string,
+    mode: 'rest' | 'display' = 'rest',
   ): Promise<{ pullRequests: PullRequest[]; errors: string[] }> {
     const results = await Promise.all(
       repos.map(async (repo) => {
         try {
+          if (
+            mode === 'display' &&
+            this.gh.display &&
+            !this.deniedDisplay.has(repo)
+          ) {
+            try {
+              const raw = await this.gh.display(repo, branch);
+              return {
+                pulls: displayPulls(raw, repo, branch, this.deniedDisplay),
+                error: undefined,
+              };
+            } catch {
+              // この repo だけ従来の読み方に戻し、両方失敗した場合は REST のエラーを返す。
+            }
+          }
           const owner = repo.split('/')[0];
           const listed = (await this.gh(
             'GET',
