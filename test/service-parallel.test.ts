@@ -208,7 +208,7 @@ describe('TwinService: 複数のチケットを同時に動かす', () => {
     }
   });
 
-  it('失敗を画面に知らせられなくても、枠を返して次を始める', async () => {
+  it('失敗を画面に知らせられなくても、理由をログに残し、枠を返して次を始める', async () => {
     const service = make();
     for (let n = 1; n <= 5; n++) await service.runTicket(ID(n), auth);
     const logged = vi.spyOn(console, 'error').mockReturnValue(undefined);
@@ -225,6 +225,9 @@ describe('TwinService: 複数のチケットを同時に動かす', () => {
       await vi.waitFor(() => expect(control.started).toContain(ID(5)));
       expect(states.at(-1)?.last[ID(4)]).toBe('failed');
       expect(logged).toHaveBeenCalledOnce();
+      expect((await service.runLog(ID(4))).at(-1)?.text).toBe(
+        '実行の準備に失敗',
+      );
     } finally {
       for (const spy of [logged, push, state]) spy.mockRestore();
     }

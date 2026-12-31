@@ -294,6 +294,7 @@ export class TwinService implements CoreRpc {
         const entry = this.reserve(key);
         entry.consultation = consultation;
         this.launch(ref, key, entry, auth);
+        if (this.runs.get(key) !== entry) continue;
         this.logInfo(
           key,
           '本人の返答が実行に渡っていないので、自動で続きを始めます',
@@ -707,21 +708,25 @@ export class TwinService implements CoreRpc {
       text: redact(error instanceof Error ? error.message : String(error)),
       at: new Date().toISOString(),
     };
-    // 画面に知らせられない、空き容量不足でログに書けない、のどちらでも、実行の枠は返す。
-    try {
-      this.hooks.onRunEvent(event);
-      this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
-        ticket: id,
-        event: 'error',
-        text: event.text,
-        at: event.at,
-      });
-    } catch (cause) {
-      console.error(
-        '[twin] 実行の失敗を記録に残せませんでした',
-        redact(String(cause)),
-      );
-    }
+    // 画面に知らせられない、空き容量不足でログに書けない、のどちらでも、もう片方には残し、実行の枠は返す。
+    for (const record of [
+      () => this.hooks.onRunEvent(event),
+      () =>
+        this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+          ticket: id,
+          event: 'error',
+          text: event.text,
+          at: event.at,
+        }),
+    ])
+      try {
+        record();
+      } catch (cause) {
+        console.error(
+          '[twin] 実行の失敗を記録に残せませんでした',
+          redact(String(cause)),
+        );
+      }
   }
 
   private execute(
