@@ -199,7 +199,7 @@ h3 {
 
 .nav-item,
 .tool-link,
-.new summary {
+.side .new summary {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -227,7 +227,7 @@ h3 {
 
 .nav-item:hover,
 .tool-link:hover,
-.new summary:hover {
+.side .new summary:hover {
   background: var(--step);
 }
 
@@ -270,11 +270,11 @@ h3 {
   padding-left: 33px;
 }
 
-.new summary {
+.side .new summary {
   list-style: none;
 }
 
-.new summary::-webkit-details-marker {
+.side .new summary::-webkit-details-marker {
   display: none;
 }
 
@@ -331,7 +331,7 @@ h3 {
 
   .nav-item,
   .tool-link,
-  .new summary {
+  .side .new summary {
     width: auto;
   }
 
@@ -644,6 +644,10 @@ input[type='radio'] {
 .row > .field {
   flex: 1;
   min-width: 0;
+}
+
+.new summary {
+  cursor: pointer;
 }
 
 .new[open] summary {
@@ -1887,7 +1891,8 @@ p.rt-repo-name {
 }
 
 .rt-foot .link {
-  margin-left: 8px;
+  display: block;
+  margin-top: 4px;
 }
 
 /* 種類の編集: 1 種類が 1 行（印・名前・定義の頭）。開くと入力が出る。線は 1px、角は 6px */
