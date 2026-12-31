@@ -4,7 +4,8 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
 import { TwinHome } from '../src/core/home';
-import { monthSpend, runTicket } from '../src/core/orchestrator';
+import { costStatus } from '../src/core/costs';
+import { runTicket } from '../src/core/orchestrator';
 import { PERSONAS, panelApplies, parsePanelOutput } from '../src/core/panel';
 import { escalationComment, type Escalation } from '../src/core/prompts';
 import { parseEscalation } from '../src/shared/escalation';
@@ -334,7 +335,7 @@ describe('相談の前の検討（R-28）', () => {
   it('検討の費用は role: panel で記録し、今月の使用額に数える', async () => {
     const { g, stage } = reviewerEscalates();
     const { agent } = splitAgent(stage.agent, panelOk());
-    const before = monthSpend(home);
+    const before = costStatus(home).spentThisMonthUsd;
     await runWith(g, agent);
     const panel = home
       .readJsonl<{ role: string; costUsd: number }>('runs.jsonl')
@@ -342,7 +343,9 @@ describe('相談の前の検討（R-28）', () => {
     expect(panel).toHaveLength(4);
     expect(panel.reduce((s, r) => s + r.costUsd, 0)).toBeCloseTo(0.08);
     const stageCost = 0.02;
-    expect(monthSpend(home) - before).toBeCloseTo(0.08 + stageCost);
+    expect(costStatus(home).spentThisMonthUsd - before).toBeCloseTo(
+      0.08 + stageCost,
+    );
   });
 
   it('取りまとめが勧めなければ、根拠の無いおすすめは付けない', async () => {

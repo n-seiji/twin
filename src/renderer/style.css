@@ -280,6 +280,11 @@ h3 {
 
 #overview {
   overflow-wrap: anywhere;
+  overflow-y: auto;
+}
+
+#overview [role='status'] {
+  display: block;
 }
 
 .budget {

@@ -11,10 +11,10 @@ import { Workspaces } from '../../src/core/workspace';
 /**
  * 本物の GitHub・ghq・hop・Agent SDK で、Issue 1 件を止まるところまで進める。
  * Issue にコメントとラベルが付き、ブランチと draft PR ができる。捨ててよい Issue で使う。
- *   TWIN_E2E=owner/repo#123 pnpm vitest run test/live/e2e.test.ts
+ *   TWIN_LIVE=1 TWIN_E2E=owner/repo#123 pnpm vitest run test/live/e2e.test.ts
  * TWIN_HOME は一時ディレクトリ（アプリの設定や記録には触れない）。認証はサブスクリプション。
  */
-const target = process.env.TWIN_E2E;
+const target = process.env.TWIN_LIVE && process.env.TWIN_E2E;
 
 describe.skipIf(!target)('本物の Issue を進める', () => {
   it(

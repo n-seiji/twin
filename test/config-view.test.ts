@@ -72,7 +72,8 @@ function setup() {
   return {
     pending,
     saveConfig,
-    sidebar,
+    sidebar: sidebar.children[0]!,
+    notice: sidebar.children[1]!,
     repos,
     save,
     status,
@@ -163,4 +164,37 @@ it('保存できないときも入力を残し、同じ内容でもう一度保�
   expect(h.saveConfig).toHaveBeenLastCalledWith(
     expect.objectContaining({ repos: ['demo/draft'] }),
   );
+});
+
+it('集計できないときはゼロと表示せず、復旧したら案内を消す', () => {
+  const h = setup();
+  h.update(
+    makeOverview({
+      spentThisMonthUsd: null,
+      costError: '読み取り権限を確認してください。',
+    }),
+  );
+  expect(h.sidebar.textContent).toContain('今月 集計不能');
+  expect(h.notice.textContent).toContain('読み取り権限');
+  h.update(makeOverview());
+  expect(h.sidebar.textContent).toContain('今月 $1.00');
+  expect(h.notice.textContent).not.toContain('読み取り権限');
+});
+
+it('費用の案内が同じなら再読み込みや金額の変化だけで読み上げ直さない', () => {
+  const h = setup();
+  const update = vi.fn();
+  let value = '';
+  Object.defineProperty(h.notice, 'textContent', {
+    get: () => value,
+    set: (text: string) => {
+      value = text;
+      update(text);
+    },
+  });
+  h.update(makeOverview());
+  const costWarning = '読めない行が 1 件あり、多めに数えています。';
+  h.update(makeOverview({ costWarning }));
+  h.update(makeOverview({ costWarning, spentThisMonthUsd: 3 }));
+  expect(update.mock.calls).toEqual([[costWarning]]);
 });

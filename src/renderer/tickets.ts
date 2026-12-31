@@ -1,6 +1,6 @@
 import { withPriority, type TicketPriority } from '../shared/priority';
 import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
-import { briefingOf } from './briefing';
+import { briefingOf, budgetMessage } from './briefing';
 import { closedPrOf } from './closed-pr';
 import { mountHome } from './home-view';
 import { answeredFor, isWaiting, needsOwner } from './home';
@@ -109,8 +109,7 @@ export function mountTickets(
   let tickets: Ticket[] = [];
   // 最初の読み込みが成功するまで、一覧は空。空の一覧から事実を言わないための印（読み込めなかったときは、最後に読めた一覧のまま）
   let ticketsLoaded = false;
-  /** 今月の費用が上限に達しているか。一覧と同じときに読み直す */
-  let budgetReached = false;
+  let budgetNote = '';
   const detailReq = latestWins();
   const listReq = latestWins();
   // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
@@ -412,10 +411,10 @@ export function mountTickets(
         },
       );
     }
-    const { repos, autonomy, claude } = o.config;
+    const { repos, autonomy } = o.config;
     newTask.setRepos(repos);
     newTask.setAutonomy(autonomy);
-    budgetReached = o.spentThisMonthUsd >= claude.monthly_budget_usd;
+    budgetNote = budgetMessage(o);
     if (!repos.length) {
       tickets = [];
       ticketsLoaded = true;
@@ -598,7 +597,7 @@ export function mountTickets(
         resume: (id) => resumeRun(id),
         counts: countsOf(tickets, listContext()),
         briefing: ticketsLoaded
-          ? briefingOf(tickets, listContext(), queue[0], budgetReached)
+          ? briefingOf(tickets, listContext(), queue[0], budgetNote)
           : undefined,
         showOwnerTurn,
         queue,

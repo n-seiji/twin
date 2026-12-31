@@ -291,7 +291,7 @@ export async function refineEscalation(i: PanelInput): Promise<Escalation> {
       i.log('error', '視点の検討が 1 つも返らなかったので、元の確認を出します');
       return i.escalation;
     }
-    // 視点の費用が runs.jsonl に入ったので、残りを読み直す
+    // 各視点で使った費用を引いて、取りまとめの予算を決める
     const { result, timedOut } = await call(
       synthesisPrompt(i.reason, i.ticket, i.escalation, views),
       SYNTHESIS_SYSTEM,

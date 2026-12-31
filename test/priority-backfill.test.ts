@@ -4,7 +4,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
 import { TwinHome } from '../src/core/home';
-import { monthSpend } from '../src/core/orchestrator';
+import { costStatus } from '../src/core/costs';
 import {
   BACKFILL_BODY_MAX_CHARS,
   BACKFILL_MAX_BUDGET_USD,
@@ -207,6 +207,26 @@ describe('PriorityBackfill', () => {
     },
   );
 
+  it('費用を保存できなくても優先度は残し、復旧したら別の課題を補完する', async () => {
+    const file = home.file('runs.jsonl');
+    const agent = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        fs.writeFileSync(file, '', { mode: 0o400 });
+        return reply([e(1)]);
+      })
+      .mockResolvedValueOnce(reply([e(2)]));
+    const { backfill } = make(agent);
+    await backfill.run([ticket(1)], criteria, auth);
+    expect(storedPriorities(home)['me/app#1']?.reason).toBe('理由1');
+    fs.chmodSync(file, 0o600);
+    await backfill.run([ticket(1), ticket(2)], criteria, auth);
+    expect(storedPriorities(home)['me/app#2']?.reason).toBe('理由2');
+    expect(agent).toHaveBeenCalledTimes(2);
+    expect(costStatus(home).spentThisMonthUsd).toBeCloseTo(0.14);
+    expect(home.readJsonl('runs.jsonl')).toHaveLength(2);
+  });
+
   it('保存を待つ間に課題が変わったら古い判断を使わず、この起動で二重に課金しない', async () => {
     const agent = vi.fn(async () => reply([e(1)]));
     const { backfill, advance } = make(agent);
@@ -294,7 +314,7 @@ describe('PriorityBackfill', () => {
       reason: '理由2',
     });
     expect(Object.keys(storedPriorities(home))).toHaveLength(3);
-    expect(monthSpend(home)).toBeCloseTo(0.07);
+    expect(costStatus(home).spentThisMonthUsd).toBeCloseTo(0.07);
     expect(onRecorded).toHaveBeenCalledTimes(1);
   });
 
@@ -338,7 +358,7 @@ describe('PriorityBackfill', () => {
     expect(
       logged().some((l) => l.event === 'error' && l.text.includes('boom')),
     ).toBe(true);
-    expect(monthSpend(home)).toBeCloseTo(0.01);
+    expect(costStatus(home).spentThisMonthUsd).toBeCloseTo(0.01);
 
     advance(BACKFILL_RETRY_PAUSE_MS - 1);
     await backfill.run([ticket(1)], criteria, auth);

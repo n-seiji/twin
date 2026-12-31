@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { AuthCredentials } from '../shared/types';
 import { runAgent, type AgentRunResult } from './agent';
 import type { TwinHome } from './home';
-import { monthSpend, type RunRecord } from './orchestrator';
+import { monthlyAllowance, recordCost } from './costs';
 
 /**
  * 道具を渡さない 1 回のモデル呼び出し（「分身に聞く」と「返答の振り分け」が使う）。
@@ -60,16 +60,10 @@ export function remainingBudget(
   /** 予算が尽きたときの、本人に見せる文の末尾（「…まで聞けません」など） */
   blockedWhen: string,
 ): number {
-  const limit = home.loadConfig().claude.monthly_budget_usd;
-  const remaining = limit - monthSpend(home, now);
-  if (remaining <= 0)
-    throw new Error(
-      `今月の予算（$${limit}）に達しています。設定で上限を変えるまで${blockedWhen}`,
-    );
-  return remaining;
+  const budget = monthlyAllowance(home, now, blockedWhen);
+  if (budget.error !== undefined) throw new Error(budget.error);
+  return budget.remaining;
 }
-
-export class ModelCostWriteError extends Error {}
 
 export interface ReadOnlyModelCall {
   home: TwinHome;
@@ -157,21 +151,13 @@ export async function runReadOnlyModel(
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 
-  try {
-    c.home.appendJsonl('runs.jsonl', {
-      ticket: c.role ?? 'chat',
-      role: c.role ?? 'chat',
-      ok: result.ok,
-      costUsd: result.costUsd,
-      turns: result.turns,
-      at: c.now().toISOString(),
-    } satisfies RunRecord);
-  } catch (error) {
-    if (c.role !== 'priority') throw error;
-    throw new ModelCostWriteError(
-      `費用を記録できないため、再起動まで優先度の補完を止めます（${error instanceof Error ? error.message : String(error)}）`,
-      { cause: error },
-    );
-  }
+  recordCost(c.home, {
+    ticket: c.role ?? 'chat',
+    role: c.role ?? 'chat',
+    ok: result.ok,
+    costUsd: result.costUsd,
+    turns: result.turns,
+    at: c.now().toISOString(),
+  });
   return { result, timedOut };
 }

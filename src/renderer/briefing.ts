@@ -1,5 +1,5 @@
 import type { ChatSegment } from '../shared/chat';
-import type { Ticket } from '../shared/types';
+import type { Overview, Ticket } from '../shared/types';
 import type { Consultation } from './consultation-queue';
 import { closedPrHeadline } from './closed-pr';
 import { stageLabel, stationName, stationNoun } from './home';
@@ -24,6 +24,25 @@ export const EMPTY_BRIEFING =
   'いま進めているものはありません。新しい課題を渡すか、ほかに聞きたいことを書いてください。';
 const BUDGET_REACHED =
   '今月の費用が上限に達しているので、分身は次の段階へ進めません。上限は「手順と任せ方」で変えられます。';
+
+export function budgetMessage({
+  spentThisMonthUsd,
+  config,
+  costError,
+  costWarning,
+}: Overview) {
+  if (costError)
+    return costWarning
+      ? costError + 'サイドバーで該当する行を確認してください。'
+      : costError;
+  if (spentThisMonthUsd === null)
+    return '費用を集計できません。サイドバーの案内を確認してください。';
+  if (spentThisMonthUsd >= config.claude.monthly_budget_usd)
+    return BUDGET_REACHED;
+  if (costWarning)
+    return '今月の費用には見積もりが含まれます。サイドバーで該当する行を確認してください。';
+  return '';
+}
 
 /** 番号を名前で言うのは、1 文につきこの件数まで。残りは「ほか N 件」 */
 const NAMED_MAX = 3;
@@ -177,7 +196,7 @@ export function briefingOf(
   tickets: readonly Ticket[],
   ctx: ListContext,
   head: Consultation | undefined,
-  budgetReached = false,
+  budgetNote = '',
 ): Briefing {
   const groups = buildTicketList(tickets, ctx);
   const ref = refOf(tickets);
@@ -185,7 +204,7 @@ export function briefingOf(
   const waiting = rowsOfGroup(groups, 'owner');
   const done = doneTodayRows(groups, ctx.now);
   const sentences = [
-    budgetReached ? [BUDGET_REACHED] : [],
+    budgetNote ? [budgetNote] : [],
     active.length ? activeSentence(active, ref, ctx) : [],
     ownerSentences(waiting, ref, ctx, head),
     stoppedSentence(stoppedRows(groups, ctx), ref, ctx),

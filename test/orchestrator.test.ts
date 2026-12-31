@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions } from '../src/core/agent';
 import { createDenialRecorder } from '../src/core/guard';
 import { TwinHome } from '../src/core/home';
@@ -551,6 +551,101 @@ describe('runTicket', () => {
     expect(await run(g.gh, agent)).toBe('budget');
     // 自分の費用（1 回 $0.01）で 2 回目に達する。別の実行の $3 は数えない
     expect(calls).toHaveLength(2);
+  });
+
+  it.each(['記録失敗', '月の上限'])(
+    '実行役の成果を残し、%sならレビュー前に止める',
+    async (kind) => {
+      const g = fakeGitHub();
+      g.issue.labels = ['twin', 'twin:kind/feature', 'twin:selection'].map(
+        (name) => ({ name }),
+      );
+      const { agent, calls } = scriptedAgent([
+        () => {
+          if (kind === '記録失敗')
+            fs.writeFileSync(home.file('runs.jsonl'), '', { mode: 0o400 });
+          return {
+            output: advance('保存する選択', { decision }),
+            costUsd: kind === '記録失敗' ? 0.01 : 100,
+          };
+        },
+        approve,
+      ]);
+      const status = await run(g.gh, agent);
+      expect(g.comments.some((c) => c.body.includes('保存する選択'))).toBe(
+        true,
+      );
+      expect(calls).toHaveLength(1);
+      expect(status).toBe(kind === '記録失敗' ? 'cost_record' : 'budget');
+    },
+  );
+  it('実行役の費用を引いた今月の残りをレビュアーに渡す', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = ['twin', 'twin:kind/feature', 'twin:selection'].map(
+      (name) => ({ name }),
+    );
+    const config = home.loadConfig();
+    home.saveConfig({
+      ...config,
+      claude: { ...config.claude, monthly_budget_usd: 1 },
+    });
+    const { agent, calls } = scriptedAgent([
+      () => ({ output: advance('選択', { decision }), costUsd: 0.8 }),
+      approve,
+    ]);
+    await run(g.gh, agent);
+    expect(calls[1]?.maxBudgetUsd).toBeCloseTo(0.2);
+  });
+  it('ディスク満杯でログも書けないときは成果と費用の停止理由を画面に残す', async () => {
+    const g = fakeGitHub();
+    const events: RunEvent[] = [];
+    const full = () => {
+      throw Object.assign(new Error('容量不足'), { code: 'ENOSPC' });
+    };
+    const { agent, calls } = scriptedAgent([
+      () => {
+        vi.spyOn(fs, 'writeFileSync').mockImplementation(full);
+        vi.spyOn(fs, 'appendFileSync').mockImplementation(full);
+        vi.spyOn(fs, 'statfsSync').mockReturnValue({
+          ...fs.statfsSync(home.dir),
+          bavail: 0,
+        });
+        return { output: advance('満杯でも残す成果') };
+      },
+    ]);
+    try {
+      expect(await run(g.gh, agent, events)).toBe('cost_record');
+      expect(calls).toHaveLength(1);
+      expect(g.comments.some((c) => c.body.includes('満杯でも残す成果'))).toBe(
+        true,
+      );
+      expect(events.some((e) => e.text.includes('空き容量'))).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+  it('費用を書けなくなっても段階の成果を残し、次の呼び出しを止める', async () => {
+    const g = fakeGitHub();
+    const events: RunEvent[] = [];
+    const file = home.file('runs.jsonl');
+    const { agent, calls } = scriptedAgent([
+      () => {
+        fs.writeFileSync(file, '', { mode: 0o400 });
+        return { output: advance('保存する成果') };
+      },
+      advance('次の段階'),
+    ]);
+    expect(await run(g.gh, agent, events)).toBe('cost_record');
+    expect(calls).toHaveLength(1);
+    expect(g.comments.some((c) => c.body.includes('保存する成果'))).toBe(true);
+    expect(events.some((e) => e.text.includes('書き込み権限'))).toBe(true);
+    fs.chmodSync(file, 0o600);
+    const next = scriptedAgent([advance('続き')]);
+    await run(g.gh, next.agent);
+    expect(home.readJsonl('runs.jsonl')[0]).toMatchObject({
+      costUsd: 0.01,
+      ok: true,
+    });
   });
 
   it('設定が途中で壊れたら、費用を残して次の段階の前に止まる', async () => {

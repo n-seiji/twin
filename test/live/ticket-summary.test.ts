@@ -10,7 +10,7 @@ import type { Ticket, TicketComment } from '../../src/shared/types';
 
 /**
  * 本物のモデルが、ステージの指示どおりに ticket_summary（話し言葉の 1〜2 文）を書くかを確かめる。1 回、数セントかかる。
- *   TWIN_LIVE_SUMMARY=1 pnpm vitest run test/live/ticket-summary.test.ts
+ *   TWIN_LIVE=1 TWIN_LIVE_SUMMARY=1 pnpm vitest run test/live/ticket-summary.test.ts
  * 道具は使わせない（構造化出力は道具の 1 つなので、道具なしでは動かない。経緯を文章で渡して、使わず答えるよう指示する）。認証はサブスクリプション
  */
 const ticket: Ticket = {
@@ -41,7 +41,7 @@ const comment = (id: number, body: string): TicketComment => ({
   thumbsDown: 0,
 });
 
-describe.skipIf(!process.env.TWIN_LIVE_SUMMARY)(
+describe.skipIf(!process.env.TWIN_LIVE || !process.env.TWIN_LIVE_SUMMARY)(
   'ticket_summary（本物のモデル）',
   () => {
     it('レビューのステージで、話し言葉の短い要約を書く', async () => {
