@@ -25,10 +25,13 @@ it('通知なしで相談の面を開閉しても購読を残さず、同じ欄�
   let pane: Pane | undefined;
   for (let i = 0; i < 20; i++) {
     const box = replyBox(flow, '返事を書く', 'pane');
-    const next = { consult: { dispose: box.dispose } } as Pane;
+    const next = { consult: { box } } as Pane;
     pane = replacePane(pane, next);
     expect(listeners.size).toBe(2);
     pane = replacePane(pane, { ...next });
+    expect(listeners.size).toBe(2);
+    // 相談の表示だけ作り直しても、同じ欄なら生かす
+    pane = replacePane(pane, { consult: { ...next.consult } } as Pane);
     expect(listeners.size).toBe(2);
     pane = replacePane(pane, undefined);
     expect(listeners.size).toBe(0);

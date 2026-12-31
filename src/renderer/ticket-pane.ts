@@ -228,7 +228,7 @@ export interface PaneArgs {
 
 /** 本人の返答待ちのときの、相談の表示（面の本文の中）と、文を打つ欄（面の下） */
 export interface PaneConsult {
-  dispose(): void;
+  box: ReturnType<typeof replyBox>;
   /** どの相談の答える欄か。同じなら、描き直しても同じ欄を使う */
   key: string;
   /** 文で答えるときの相談の鍵（reply-flow の ReplyTarget.key と同じ） */
@@ -255,8 +255,8 @@ export function replacePane(
   previous: Pane | undefined,
   next?: Pane,
 ): Pane | undefined {
-  if (previous?.consult && previous.consult !== next?.consult)
-    previous.consult.dispose();
+  if (previous?.consult && previous.consult.box !== next?.consult?.box)
+    previous.consult.box.dispose();
   return next;
 }
 
@@ -363,9 +363,9 @@ function consultSection(
   redraw();
   return {
     key,
+    box,
     targetKey: target?.key ?? ticketKey(t, escalation),
     node: el('section', { class: 'pane-consult' }, slot),
-    dispose: box.dispose,
     foot: el('div', { class: 'pane-foot' }, box.root),
     redraw,
   };
