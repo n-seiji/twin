@@ -526,9 +526,9 @@ describe('askTwin: 手順の変更の提案', () => {
     expect(calls[0]?.prompt).toContain(
       'バグ(bug): 課題(problem) → 共有(report) → 完了(done)',
     );
-    expect(reads.some((r) => r.startsWith('repos/me/app/branches/main'))).toBe(
-      true,
-    );
+    expect(reads.filter((r) => r.includes('/contents/'))).toEqual([
+      'repos/me/app/contents/WORKFLOW.md?ref=refs/heads/main',
+    ]);
   });
 
   it('手順を読めない repo は、材料に「読めなかった」と書き、提案を通さない', async () => {

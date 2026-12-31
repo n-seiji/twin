@@ -201,7 +201,7 @@ export async function askTwin(
     if (own(t) && events) runLogs.set(t.id, events);
   }
 
-  // 手順は、実行が読むのと同じ GitHub のベースブランチの WORKFLOW.md から。読めない repo があっても、答えは続ける
+  // 手順は、「手順と任せ方」と同じ方法で GitHub の WORKFLOW.md から読む。読めない repo があっても、答えは続ける
   const repoRoutes = await readRepoRoutes(
     tracker,
     config.repos,
