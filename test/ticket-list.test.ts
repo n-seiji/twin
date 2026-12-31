@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTicketListView } from '../src/renderer/ticket-list-view';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import {
   NOT_STARTED_TEXT,
@@ -314,5 +315,206 @@ describe('countsOf と barParts（ホームの上の帯）', () => {
       { id: 'active', text: '動いている 2 件' },
     ]);
     expect(barParts({ owner: 0, active: 0, doneToday: 0 })).toEqual([]);
+  });
+});
+
+describe('一覧を描き直したあとのキーボード操作', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const id = 'me/app#4';
+  const trigger = 'menu:' + id;
+  const resume = trigger + ':続きを進める';
+
+  // 窓が背面だと activeElement は残るが、:focus-visible は外れ、focusin も来ない。
+  function setup() {
+    const doc = { activeElement: undefined as Node | undefined };
+    const state = { foreground: true, keyboard: true, top: 20, disabled: '' };
+    const scroll = vi.fn();
+    class Node {
+      children: Node[] = [];
+      dataset = { focus: '' };
+      className = '';
+      classList = { toggle: vi.fn() };
+      listeners: Record<string, (e: { target: Node }) => void> = {};
+      top = state.top;
+      constructor(
+        readonly tag: string,
+        readonly text = '',
+      ) {}
+      get textContent(): string {
+        return this.text + this.children.map((c) => c.textContent).join('');
+      }
+      append(child: Node) {
+        this.children.push(child);
+      }
+      replaceChildren() {
+        this.children = [];
+        doc.activeElement = undefined;
+      }
+      setAttribute(key: string, value: string) {
+        if (key === 'data-focus') this.dataset.focus = value;
+      }
+      addEventListener(event: string, f: (e: { target: Node }) => void) {
+        this.listeners[event] = f;
+      }
+      getBoundingClientRect() {
+        return { top: this.top, bottom: this.top + 20 };
+      }
+      closest(selector: string) {
+        if (selector === '.tl-head')
+          return root
+            .querySelectorAll('div')
+            .find((c) => c.className === 'tl-head' && c.contains(this));
+        return { getBoundingClientRect: () => ({ top: 0, bottom: 100 }) };
+      }
+      matches(selector: string) {
+        return (
+          selector === ':focus-visible' &&
+          doc.activeElement === this &&
+          state.foreground &&
+          state.keyboard
+        );
+      }
+      contains(node: Node): boolean {
+        return node === this || this.children.some((c) => c.contains(node));
+      }
+      querySelectorAll(tag: string): Node[] {
+        return this.children.flatMap((c) => [
+          ...(c.tag === tag ? [c] : []),
+          ...c.querySelectorAll(tag),
+        ]);
+      }
+      querySelector(selector: string) {
+        if (selector === '.tl-menu')
+          return this.querySelectorAll('div').find(
+            (c) => c.className === 'tl-menu',
+          );
+        const key = selector.split('"')[1];
+        return this.querySelectorAll('button').find(
+          (c) =>
+            c.dataset.focus === key &&
+            !(selector.includes(':not(:disabled)') && state.disabled === key),
+        );
+      }
+      focus() {
+        if (this.dataset.focus === state.disabled) return;
+        doc.activeElement = this;
+        if (state.foreground) root.listeners.focusin?.({ target: this });
+      }
+      scrollIntoView(options: ScrollIntoViewOptions) {
+        scroll(this.className, options);
+      }
+    }
+    vi.stubGlobal('window', { innerHeight: 100 });
+    vi.stubGlobal('CSS', { escape: (key: string) => key });
+    vi.stubGlobal(
+      'document',
+      Object.assign(doc, {
+        hasFocus: () => state.foreground,
+        createElement: (tag: string) => new Node(tag),
+        createTextNode: (text: string) => new Node('#', text),
+        addEventListener: vi.fn(),
+      }),
+    );
+    const view = createTicketListView({
+      select: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+      refresh: vi.fn(),
+      liveLine: () => '',
+    });
+    const root = view.root as unknown as Node;
+    const render = (tickets = [t(4, 'implementation')], context = ctx()) =>
+      view.render({
+        groups: buildTicketList(tickets, context),
+        selected: undefined,
+      });
+    const button = (key: string) =>
+      root.querySelectorAll('button').find((b) => b.dataset.focus === key)!;
+    render();
+    button(trigger).listeners.click({ target: button(trigger) });
+    return {
+      render,
+      button,
+      state,
+      scroll,
+      keydown: () => {
+        state.keyboard = true;
+        root.listeners.keydown?.({ target: doc.activeElement! });
+      },
+      focused: () => doc.activeElement?.dataset.focus,
+    };
+  }
+
+  it.each([
+    '開く',
+    '続きを進める',
+    '完了にして閉じる',
+    'やらないで閉じる',
+    '任せるのをやめる',
+  ])('別の窓に移って 2 回更新されても同じチケットの「%s」に戻る', (label) => {
+    const { button, state, render, focused } = setup();
+    const key = trigger + ':' + label;
+    button(key).focus();
+    state.foreground = false;
+    render([t(3, 'implementation'), t(4, 'implementation')]);
+    render();
+    expect(focused()).toBe(key);
+  });
+
+  it('操作が無効になったら行の「…」に戻る', () => {
+    const { button, state, render, focused } = setup();
+    button(resume).focus();
+    state.disabled = resume;
+    render();
+    expect(focused()).toBe(trigger);
+  });
+
+  it('「続きを進める」が「止める」に替わったら行の「…」に戻る', () => {
+    const { button, render, focused } = setup();
+    button(resume).focus();
+    render(undefined, ctx({ running: id }));
+    expect(focused()).toBe(trigger);
+  });
+
+  it.each([true, false])(
+    '段階の矢印をマウスで押してから同じボタンでキーを使う（窓が前面 %s）',
+    (foreground) => {
+      const { button, state, keydown, render, focused } = setup();
+      const key = 'stages:' + id;
+      state.keyboard = false;
+      button(key).focus();
+      keydown();
+      state.foreground = foreground;
+      render();
+      expect(focused()).toBe(key);
+    },
+  );
+
+  it('マウスで押したときは輪を出さない', () => {
+    const { button, state, render, focused } = setup();
+    state.keyboard = false;
+    button(resume).focus();
+    render();
+    expect(focused()).toBeUndefined();
+  });
+
+  it('見えていた操作が枠外に動いたときだけ最寄りの端へ送る', () => {
+    const { button, state, render, scroll } = setup();
+    button(resume).focus();
+    render();
+    expect(scroll).not.toHaveBeenCalled();
+    state.top = 200;
+    render();
+    expect(scroll).toHaveBeenCalledWith('tl-head', { block: 'nearest' });
+    render();
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it('行が消えたら、同じ行が戻ってもメニューを開かない', () => {
+    const { button, render } = setup();
+    render([]);
+    render();
+    expect(button(resume)).toBeUndefined();
   });
 });
