@@ -14,7 +14,8 @@ vi.mock('../src/renderer/ticket-list-view', () => ({
     return { render: vi.fn() };
   },
 }));
-vi.mock('../src/renderer/ticket-pane', () => ({
+vi.mock('../src/renderer/ticket-pane', async (original) => ({
+  ...(await original<object>()),
   ticketPane: (args: PaneArgs) => ({
     root: Object.assign(new Box(), { args }),
     phase: args.phase,
@@ -26,7 +27,12 @@ vi.mock('../src/renderer/ticket-pane', () => ({
 vi.mock('../src/renderer/home-view', () => ({ mountHome: () => ({}) }));
 vi.mock('../src/renderer/pane-resize', () => ({ paneResizeHandle: vi.fn() }));
 vi.mock('../src/renderer/new-task-form', () => ({
-  newTaskForm: () => ({ setRepos: vi.fn(), setAutonomy: vi.fn() }),
+  newTaskForm: () => ({
+    setRepos: vi.fn(),
+    setAutonomy: vi.fn(),
+    keepSelection: (id: string | undefined, list: { id: string }[]) =>
+      !id || list.some((t) => t.id === id),
+  }),
 }));
 vi.mock('../src/renderer/review-wiring', () => ({
   createReviewWiring: () => ({
