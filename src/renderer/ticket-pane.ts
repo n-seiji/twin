@@ -228,6 +228,7 @@ export interface PaneArgs {
 
 /** 本人の返答待ちのときの、相談の表示（面の本文の中）と、文を打つ欄（面の下） */
 export interface PaneConsult {
+  dispose(): void;
   /** どの相談の答える欄か。同じなら、描き直しても同じ欄を使う */
   key: string;
   /** 文で答えるときの相談の鍵（reply-flow の ReplyTarget.key と同じ） */
@@ -247,6 +248,16 @@ export interface Pane {
   redrawActions: () => void;
   /** 実行の記録が増えたので、段階の記録を作り直す */
   redrawRecord: () => void;
+}
+
+/** 面を描き直しても、相談の欄を引き継ぐときは購読も録音も保つ。 */
+export function replacePane(
+  previous: Pane | undefined,
+  next?: Pane,
+): Pane | undefined {
+  if (previous?.consult && previous.consult !== next?.consult)
+    previous.consult.dispose();
+  return next;
 }
 
 /** どの相談の答える欄か。同じなら、描き直しても同じ欄を使う */
@@ -354,6 +365,7 @@ function consultSection(
     key,
     targetKey: target?.key ?? ticketKey(t, escalation),
     node: el('section', { class: 'pane-consult' }, slot),
+    dispose: box.dispose,
     foot: el('div', { class: 'pane-foot' }, box.root),
     redraw,
   };

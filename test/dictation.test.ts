@@ -417,3 +417,13 @@ describe('声の入力が終わったら、送れる状態に戻る', () => {
     expect(interpretReply).toHaveBeenCalledTimes(1);
   });
 });
+
+it('欄を捨てると、画面から外れる前でもマイクを手放して時間切れを取り消す', async () => {
+  const { dictation, cancel, stop } = setup();
+  await dictation.toggle();
+  dictation.dispose();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(dictation.state().phase).toBe('idle');
+  expect(vi.getTimerCount()).toBe(0);
+  expect(stop).not.toHaveBeenCalled();
+});

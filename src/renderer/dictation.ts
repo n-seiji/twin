@@ -118,6 +118,7 @@ export function createDictation(
 
   return {
     state: () => current,
+    dispose: () => drop('moved'),
     /** 欄が外れたか、別の相談になったかを確かめ、そうなら録音を捨てる（マイクを手放す） */
     check(): void {
       if (current.phase === 'idle' || current.phase === 'working') return;
