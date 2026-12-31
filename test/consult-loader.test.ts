@@ -25,6 +25,11 @@ const ticket = (n: number, updatedAt = 'v1'): Ticket =>
     updatedAt,
   }) as Ticket;
 
+const high = (n: number): Ticket => ({
+  ...ticket(n),
+  priority: { urgent: true, important: true, reason: '', by: 'owner', at: '' },
+});
+
 const comment = (headline: string): TicketComment => ({
   id: 1,
   author: 'me',
@@ -169,6 +174,54 @@ describe('createConsultLoader', () => {
 });
 
 describe('相談の先頭の確定', () => {
+  it('「あとで」にした相談は、優先度が高くても、答え済みに見える未読があれば先に出さない', async () => {
+    const urgent = high(1);
+    const other = ticket(2);
+    other.answeredConsultation = 9;
+    const { loader, reads } = load([urgent, other]);
+    const first = () =>
+      loader.homeQueue(
+        { ...EMPTY_MEMORY, deferred: [{ id: urgent.id, updatedAt: 'v1' }] },
+        () => false,
+      )?.[0];
+    reads[0]!(detail('急ぎ'));
+    await flush();
+    expect(first()).toBeUndefined();
+    reads[1]!(detail('新しい相談'));
+    await flush();
+    expect(first()?.id).toBe(other.id);
+  });
+  it('同じ優先度の相談が並んでいて、未読が残っていれば待つ', async () => {
+    const { first, reads } = load([high(1), high(2), ticket(3)]);
+    reads[0]!(detail('A'));
+    reads[1]!(detail('B'));
+    await flush();
+    expect(first()).toBeUndefined();
+    reads[2]!(detail('C'));
+    await flush();
+    expect(first()?.id).toBe('me/app#1');
+  });
+  it('他の全件より優先度が高く、まとまらない相談なら、未読が残ってもすぐ出す', async () => {
+    const urgent = high(3);
+    const { first, reads } = load([ticket(1), ticket(2), urgent]);
+    reads[0]!(detail('急ぎ'));
+    await flush();
+    expect(first()?.id).toBe(urgent.id);
+    reads[1]!(merge('closed'));
+    reads[2]!(merge('closed'));
+    await flush();
+    expect(first()?.id).toBe(urgent.id);
+  });
+  it('優先度が高くても、未読とまとまる可能性があれば待つ', async () => {
+    const urgent = high(1);
+    const { first, reads } = load([urgent, ticket(2)]);
+    reads[0]!(merge('closed'));
+    await flush();
+    expect(first()).toBeUndefined();
+    reads[1]!(merge('closed'));
+    await flush();
+    expect(first()?.tickets).toHaveLength(2);
+  });
   function load(ts: Ticket[]) {
     const notices: ((reason: string) => void)[] = [];
     const reads: ((d: TicketDetail) => void)[] = [];
