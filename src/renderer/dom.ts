@@ -100,7 +100,7 @@ export function focusByKey(root: HTMLElement, keys: string[]) {
     if (target) {
       // 「片付ける」を開いた直後は、開閉を記憶する toggle がまだ届かないことがある。
       const details = target.closest('details');
-      if (details) details.open = true;
+      if (details && target.tagName !== 'SUMMARY') details.open = true;
       target.focus({ preventScroll: true });
       return target;
     }

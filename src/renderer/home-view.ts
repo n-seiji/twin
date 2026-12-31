@@ -17,7 +17,8 @@ import {
   type ConsultDeps,
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
-import { clear, el, focusByKey, trackKeyboardFocus } from './dom';
+import { clear, el } from './dom';
+import { trackHomeFocus } from './home-focus';
 import { chatScrollTarget, repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
 import { replyBox, type ReplyScope } from './reply-box';
@@ -229,7 +230,7 @@ export function mountHome(
   const col = el('div', { class: 'conv-col' });
   const scroll = el('div', { class: 'conv-scroll' }, col);
   const position = chatScroll(scroll);
-  const keyboardFocus = trackKeyboardFocus(col);
+  const prepareFocus = trackHomeFocus(col);
   const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
   const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
   // 件数の帯と同じく、会話のスクロールの外に固定する（履歴が長くても、いつも見える）。読み上げの対象にはしない（帯が role="status" で、同じ件数を読む）
@@ -322,17 +323,13 @@ export function mountHome(
     const top = scroll.scrollTop;
     const end = entries.at(-1);
     const key = target?.key;
-    const focused = keyboardFocus()?.dataset.focus;
-    if (shown && current) {
-      for (const button of shown.querySelectorAll('button')) {
-        button.dataset.focus = JSON.stringify([
-          key ?? current.id,
-          current.closed,
-          button.dataset.focus ?? button.className,
-          button.textContent,
-        ]);
-      }
-    }
+    const restore = prepareFocus(
+      shown,
+      current?.id,
+      key,
+      !!current?.closed,
+      top,
+    );
     const destination = chatScrollTarget({
       newConsult: !!shown && (key !== last.key || change === 'history'),
       newEntry: end !== last.end && change !== 'history',
@@ -348,7 +345,7 @@ export function mountHome(
       chatPreview(flow),
       workingRows(args, !!shown),
     );
-    if (focused) focusByKey(col, [focused]);
+    const restoredTop = restore();
     box.update({
       scope: scopeOf(current, target),
       later:
@@ -357,7 +354,8 @@ export function mountHome(
           : undefined,
       examples: examplesOf(args.stopped),
     });
-    if (destination === 'bottom') followBottom(scroll);
+    if (restoredTop !== undefined) scroll.scrollTop = restoredTop;
+    else if (destination === 'bottom') followBottom(scroll);
     else if (destination === 'consult' && shown)
       scroll.scrollTop = Math.max(0, shown.offsetTop - 8);
     else scroll.scrollTop = top;

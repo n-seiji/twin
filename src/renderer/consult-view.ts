@@ -543,7 +543,7 @@ function quietTidy(c: Consultation, deps: ConsultDeps): HTMLElement | null {
     c.id,
     false,
     { class: 'cv-tidy' },
-    el('summary', { class: 'muted' }, '片付ける'),
+    el('summary', { class: 'muted', 'data-focus': 'tidy' }, '片付ける'),
     el(
       'div',
       { class: 'cv-tidy-row' },
@@ -652,6 +652,7 @@ function bundleList(
     ...c.tickets.map((t, i) => {
       const box = el('input', {
         type: 'checkbox',
+        'data-focus': 'answer-check:' + t.id,
         'aria-label': `#${t.number} にも答える`,
         checked: !view.unchecked.has(t.id),
         onchange: (e: Event) => {
@@ -870,6 +871,7 @@ function closedView(
                 { class: 'consult-check' },
                 el('input', {
                   type: 'checkbox',
+                  'data-focus': 'tidy-check:' + t.id,
                   'aria-label': `#${t.number} も片付ける`,
                   checked: !view.unchecked.has(t.id),
                   onchange: (e: Event) => {
