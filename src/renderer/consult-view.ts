@@ -78,6 +78,8 @@ import { track } from './track-view';
 export type { ConsultDetail };
 
 export interface ConsultDeps {
+  /** 外したチケットの ID と、外した時点の確認コメント ID。確認が変われば効かないので、古い印は消さなくてよい */
+  unchecked: Map<string, number>;
   detailOf: (t: Ticket) => ConsultDetail | undefined;
   /** 中身を読む前の、見出し */
   headlineOf: (t: Ticket) => string | undefined;
@@ -105,16 +107,10 @@ export interface ConsultDeps {
 }
 
 // 描き直しで消さないよう、画面を開いているあいだだけ、ここに持つ。
-// 相談ごとの状態（外したチェック）は、いま出している相談のものだけ。相談のチケットが変われば（入れ替わる、更新される）捨てる
 interface ConsultState {
-  key: string;
-  unchecked: Set<string>;
+  selected: Ticket[];
+  left: Ticket[];
 }
-let state: ConsultState = { key: '', unchecked: new Set() };
-const stateOf = (key: string): ConsultState => {
-  if (state.key !== key) state = { key, unchecked: new Set() };
-  return state;
-};
 let applying: ApplyProgress[] | undefined;
 let applyingVerb: ApplyVerb = 'answer';
 /** さっきの答えの結果の文と、その答えに含まれていたチケット */
@@ -426,16 +422,14 @@ function applyAll(
 ): void {
   // 送っている最中（数秒）に、もう一度押されても、2 回目は送らない
   if (applying) return;
-  const left = c.tickets.filter((t) => view.unchecked.has(t.id));
+  const { selected, left } = view;
+  if (!selected.length) return;
   if (left.length) deps.leaveOut(left);
   report = undefined;
-  const items = c.tickets
-    .filter((t) => !view.unchecked.has(t.id))
-    .map((t) => ({ ticket: t, send: send(t) }));
+  const items = selected.map((t) => ({ ticket: t, send: send(t) }));
   const ticketIds = new Set(items.map((i) => i.ticket.id));
   applyingVerb = verb;
   applying = items.map((i) => ({ ticket: i.ticket, state: 'waiting' }));
-  state = { key: '', unchecked: new Set() };
   deps.redraw();
   void applyInOrder(items, (p) => {
     applying = p;
@@ -484,9 +478,16 @@ function tidyWith(
   action: TidyAction,
   view: ConsultState,
 ): void {
-  const n = c.tickets.filter((t) => !view.unchecked.has(t.id)).length;
+  const n = view.selected.length;
   if (!n || applying) return;
-  if (!window.confirm(n > 1 ? action.confirmMany(n) : action.confirm)) return;
+  if (
+    !window.confirm(
+      c.tickets.length > 1
+        ? `${action.confirmMany(n)}\n対象: ${view.selected.map((t) => `${repoName(t.repo)}#${t.number}`).join('、')}`
+        : action.confirm,
+    )
+  )
+    return;
   applyAll(c, deps, view, 'tidy', (t) => async () => {
     const read = deps.detailOf(t);
     if (!read)
@@ -510,7 +511,7 @@ function tidyAnswers(
   deps: ConsultDeps,
   view: ConsultState,
 ): HTMLElement {
-  const n = c.tickets.filter((t) => !view.unchecked.has(t.id)).length;
+  const n = view.selected.length;
   const busy = deps.flow.state().phase.kind !== 'idle' || isApplying();
   return el(
     'div',
@@ -566,7 +567,7 @@ function confirmButtons(
   buttons: Escalation['options'],
   view: ConsultState,
 ): HTMLElement[] {
-  const n = c.tickets.filter((t) => !view.unchecked.has(t.id)).length;
+  const n = view.selected.length;
   const count = c.tickets.length > 1 ? `（${n} 件）` : '';
   // 前の答えを送っているあいだ（数秒）は、押しても送らない（answerWith）。押せる見た目のまま黙って何もしない、にしない
   const busy = deps.flow.state().phase.kind !== 'idle' || isApplying();
@@ -639,6 +640,26 @@ function gateBody(
   ];
 }
 
+function checkBox(
+  t: Ticket,
+  detail: ConsultDetail | undefined,
+  view: ConsultState,
+  deps: ConsultDeps,
+  kind: 'answer' | 'tidy',
+): HTMLElement {
+  return el('input', {
+    type: 'checkbox',
+    'data-focus': kind + '-check:' + t.id,
+    'aria-label': `#${t.number} ${kind === 'answer' ? 'にも答える' : 'も片付ける'}`,
+    checked: view.selected.includes(t),
+    onchange: (e: Event) => {
+      if ((e.target as HTMLInputElement).checked) deps.unchecked.delete(t.id);
+      else if (detail) deps.unchecked.set(t.id, detail.escalation.id);
+      deps.redraw();
+    },
+  });
+}
+
 function bundleList(
   c: Consultation,
   deps: ConsultDeps,
@@ -650,18 +671,7 @@ function bundleList(
     'ul',
     { class: 'consult-tickets' },
     ...c.tickets.map((t, i) => {
-      const box = el('input', {
-        type: 'checkbox',
-        'data-focus': 'answer-check:' + t.id,
-        'aria-label': `#${t.number} にも答える`,
-        checked: !view.unchecked.has(t.id),
-        onchange: (e: Event) => {
-          if ((e.target as HTMLInputElement).checked)
-            view.unchecked.delete(t.id);
-          else view.unchecked.add(t.id);
-          deps.redraw();
-        },
-      });
+      const box = checkBox(t, details[i], view, deps, 'answer');
       return ticketLine(
         t,
         el('label', { class: 'consult-check' }, box),
@@ -687,6 +697,7 @@ function splitButton(c: Consultation, deps: ConsultDeps): HTMLElement {
         type: 'button',
         class: 'link',
         onclick: () => {
+          for (const t of c.tickets) deps.unchecked.delete(t.id);
           deps.leaveOut(c.tickets);
           deps.redraw();
         },
@@ -869,18 +880,7 @@ function closedView(
               el(
                 'label',
                 { class: 'consult-check' },
-                el('input', {
-                  type: 'checkbox',
-                  'data-focus': 'tidy-check:' + t.id,
-                  'aria-label': `#${t.number} も片付ける`,
-                  checked: !view.unchecked.has(t.id),
-                  onchange: (e: Event) => {
-                    if ((e.target as HTMLInputElement).checked)
-                      view.unchecked.delete(t.id);
-                    else view.unchecked.add(t.id);
-                    deps.redraw();
-                  },
-                }),
+                checkBox(t, details[i], view, deps, 'tidy'),
               ),
               lineNotes(facts[i], {
                 bundle: true,
@@ -905,7 +905,18 @@ export function consultationView(
   if (!c) return null;
   const details = c.tickets.map((t) => deps.detailOf(t));
   const first = details[0];
-  const view = stateOf(replyTarget(c, deps)?.key ?? c.id);
+  // 表示した件数と、確認・読み直しの後に送る相手を揃える。単独の間は印を使わない。
+  const view: ConsultState = { selected: [], left: [] };
+  c.tickets.forEach((t, i) => {
+    const omitted = deps.unchecked.get(t.id);
+    if (
+      c.tickets.length > 1 &&
+      omitted !== undefined &&
+      omitted === details[i]?.escalation.id
+    )
+      view.left.push(t);
+    else view.selected.push(t);
+  });
   if (c.closed) return closedView(c, deps, details, view);
   const { options, hidden } = offeredOptions(
     first?.parsed.options ?? [],

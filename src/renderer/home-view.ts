@@ -329,6 +329,15 @@ export function mountHome(
       key,
       !!current?.closed,
       top,
+      (id) => {
+        // 未読の課題は、まとまりが確定するまで単独で並ぶ。
+        const ticket = args.queue.find((c) => c.id === id)?.tickets[0];
+        return (
+          !!ticket &&
+          !args.consult.detailOf(ticket) &&
+          !args.consult.errorOf(ticket)
+        );
+      },
     );
     const destination = chatScrollTarget({
       newConsult: !!shown && (key !== last.key || change === 'history'),

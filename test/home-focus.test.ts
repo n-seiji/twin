@@ -26,7 +26,7 @@ function setup() {
           ? tagName === 'SUMMARY'
             ? details
             : null
-          : key === 'ticket'
+          : key === 'ticket' || key.startsWith('tidy-check:')
             ? button
             : null,
       matches: () => keyboard,
@@ -46,7 +46,13 @@ function setup() {
         : null,
   };
   const prepare = trackHomeFocus(root as unknown as HTMLElement);
-  function render(key: string, comment?: number, tag = 'BUTTON') {
+  function render(
+    key: string,
+    comment?: number | string,
+    tag = 'BUTTON',
+    id = 'me/app#1',
+    reading: string[] = [],
+  ) {
     const next = control(key, tag);
     const card =
       comment !== undefined
@@ -54,10 +60,18 @@ function setup() {
         : undefined;
     const restore = prepare(
       card,
-      'me/app#1',
-      comment ? 'me/app#1@' + comment : undefined,
+      id,
+      typeof comment === 'string'
+        ? comment
+        : comment
+          ? id
+              .split(' ')
+              .map((x) => x + '@' + comment)
+              .join(' ')
+          : undefined,
       false,
       20,
+      (ticket) => reading.includes(ticket),
     );
     if (doc.activeElement === current) doc.activeElement = body;
     current = next;
@@ -134,4 +148,32 @@ it('読み込み中に入力欄に移った人からフォーカスを奪わな�
   // 実際の入力欄は列の外。再描画中に取り外すのは列の中身だけ。
   expect(render('ticket', 12).position).toBeUndefined();
   expect(doc.activeElement).toBe(field);
+});
+it.each(['BUTTON', 'INPUT'])(
+  'まとめた相談が読み直し中だけ分かれても同じ項目へ戻す %s',
+  (tag) => {
+    const { doc, render } = setup();
+    const pair = 'me/app#1 me/app#2';
+    render('ticket', 12, tag, pair).node.focus();
+    render('other', 12, tag, 'me/app#1', ['me/app#2']);
+    render('other', 12, tag, 'me/app#1', ['me/app#2']);
+    const restored = render('ticket', 12, tag, pair);
+    expect(doc.activeElement).toBe(restored.node);
+    expect(restored.position).toBe(20);
+    render('other', 12, tag, 'me/app#1', ['me/app#2']);
+    render('ticket', 13, tag, pair);
+    expect(doc.activeElement).toBe(doc.body);
+  },
+);
+it('別の課題だけ確認が変わっても同じチェック欄には戻る', () => {
+  const { doc, render } = setup();
+  const pair = 'me/app#1 me/app#2';
+  const check = (key: string) =>
+    render('tidy-check:me/app#1', key, 'INPUT', pair);
+  check('me/app#1@12 me/app#2@13').node.focus();
+  render('other', 12, 'BUTTON', 'me/app#1', ['me/app#2']);
+  const same = check('me/app#2@14 me/app#1@12');
+  expect(doc.activeElement).toBe(same.node);
+  check('me/app#2@14 me/app#1@15');
+  expect(doc.activeElement).toBe(doc.body);
 });

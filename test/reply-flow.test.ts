@@ -394,6 +394,19 @@ describe('まとめた相談', () => {
     expect(api.sendTypedReply).not.toHaveBeenCalled();
   });
 
+  it('方針を打ったときもまとめて送らない', async () => {
+    const { api, flow, lines } = setup({
+      kind: 'direction',
+      interpretationId: 'id-d',
+      understood: '直す',
+    });
+    await flow.submit('直して', bundle, HOME);
+    expect(api.cancelTypedReply).toHaveBeenCalledWith('me/app#1', 'id-d');
+    expect(lines().at(-1)).toBe(`assistant:${BUNDLE_LINE}`);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(api.sendTypedReply).not.toHaveBeenCalled();
+  });
+
   it('later は、まとめた相談でも使える', async () => {
     const { host, flow } = setup({ kind: 'later', understood: 'あとにします' });
     await flow.submit('あとで', bundle, HOME);

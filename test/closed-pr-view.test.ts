@@ -107,6 +107,7 @@ const tick = async () => {
 beforeEach(() => {
   vi.useFakeTimers();
   api = {
+    answerTicket: vi.fn(async () => ({})),
     closeTicket: vi.fn(async () => ({})),
     releaseTicket: vi.fn(async () => ({})),
     getTicket: vi.fn(),
@@ -159,6 +160,7 @@ const setup = async (prState: () => string, ids = [13]) => {
     { isShown: () => true, later() {}, reload() {}, answered: vi.fn() },
   );
   const deps = {
+    unchecked: new Map<string, number>(),
     detailOf: loader.detailOf,
     headlineOf: () => undefined,
     reasonOf: () => 'merge',
@@ -180,21 +182,101 @@ const setup = async (prState: () => string, ids = [13]) => {
     flow,
     openReview() {},
   } as never as cv.ConsultDeps;
-  const c = () =>
+  const c = (subset = tickets) =>
     ({
       id: t.id,
-      tickets,
+      tickets: subset,
       group: 'merge',
       closed: closedPrOf('merge', loader.detailOf(t)) !== undefined,
       why: '',
       deferred: false,
     }) as never;
-  const view = () =>
-    cv.consultationView(c(), deps, { tidy: true }) as never as N;
-  return { deps, forget, view, flow, loader, t };
+  const view = (subset = tickets) =>
+    cv.consultationView(c(subset), deps, { tidy: true }) as never as N;
+  return { tickets, deps, forget, view, flow, loader, t };
 };
 const btn = (v: N, s: string) =>
   v.all((n) => n.tag === 'button' && n.textContent.includes(s))[0]!;
+
+const boxes = (v: N) => v.all((n) => n.attrs.type === 'checkbox');
+const exclude = (v: N) =>
+  boxes(v)[1]!.ls.change!({ target: { checked: false } });
+const update = async (h: Awaited<ReturnType<typeof setup>>, index: number) => {
+  const ticket = h.tickets[index]!;
+  api.getTicket.mockResolvedValueOnce({
+    ticket,
+    comments: [{ ...(esc as object), id: 99 }],
+    pullRequests: [pr(14, 'closed')],
+  });
+  h.loader.forget(ticket);
+  h.loader.loadDetails();
+  await tick();
+};
+
+it('単独では片付けられ、戻って別の確認が変わっても外した課題は片付けない', async () => {
+  const h = await setup(() => 'closed', [13, 15, 16]);
+  exclude(h.view());
+  expect(
+    btn(h.view([h.tickets[1]!]), '完了にして').attrs.disabled,
+  ).toBeUndefined();
+  expect(boxes(h.view())[1]!.attrs.checked).toBeUndefined();
+  await update(h, 0);
+  const v = h.view();
+  expect(boxes(v)[1]!.attrs.checked).toBeUndefined();
+  const confirm = vi.spyOn(window, 'confirm').mockImplementation(() => {
+    h.view([...h.tickets, tk(17)]);
+    return true;
+  });
+  btn(v, '完了にして閉じる（2 件）').click();
+  await tick();
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2 件'));
+  expect(api.closeTicket.mock.calls.map(([id]: [string]) => id)).toEqual([
+    'me/app#13',
+    'me/app#16',
+  ]);
+});
+
+it('残りを片付けたあとに別の相談とまとまり直しても、外した課題は片付けない', async () => {
+  const h = await setup(() => 'closed', [13, 15, 16]);
+  exclude(h.view());
+  api.closeTicket.mockImplementation(async (id: string) => {
+    if (id === 'me/app#16') throw new Error('offline');
+    return {};
+  });
+  btn(h.view(), '完了にして閉じる（2 件）').click();
+  await tick();
+  api.closeTicket.mockReset().mockResolvedValue({});
+  const again = h.view([h.tickets[2]!, h.tickets[1]!]);
+  expect(boxes(again)[1]!.attrs.checked).toBeUndefined();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  btn(again, '完了にして閉じる（1 件）').click();
+  await tick();
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/対象: app#16$/));
+  expect(api.closeTicket.mock.calls.map(([id]: [string]) => id)).toEqual([
+    'me/app#16',
+  ]);
+});
+
+it('自身の確認が新しくなったときと明示的に分けたときはチェックが戻る', async () => {
+  const h = await setup(() => 'closed', [13, 15]);
+  exclude(h.view());
+  await update(h, 1);
+  expect(boxes(h.view())[1]!.attrs.checked).toBeDefined();
+  exclude(h.view());
+  btn(h.view(), '1 件ずつ答える').click();
+  expect(boxes(h.view())[1]!.attrs.checked).toBeDefined();
+});
+
+it('外した課題にも読み直し中に加わった課題にも返答しない', async () => {
+  const h = await setup(() => 'open', [13, 15]);
+  exclude(h.view());
+  btn(h.view(), 'マージする（1 件）').click();
+  h.view([...h.tickets, tk(17)]);
+  await tick();
+  expect(api.answerTicket.mock.calls.map(([id]: [string]) => id)).toEqual([
+    'me/app#13',
+  ]);
+});
 
 it('再オープンで片付けを断ったら、読み直しの記憶を捨てて、次は開いた PR のマージ確認として出る', async () => {
   let st = 'closed';

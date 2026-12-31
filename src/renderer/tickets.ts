@@ -288,6 +288,7 @@ export function mountTickets(
     setKind: (id, kind) => window.twin.setTicketKind(id, kind),
   });
   const consultDeps: ConsultDeps = {
+    unchecked: new Map(),
     actions,
     detailOf,
     headlineOf: (t) => askOf(t)?.headline || undefined,
