@@ -157,7 +157,7 @@ export function replyBox(
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229)
       return;
     e.preventDefault();
-    void submit();
+    if (!e.repeat) void submit();
   });
   later.addEventListener('click', () => postpone?.());
 

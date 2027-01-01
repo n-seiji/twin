@@ -86,7 +86,7 @@ function setup(
     agentFn?: (o: AgentRunOptions) => Promise<AgentRunResult>;
   } = {},
 ) {
-  const body = opts.body ?? MERGE_BODY;
+  let body = opts.body ?? MERGE_BODY;
   const writes: string[] = [];
   const bodies: unknown[] = [];
   const labels = [
@@ -182,7 +182,16 @@ function setup(
     { onRunEvent: () => {}, onRunState: () => {} },
     { tracker: new Tracker(gh), workspaces: {} as Workspaces, agent },
   );
-  return { service, home, calls, writes, bodies };
+  return {
+    service,
+    home,
+    calls,
+    writes,
+    bodies,
+    editBody(next: string) {
+      body = next;
+    },
+  };
 }
 
 const interpretRaw = (
@@ -220,6 +229,7 @@ describe('interpretReply: 答え', () => {
       consultationId: 10,
       option: 3,
       optionLabel: 'マージしないで終える',
+      consequence: 'PR は開いたままです',
       text: '3. マージしないで終える\nマージはせず、終わりにして',
       understood: '3（マージしないで終える）として受け取りました',
     });
@@ -242,9 +252,31 @@ describe('interpretReply: 答え', () => {
       interpretationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       option: 3,
       optionLabel: 'マージしないで終える',
+      consequence: 'PR は開いたままです',
       understood: '3（マージしないで終える）として受け取りました',
     });
     expect(JSON.stringify(r)).not.toContain('終わりにして');
+  });
+
+  it('選ぶとだけが変わった場合も送る直前に止める', async () => {
+    const s = setup();
+    const r = await interpretRaw(s, '3');
+    if (r.kind !== 'answer') throw new Error('answer のはず');
+    s.editBody(MERGE_BODY.replace('PR は開いたままです', '別の説明'));
+    await expect(
+      s.service.sendTypedReply(ID, r.interpretationId, auth),
+    ).rejects.toThrow(/読み直/);
+    expect(s.writes).toEqual([]);
+  });
+
+  it('番号で選ぶときは 200 文字より後ろまで照合できる', async () => {
+    const text = '案'.repeat(201) + '末尾';
+    const s = setup({ body: AGENT_BODY('agent', [text, '別案']) });
+    expect(await interpretRaw(s, '1')).toMatchObject({
+      kind: 'answer',
+      optionLabel: text,
+    });
+    expect(s.calls).toEqual([]);
   });
 
   it('番号だけの文には、補足を付けない', async () => {

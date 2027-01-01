@@ -37,3 +37,37 @@ it('通知なしで相談の面を開閉しても購読を残さず、同じ欄�
     expect(listeners.size).toBe(0);
   }
 });
+
+it('書く行から移った後の Enter リピートは改行も送信もしない', () => {
+  const events = new Map<string, (event: object) => void>();
+  const input = {
+    value: '途中',
+    append() {},
+    setAttribute() {},
+    addEventListener(k: string, f: (e: object) => void) {
+      events.set(k, f);
+    },
+  };
+  vi.stubGlobal('document', {
+    createElement: (tag: string) =>
+      tag === 'textarea'
+        ? input
+        : { append() {}, setAttribute() {}, addEventListener() {} },
+    createTextNode: (text: string) => text,
+  });
+  const submit = vi.fn();
+  const flow = {
+    state: () => ({ phase: { kind: 'idle' } }),
+    subscribe: () => () => {},
+    submit,
+  } as unknown as ReplyFlow;
+  const box = replyBox(flow, '返事', 'home');
+  const preventDefault = vi.fn();
+  const enter = events.get('keydown')!;
+  enter({ key: 'Enter', repeat: true, preventDefault });
+  expect(preventDefault).toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+  enter({ key: 'Enter', repeat: false, preventDefault });
+  expect(submit).toHaveBeenCalledWith('途中', undefined, { place: 'home' });
+  box.dispose();
+});

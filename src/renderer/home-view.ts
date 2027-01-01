@@ -322,7 +322,11 @@ export function mountHome(
       ? applyingView()
       : loading
         ? el('p', { class: 'muted' }, '相談を読み込んでいます…')
-        : consultationView(current, args.consult, { tidy: true });
+        : consultationView(current, args.consult, {
+            tidy: true,
+            place: 'home',
+            box,
+          });
     const top = scroll.scrollTop;
     const end = entries.at(-1);
     const key = target?.key;

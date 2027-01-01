@@ -30,7 +30,14 @@ import {
   entryViews,
   type ConversationDeps,
 } from './conversation-view';
-import { clear, el, errorText, rememberedDetails, type OpenState } from './dom';
+import {
+  focusByKey,
+  clear,
+  el,
+  errorText,
+  rememberedDetails,
+  type OpenState,
+} from './dom';
 import { answeredFor, stationName } from './home';
 import { currentMark, markEl, stageMarks } from './stage-mark';
 import { TIDY_ACTIONS, canTidy, type TicketActions } from './ticket-tidy';
@@ -267,6 +274,7 @@ const consultKeyOf = (detail: TicketDetail): string =>
   JSON.stringify([
     detail.ticket.id,
     currentEscalation(detail.comments)?.id,
+    currentEscalation(detail.comments)?.body,
     detail.permit,
     detail.operations,
     detail.pullRequests,
@@ -290,6 +298,7 @@ function readConsult(detail: TicketDetail, escalation: TicketComment) {
  * 相談の後ろには、この相談の動きだけを出す
  */
 function paneConsultNodes(
+  box: PaneConsult['box'],
   c: Consultation,
   deps: ConsultDeps,
   target: ReturnType<typeof replyTarget>,
@@ -303,7 +312,9 @@ function paneConsultNodes(
   const ticket = c.tickets[0]!;
   return [
     reportNotice(redraw, ticket.id),
-    isApplyingTicket(ticket.id) ? applyingView() : consultationView(c, deps),
+    isApplyingTicket(ticket.id)
+      ? applyingView()
+      : consultationView(c, deps, { place: 'pane', box }),
     ...entryViews(entries.slice(at), conversation),
     target ? chatPreview(deps.flow, target.key) : null,
   ];
@@ -354,7 +365,16 @@ function consultSection(
       phase.kind === 'busy' &&
       phase.place === 'pane' &&
       phase.key === target?.key;
-    clear(slot, ...paneConsultNodes(c, deps, target, conversation, redraw));
+    const active = document.activeElement;
+    const focus =
+      active instanceof HTMLElement && slot.contains(active)
+        ? active.dataset.focus
+        : undefined;
+    clear(
+      slot,
+      ...paneConsultNodes(box, c, deps, target, conversation, redraw),
+    );
+    if (focus) focusByKey(slot, [focus]);
     // 答えている最中は、どの相談にも向けない（打った文は「分身に聞く」へ）
     box.update({
       scope: isApplyingTicket(t.id)

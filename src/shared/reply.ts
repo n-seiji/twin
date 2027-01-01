@@ -25,13 +25,14 @@ export type ReplyInterpretation =
   /**
    * 選択肢への答え。送る返答の文は、画面には返さない（画面が書き換えられるものを、送る文にしないため）。
    * 返すのは、core が預かった返答の id（interpretationId）で、本人が確かめたあとに sendTypedReply(id, interpretationId) で送る。
-   * 送らないなら cancelTypedReply。id は推測できず、10 分で切れ、1 回だけ使える。option と optionLabel と understood は、本人に見せるための値
+   * 送らないなら cancelTypedReply。id は推測できず、10 分で切れ、1 回だけ使える。option、optionLabel、consequence は押した行との照合に、understood は読み取り結果の表示に使う
    */
   | {
       kind: 'answer';
       interpretationId: string;
       option: number;
       optionLabel: string;
+      consequence?: string;
       understood: string;
     }
   /** 選択肢は分かったが、実行を伴うので言葉では選ばせない。返答は返さない。ボタンで確定してもらう */

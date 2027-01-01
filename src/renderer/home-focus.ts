@@ -25,7 +25,11 @@ export function trackHomeFocus(col: HTMLElement) {
     top: number,
     reading: (id: string) => boolean = () => false,
   ) => {
-    const active = keyboardFocus();
+    const current = document.activeElement;
+    const active =
+      current && col.contains(current) && current.matches('.cv-pick')
+        ? (current as HTMLElement)
+        : keyboardFocus();
     const focus = active?.dataset.focus
       ? { key: active.dataset.focus, open: active.closest('details')?.open }
       : undefined;
