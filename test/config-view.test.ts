@@ -16,7 +16,7 @@ class Node extends EventTarget {
   hidden = false;
   children: Node[] = [];
   get valueAsNumber() {
-    return Number(this.value);
+    return this.value === '' ? NaN : Number(this.value);
   }
   setAttribute() {}
   append(child: Node) {
@@ -70,6 +70,8 @@ function setup() {
     repos.dispatchEvent(new Event('input'));
   };
   return {
+    monthly: slots.budget.children[1].children[0].children[1],
+    run: slots.budget.children[1].children[1].children[1],
     pending,
     saveConfig,
     sidebar: sidebar.children[0]!,
@@ -197,4 +199,23 @@ it('費用の案内が同じなら再読み込みや金額の変化だけで読�
   h.update(makeOverview({ costWarning }));
   h.update(makeOverview({ costWarning, spentThisMonthUsd: 3 }));
   expect(update.mock.calls).toEqual([[costWarning]]);
+});
+
+it.each([
+  ['repos', 'demo/app\n\n demo/ ', '「demo/」'],
+  ['monthly', '', '1 か月'],
+  ['monthly', '-1', '1 か月'],
+  ['run', '', '1 回'],
+  ['run', '0', '1 回'],
+  ['run', '-1', '1 回'],
+] as const)('%s の不正な入力 %s を残し、保存しない', (key, value, reason) => {
+  const h = setup();
+  h.update(makeOverview());
+  h[key].value = value;
+  h[key].dispatchEvent(new Event('input'));
+  h.save.dispatchEvent(new Event('click'));
+  expect(h.saveConfig).not.toHaveBeenCalled();
+  expect(h.status.textContent).toContain(reason);
+  expect(h[key].value).toBe(value);
+  expect(h.save.disabled).toBe(false);
 });

@@ -1,3 +1,4 @@
+import { REPO, validateConfigSave } from '../shared/config-save';
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
@@ -230,6 +231,7 @@ export class TwinHome {
 
   saveConfig(config: TwinConfig): void {
     this.loadConfig();
+    validateConfigSave(config);
     const text = configText(config);
     saveFile('設定（config.yaml）', () =>
       replaceFile(this.file('config.yaml'), text),
@@ -321,8 +323,6 @@ export function parseJsonl<T>(text: string): T[] {
       }
     });
 }
-
-const REPO = /^[\w.-]+\/[\w.-]+$/;
 
 /** 読み込んだ設定を検証し、足りない項目を既定値で埋める */
 export function normalizeConfig(raw: unknown): TwinConfig {
