@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TwinHome } from '../src/core/home';
 import { TwinService } from '../src/core/service';
-import type { Tracker } from '../src/core/tracker';
+import { Tracker } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
 import type { RunState } from '../src/shared/types';
 
@@ -51,6 +51,298 @@ const auth = { mode: 'subscription' } as const;
 
 beforeEach(() => {
   states = [];
+});
+
+describe('config.yaml の保護', () => {
+  const setup = () => {
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-conf-')),
+    );
+    home.ensure();
+    const file = home.file('config.yaml');
+    const { tracker, log } = fakeTracker();
+    const open = () =>
+      new TwinService(
+        home,
+        { onRunEvent: () => {}, onRunState: () => {} },
+        { tracker, run: { exec: async () => '' } },
+      );
+    return { file, home, open, log, tracker };
+  };
+
+  it('起動後に消えても保存や読み直しで再作成しない', async () => {
+    const { home, file, open } = setup();
+    const service = open();
+    const config = home.loadConfig();
+    fs.unlinkSync(file);
+    expect(() => home.loadConfig()).toThrow('twin を開き直して');
+    expect(() => home.loadConfig()).toThrow('ファイルがありません');
+    await expect(service.saveConfig(config)).rejects.toThrow(
+      'ファイルがありません',
+    );
+    await expect(service.listTickets(auth)).rejects.toThrow(
+      'ファイルがありません',
+    );
+    expect(fs.existsSync(file)).toBe(false);
+    fs.mkdirSync(file);
+    expect(() => home.loadConfig()).toThrow(/config.yaml.*EISDIR/);
+  });
+
+  it('起動時にファイルを作れなければ、場所と理由が分かり、既定の予算を使わない', () => {
+    const { home, file, open } = setup();
+    fs.unlinkSync(file);
+    fs.symlinkSync(home.file('missing'), file);
+    expect(open).not.toThrow();
+    expect(() => home.loadConfig()).toThrow('ファイルがありません');
+    expect(() => home.loadConfig()).toThrow(file);
+  });
+
+  it('リンク先を一度に置き換え、権限を保って保存する。書き込み失敗は元の内容のまま', () => {
+    const { home, file } = setup();
+    const target = home.file('other.yaml');
+    fs.renameSync(file, target);
+    fs.chmodSync(target, 0o600);
+    fs.symlinkSync('other.yaml', file);
+    const ino = fs.statSync(target).ino;
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(fs.statSync(target).ino).not.toBe(ino);
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+    expect(home.loadConfig().repos).toEqual(['me/app']);
+    const old = fs.readFileSync(target);
+    const files = fs.readdirSync(home.dir);
+    const sync = vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    try {
+      expect(() =>
+        home.saveConfig({ ...home.loadConfig(), repos: [] }),
+      ).toThrow();
+    } finally {
+      sync.mockRestore();
+    }
+    expect(fs.readFileSync(target)).toEqual(old);
+    expect(fs.readdirSync(home.dir)).toEqual(files);
+  });
+
+  it.each([
+    ['defaults: main', 'defaults'],
+    ['defaults: { base_branch: "" }', 'defaults.base_branch'],
+    ['defaults: { base_branch: "  " }', 'defaults.base_branch'],
+    ['defaults: { base_branch: 2026 }', 'defaults.base_branch'],
+    ['defaults: { base_branch: }', 'defaults.base_branch'],
+    ['claude: { model: 5 }', 'claude.model'],
+    ['agentApp: {appId: [true]}', 'agentApp.appId'],
+    ['agentApp: {appId: false}', 'agentApp.appId'],
+    ['agentApp: foo', 'agentApp'],
+    ['preview: {port_range: [4000, invalid]}', 'port_range'],
+    ['preview: {port_range: [.inf, 4500]}', 'port_range'],
+    ['repos: [me/app, private-value]', '2 番目'],
+    ['value: *private-value', 'YAML に誤りがあります'],
+  ])('正しくない %s は場所と項目だけ知らせる', (text, reason) => {
+    const { home, file } = setup();
+    fs.writeFileSync(file, text);
+    expect(() => home.loadConfig()).toThrow(reason);
+    expect(() => home.loadConfig()).toThrow(file);
+    expect(() => home.loadConfig()).not.toThrow('private-value');
+  });
+
+  it.each(['1234567', '12345678901234567890123456789'])(
+    '引用符のない App ID %s の桁を保存後も保つ',
+    (id) => {
+      const { home, file } = setup();
+      fs.writeFileSync(
+        file,
+        'agentApp:\n  appId: ' + id + '\nclaude: {monthly_budget_usd: 0}',
+      );
+      const c = home.loadConfig();
+      expect(c.agentApp?.appId).toBe(id);
+      expect(c.claude.monthly_budget_usd).toBe(0);
+      home.saveConfig(c);
+      expect(home.loadConfig().agentApp?.appId).toBe(id);
+    },
+  );
+
+  it.each(['claude: {model: null}', 'claude: {model: ""}', 'defaults: {}'])(
+    '空のモデルと未指定のベースは引き続き読める（%s）',
+    (text) => {
+      const { home, file } = setup();
+      fs.writeFileSync(file, text);
+      const c = home.loadConfig();
+      expect(c.claude.model).toBeUndefined();
+      expect(c.defaults.base_branch).toBe('main');
+    },
+  );
+
+  it.each([
+    'repos: [\nprivate-value',
+    '',
+    '# comment',
+    'private-value',
+    'repos: private-value',
+    'claude: {monthly_budget_usd: private-value}',
+    'claude: *missing',
+  ])(
+    '設定が壊れても起動し、読み書き・実行・返答を止める（%#）',
+    async (bad) => {
+      const { home, file, open, log } = setup();
+      const valid = home.loadConfig();
+      fs.writeFileSync(file, bad);
+      const service = open();
+      expect(() => home.loadConfig()).toThrow(
+        /config.yaml.*GitHub から読み直す/,
+      );
+      expect(() => home.loadConfig()).not.toThrow(/private-value/);
+      expect(() => home.saveConfig(valid)).toThrow(/config.yaml/);
+      await expect(service.saveConfig(valid)).rejects.toThrow('config.yaml');
+      await expect(service.overview('cached')).rejects.toThrow('config.yaml');
+      await expect(service.listTickets(auth)).rejects.toThrow('config.yaml');
+      await expect(service.runTicket('me/app#1', auth)).rejects.toThrow(
+        'config.yaml',
+      );
+      await expect(
+        service.answerTicket('me/app#1', 'マージする', auth),
+      ).rejects.toThrow('config.yaml');
+      expect(fs.readFileSync(file, 'utf8')).toBe(bad);
+      expect(log.comments).toEqual([]);
+      expect((await service.runState()).active).toEqual([]);
+      fs.writeFileSync(
+        file,
+        'repos: [me/app]\nclaude: {monthly_budget_usd: 0}',
+      );
+      expect((await service.overview()).config.claude.monthly_budget_usd).toBe(
+        0,
+      );
+    },
+  );
+
+  it('返答の照合中に壊れたら、記録と投稿の前に止めて枠を返す', async () => {
+    const { home, file, open, log, tracker } = setup();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const service = open();
+    tracker.getComments = async () => {
+      fs.writeFileSync(file, '[');
+      return [];
+    };
+    await expect(service.answerTicket('me/app#1', '1', auth)).rejects.toThrow(
+      'config.yaml',
+    );
+    expect((await service.runState()).active).toEqual([]);
+    expect(home.readJsonl('state/answers.jsonl')).toEqual([]);
+    expect(log.comments).toEqual([]);
+  });
+
+  it('投稿が済んだ時点で壊れていたら、投稿記録は残して実行を失敗で終える', async () => {
+    const { home, file, open, tracker } = setup();
+    const config = { ...home.loadConfig(), repos: ['me/app'] };
+    home.saveConfig(config);
+    const service = open();
+    tracker.comment = async () => {
+      fs.writeFileSync(file, '[');
+      return { id: 9 } as Awaited<ReturnType<Tracker['comment']>>;
+    };
+    await service.answerTicket('me/app#1', '1', auth);
+    await vi.waitFor(
+      async () =>
+        expect(await service.runState()).toEqual({
+          active: [],
+          last: { 'me/app#1': 'failed' },
+        }),
+      { timeout: 500 },
+    );
+    expect(home.readJsonl('state/answers.jsonl').at(-1)).toMatchObject({
+      commentId: 9,
+    });
+    fs.writeFileSync(file, JSON.stringify(config));
+    expect((await service.runLog('me/app#1')).at(-1)?.text).toContain(
+      'config.yaml',
+    );
+  });
+});
+
+describe('TwinService.overview', () => {
+  it('保存は本人確認を始めずに返す', async () => {
+    const viewer = vi.fn(async () => ({ login: 'me' }));
+    const service = make(new Tracker(viewer));
+    const local = await service.overview('cached');
+    expect((await service.saveConfig(local.config)).viewerPending).toBe(true);
+    expect(viewer).not.toHaveBeenCalled();
+  });
+
+  it('本人確認の通信エラーだけ理由を伏せ字で残す', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const service = make(
+        new Tracker(async () => {
+          throw new Error('timeout sk-ant-1234567890');
+        }),
+      );
+      expect((await service.overview()).viewerError).toBe('unknown');
+      const logged = spy.mock.calls.flat().join(' ');
+      expect(logged).toContain('timeout');
+      expect(logged).not.toContain('sk-ant-');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it('本人の名前は一覧が認証で失敗したときだけ取り直す', async () => {
+    let reads = 0;
+    let failure = '';
+    const tracker = new Tracker(async (_, path) => {
+      if (path === 'user') return { login: 'user' + ++reads };
+      if (path.includes('/contents/')) throw new Error('HTTP 404');
+      if (failure) throw new Error(failure);
+      return [];
+    });
+    const service = make(tracker);
+    for (let i = 0; i < 3; i++)
+      expect((await service.overview()).viewer).toBe('user1');
+    expect(reads).toBe(1);
+    failure = 'timeout';
+    await expect(service.listTickets()).rejects.toThrow(failure);
+    expect((await service.overview()).viewer).toBe('user1');
+    failure = 'HTTP 401';
+    await expect(service.listTickets()).rejects.toThrow(failure);
+    expect(reads).toBe(1);
+    expect((await service.overview()).viewer).toBe('user2');
+    expect(await tracker.viewer()).toBe('user2');
+    expect(reads).toBe(2);
+  });
+
+  it('本人確認が止まっていても、一覧用の設定を先に返す', async () => {
+    const service = make(new Tracker(never));
+    void service.overview();
+    expect(await service.overview('cached')).toMatchObject({
+      config: { repos: ['me/app'] },
+      viewerPending: true,
+    });
+  }, 500);
+
+  it.each([
+    [4, '認証が必要', 'login'],
+    [1, 'To get started with GitHub CLI, please run: gh auth login', 'login'],
+    [1, 'gh: Bad credentials (HTTP 401)', 'login'],
+    [1, 'gh: rate limit exceeded (HTTP 403)', 'unknown'],
+    [1, 'connection refused', 'unknown'],
+  ] as const)(
+    'gh の失敗 %s %s を区別し、回復したら本人の名前を返す',
+    async (code, message, viewerError) => {
+      let failed = true;
+      const service = make(
+        new Tracker(async () => {
+          if (failed) throw Object.assign(new Error(message), { code });
+          return { login: 'me' };
+        }),
+      );
+      const first = await service.overview();
+      expect(first.viewerError).toBe(viewerError);
+      expect(first.config.repos).toEqual(['me/app']);
+      failed = false;
+      const second = await service.overview();
+      expect(second.viewer).toBe('me');
+      expect(second.viewerError).toBeUndefined();
+    },
+  );
 });
 
 describe('TwinService.answerTicket', () => {

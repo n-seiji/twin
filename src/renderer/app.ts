@@ -4,7 +4,11 @@ import { mountMcp } from './mcp';
 import { mountKindEditor } from './kind-editor';
 import { mountProcedure } from './procedure-view';
 import { mountTickets } from './tickets';
-import { activeAuthMode, readinessProblem } from './readiness';
+import {
+  activeAuthMode,
+  readinessProblem,
+  type OverviewResult,
+} from './readiness';
 import type {
   AuthMode,
   AuthSettingsView,
@@ -201,6 +205,7 @@ mountTickets(document.getElementById('tools') as HTMLElement, detail);
 const slot = (id: string) => document.getElementById(id) as HTMLElement;
 mountKindEditor(slot('kinds'));
 mountProcedure(slot('procedure'), slot('stopped'));
+let overview: OverviewResult | undefined;
 mountConfig(
   {
     delegation: slot('delegation'),
@@ -211,6 +216,10 @@ mountConfig(
     bar: slot('saveBar'),
   },
   document.getElementById('overview') as HTMLSpanElement,
+  (result) => {
+    overview = result;
+    refreshReadiness();
+  },
 );
 mountMcp(document.getElementById('mcp') as HTMLElement);
 
@@ -416,7 +425,19 @@ for (const check of CHECKS)
     summary: '「確認を実行」を押してください',
   });
 
-window.twin.onCheckUpdate(renderCheck);
+let checks: CheckResult[] = [];
+function refreshReadiness(): void {
+  if (overview === undefined) return;
+  readinessText.textContent = readinessProblem(checks, overview) ?? '';
+  readiness.hidden = !readinessText.textContent || !settings.hidden;
+}
+window.twin.onCheckUpdate((result) => {
+  renderCheck(result);
+  if (result.id !== 'tools' || !['ok', 'warn', 'fail'].includes(result.status))
+    return;
+  checks = [result];
+  refreshReadiness();
+});
 
 runButton.addEventListener('click', () => {
   runButton.disabled = true;
@@ -431,19 +452,6 @@ void window.twin.getLoginStatus().then(renderLogin);
 // ---- 初回の準備 ----
 // 起動したら、お金のかからない確認（tools と entire）だけを自動で行い、足りないものがあれば一言で知らせる。
 // agent の確認は費用がかかり、browser の確認はプレビューを表に出すので、ここでは行わない
-let startupChecks: CheckResult[] = [];
-function refreshReadiness(): void {
-  void window.twin
-    .overview()
-    .then((o) => {
-      readinessText.textContent = readinessProblem(startupChecks, o) ?? '';
-      readiness.hidden = !readinessText.textContent || !settings.hidden;
-    })
-    .catch(() => {});
-}
-void window.twin
-  .runChecks(['tools', 'entire'])
-  .then((results) => (startupChecks = results))
-  .catch(() => {})
-  .finally(refreshReadiness);
-window.addEventListener('twin:config', refreshReadiness);
+void window.twin.runChecks(['tools', 'entire']).catch((error: unknown) => {
+  console.error('ツールの確認に失敗しました', error);
+});

@@ -152,6 +152,7 @@ export type LandingResult =
   | { kind: 'wait'; note: string; waitFor: 'ci' | 'mergeable' };
 
 export interface LandingContext {
+  checkMergeConfig(): void;
   ref: TicketRef;
   branch: string;
   baseBranch: string;
@@ -936,6 +937,7 @@ export async function landPullRequest(
         );
       }
     }
+    c.checkMergeConfig();
     await tracker.mergePull(ref.repo, pr.number, approved);
     if (!(await tracker.getPull(ref.repo, pr.number)).merged)
       throw new Error(

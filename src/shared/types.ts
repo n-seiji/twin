@@ -310,11 +310,13 @@ export interface Overview {
   home: string;
   spentThisMonthUsd: number;
   viewer?: string;
+  viewerError?: 'login' | 'unknown';
+  viewerPending?: true;
 }
 
 /** core が受け付ける RPC（main だけが呼ぶ） */
 export interface CoreRpc {
-  overview(): Promise<Overview>;
+  overview(mode?: 'cached'): Promise<Overview>;
   saveConfig(config: TwinConfig): Promise<Overview>;
   /** 設定の repo それぞれの、種類ごとの手順（読むだけ） */
   repoRoutes(): Promise<RepoRoutes[]>;
@@ -472,7 +474,7 @@ export interface TwinApi {
   openLoginUrl(url: string): Promise<void>;
 
   // ---- チケット ----
-  overview(): Promise<Overview>;
+  overview(mode?: 'cached'): Promise<Overview>;
   saveConfig(config: TwinConfig): Promise<Overview>;
   /** 設定の repo それぞれの、種類ごとの手順（「手順と任せ方」の画面用） */
   repoRoutes(): Promise<RepoRoutes[]>;

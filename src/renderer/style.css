@@ -2137,6 +2137,11 @@ button.ke-move {
 }
 
 /* 設定の保存の帯。変更があるあいだ、画面の下に残る */
+.save-bar span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .save-bar {
   position: sticky;
   bottom: -24px;

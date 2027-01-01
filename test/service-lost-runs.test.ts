@@ -159,6 +159,22 @@ describe('TwinService: 失われた実行を、本人の手を借りずに始め
     ]);
   });
 
+  it('設定が壊れている間は自動再開せず、直せば再開でき、再度壊れても中止できる', async () => {
+    seedAnswered();
+    const service = newService();
+    const file = home.file('config.yaml');
+    const original = fs.readFileSync(file);
+    fs.writeFileSync(file, '[');
+    await expect(service.listTickets(auth)).rejects.toThrow('config.yaml');
+    expect(control.started).toEqual([]);
+    fs.writeFileSync(file, original);
+    await service.listTickets(auth);
+    expect(control.started).toEqual([ID(1)]);
+    fs.writeFileSync(file, '[');
+    await service.stopRun(ID(1));
+    expect(control.runs.get(ID(1))!.signal.aborted).toBe(true);
+  });
+
   it('資格情報が無ければ、何もしない', async () => {
     seedAnswered();
     await newService().listTickets();
