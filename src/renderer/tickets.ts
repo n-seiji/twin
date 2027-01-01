@@ -217,10 +217,6 @@ export function mountTickets(
       key,
       place,
     );
-  const reloadAfter = () => {
-    void renderList(true);
-    if (view === 'tickets') void renderPane();
-  };
   const flow: ReplyFlow = createReplyFlow(window.twin, {
     isShown,
     later: (target) => {
@@ -232,14 +228,17 @@ export function mountTickets(
     reload: (target) => {
       // 一覧の更新日時が同じあいだは読み直さないので、読み直す相談の記憶を先に捨てる
       for (const t of ticketsOf(target.key)) loader.forget(t);
-      reloadAfter();
+      void renderList(true);
+      if (view === 'tickets') void renderPane();
     },
     answered: (target, text) => {
       // 答えた相談は、このあと一覧から外れる。指摘を渡せる選択肢が分かるうちに、渡した文に入っていた指摘を片付ける
       for (const t of ticketsOf(target.key))
         review.answered(t.id, target.key, text);
       for (const k of target.key.split(' ')) answeredKeys.add(k);
-      reloadAfter();
+      // 投稿後の一覧は onRunState が読む。答えた相談は取得を待たずに外す。
+      drawList();
+      if (view === 'tickets') void renderPane();
     },
   });
   const actions = createTicketActions({
