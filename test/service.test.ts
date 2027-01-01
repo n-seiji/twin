@@ -14,6 +14,9 @@ const never = () => new Promise<never>(() => {});
 function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
   const log = { comments: [] as string[], kinds: [] as string[], started: 0 };
   const tracker = {
+    withKinds() {
+      return this;
+    },
     viewer: async () => 'me',
     comment: async (_ref: unknown, body: string) => {
       log.comments.push(body);
@@ -44,7 +47,7 @@ const make = (tracker: Tracker) => {
   return new TwinService(
     home,
     { onRunEvent: () => {}, onRunState: (s) => states.push(s) },
-    { tracker, workspaces: {} as Workspaces },
+    { tracker, workspaces: {} as Workspaces, run: { exec: async () => '' } },
   );
 };
 const auth = { mode: 'subscription' } as const;
@@ -358,6 +361,7 @@ describe('TwinService.answerTicket', () => {
     const { tracker, log } = fakeTracker();
     const service = make(tracker);
     await service.runTicket('me/app#1', auth);
+    await vi.waitFor(() => expect(log.started).toBe(1));
     await expect(
       service.answerTicket('me/app#1', '2 で', auth),
     ).rejects.toThrow('実行中');
@@ -427,6 +431,7 @@ describe('TwinService.answerTicket の記録（I-1b）', () => {
       {
         tracker: { ...tracker, getComments: async () => comments } as Tracker,
         workspaces: {} as Workspaces,
+        run: { exec: async () => '' },
       },
     );
     await service.answerTicket('me/app#1', '1. マージする', auth);
@@ -720,11 +725,9 @@ describe('TwinService.closeTicket / releaseTicket', () => {
   it('実行中のチケットは、閉じることも任せるのをやめることもできない', async () => {
     const { tracker, log } = lifecycleTracker();
     // 実行が途中で落ちて枠が空かないよう、実行は最初の読み込みで止まったままにする
-    const stuck = { getTicket: never } as unknown as Tracker;
     const service = make({
       ...tracker,
       getTicket: never,
-      withKinds: () => stuck,
     } as unknown as Tracker);
     await service.runTicket('me/app#1', auth);
     await expect(service.closeTicket('me/app#1', 'completed')).rejects.toThrow(

@@ -28,6 +28,11 @@ import {
   scriptedAgent,
 } from './helpers';
 
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: () => {
+    throw new Error('本物のモデルは禁止');
+  },
+}));
 let home: TwinHome;
 let workspace: string;
 const workspaces = fakeWorkspaces(() => workspace);
@@ -281,7 +286,7 @@ describe('許可できる止め方の相談', () => {
 const states: RunState[] = [];
 const serviceFor = (
   g: ReturnType<typeof fakeGitHub>,
-  agent?: ReturnType<typeof scriptedAgent>['agent'],
+  agent = scriptedAgent([]).agent,
 ) =>
   new TwinService(
     home,
@@ -313,6 +318,136 @@ describe('本人が許可を答える', () => {
     return { g, comment };
   };
   const PERMIT_REPLY = `1. ${PERMIT_OPTION_TEXT}`;
+
+  it('許可の投稿中に止めたら、投稿が成功しても許可を失効させる', async () => {
+    const { g, comment } = await raise();
+    const send = g.gh;
+    const agent = scriptedAgent([]);
+    const service = serviceFor(
+      {
+        ...g,
+        gh: async (m, p, b) => {
+          const result = await send(m, p, b);
+          if (m === 'POST' && p.endsWith('/comments'))
+            await service.stopRun(ID);
+          return result;
+        },
+      },
+      agent.agent,
+    );
+    const result = await service.answerTicket(
+      ID,
+      PERMIT_REPLY,
+      auth,
+      comment.id,
+      1,
+    );
+    expect(result.last[ID]).toBe('canceled');
+    expect(g.comments.at(-1)?.body).toBe(PERMIT_REPLY);
+    expect(readGrants(home)[0]?.status).toBe('expired');
+    expect(agent.calls).toEqual([]);
+  });
+  it('使用後に止めても許可の記録を残す', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, async (o) => {
+      if (!o.grants) return scriptedAgent([]).agent(o);
+      const guard = createDenialRecorder(
+        { ...o.guard, twinHome: home.dir },
+        () => {},
+        o.grants,
+      );
+      guard.check('Bash', SEND, 'a');
+      await service.stopRun(ID);
+      return {
+        ok: false,
+        error: '中止しました',
+        costUsd: 0,
+        turns: 0,
+        blocked: [],
+      };
+    });
+    await service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
+    await finished();
+    expect(readGrants(home)[0]?.status).toBe('used');
+    expect(
+      g.comments.find((c) => c.body.startsWith('<!-- twin:grant'))?.body,
+    ).toContain('使いました');
+  });
+  it('返答の準備中に止めて保存できず、未読の開始記録があれば再起動を警告する', async () => {
+    const { g } = await raise();
+    home.appendJsonl('state/answer-marks.jsonl', {
+      ticket: ID,
+      kind: 'started',
+      consultationCommentId: 1,
+    });
+    const service = serviceFor(g);
+    const answer = service.answerTicket(ID, '別案', auth);
+    const spy = vi.spyOn(home, 'appendJsonl').mockImplementationOnce(() => {
+      throw new Error('ENOSPC');
+    });
+    const message = await service.stopRun(ID).catch((e: Error) => e.message);
+    spy.mockRestore();
+    await answer;
+    expect(message).toContain('再起動');
+  });
+  it.each(['armed', 'answers'])(
+    '投稿後の %s 保存失敗では許可を渡さず手動再開を案内する',
+    async (failure) => {
+      const { g, comment } = await raise();
+      const service = serviceFor(g, scriptedAgent([]).agent);
+      const open = fs.openSync;
+      let armed = false;
+      const files = vi
+        .spyOn(fs, 'openSync')
+        .mockImplementation((file, flags, mode) => {
+          if (
+            failure === 'armed' &&
+            !armed &&
+            String(file).endsWith('grants.jsonl') &&
+            flags === 'a' &&
+            g.comments.some((c) => c.body === PERMIT_REPLY)
+          ) {
+            armed = true;
+            throw new Error('容量不足');
+          }
+          return open(file, flags, mode);
+        });
+      const append = home.appendJsonl.bind(home);
+      const spy = vi
+        .spyOn(home, 'appendJsonl')
+        .mockImplementation((name, row, ...args) => {
+          const r = row as { event?: string; commentId?: number };
+          if (
+            failure === 'answers' &&
+            name === 'state/answers.jsonl' &&
+            r.commentId
+          )
+            throw new Error('容量不足');
+          append(name, row, ...args);
+        });
+      const state = await service.answerTicket(
+        ID,
+        PERMIT_REPLY,
+        auth,
+        comment.id,
+        1,
+      );
+      spy.mockRestore();
+      files.mockRestore();
+      expect(state.active).toEqual([]);
+      expect(readGrants(home)[0]?.status).toBe('expired');
+      const count = g.comments.length;
+      await service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
+      await expect(
+        service.answerTicket(ID, '2. この操作なしで続ける', auth, comment.id),
+      ).rejects.toThrow(/前の答えは投稿済み.*続きを進める/);
+      expect(g.comments).toHaveLength(count);
+      expect(g.comments.filter((c) => c.body === PERMIT_REPLY)).toHaveLength(1);
+      expect((await service.getTicket(ID)).ticket.answeredConsultation).toBe(
+        comment.id,
+      );
+    },
+  );
 
   it('getTicket が、コアの記録から、見せる全文と許可の有無を返す（コメントの details には頼らない）', async () => {
     const { g, comment } = await raise();
@@ -508,24 +643,58 @@ describe('本人が許可を答える', () => {
     expect(readGrants(home)).toEqual([]);
   });
 
-  it('返答の投稿に失敗したら、作った許可は失効させる', async () => {
+  it('許可を付けたあと、実行本体に入る前に例外が起きても許可と枠を残さない', async () => {
     const { g, comment } = await raise();
-    const inner = g.gh;
-    const failing = (async (method: string, p: string, body?: unknown) => {
-      if (method === 'POST' && p.endsWith('/comments'))
-        throw new Error('HTTP 500');
-      return inner(method as 'GET', p, body);
-    }) as typeof g.gh;
     const service = new TwinService(
       home,
-      { onRunEvent: () => {}, onRunState: () => {} },
-      { tracker: new Tracker(failing), workspaces },
+      { onRunEvent: () => {}, onRunState: (s) => states.push(s) },
+      {
+        tracker: new Tracker(g.gh),
+        workspaces,
+        run: {
+          get agent(): never {
+            throw new Error('実行の準備に失敗');
+          },
+        },
+      },
     );
-    await expect(
-      service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1),
-    ).rejects.toThrow('500');
-    expect(readGrants(home).every((x) => x.status === 'expired')).toBe(true);
+    await service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
+    await finished();
+    expect(states.at(-1)?.last[ID]).toBe('failed');
+    expect(readGrants(home)[0]?.status).toBe('expired');
   });
+
+  it.each([false, true])(
+    '投稿失敗なら全操作を失効させ、投稿エラーを返す（ログ障害 %s）',
+    async (logFailure) => {
+      const { g, comment } = await raise([
+        ['Bash', SEND],
+        ['Bash', { ...SEND, command: SEND.command + ' --verbose' }],
+      ]);
+      const inner = g.gh;
+      const failing = (async (method: string, p: string, body?: unknown) => {
+        if (method === 'POST' && p.endsWith('/comments')) {
+          if (logFailure)
+            fs.renameSync(home.file('logs'), home.file('logs-off'));
+          throw new Error('HTTP 500');
+        }
+        return inner(method as 'GET', p, body);
+      }) as typeof g.gh;
+      const service = new TwinService(
+        home,
+        { onRunEvent: () => {}, onRunState: () => {} },
+        { tracker: new Tracker(failing), workspaces },
+      );
+      await expect(
+        service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1),
+      ).rejects.toThrow('500');
+      expect(readGrants(home)[0]?.entries.map((e) => e.status)).toEqual([
+        'expired',
+        'expired',
+      ]);
+      expect((await service.runState()).active).toEqual([]);
+    },
+  );
 
   describe('続きの実行', () => {
     const answerAndRun = async (
