@@ -759,6 +759,13 @@ export class Tracker {
       title,
       body,
       labels: [BASE_LABEL],
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (NOT_SENT.test(message) || /HTTP 4\d\d\b/i.test(message)) throw error;
+      throw new Error(
+        `${message}\n作れているかもしれません。一覧か GitHub で確かめてから、もう一度送ってください`,
+        { cause: error },
+      );
     })) as RawIssue;
     return toTicket(repo, issue, this.kinds());
   }

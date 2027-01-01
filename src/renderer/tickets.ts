@@ -350,6 +350,9 @@ export function mountTickets(
   // ---- 上の帯の道具 ----
   const listStatus = el('span', { class: 'muted' });
   const newTask = newTaskForm({
+    place: () =>
+      JSON.stringify([view, selected, detailRoot.hidden, review.isOpen()]),
+    replying: () => flow.state().phase.kind !== 'idle',
     refresh: () => renderList(),
     start: (id) => resumeRun(id),
     open: (id) => openTicket(id),
@@ -404,7 +407,7 @@ export function mountTickets(
       tickets = fetched;
       ticketsLoaded = true;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
-      if (selected && !tickets.some((t) => t.id === selected)) {
+      if (!newTask.keepSelection(selected, tickets) && selected) {
         selected = undefined;
         review.close();
         reviewAtStart = false;
