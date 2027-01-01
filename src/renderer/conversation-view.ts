@@ -263,12 +263,24 @@ export interface StatusSlot {
  * 文を打った場所の入力ごとに 1 つ作り、スクロールする所には入れない（会話や指摘の一覧が長くなっても、数える行と「取り消す」が押し出されない）。
  * 1 秒ごとに数が変わるが、描き直さず、この中の文字だけを直す（入力の文字とフォーカスを保つ）
  */
-export function statusSlot(flow: ReplyFlow, place: Place): StatusSlot {
+export function statusSlot(
+  flow: ReplyFlow,
+  place: Place,
+  input: HTMLElement,
+): StatusSlot {
   const understood = el('p', { class: 'status-understood' });
   const text = el('span', {});
   const cancel = el(
     'button',
-    { type: 'button', class: 'link', onclick: () => void flow.cancel() },
+    {
+      type: 'button',
+      class: 'link',
+      onclick: () => {
+        void flow.cancel();
+        // 押したボタンは消える。キーボードの続きを、文を直せる入力に移す
+        input.focus();
+      },
+    },
     '取り消す',
   );
   const root = el(
