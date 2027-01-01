@@ -38,6 +38,7 @@ const isPostedAnswer = (v: unknown): v is PostedAnswerRow =>
 export function attachAnswered(
   home: Pick<TwinHome, 'readJsonl'>,
   tickets: Ticket[],
+  posted: ReadonlyMap<string, { consultation: number }> = new Map(),
 ): Ticket[] {
   if (!tickets.some((t) => t.needsHuman)) return tickets;
   const current = new Map<string, number>();
@@ -52,8 +53,12 @@ export function attachAnswered(
       .map((r) => key(r.ticket, r.consultationCommentId)),
   );
   // 実行が読んだ答え。また返答待ちにされても、古い答えで「答え済み」にしない
+  const marks = readMarks(home);
+  for (const mark of marks)
+    if (mark.kind === 'posted' && mark.consultationCommentId !== undefined)
+      answered.add(key(mark.ticket, mark.consultationCommentId));
   const consumed = new Set(
-    readMarks(home)
+    marks
       .filter((r) => r.kind === 'consumed')
       .map((r) => key(r.ticket, r.consultationCommentId as number)),
   );
@@ -61,7 +66,8 @@ export function attachAnswered(
     const consultation = current.get(t.id);
     return t.needsHuman &&
       consultation !== undefined &&
-      answered.has(key(t.id, consultation)) &&
+      (answered.has(key(t.id, consultation)) ||
+        posted.get(t.id)?.consultation === consultation) &&
       !consumed.has(key(t.id, consultation))
       ? { ...t, answeredConsultation: consultation }
       : t;
@@ -70,7 +76,7 @@ export function attachAnswered(
 
 const MARKS_FILE = 'state/answer-marks.jsonl';
 
-type MarkKind = 'consumed' | 'stopped' | 'started';
+type MarkKind = 'posted' | 'consumed' | 'stopped' | 'started';
 interface MarkRow {
   ticket: string;
   kind: MarkKind;
@@ -82,10 +88,14 @@ interface MarkRow {
 const isMark = (v: unknown): v is MarkRow =>
   isObj(v) &&
   typeof v.ticket === 'string' &&
-  (v.kind === 'consumed' || v.kind === 'stopped' || v.kind === 'started') &&
+  (v.kind === 'posted' ||
+    v.kind === 'consumed' ||
+    v.kind === 'stopped' ||
+    v.kind === 'started') &&
   (v.consultationCommentId === undefined || isNum(v.consultationCommentId)) &&
   (v.at === undefined || typeof v.at === 'string') &&
-  (v.kind !== 'consumed' || isNum(v.consultationCommentId));
+  ((v.kind !== 'consumed' && v.kind !== 'posted') ||
+    isNum(v.consultationCommentId));
 
 const readMarks = (home: Pick<TwinHome, 'readJsonl'>): MarkRow[] =>
   home.readJsonl<unknown>(MARKS_FILE).filter(isMark);
@@ -134,6 +144,13 @@ export const recordStarted = (
     ...(consultationCommentId !== undefined ? { consultationCommentId } : {}),
   });
 
+// コメント ID の保存失敗時に表示だけを復元する。マージ承認や自動再開には使わない。
+export const recordPosted = (
+  home: TwinHome,
+  ticket: string,
+  consultationCommentId: number,
+) => appendMark(home, { ticket, kind: 'posted', consultationCommentId });
+
 /** 本人が実行を止めた（または順番から外した）。答えていた相談が分かれば、その id も残す */
 export const recordStopped = (
   home: Pick<TwinHome, 'appendJsonl'>,
@@ -171,11 +188,24 @@ export function startedForAnswer(
   ticket: string,
   consultationCommentId: number,
 ): boolean {
-  const last = readMarks(home).findLast(
+  return lastAnswerStart(home, ticket) === consultationCommentId;
+}
+
+export function lastAnswerStart(
+  home: Pick<TwinHome, 'readJsonl'>,
+  ticket: string,
+): number | undefined {
+  const marks = readMarks(home);
+  const last = marks.findLast(
     (r) => r.ticket === ticket && r.kind !== 'consumed',
   );
-  return (
-    last?.kind === 'started' &&
-    last.consultationCommentId === consultationCommentId
+  if (last?.kind !== 'started' || last.consultationCommentId === undefined)
+    return;
+  const consumed = marks.some(
+    (r) =>
+      r.ticket === ticket &&
+      r.kind === 'consumed' &&
+      r.consultationCommentId === last.consultationCommentId,
   );
+  return consumed ? undefined : last.consultationCommentId;
 }

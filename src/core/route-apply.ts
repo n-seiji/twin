@@ -89,8 +89,12 @@ export async function applyProposal(
   const fail = (reason: string): never => {
     try {
       updateProposal(home, p.id, { status: 'failed', reason });
-    } catch {
-      // カードを失敗にできなくても、本人には失敗の理由を見せる（書き込みは起きていない）
+    } catch (error) {
+      throw new Error(
+        reason +
+          ' ' +
+          redact(error instanceof Error ? error.message : String(error)),
+      );
     }
     throw new Error(reason);
   };
@@ -175,7 +179,7 @@ export async function applyProposal(
       ...p,
       status: 'applied',
       commitUrl,
-      note: `コミットは済んでいますが、カードの記録を更新できませんでした（${redact(error instanceof Error ? error.message : String(error))}）。開き直すと、このカードは待っている状態に見えますが、押さないでください`,
+      note: `コミットは済んでいますが、カードの記録を更新できませんでした。開き直すと待っている状態に見えても、もう一度押さないでください。${redact(error instanceof Error ? error.message : String(error))}`,
     };
   }
 }
