@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TwinHome } from '../src/core/home';
 import { TwinService } from '../src/core/service';
 import { labelDefs } from '../src/core/domain';
@@ -16,6 +16,9 @@ const never = () => new Promise<never>(() => {});
 function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
   const log = { comments: [] as string[], kinds: [] as string[], started: 0 };
   const tracker = {
+    withKinds() {
+      return this;
+    },
     viewer: async () => 'me',
     comment: async (_ref: unknown, body: string) => {
       log.comments.push(body);
@@ -49,13 +52,305 @@ const make = (
   return new TwinService(
     home,
     { onRunEvent: () => {}, onRunState: (s) => states.push(s), onMergeAsk },
-    { tracker, workspaces: {} as Workspaces },
+    { tracker, workspaces: {} as Workspaces, run: { exec: async () => '' } },
   );
 };
 const auth = { mode: 'subscription' } as const;
 
 beforeEach(() => {
   states = [];
+});
+
+describe('config.yaml の保護', () => {
+  const setup = () => {
+    const home = new TwinHome(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'twin-conf-')),
+    );
+    home.ensure();
+    const file = home.file('config.yaml');
+    const { tracker, log } = fakeTracker();
+    const open = () =>
+      new TwinService(
+        home,
+        { onRunEvent: () => {}, onRunState: () => {} },
+        { tracker, run: { exec: async () => '' } },
+      );
+    return { file, home, open, log, tracker };
+  };
+
+  it('起動後に消えても保存や読み直しで再作成しない', async () => {
+    const { home, file, open } = setup();
+    const service = open();
+    const config = home.loadConfig();
+    fs.unlinkSync(file);
+    expect(() => home.loadConfig()).toThrow('twin を開き直して');
+    expect(() => home.loadConfig()).toThrow('ファイルがありません');
+    await expect(service.saveConfig(config)).rejects.toThrow(
+      'ファイルがありません',
+    );
+    await expect(service.listTickets(auth)).rejects.toThrow(
+      'ファイルがありません',
+    );
+    expect(fs.existsSync(file)).toBe(false);
+    fs.mkdirSync(file);
+    expect(() => home.loadConfig()).toThrow(/config.yaml.*EISDIR/);
+  });
+
+  it('起動時にファイルを作れなければ、場所と理由が分かり、既定の予算を使わない', () => {
+    const { home, file, open } = setup();
+    fs.unlinkSync(file);
+    fs.symlinkSync(home.file('missing'), file);
+    expect(open).not.toThrow();
+    expect(() => home.loadConfig()).toThrow('ファイルがありません');
+    expect(() => home.loadConfig()).toThrow(file);
+  });
+
+  it('リンク先を一度に置き換え、権限を保って保存する。書き込み失敗は元の内容のまま', () => {
+    const { home, file } = setup();
+    const target = home.file('other.yaml');
+    fs.renameSync(file, target);
+    fs.chmodSync(target, 0o600);
+    fs.symlinkSync('other.yaml', file);
+    const ino = fs.statSync(target).ino;
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(fs.statSync(target).ino).not.toBe(ino);
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+    expect(home.loadConfig().repos).toEqual(['me/app']);
+    const old = fs.readFileSync(target);
+    const files = fs.readdirSync(home.dir);
+    const sync = vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    try {
+      expect(() =>
+        home.saveConfig({ ...home.loadConfig(), repos: [] }),
+      ).toThrow();
+    } finally {
+      sync.mockRestore();
+    }
+    expect(fs.readFileSync(target)).toEqual(old);
+    expect(fs.readdirSync(home.dir)).toEqual(files);
+  });
+
+  it.each([
+    ['defaults: main', 'defaults'],
+    ['defaults: { base_branch: "" }', 'defaults.base_branch'],
+    ['defaults: { base_branch: "  " }', 'defaults.base_branch'],
+    ['defaults: { base_branch: 2026 }', 'defaults.base_branch'],
+    ['defaults: { base_branch: }', 'defaults.base_branch'],
+    ['claude: { model: 5 }', 'claude.model'],
+    ['agentApp: {appId: [true]}', 'agentApp.appId'],
+    ['agentApp: {appId: false}', 'agentApp.appId'],
+    ['agentApp: foo', 'agentApp'],
+    ['preview: {port_range: [4000, invalid]}', 'port_range'],
+    ['preview: {port_range: [.inf, 4500]}', 'port_range'],
+    ['repos: [me/app, private-value]', '2 番目'],
+    ['value: *private-value', 'YAML に誤りがあります'],
+  ])('正しくない %s は場所と項目だけ知らせる', (text, reason) => {
+    const { home, file } = setup();
+    fs.writeFileSync(file, text);
+    expect(() => home.loadConfig()).toThrow(reason);
+    expect(() => home.loadConfig()).toThrow(file);
+    expect(() => home.loadConfig()).not.toThrow('private-value');
+  });
+
+  it.each(['1234567', '12345678901234567890123456789'])(
+    '引用符のない App ID %s の桁を保存後も保つ',
+    (id) => {
+      const { home, file } = setup();
+      fs.writeFileSync(
+        file,
+        'agentApp:\n  appId: ' + id + '\nclaude: {monthly_budget_usd: 0}',
+      );
+      const c = home.loadConfig();
+      expect(c.agentApp?.appId).toBe(id);
+      expect(c.claude.monthly_budget_usd).toBe(0);
+      home.saveConfig(c);
+      expect(home.loadConfig().agentApp?.appId).toBe(id);
+    },
+  );
+
+  it.each(['claude: {model: null}', 'claude: {model: ""}', 'defaults: {}'])(
+    '空のモデルと未指定のベースは引き続き読める（%s）',
+    (text) => {
+      const { home, file } = setup();
+      fs.writeFileSync(file, text);
+      const c = home.loadConfig();
+      expect(c.claude.model).toBeUndefined();
+      expect(c.defaults.base_branch).toBe('main');
+    },
+  );
+
+  it.each([
+    'repos: [\nprivate-value',
+    '',
+    '# comment',
+    'private-value',
+    'repos: private-value',
+    'claude: {monthly_budget_usd: private-value}',
+    'claude: *missing',
+  ])(
+    '設定が壊れても起動し、読み書き・実行・返答を止める（%#）',
+    async (bad) => {
+      const { home, file, open, log } = setup();
+      const valid = home.loadConfig();
+      fs.writeFileSync(file, bad);
+      const service = open();
+      expect(() => home.loadConfig()).toThrow(
+        /config.yaml.*GitHub から読み直す/,
+      );
+      expect(() => home.loadConfig()).not.toThrow(/private-value/);
+      expect(() => home.saveConfig(valid)).toThrow(/config.yaml/);
+      await expect(service.saveConfig(valid)).rejects.toThrow('config.yaml');
+      await expect(service.overview('cached')).rejects.toThrow('config.yaml');
+      await expect(service.listTickets(auth)).rejects.toThrow('config.yaml');
+      await expect(service.runTicket('me/app#1', auth)).rejects.toThrow(
+        'config.yaml',
+      );
+      await expect(
+        service.answerTicket('me/app#1', 'マージする', auth),
+      ).rejects.toThrow('config.yaml');
+      expect(fs.readFileSync(file, 'utf8')).toBe(bad);
+      expect(log.comments).toEqual([]);
+      expect((await service.runState()).active).toEqual([]);
+      fs.writeFileSync(
+        file,
+        'repos: [me/app]\nclaude: {monthly_budget_usd: 0}',
+      );
+      expect((await service.overview()).config.claude.monthly_budget_usd).toBe(
+        0,
+      );
+    },
+  );
+
+  it('返答の照合中に壊れたら、記録と投稿の前に止めて枠を返す', async () => {
+    const { home, file, open, log, tracker } = setup();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const service = open();
+    tracker.getComments = async () => {
+      fs.writeFileSync(file, '[');
+      return [];
+    };
+    await expect(service.answerTicket('me/app#1', '1', auth)).rejects.toThrow(
+      'config.yaml',
+    );
+    expect((await service.runState()).active).toEqual([]);
+    expect(home.readJsonl('state/answers.jsonl')).toEqual([]);
+    expect(log.comments).toEqual([]);
+  });
+
+  it('投稿が済んだ時点で壊れていたら、投稿記録は残して実行を失敗で終える', async () => {
+    const { home, file, open, tracker } = setup();
+    const config = { ...home.loadConfig(), repos: ['me/app'] };
+    home.saveConfig(config);
+    const service = open();
+    tracker.comment = async () => {
+      fs.writeFileSync(file, '[');
+      return { id: 9 } as Awaited<ReturnType<Tracker['comment']>>;
+    };
+    await service.answerTicket('me/app#1', '1', auth);
+    await vi.waitFor(
+      async () =>
+        expect(await service.runState()).toEqual({
+          active: [],
+          last: { 'me/app#1': 'failed' },
+        }),
+      { timeout: 500 },
+    );
+    expect(home.readJsonl('state/answers.jsonl').at(-1)).toMatchObject({
+      commentId: 9,
+    });
+    fs.writeFileSync(file, JSON.stringify(config));
+    expect((await service.runLog('me/app#1')).at(-1)?.text).toContain(
+      'config.yaml',
+    );
+  });
+});
+
+describe('TwinService.overview', () => {
+  it('保存は本人確認を始めずに返す', async () => {
+    const viewer = vi.fn(async () => ({ login: 'me' }));
+    const service = make(new Tracker(viewer));
+    const local = await service.overview('cached');
+    expect((await service.saveConfig(local.config)).viewerPending).toBe(true);
+    expect(viewer).not.toHaveBeenCalled();
+  });
+
+  it('本人確認の通信エラーだけ理由を伏せ字で残す', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const service = make(
+        new Tracker(async () => {
+          throw new Error('timeout sk-ant-1234567890');
+        }),
+      );
+      expect((await service.overview()).viewerError).toBe('unknown');
+      const logged = spy.mock.calls.flat().join(' ');
+      expect(logged).toContain('timeout');
+      expect(logged).not.toContain('sk-ant-');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it('本人の名前は一覧が認証で失敗したときだけ取り直す', async () => {
+    let reads = 0;
+    let failure = '';
+    const tracker = new Tracker(async (_, path) => {
+      if (path === 'user') return { login: 'user' + ++reads };
+      if (path.includes('/contents/')) throw new Error('HTTP 404');
+      if (failure) throw new Error(failure);
+      return [];
+    });
+    const service = make(tracker);
+    for (let i = 0; i < 3; i++)
+      expect((await service.overview()).viewer).toBe('user1');
+    expect(reads).toBe(1);
+    failure = 'timeout';
+    await expect(service.listTickets()).rejects.toThrow(failure);
+    expect((await service.overview()).viewer).toBe('user1');
+    failure = 'HTTP 401';
+    await expect(service.listTickets()).rejects.toThrow(failure);
+    expect(reads).toBe(1);
+    expect((await service.overview()).viewer).toBe('user2');
+    expect(await tracker.viewer()).toBe('user2');
+    expect(reads).toBe(2);
+  });
+
+  it('本人確認が止まっていても、一覧用の設定を先に返す', async () => {
+    const service = make(new Tracker(never));
+    void service.overview();
+    expect(await service.overview('cached')).toMatchObject({
+      config: { repos: ['me/app'] },
+      viewerPending: true,
+    });
+  }, 500);
+
+  it.each([
+    [4, '認証が必要', 'login'],
+    [1, 'To get started with GitHub CLI, please run: gh auth login', 'login'],
+    [1, 'gh: Bad credentials (HTTP 401)', 'login'],
+    [1, 'gh: rate limit exceeded (HTTP 403)', 'unknown'],
+    [1, 'connection refused', 'unknown'],
+  ] as const)(
+    'gh の失敗 %s %s を区別し、回復したら本人の名前を返す',
+    async (code, message, viewerError) => {
+      let failed = true;
+      const service = make(
+        new Tracker(async () => {
+          if (failed) throw Object.assign(new Error(message), { code });
+          return { login: 'me' };
+        }),
+      );
+      const first = await service.overview();
+      expect(first.viewerError).toBe(viewerError);
+      expect(first.config.repos).toEqual(['me/app']);
+      failed = false;
+      const second = await service.overview();
+      expect(second.viewer).toBe('me');
+      expect(second.viewerError).toBeUndefined();
+    },
+  );
 });
 
 describe('TwinService.answerTicket', () => {
@@ -71,6 +366,7 @@ describe('TwinService.answerTicket', () => {
     const { tracker, log } = fakeTracker();
     const service = make(tracker);
     await service.runTicket('me/app#1', auth);
+    await vi.waitFor(() => expect(log.started).toBe(1));
     await expect(
       service.answerTicket('me/app#1', '2 で', auth),
     ).rejects.toThrow('実行中');
@@ -140,6 +436,7 @@ describe('TwinService.answerTicket の記録（I-1b）', () => {
       {
         tracker: { ...tracker, getComments: async () => comments } as Tracker,
         workspaces: {} as Workspaces,
+        run: { exec: async () => '' },
       },
     );
     await service.answerTicket('me/app#1', '1. マージする', auth);
@@ -553,11 +850,9 @@ describe('TwinService.closeTicket / releaseTicket', () => {
   it('実行中のチケットは、閉じることも任せるのをやめることもできない', async () => {
     const { tracker, log } = lifecycleTracker();
     // 実行が途中で落ちて枠が空かないよう、実行は最初の読み込みで止まったままにする
-    const stuck = { getTicket: never } as unknown as Tracker;
     const service = make({
       ...tracker,
       getTicket: never,
-      withKinds: () => stuck,
     } as unknown as Tracker);
     await service.runTicket('me/app#1', auth);
     await expect(service.closeTicket('me/app#1', 'completed')).rejects.toThrow(
@@ -578,5 +873,258 @@ describe('TwinService.closeTicket / releaseTicket', () => {
       '設定の repos にありません',
     );
     expect(log).toEqual({ closed: [], released: 0 });
+  });
+});
+describe('データの用意と保存', () => {
+  const create = (home: TwinHome) =>
+    new TwinService(
+      home,
+      { onRunEvent: () => {}, onRunState: () => {} },
+      { tracker: fakeTracker().tracker },
+    );
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0))
+      fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const temp = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-start-'));
+    dirs.push(dir);
+    return new TwinHome(dir);
+  };
+  it('作れないフォルダの場所と対処を伝え、直したら同じ core で読み直せる', async () => {
+    const parent = temp(),
+      home = new TwinHome(parent.file('data'));
+    fs.chmodSync(parent.dir, 0o500);
+    try {
+      const service = create(home);
+      await expect(service.overview('cached')).rejects.toThrow(home.dir);
+      await expect(service.overview('cached')).rejects.toThrow(
+        /フォルダ.*親フォルダ.*権限.*GitHub から読み直す/,
+      );
+      fs.chmodSync(parent.dir, 0o700);
+      expect((await service.overview('cached')).config.repos).toEqual([]);
+      expect(fs.existsSync(home.file('logs'))).toBe(true);
+    } finally {
+      fs.chmodSync(parent.dir, 0o700);
+    }
+  });
+  it('初回の設定を書いている途中で止まっても半端な設定を残さない', () => {
+    const home = temp(),
+      file = home.file('config.yaml');
+    const write = fs.writeFileSync;
+    const stub = vi
+      .spyOn(fs, 'writeFileSync')
+      .mockImplementationOnce((target) => {
+        write(target, '# partial');
+        throw Object.assign(
+          new Error('ENOSPC: no space left on device, write'),
+          { code: 'ENOSPC' },
+        );
+      });
+    try {
+      create(home);
+    } finally {
+      stub.mockRestore();
+    }
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readdirSync(home.dir).some((x) => x.endsWith('.tmp'))).toBe(
+      false,
+    );
+    expect(home.loadConfig().repos).toEqual([]);
+  });
+  it('書き出し中に別の設定が作られたらそれを使う', () => {
+    const home = temp(),
+      file = home.file('config.yaml');
+    const sync = vi
+      .spyOn(fs, 'fsyncSync')
+      .mockImplementationOnce(() =>
+        fs.writeFileSync(file, 'repos: [demo/other]'),
+      );
+    try {
+      create(home);
+    } finally {
+      sync.mockRestore();
+    }
+    expect(home.loadConfig().repos).toEqual(['demo/other']);
+  });
+  it.each([
+    ['EACCES', '権限'],
+    ['ENOSPC', '空き容量'],
+    ['EROFS', '読み取り専用'],
+    ['EPERM', 'ロック'],
+  ])('設定と種類を保存できない理由を知らせる %s', async (code, fix) => {
+    const home = temp(),
+      service = create(home);
+    const message = code + ': write failed';
+    const fail = () => {
+      throw Object.assign(new Error(message), { code });
+    };
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const sync = vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(fail);
+    const defs = await service.definitions();
+    const config = home.loadConfig();
+    config.claude.model = 'private-value';
+    try {
+      await expect(service.saveConfig(config)).rejects.toThrow(
+        new RegExp('設定.*' + fix),
+      );
+      const kinds = defs.definitions.kinds.map((k, i) =>
+        i === 0 ? { ...k, name: '修正後' } : k,
+      );
+      const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(fail);
+      try {
+        await expect(
+          service.saveDefinitions({ ...defs.definitions, kinds }, defs.version),
+        ).rejects.toThrow(new RegExp('種類.*' + fix));
+      } finally {
+        write.mockRestore();
+      }
+      expect(log.mock.calls.flat().join(' ')).toContain(message);
+      expect(log.mock.calls.flat().join(' ')).not.toContain('private-value');
+    } finally {
+      sync.mockRestore();
+      log.mockRestore();
+    }
+  });
+  it('壊れた行の前後の費用だけを合計する', async () => {
+    const home = temp(),
+      service = create(home),
+      at = new Date().toISOString();
+    for (const row of [
+      { at, costUsd: 1 },
+      null,
+      {},
+      [],
+      { at: 1 },
+      { at, costUsd: '4' },
+      { at: at.slice(0, 7) + '-invalid', costUsd: 2 },
+      { at, costUsd: true },
+      { at, costUsd: 'Infinity' },
+      { at, costUsd: 'oops' },
+      { at, costUsd: [42] },
+      { at, costUsd: -3 },
+      { at, costUsd: 2 },
+    ])
+      home.appendJsonl('runs.jsonl', row);
+    expect((await service.overview('cached')).spentThisMonthUsd).toBe(9);
+  });
+  it.each(['false', '23', '[private-value]'])(
+    'branch_prefix の型違い %s は項目名だけ表示する',
+    async (value) => {
+      const home = temp(),
+        service = create(home);
+      fs.writeFileSync(
+        home.file('config.yaml'),
+        'defaults: {branch_prefix: ' + value + '}',
+      );
+      await expect(service.overview('cached')).rejects.toThrow(
+        'defaults.branch_prefix',
+      );
+      await expect(service.overview('cached')).rejects.not.toThrow(
+        'private-value',
+      );
+    },
+  );
+  it('接頭辞は null と省略時に既定値を使い、空文字なら付けない', () => {
+    const home = temp();
+    create(home);
+    fs.writeFileSync(
+      home.file('config.yaml'),
+      'defaults: {branch_prefix: null}',
+    );
+    expect(home.loadConfig().defaults.branch_prefix).toBe('twin/');
+    fs.writeFileSync(home.file('config.yaml'), 'defaults: {}');
+    expect(home.loadConfig().defaults.branch_prefix).toBe('twin/');
+    fs.writeFileSync(home.file('config.yaml'), 'defaults: {branch_prefix: ""}');
+    expect(home.loadConfig().defaults.branch_prefix).toBe('');
+  });
+  it.each(['profile.md', 'definitions.yaml'])(
+    '%s の初期化で容量が足りなくても空ファイルを残さない',
+    async (name) => {
+      const home = temp();
+      home.ensure();
+      const file = home.file(name);
+      fs.unlinkSync(file);
+      const write = fs.writeFileSync;
+      const mock = vi
+        .spyOn(fs, 'writeFileSync')
+        .mockImplementation((target) => {
+          write(target, '');
+          throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+        });
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const service = create(home);
+        expect(fs.existsSync(file)).toBe(false);
+        await expect(service.overview('cached')).rejects.toThrow('空き容量');
+        expect((await service.definitions()).warning).toContain('空き容量');
+        expect(log).toHaveBeenCalledOnce();
+        expect(log.mock.calls.flat().join(' ')).toContain('ENOSPC');
+        mock.mockRestore();
+        await service.overview('cached');
+        expect(fs.statSync(file).size).toBeGreaterThan(0);
+        expect((await service.definitions()).warning).toBeUndefined();
+      } finally {
+        mock.mockRestore();
+        log.mockRestore();
+      }
+    },
+  );
+  it('未想定の失敗はコードを添えて準備の案内と種類の警告を揃える', async () => {
+    const home = temp();
+    const mock = vi.spyOn(fs, 'mkdirSync').mockImplementation(() => {
+      throw Object.assign(new Error('private-value'), {
+        code: 'EIO',
+        syscall: 'mkdir',
+      });
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const service = create(home);
+      const warning = (await service.definitions()).warning!;
+      expect(warning).toContain('EIO');
+      expect(warning).not.toMatch(/権限|private-value/);
+      await expect(service.overview('cached')).rejects.toThrow(warning);
+      expect(log).toHaveBeenCalledOnce();
+      expect(log.mock.calls.flat().join(' ')).not.toContain('private-value');
+    } finally {
+      mock.mockRestore();
+      log.mockRestore();
+    }
+  });
+  it('種類の定義は保存先のリンクだけを置き換え、従来の新規ファイルと同じ mode にする', async () => {
+    const home = temp(),
+      service = create(home),
+      file = home.file('definitions.yaml'),
+      dest = home.file('other');
+    fs.renameSync(file, dest);
+    fs.chmodSync(dest, 0o640);
+    fs.symlinkSync(dest, file);
+    const before = fs.readFileSync(dest);
+    const defs = await service.definitions();
+    const kinds = defs.definitions.kinds.map((k, i) =>
+      i === 0 ? { ...k, name: '変更後' } : k,
+    );
+    const save = () =>
+      service.saveDefinitions({ ...defs.definitions, kinds }, defs.version);
+    const mock = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(save()).rejects.toThrow('空き容量');
+    } finally {
+      mock.mockRestore();
+      log.mockRestore();
+    }
+    expect(fs.readdirSync(home.dir).filter((x) => x.endsWith('.tmp'))).toEqual(
+      [],
+    );
+    expect(fs.readlinkSync(file)).toBe(dest);
+    await save();
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(dest)).toEqual(before);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o666 & ~process.umask());
   });
 });
