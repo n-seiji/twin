@@ -1,4 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTicketListView } from '../src/renderer/ticket-list-view';
+import {
+  afterClose,
+  TIDY_ACTIONS,
+  createTicketActions,
+} from '../src/renderer/ticket-tidy';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import {
   NOT_STARTED_TEXT,
@@ -314,5 +320,390 @@ describe('countsOf と barParts（ホームの上の帯）', () => {
       { id: 'active', text: '動いている 2 件' },
     ]);
     expect(barParts({ owner: 0, active: 0, doneToday: 0 })).toEqual([]);
+  });
+});
+
+describe('一覧を描き直したあとのキーボード操作', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const id = 'me/app#4';
+  const trigger = 'menu:' + id;
+  const resume = trigger + ':続きを進める';
+
+  // 窓が背面だと activeElement は残るが、:focus-visible は外れ、focusin も来ない。
+  function setup() {
+    const doc = { activeElement: undefined as Node | undefined };
+    const state = { foreground: true, keyboard: true, top: 20, disabled: '' };
+    const scroll = vi.fn();
+    class Node {
+      children: Node[] = [];
+      dataset = { focus: '' };
+      className = '';
+      classList = { toggle: vi.fn() };
+      listeners: Record<string, (e: { target: Node }) => void> = {};
+      top = state.top;
+      constructor(
+        readonly tag: string,
+        readonly text = '',
+      ) {}
+      get textContent(): string {
+        return this.text + this.children.map((c) => c.textContent).join('');
+      }
+      append(child: Node) {
+        this.children.push(child);
+      }
+      replaceChildren() {
+        this.children = [];
+        doc.activeElement = undefined;
+      }
+      setAttribute(key: string, value: string) {
+        if (key === 'data-focus') this.dataset.focus = value;
+      }
+      addEventListener(event: string, f: (e: { target: Node }) => void) {
+        this.listeners[event] = f;
+      }
+      getBoundingClientRect() {
+        return { top: this.top, bottom: this.top + 20 };
+      }
+      closest(selector: string) {
+        if (selector === '.tl-head')
+          return root
+            .querySelectorAll('div')
+            .find((c) => c.className === 'tl-head' && c.contains(this));
+        return { getBoundingClientRect: () => ({ top: 0, bottom: 100 }) };
+      }
+      matches(selector: string) {
+        return (
+          selector === ':focus-visible' &&
+          doc.activeElement === this &&
+          state.foreground &&
+          state.keyboard
+        );
+      }
+      contains(node: Node): boolean {
+        return node === this || this.children.some((c) => c.contains(node));
+      }
+      querySelectorAll(tag: string): Node[] {
+        return this.children.flatMap((c) => [
+          ...(c.tag === tag ? [c] : []),
+          ...c.querySelectorAll(tag),
+        ]);
+      }
+      querySelector(selector: string) {
+        if (selector === '.tl-menu')
+          return this.querySelectorAll('div').find(
+            (c) => c.className === 'tl-menu',
+          );
+        const key = selector.split('"')[1];
+        return this.querySelectorAll('button').find(
+          (c) =>
+            c.dataset.focus === key &&
+            !(selector.includes(':not(:disabled)') && state.disabled === key),
+        );
+      }
+      focus() {
+        if (this.dataset.focus === state.disabled) return;
+        doc.activeElement = this;
+        if (state.foreground) root.listeners.focusin?.({ target: this });
+      }
+      scrollIntoView(options: ScrollIntoViewOptions) {
+        scroll(this.className, options);
+      }
+    }
+    vi.stubGlobal('window', { innerHeight: 100 });
+    vi.stubGlobal('CSS', { escape: (key: string) => key });
+    vi.stubGlobal(
+      'document',
+      Object.assign(doc, {
+        hasFocus: () => state.foreground,
+        createElement: (tag: string) => new Node(tag),
+        createTextNode: (text: string) => new Node('#', text),
+        addEventListener: vi.fn(),
+      }),
+    );
+    const view = createTicketListView({
+      select: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+      actions: createTicketActions({
+        closed: vi.fn(),
+        setKind: vi.fn(),
+        paneOf: () => undefined,
+        redrawList: vi.fn(),
+        refresh: vi.fn(),
+      }),
+      liveLine: () => '',
+    });
+    const root = view.root as unknown as Node;
+    const render = (tickets = [t(4, 'implementation')], context = ctx()) =>
+      view.render({
+        groups: buildTicketList(tickets, context),
+        selected: undefined,
+      });
+    const button = (key: string) =>
+      root.querySelectorAll('button').find((b) => b.dataset.focus === key)!;
+    render();
+    button(trigger).listeners.click({ target: button(trigger) });
+    return {
+      render,
+      button,
+      state,
+      scroll,
+      keydown: () => {
+        state.keyboard = true;
+        root.listeners.keydown?.({ target: doc.activeElement! });
+      },
+      focused: () => doc.activeElement?.dataset.focus,
+    };
+  }
+
+  it.each([
+    '開く',
+    '続きを進める',
+    '完了にして閉じる',
+    'やらないで閉じる',
+    '任せるのをやめる',
+  ])('別の窓に移って 2 回更新されても同じチケットの「%s」に戻る', (label) => {
+    const { button, state, render, focused } = setup();
+    const key = trigger + ':' + label;
+    button(key).focus();
+    state.foreground = false;
+    render([t(3, 'implementation'), t(4, 'implementation')]);
+    render();
+    expect(focused()).toBe(key);
+  });
+
+  it('操作が無効になったら行の「…」に戻る', () => {
+    const { button, state, render, focused } = setup();
+    button(resume).focus();
+    state.disabled = resume;
+    render();
+    expect(focused()).toBe(trigger);
+  });
+
+  it('片付けの間に「…」が押せなくなったら、同じ行の段階のボタンに戻る', () => {
+    const { button, state, render, focused } = setup();
+    button(trigger).focus();
+    state.disabled = trigger;
+    render();
+    expect(focused()).toBe('stages:' + id);
+  });
+
+  it('「続きを進める」が「止める」に替わったら行の「…」に戻る', () => {
+    const { button, render, focused } = setup();
+    button(resume).focus();
+    render(undefined, ctx({ running: id }));
+    expect(focused()).toBe(trigger);
+  });
+
+  it.each([true, false])(
+    '段階の矢印をマウスで押してから同じボタンでキーを使う（窓が前面 %s）',
+    (foreground) => {
+      const { button, state, keydown, render, focused } = setup();
+      const key = 'stages:' + id;
+      state.keyboard = false;
+      button(key).focus();
+      keydown();
+      state.foreground = foreground;
+      render();
+      expect(focused()).toBe(key);
+    },
+  );
+
+  it('マウスで押したときは輪を出さない', () => {
+    const { button, state, render, focused } = setup();
+    state.keyboard = false;
+    button(resume).focus();
+    render();
+    expect(focused()).toBeUndefined();
+  });
+
+  it('見えていた操作が枠外に動いたときだけ最寄りの端へ送る', () => {
+    const { button, state, render, scroll } = setup();
+    button(resume).focus();
+    render();
+    expect(scroll).not.toHaveBeenCalled();
+    state.top = 200;
+    render();
+    expect(scroll).toHaveBeenCalledWith('tl-head', { block: 'nearest' });
+    render();
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it('行が消えたら、同じ行が戻ってもメニューを開かない', () => {
+    const { button, render } = setup();
+    render([]);
+    render();
+    expect(button(resume)).toBeUndefined();
+  });
+});
+
+describe('片付け中の表示', () => {
+  it.each(['completed', 'not_planned'] as const)(
+    '閉じた後に一覧を読めなくても、ホームの数と一覧に反映する（%s）',
+    async (reason) => {
+      const first = t(1, 'review', { needsHuman: true });
+      const second = t(2, 'review', { needsHuman: true });
+      let tickets = [first, second];
+      const counts: number[] = [];
+      const actions = createTicketActions({
+        closed: (ticket, why) => {
+          tickets = afterClose(tickets, ticket, why);
+          counts.push(countsOf(tickets, ctx()).owner);
+        },
+        setKind: vi.fn(),
+        paneOf: () => undefined,
+        redrawList: vi.fn(),
+        refresh: async () => {
+          throw new Error('読み直せません');
+        },
+      });
+      expect(countsOf(tickets, ctx()).owner).toBe(2);
+      const result = t(1, 'done', {
+        state: 'closed',
+        closedAt: hoursAgo(0),
+        updatedAt: hoursAgo(0),
+      });
+      const action = {
+        ...TIDY_ACTIONS[reason === 'completed' ? 0 : 1]!,
+        run: async () => result,
+      };
+      await expect(
+        actions.runTidy(first.id, action, expect.fail),
+      ).rejects.toThrow('読み直せません');
+      expect(counts).toEqual([1]);
+      expect(tickets).toEqual(
+        reason === 'completed' ? [result, second] : [second],
+      );
+      expect(countsOf(tickets, ctx()).doneToday).toBe(
+        reason === 'completed' ? 1 : 0,
+      );
+    },
+  );
+
+  it('押したチケットだけ処理中にして、成功後の読み直しまで二重に送らない', async () => {
+    const work = Promise.withResolvers<void>();
+    const reload = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const action = {
+      ...TIDY_ACTIONS[0]!,
+      run: async () => {
+        events.push('送る');
+        await work.promise;
+        return t(1, 'done', { state: 'closed' });
+      },
+    };
+    let pane = { redrawActions: () => events.push('古い面') };
+    const actions = createTicketActions({
+      closed: vi.fn(),
+      setKind: async () => {},
+      paneOf: () => pane,
+      redrawList: () =>
+        events.push(actions.pendingTidy('a')?.progress ?? '元に戻す'),
+      refresh: async () => {
+        events.push('読み直す');
+        await reload.promise;
+      },
+    });
+    const done = actions.runTidy('a', action, expect.fail);
+    await actions.runTidy('a', action, expect.fail);
+    expect(events).toEqual(['閉じています…', '古い面', '送る']);
+    expect(actions.pendingTidy('b')).toBeUndefined();
+    work.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events.at(-1)).toBe('読み直す');
+    expect(actions.pendingTidy('a')).toBe(action);
+    pane = { redrawActions: () => events.push('今の面') };
+    reload.resolve();
+    await done;
+    expect(events.slice(-2)).toEqual(['元に戻す', '今の面']);
+    expect(actions.pendingTidy('a')).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    '読み直しが終わる前に理由を出す。閉じた後の印だけ失敗した場合は操作を戻さない（閉じた=%s）',
+    async (closed) => {
+      const result = Promise.withResolvers<Ticket & { labelError?: string }>();
+      const reload = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const events: string[] = [];
+      let opened = false;
+      const actions = createTicketActions({
+        closed: vi.fn(),
+        setKind: async () => {},
+        redrawList: () =>
+          events.push(actions.pendingTidy('a')?.progress ?? '一覧を戻す'),
+        paneOf: () =>
+          opened ? { redrawActions: () => events.push('面を戻す') } : undefined,
+        refresh: async () => {
+          events.push('読み直す');
+          started.resolve();
+          await reload.promise;
+        },
+      });
+      const action = { ...TIDY_ACTIONS[0]!, run: () => result.promise };
+      const done = actions.runTidy('a', action, (reason) =>
+        events.push(reason),
+      );
+      opened = true;
+      if (closed)
+        result.resolve({
+          ...t(1, 'done', { state: 'closed' }),
+          labelError: '印の削除に失敗',
+        });
+      else result.reject(new Error('通信できません'));
+      await started.promise;
+      if (closed) {
+        expect(events).toEqual(['閉じています…', '印の削除に失敗', '読み直す']);
+        expect(actions.pendingTidy('a')).toBe(action);
+      } else {
+        expect(events).toEqual([
+          '閉じています…',
+          '一覧を戻す',
+          '面を戻す',
+          '通信できません',
+          '読み直す',
+        ]);
+        expect(actions.pendingTidy('a')).toBeUndefined();
+      }
+      reload.resolve();
+      await done;
+      if (closed) expect(events.slice(-2)).toEqual(['一覧を戻す', '面を戻す']);
+      expect(actions.pendingTidy('a')).toBeUndefined();
+    },
+  );
+
+  it('種類を変える途中で面を開き直しても二重に送らない。失敗後は今の面で選び直せる', async () => {
+    const result = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const sends: string[] = [];
+    let pane = { redrawActions: () => events.push('古い面') };
+    const actions = createTicketActions({
+      closed: vi.fn(),
+      setKind: async (_, kind) => {
+        sends.push(kind);
+        if (kind === 'docs') await result.promise;
+      },
+      redrawList: () => {},
+      paneOf: () => pane,
+      refresh: async () => {
+        events.push('読み直す');
+      },
+    });
+    const first = actions.changeKind('a', 'docs');
+    pane = {
+      redrawActions: () => events.push(actions.pendingKind('a') ?? '今の種類'),
+    };
+    await actions.changeKind('a', 'feature');
+    expect(actions.pendingKind('a')).toBe('docs');
+    expect(actions.pendingKind('b')).toBeUndefined();
+    expect(sends).toEqual(['docs']);
+    result.reject(new Error('HTTP 403'));
+    await expect(first).rejects.toThrow('HTTP 403');
+    expect(events).toEqual(['古い面', '今の種類']);
+    await actions.changeKind('a', 'feature');
+    expect(sends).toEqual(['docs', 'feature']);
+    expect(events.slice(-3)).toEqual(['feature', '読み直す', '今の種類']);
   });
 });

@@ -1,6 +1,6 @@
 import type { ReviewGroup, TicketDiff } from '../shared/ticket-diff';
 import { escapeHiddenChars } from '../shared/printable';
-import { el } from './dom';
+import { clear, el } from './dom';
 import { groupTitle } from './review-labels';
 import { allSeenText, omitted } from './review-omitted';
 import { step, type ReviewPosition } from './review-state';
@@ -30,16 +30,48 @@ export interface FootHandlers {
   openGitHub(url: string): void;
 }
 
-export function foot(s: FootState, on: FootHandlers): HTMLElement {
+export function foot(s: FootState, on: FootHandlers) {
   const { groups, pos } = s;
   const seenNow = pos.seen.has(pos.current);
   const all = pos.seen.size === groups.length;
-  const text = allSeenText(
-    omitted(s.diff),
-    ALL_SEEN_TEXT,
-    s.prUrl !== undefined,
-  );
-  return el(
+  const note = el('span', { class: 'rv-note' });
+  let shown: Pick<FootState, 'isMerge' | 'prUrl'> | undefined;
+  const refreshFoot = (isMerge: boolean, prUrl: string | undefined) => {
+    if (!all || (shown?.isMerge === isMerge && shown.prUrl === prUrl)) return;
+    shown = { isMerge, prUrl };
+    const text = allSeenText(
+      omitted(s.diff),
+      ALL_SEEN_TEXT,
+      prUrl !== undefined,
+    );
+    clear(
+      note,
+      text,
+      isMerge ? MERGE_PENDING_TEXT : MERGE_LATER_TEXT,
+      prUrl !== undefined && text !== ALL_SEEN_TEXT
+        ? el(
+            'a',
+            {
+              href: '#',
+              onclick: (e: Event) => {
+                e.preventDefault();
+                on.openGitHub(prUrl);
+              },
+            },
+            FULL_DIFF_LINK,
+          )
+        : null,
+      isMerge
+        ? el(
+            'button',
+            { type: 'button', class: 'link', onclick: on.toConsult },
+            'マージの確認へ',
+          )
+        : null,
+    );
+  };
+  refreshFoot(s.isMerge, s.prUrl);
+  const root = el(
     'div',
     { class: 'rv-foot' },
     el(
@@ -54,32 +86,7 @@ export function foot(s: FootState, on: FootHandlers): HTMLElement {
       '見た',
     ),
     all
-      ? el(
-          'span',
-          { class: 'rv-note' },
-          text,
-          s.isMerge ? MERGE_PENDING_TEXT : MERGE_LATER_TEXT,
-          s.prUrl !== undefined && text !== ALL_SEEN_TEXT
-            ? el(
-                'a',
-                {
-                  href: '#',
-                  onclick: (e: Event) => {
-                    e.preventDefault();
-                    on.openGitHub(s.prUrl!);
-                  },
-                },
-                FULL_DIFF_LINK,
-              )
-            : null,
-          s.isMerge
-            ? el(
-                'button',
-                { type: 'button', class: 'link', onclick: on.toConsult },
-                'マージの確認へ',
-              )
-            : null,
-        )
+      ? note
       : pos.current < groups.length - 1
         ? el(
             'button',
@@ -92,4 +99,5 @@ export function foot(s: FootState, on: FootHandlers): HTMLElement {
           )
         : null,
   );
+  return { root, refreshFoot };
 }

@@ -10,7 +10,11 @@ import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
 import { CHAT_TIMEOUT_MESSAGE } from '../src/core/chat';
 import { appendChat } from '../src/core/chat-store';
-import { CHAT_HISTORY_MAX_TURNS } from '../src/shared/chat';
+import {
+  CHAT_HISTORY_MAX_TURNS,
+  CHAT_TURN_MAX_CHARS,
+  parseChatRequest,
+} from '../src/shared/chat';
 import { PROPOSAL_CLOSE, PROPOSAL_OPEN } from '../src/shared/route-change';
 import { ESCALATION_BODY } from './chat-fixtures';
 
@@ -39,6 +43,8 @@ function setup(
     budget?: number;
     spent?: number;
     listFails?: boolean;
+    readDelay?: number;
+    onChatPreview?: (id: string, text: string) => void;
     failComments?: boolean;
     /** ベースブランチの WORKFLOW.md（無ければ 404 で、既定の手順） */
     workflow?: string;
@@ -88,6 +94,8 @@ function setup(
       throw new Error(`書き込みは起きないはず: ${method} ${p}`);
     }
     reads.push(p);
+    if (opts.readDelay)
+      await new Promise((resolve) => setTimeout(resolve, opts.readDelay));
     if (p === 'user') return { login: 'me' };
     if (p.startsWith('repos/me/app/branches/'))
       return { commit: { sha: 'b'.repeat(40) } };
@@ -148,7 +156,11 @@ function setup(
     });
   const service = new TwinService(
     home,
-    { onRunEvent: () => {}, onRunState: () => {} },
+    {
+      onRunEvent: () => {},
+      onRunState: () => {},
+      onChatPreview: opts.onChatPreview,
+    },
     { tracker: new Tracker(gh), workspaces: {} as Workspaces, agent },
   );
   return { service, home, calls, writes, reads };
@@ -157,6 +169,154 @@ function setup(
 describe('askTwin（分身に聞く）', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('一覧と手順を並べ、GitHub の応答 2 回分で質問を始める', async () => {
+    vi.useFakeTimers();
+    const { service, calls, reads } = setup({ readDelay: 450 });
+    const reply = service.askTwin('#1', [], auth);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(reads.some((p) => p.includes('/comments'))).toBe(true);
+    expect(reads.some((p) => p.includes('/WORKFLOW.md'))).toBe(true);
+    expect(calls).toHaveLength(1);
+    await reply;
+  });
+
+  it('行の途中の秘密と提案を断片に分けても画面に渡さない。保存は完成した答えだけ', async () => {
+    const previews: string[] = [];
+    const { service } = setup({
+      onChatPreview: (id, text) => {
+        expect(id).toBe('request');
+        previews.push(text);
+      },
+      agent: async (o) => {
+        for (const part of [
+          '読みました。\nsk-an',
+          't-012',
+          '3456789\n鍵は custom',
+          '-api-value\n次の行',
+          'です。\n<<<TW',
+          'IN_PROPOSAL\n{"repo":',
+          '"me/app"}\nTWIN_PROPOSAL>>>\n',
+        ])
+          o.onTextDelta?.(part);
+        return {
+          ok: true,
+          text: '確定した答え。\n' + PROPOSAL_OPEN + '\n{}\n' + PROPOSAL_CLOSE,
+          costUsd: 0,
+          turns: 1,
+          blocked: [],
+        };
+      },
+    });
+    const reply = await service.askTwin(
+      'q',
+      [],
+      { ...auth, apiKey: 'custom-api-value' },
+      'request',
+    );
+    expect(previews).toEqual([
+      '読みました。',
+      '読みました。\n[秘匿]',
+      '読みました。\n[秘匿]\n鍵は [秘匿]',
+      '読みました。\n[秘匿]\n鍵は [秘匿]\n次の行です。',
+    ]);
+    expect(reply.text).toContain('確定した答え。');
+    expect(reply.text).toContain('手順の変更の提案は使えませんでした');
+    expect(reply.text).not.toContain(PROPOSAL_OPEN);
+    expect((await service.chatHistory()).map((m) => m.text)).toEqual([
+      'q',
+      reply.text,
+    ]);
+  });
+
+  it('再試行で途切れた秘密や提案を次の返事に結合せず、改行前の句点まで見せる', async () => {
+    const previews: string[] = [];
+    const { service } = setup({
+      onChatPreview: (_, text) => previews.push(text),
+      agent: async (o) => {
+        for (const part of [
+          '一度目。\n鍵は custom-api-val',
+          null,
+          '二度目。未完',
+          '\n<<<TWIN_PROPOSAL\n',
+          null,
+          '三度目。続き',
+          'です。Authorization: Bearer abcdefgh。',
+          '漏らさない。\n',
+        ])
+          o.onTextDelta?.(part);
+        return { ok: true, text: '確定', costUsd: 0, turns: 1, blocked: [] };
+      },
+    });
+    await service.askTwin(
+      'q',
+      [],
+      { ...auth, apiKey: 'custom-api-value' },
+      'id',
+    );
+    expect(previews).toEqual([
+      '一度目。',
+      '',
+      '二度目。',
+      '二度目。未完',
+      '',
+      '三度目。',
+      '三度目。続きです。Authorization: [秘匿]',
+    ]);
+    expect((await service.chatHistory()).map((m) => m.text)).toEqual([
+      'q',
+      '確定',
+    ]);
+  });
+
+  it('句点を含む設定値を、句点までの段階で出さない', async () => {
+    const previews: string[] = [];
+    const { service } = setup({
+      onChatPreview: (_, text) => previews.push(text),
+      agent: async (o) => {
+        o.onTextDelta?.('鍵は custom。');
+        o.onTextDelta?.('secret\n');
+        return { ok: true, text: '確定', costUsd: 0, turns: 1, blocked: [] };
+      },
+    });
+    await service.askTwin('q', [], { ...auth, apiKey: 'custom。secret' }, 'id');
+    expect(previews).toEqual(['鍵は [秘匿]']);
+  });
+
+  it('途中表示の宛先が不正なら、質問を始めない', async () => {
+    const { service, reads } = setup();
+    for (const id of [true, '', 'a'.repeat(65)])
+      await expect(service.askTwin('q', [], auth, id as never)).rejects.toThrow(
+        '質問の ID',
+      );
+    expect(reads).toHaveLength(0);
+  });
+
+  it('秘密鍵の先頭から途中表示を止め、完成した答えでも鍵を伏せる', async () => {
+    const previews: string[] = [];
+    const parts = [
+      '前文\n-----BE',
+      'GIN RSA PRIVATE KEY-----\n',
+      'cHJpdmF0ZS1rZXktZml4dHVyZQ==\n-----END RSA PRIVATE KEY-----\n',
+      '後文\n',
+    ];
+    const { service } = setup({
+      onChatPreview: (_, text) => previews.push(text),
+      agent: async (o) => {
+        for (const part of parts) o.onTextDelta?.(part);
+        return {
+          ok: true,
+          text: parts.join(''),
+          costUsd: 0,
+          turns: 1,
+          blocked: [],
+        };
+      },
+    });
+    const reply = await service.askTwin('q', [], auth, 'request');
+    expect(previews).toEqual(['前文']);
+    expect(reply.text).toBe('前文\n[秘匿]\n後文');
   });
 
   it('道具を一切渡さず 1 回だけ呼び、答えを返して会話に残す', async () => {
@@ -375,7 +535,7 @@ describe('askTwin（分身に聞く）', () => {
   });
 
   it('GitHub を読めないときは、そう伝える', async () => {
-    const { service, calls } = setup({ listFails: true });
+    const { service, calls } = setup({ listFails: true, workflowFails: true });
     await expect(service.askTwin('q', [], auth)).rejects.toThrow(
       'GitHub からチケットを読めませんでした',
     );
@@ -526,9 +686,9 @@ describe('askTwin: 手順の変更の提案', () => {
     expect(calls[0]?.prompt).toContain(
       'バグ(bug): 課題(problem) → 共有(report) → 完了(done)',
     );
-    expect(reads.some((r) => r.startsWith('repos/me/app/branches/main'))).toBe(
-      true,
-    );
+    expect(reads.filter((r) => r.includes('/contents/'))).toEqual([
+      'repos/me/app/contents/WORKFLOW.md?ref=refs/heads/main',
+    ]);
   });
 
   it('手順を読めない repo は、材料に「読めなかった」と書き、提案を通さない', async () => {
@@ -559,6 +719,67 @@ describe('askTwin: 手順の変更の提案', () => {
     expect(logged).toContain('me/app の手順を読めませんでした');
     expect(logged).toContain('HTTP 500');
   });
+
+  it.each(['read', 'write'])(
+    '会話の %s 失敗でも答えと対処を返し、未保存のカードは出さない',
+    async (kind) => {
+      const { service, home, calls } = setup({
+        reply: { text: `調査を省きます。\n${BLOCK(BUG_NO_PROBLEM)}` },
+      });
+      const f = home.file('chat.jsonl');
+      if (kind === 'read') fs.mkdirSync(f);
+      else fs.writeFileSync(f, 'old');
+      const rename = fs.renameSync;
+      const spy = vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
+        if (b === fs.realpathSync(f))
+          throw Object.assign(new Error('private'), { code: 'ENOSPC' });
+        rename(a, b);
+      });
+      try {
+        const reply = await service.askTwin(
+          'バグは最初の調査を省いて',
+          [],
+          auth,
+        );
+        expect(reply.text).toMatch(
+          /^調査を省きます。\n\n（.*保存できませんでした.*開き直.*消え/,
+        );
+        expect(reply.text).toContain(
+          kind === 'read' ? '読み取り権限' : '空き容量',
+        );
+        expect(reply.text.match(/保存できませんでした/g)).toHaveLength(1);
+        expect(reply.text).not.toMatch(/private|入力欄/);
+        expect(reply.proposal).toBeUndefined();
+        expect(calls).toHaveLength(1);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+  it.each(['保存の失敗', '使えない提案'])(
+    '長い答えに%sの説明を足しても上限に収め、次の質問の履歴として渡せる',
+    async (kind) => {
+      const long = 'あ'.repeat(CHAT_TURN_MAX_CHARS);
+      const { service, home } = setup({
+        reply: {
+          text:
+            kind === '保存の失敗' ? long : `${long}\n${BLOCK('repo: 他/repo')}`,
+        },
+      });
+      if (kind === '保存の失敗') fs.mkdirSync(home.file('chat.jsonl'));
+      const reply = await service.askTwin('質問', [], auth);
+      expect([...reply.text]).toHaveLength(CHAT_TURN_MAX_CHARS);
+      expect(reply.text).toMatch(
+        kind === '保存の失敗' ? /消えます。）$/ : /使えませんでした/,
+      );
+      expect(() =>
+        parseChatRequest('次の質問', [
+          { role: 'user', text: '質問' },
+          { role: 'assistant', text: reply.text },
+        ]),
+      ).not.toThrow();
+    },
+  );
 
   it('決まりを守る提案は、カード（pending）にして答えと一緒に保存し、答えの文にブロックを残さない', async () => {
     const { service } = setup({

@@ -6,21 +6,33 @@ import {
 import type { PullRequest, Ticket } from '../shared/types';
 import { STAGES } from './home';
 
+export type ReviewPreview = { ticket: Ticket; pullRequests: PullRequest[] };
+
+export function prToReview(repo: string, prs: readonly PullRequest[]) {
+  const own = prs.filter((pr) => pr.repo === repo);
+  const candidates = own.length ? own : prs;
+  return (
+    candidates.find((p) => p.state === 'open' || p.state === 'draft') ??
+    candidates[0]
+  );
+}
+
+const order = (s: Ticket['stage']): number =>
+  STAGES.findIndex((x) => x.id === s);
+
 /**
  * 「PR を見る」を出すか（レビューの段階と、相談の PR の並びで使う）。
  * 開いている PR があればその番号。PR がまだ無いときは、レビューまで進んだ作業ブランチ（変更があるはずのもの）に「変更を見る」。
  * 変更が本当にあるかは、開いたときに ticketDiff が言う（チケットの詳細には、ブランチの変更の有無が無い）
  */
-const order = (s: Ticket['stage']): number =>
-  STAGES.findIndex((x) => x.id === s);
-
 export function reviewEntryLabel(
   t: Ticket,
   prs: readonly PullRequest[],
   kinds: readonly KindDef[] = DEFAULT_KINDS,
 ): string | undefined {
-  const live = prs.find((p) => p.state === 'open' || p.state === 'draft');
-  if (live) return `PR #${live.number} を見る`;
+  const live = prToReview(t.repo, prs);
+  if (live?.state === 'open' || live?.state === 'draft')
+    return `PR #${live.number} を見る`;
   if (prs.length) return undefined;
   const reached =
     t.state === 'open' &&

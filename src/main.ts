@@ -107,6 +107,13 @@ function startCore(): void {
         case 'run':
           mainWindow?.webContents.send('twin:runEvent', event.event);
           break;
+        case 'chatPreview':
+          mainWindow?.webContents.send(
+            'twin:chatPreview',
+            event.id,
+            event.text,
+          );
+          break;
         case 'runState':
           mainWindow?.webContents.send('twin:runState', event.state);
           break;
@@ -314,7 +321,7 @@ ipcMain.handle('twin:submitLoginCode', (_event, code: string) =>
 );
 ipcMain.handle('twin:cancelLogin', () => sendToCore({ type: 'loginCancel' }));
 ipcMain.handle('twin:logout', () => requestLoginStatus('logout'));
-ipcMain.handle('twin:overview', () => rpc('overview'));
+ipcMain.handle('twin:overview', (_, mode?: 'cached') => rpc('overview', mode));
 ipcMain.handle('twin:repoRoutes', () => rpc('repoRoutes'));
 ipcMain.handle('twin:definitions', () => rpc('definitions'));
 ipcMain.handle(
@@ -344,8 +351,10 @@ ipcMain.handle('twin:ticketDiff', (_e, id: string) =>
   rpc('ticketDiff', String(id)),
 );
 // 質問と履歴の検証は core（境界）。ここでは認証情報を付けるだけ
-ipcMain.handle('twin:askTwin', async (_e, question: string, history: unknown) =>
-  rpc('askTwin', question, history as never, await getAuthCredentials()),
+ipcMain.handle(
+  'twin:askTwin',
+  async (_e, question: string, history: unknown, id: string) =>
+    rpc('askTwin', question, history as never, await getAuthCredentials(), id),
 );
 // 型と大きさの検証は core（境界）。ここでは認証情報を付けるだけ。cancelTypedReply はモデルを呼ばないので付けない
 ipcMain.handle(
@@ -402,12 +411,8 @@ ipcMain.handle('twin:setTicketKind', (_e, id: string, kind: string) =>
 );
 ipcMain.handle(
   'twin:setTicketPriority',
-  (_e, id: string, priority: { urgent: unknown; important: unknown }) =>
-    rpc('setTicketPriority', String(id), {
-      // 形は core が確かめる（真偽値でなければ断る）
-      urgent: priority?.urgent as boolean,
-      important: priority?.important as boolean,
-    }),
+  (_e, id: string, key: 'urgent' | 'important', on: boolean) =>
+    rpc('setTicketPriority', String(id), key, on),
 );
 // 認証情報は main で付ける（renderer には渡さない）
 ipcMain.handle('twin:runTicket', async (_e, id: string) =>

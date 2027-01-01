@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { labelDefs } from '../src/core/domain';
 import { DEFAULT_KINDS } from '../src/shared/definitions';
-import { Tracker, retryTransient, type GhApi } from '../src/core/tracker';
+import {
+  Tracker,
+  ghCli,
+  retryTransient,
+  type GhApi,
+} from '../src/core/tracker';
 
 const failing = (errors: string[]): { gh: GhApi; calls: () => number } => {
   let n = 0;
@@ -13,6 +22,28 @@ const failing = (errors: string[]): { gh: GhApi; calls: () => number } => {
     calls: () => n,
   };
 };
+
+describe('Issue 作成に失敗したときの案内', () => {
+  it.each([
+    ['issues', 'unexpected EOF', true],
+    ['issues', 'gh: Forbidden (HTTP 403)', false],
+    ['issues', 'dial tcp: lookup api.github.com: no such host', false],
+    ['labels', 'unexpected EOF', false],
+  ] as const)('%s の %s', async (step, reason, uncertain) => {
+    const tracker = new Tracker(async (method, path) => {
+      if (path.endsWith('/' + step) && method === 'POST')
+        throw new Error(reason);
+      return [];
+    });
+    const result = tracker.createTicket('me/app', '課題', '初稿');
+    await expect(result).rejects.toThrow(reason);
+    if (uncertain)
+      await expect(result).rejects.toThrow(
+        '作れているかもしれません。一覧か GitHub で確かめてから、もう一度送ってください',
+      );
+    else await expect(result).rejects.not.toThrow('作れているかもしれません');
+  });
+});
 
 describe('retryTransient', () => {
   it('つながらなかっただけの失敗はやり直す', async () => {
@@ -119,6 +150,7 @@ describe('Tracker.listPullRequests', () => {
         repo: 'me/app',
         number: 7,
         title: 'PR 7',
+        head: 'sha7',
         url: 'https://github.com/me/app/pull/7',
         state: 'open',
         body: '本文 7',
@@ -485,6 +517,112 @@ describe('Tracker: 種類（kind）', () => {
     expect(next.route).toContain('problem');
   });
 
+  it('同じ repo のラベルを 1 回だけ調べ、不足分を同時に作る。作成が競合しても続ける', async () => {
+    const defs = labelDefs(DEFAULT_KINDS);
+    let active = 0,
+      peak = 0;
+    const gh = vi.fn<GhApi>(async (method, _, body) => {
+      if (method === 'GET') return defs.slice(2);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      if (
+        body === undefined ||
+        (body as { name: string }).name === defs[0]!.name
+      )
+        throw new Error('HTTP 422: already_exists');
+      return body;
+    });
+    const tracker = new Tracker(gh);
+    await Promise.all([
+      tracker.ensureLabels('me/app'),
+      tracker.withKinds(DEFAULT_KINDS).ensureLabels('me/app'),
+    ]);
+    await tracker.ensureLabels('me/app');
+    expect(peak).toBe(2);
+    expect(gh.mock.calls.map(([m]) => m)).toEqual(['GET', 'POST', 'POST']);
+  });
+
+  it('ghCli は標準エラーが 422 のとき、標準出力から作成の競合だけを拾う', async () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'twin-gh-'));
+    try {
+      fs.writeFileSync(
+        path.join(bin, 'gh'),
+        `#!/bin/sh
+cat >/dev/null
+echo '{"errors":[{"code":"already_exists"}],"message":"非公開の本文"}'
+echo 'gh: Validation Failed (HTTP 422)' >&2
+exit 1
+`,
+        { mode: 0o755 },
+      );
+      await expect(
+        ghCli({ PATH: bin })('POST', 'repos/me/app/labels', { name: 'twin' }),
+      ).rejects.toThrow(
+        /^gh api POST repos\/me\/app\/labels: gh: Validation Failed \(HTTP 422\) already_exists$/,
+      );
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it('作成競合以外の 422 は失敗として返し、次にもう一度用意する', async () => {
+    const gh = vi
+      .fn<GhApi>()
+      .mockResolvedValueOnce(labelDefs(DEFAULT_KINDS).slice(1))
+      .mockRejectedValueOnce(new Error('HTTP 422: invalid'))
+      .mockResolvedValueOnce(labelDefs(DEFAULT_KINDS));
+    const tracker = new Tracker(gh);
+    await expect(tracker.ensureLabels('me/app')).rejects.toThrow('invalid');
+    await tracker.ensureLabels('me/app');
+    expect(gh).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([false, true])(
+    '種類の変更は用意の後で Issue を読み、ラベル一覧の取得中に増えた他人のラベルを残す（作成=%s）',
+    async (create) => {
+      const calls: string[] = [];
+      const ready = Promise.withResolvers<void>();
+      let delayed = false;
+      let labels: string[] = [];
+      const gh: GhApi = async (method, path, body) => {
+        if (method === 'GET' && path.includes('/labels?')) {
+          calls.push('labels');
+          await ready.promise;
+          delayed = true;
+          return labelDefs(DEFAULT_KINDS).slice(create ? 1 : 0);
+        }
+        if (method === 'GET') {
+          calls.push('issue');
+          return { number: 1, labels: delayed ? ['hotfix', 'twin'] : ['twin'] };
+        }
+        if (method === 'POST') {
+          calls.push('create');
+          return body;
+        }
+        calls.push('put');
+        labels = (body as { labels: string[] }).labels;
+        return labels;
+      };
+      const tracker = new Tracker(gh);
+      const ref = { repo: 'me/app', number: 1 };
+      const pending = tracker.setKind(ref, 'bug');
+      expect(calls).toEqual(['labels']);
+      ready.resolve();
+      await pending;
+      expect(labels).toEqual(['hotfix', 'twin', 'twin:kind/bug']);
+      await tracker.setKind(ref, 'docs');
+      expect(calls).toEqual([
+        'labels',
+        ...(create ? ['create'] : []),
+        'issue',
+        'put',
+        'issue',
+        'put',
+      ]);
+    },
+  );
+
   it('ensureLabels は種類のラベルも作る', async () => {
     const created: string[] = [];
     const gh: GhApi = async (method, _p, body) => {
@@ -758,19 +896,30 @@ describe('Tracker: 閉じる・任せるのをやめる', () => {
     kind: 'bug' as const,
     route: [],
   };
-  /** GitHub 側のラベルを持ち、PATCH と PUT を記録する */
+  /** GitHub 側のラベルと呼び出し順 */
   const github = (labels: string[]) => {
     const state = { labels, patches: [] as unknown[], order: [] as string[] };
     const gh: GhApi = async (method, path, body) => {
-      if (method === 'GET' && path.endsWith('/issues/1'))
-        return { labels: state.labels.map((name) => ({ name })) };
+      state.order.push(method);
+      const issue = {
+        number: 1,
+        state: 'open',
+        labels: state.labels.map((name) => ({ name })),
+      };
+      if (method === 'GET' && path.endsWith('/issues/1')) return issue;
       if (method === 'GET') return [];
       if (method === 'PATCH') {
-        state.order.push('patch');
         state.patches.push(body);
+        return { ...issue, state: 'closed' };
+      }
+      if (method === 'DELETE') {
+        expect(decodeURIComponent(path)).toBe(
+          'repos/me/app/issues/1/labels/twin:needs-human',
+        );
+        state.labels = state.labels.filter((l) => l !== 'twin:needs-human');
+        return state.labels.map((name) => ({ name }));
       }
       if (method === 'PUT') {
-        state.order.push('put');
         state.labels = (body as { labels: string[] }).labels;
       }
       return {};
@@ -789,6 +938,7 @@ describe('Tracker: 閉じる・任せるのをやめる', () => {
         'bug',
       ]);
       const closed = await new Tracker(gh).closeIssue(ticket, reason);
+      expect(state.order).toEqual(['PATCH', 'DELETE']);
       expect(state.patches).toEqual([
         { state: 'closed', state_reason: reason },
       ]);
@@ -801,6 +951,94 @@ describe('Tracker: 閉じる・任せるのをやめる', () => {
       expect([closed.state, closed.needsHuman]).toEqual(['closed', false]);
     },
   );
+
+  it('返答待ちでなければ PATCH だけで閉じる', async () => {
+    const { state, gh } = github(['twin', 'twin:kind/docs']);
+    const result = await new Tracker(gh).closeIssue(ticket, 'completed');
+    expect(state.order).toEqual(['PATCH']);
+    expect(result).toMatchObject({
+      state: 'closed',
+      kind: 'docs',
+      needsHuman: false,
+    });
+  });
+
+  it('閉じた直後に相談の印を外されても成功する。権限不足は伝える', async () => {
+    for (const status of [404, 403]) {
+      const gh = vi
+        .fn<GhApi>()
+        .mockResolvedValueOnce({
+          number: 1,
+          state: 'closed',
+          labels: ['twin', 'twin:needs-human'],
+        })
+        .mockRejectedValueOnce(new Error('HTTP ' + status));
+      const result = new Tracker(gh).closeIssue(ticket, 'completed');
+      if (status === 404)
+        await expect(result).resolves.toMatchObject({
+          labels: ['twin'],
+          needsHuman: false,
+        });
+      else
+        await expect(result).resolves.toMatchObject({
+          state: 'closed',
+          needsHuman: false,
+          labelError: expect.stringMatching(
+            /閉じました。返答待ちの印は外せませんでした.*403/,
+          ),
+        });
+      expect(gh).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('相談の印だけを足し引きし、その応答で段階、種類、返答待ちを更新する', async () => {
+    const gh = vi
+      .fn<GhApi>()
+      .mockResolvedValueOnce(labelDefs(DEFAULT_KINDS))
+      .mockResolvedValueOnce([
+        'twin',
+        'twin:implementation',
+        'twin:kind/docs',
+        'twin:needs-human',
+      ])
+      .mockResolvedValueOnce([
+        { name: 'twin:review' },
+        { name: 'twin:kind/bug' },
+      ]);
+    const tracker = new Tracker(gh);
+    const waiting = await tracker.setNeedsHuman(ticket, true);
+    expect(waiting).toMatchObject({
+      stage: 'implementation',
+      kind: 'docs',
+      needsHuman: true,
+    });
+    const next = await tracker.setNeedsHuman(waiting, false);
+    expect(next).toMatchObject({
+      stage: 'review',
+      kind: 'bug',
+      needsHuman: false,
+    });
+    expect(gh.mock.calls[1]).toEqual([
+      'POST',
+      'repos/me/app/issues/1/labels',
+      { labels: ['twin:needs-human'] },
+    ]);
+    expect(gh.mock.calls.map(([m]) => m)).toEqual(['GET', 'POST', 'DELETE']);
+  });
+
+  it('実行中に相談の印が無ければ Issue を読み、Issue 自体を読めない場合は止まる', async () => {
+    const gh = vi
+      .fn<GhApi>()
+      .mockRejectedValueOnce(new Error('HTTP 404'))
+      .mockResolvedValueOnce({ number: 1, labels: ['twin:kind/docs'] })
+      .mockRejectedValue(new Error('HTTP 404'));
+    const tracker = new Tracker(gh);
+    await expect(tracker.setNeedsHuman(ticket, false)).resolves.toMatchObject({
+      kind: 'docs',
+      needsHuman: false,
+    });
+    await expect(tracker.setNeedsHuman(ticket, false)).rejects.toThrow('404');
+  });
 
   it('closeIssue は、閉じるのに失敗したらラベルに触らない', async () => {
     const { state, gh } = github(['twin', 'twin:needs-human']);
@@ -826,6 +1064,7 @@ describe('Tracker: 閉じる・任せるのをやめる', () => {
       'good first issue',
     ]);
     const released = await new Tracker(gh).release(ticket);
+    expect(state.order).toEqual(['GET', 'PUT']);
     expect(state.labels).toEqual(['bug', 'twinkle', 'good first issue']);
     expect(state.patches).toEqual([]);
     expect([released.labels, released.state, released.needsHuman]).toEqual([

@@ -21,6 +21,80 @@ describe('redact', () => {
     expect(out).toContain('[秘匿]');
   });
 
+  it.each([
+    '-----BEGIN PRIVATE KEY----- で始まる行を検出して。\nテストも足して。',
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nが目印です。',
+    '-----BEGIN PRIVATE KEY----- から -----END PRIVATE KEY----- まで。後ろは abcdefghijklmnop。',
+    '-----BEGIN PUBLIC KEY-----\nYWJjZGVmZzEyMzQ=\n-----END PUBLIC KEY-----',
+    '-----BEGIN CERTIFICATE-----\nYWJjZGVmZzEyMzQ=\n-----END CERTIFICATE-----',
+  ])('秘密鍵の説明や公開情報を削らない %s', (text) =>
+    expect(redact(text)).toBe(text),
+  );
+
+  it('暗号化した秘密鍵をヘッダーから伏せ、後ろの文は残す', () => {
+    expect(
+      redact(
+        '前\n-----BEGIN RSA PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: ABC\r\n\r\nYWJjZGVmZzEyMzQ=\r\n-----END RSA PRIVATE KEY-----\n後',
+      ),
+    ).toBe('前\n[秘匿]\n後');
+    expect(redact('-----BEGIN PRIVATE KEY-----\nYWJjZGVmZzEyMzQ=')).toBe(
+      '[秘匿]',
+    );
+  });
+
+  it('JSON・環境変数・引用・差分・行番号や空行を含む秘密鍵を末尾まで伏せる', () => {
+    const lines = [
+      '-----BEGIN PRIVATE KEY-----',
+      'ZHVtbXktcHJpdmF0ZS1rZXktZmlyc3Q=',
+      'c2Vjb25kZHVtbXlrZXlicmVhaw==',
+      '-----END PRIVATE KEY-----',
+    ];
+    for (const key of [
+      JSON.stringify(lines.join('\n')),
+      JSON.stringify(JSON.stringify(lines.join('\n'))),
+      'KEY="' + lines.join('\\n') + '"',
+      lines.join(' '),
+      lines.join('\n\n'),
+      lines.map((l) => '> ' + l).join('\n'),
+      lines.map((l) => '+' + l).join('\n'),
+      lines.map((l, i) => i + '\t' + l).join('\n'),
+      lines.map((l) => "'" + l + "\\n'").join(' +\n'),
+    ]) {
+      const result = redact('前文\n' + key + '\n後文');
+      expect(result).toContain('[秘匿]');
+      expect(result).not.toContain('ZHVt');
+      expect(result).not.toContain('c2Vj');
+      expect(result).not.toContain('END PRIVATE');
+      expect(result).toContain('後文');
+    }
+  });
+  it.each(['-', '# ', '// ', '","', '|', '<br>', '...'])(
+    '終端まである鍵は間の記号 %s にかかわらず本体を伏せる',
+    (separator) => {
+      const key = [
+        '-----BEGIN RSA PRIVATE KEY-----',
+        'YWJjZGVmZzEyMzQ=',
+        '-----END RSA PRIVATE KEY-----',
+      ].join(separator);
+      expect(redact('前' + key + '後')).toBe('前[秘匿]後');
+    },
+  );
+
+  it('秘密鍵が途中で切れたら本体だけを伏せ、同じ行の注釈と後の文を残す', () => {
+    const head = '-----BEGIN OPENSSH PRIVATE KEY-----\n';
+    const line = 'YWJjZGVmZ2hpamtsbW5vcA';
+    expect(redact(head + '-' + line + '\n-' + line + '…後')).toBe('[秘匿]…後');
+    expect(redact(head + line + '…（省略）\n次の行')).toBe(
+      '[秘匿]…（省略）\n次の行',
+    );
+    expect(redact(head + line + '\n' + line + '...\n後ろの文')).toBe(
+      '[秘匿]...\n後ろの文',
+    );
+    expect(redact((head + line + '!\n').repeat(1000))).toBe(
+      '[秘匿]!\n'.repeat(1000),
+    );
+  });
+
   it('設定された API キーの値も、プロセスにあれば伏せる', () => {
     expect(
       redact('key is my-very-secret-value-12345', [

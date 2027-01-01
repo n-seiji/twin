@@ -80,9 +80,12 @@ export interface Origin {
    * 戻すと、同じ指摘が、一覧と返答の下書きの両方に出て二重になる
    */
   keep?: boolean;
+  /** 同じ相談でも、指摘の文を作ってから解釈を待つ間に差分の版が変わりうる。 */
+  isCurrent?: () => boolean;
 }
 
 export interface FlowState {
+  preview?: string;
   entries: readonly Entry[];
   phase: Phase;
 }
@@ -96,7 +99,11 @@ export interface FlowApi {
   ): Promise<ReplyInterpretation>;
   sendTypedReply(id: string, interpretationId: string): Promise<unknown>;
   cancelTypedReply(id: string, interpretationId: string): Promise<void>;
-  askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
+  askTwin(
+    question: string,
+    history: ChatTurn[],
+    onPreview: (text: string) => void,
+  ): Promise<ChatMessage>;
 }
 
 export interface FlowHost {
@@ -175,6 +182,7 @@ const COUNTDOWN_TICK_MS = 1000;
 const UNCLEAR_BEFORE_OFFER = 2;
 
 interface Ctx {
+  preview?: string;
   api: FlowApi;
   host: FlowHost;
   log: ConversationLog;
@@ -326,10 +334,15 @@ async function ask(
 ) {
   setPhase(ctx, { kind: 'busy', what: 'asking', key, place });
   try {
-    const reply = await ctx.api.askTwin(text, turns);
+    const reply = await ctx.api.askTwin(text, turns, (value) => {
+      ctx.preview = value;
+      ctx.log.emit('preview');
+    });
     ctx.log.replace(owner, { ...owner, local: false });
+    ctx.preview = undefined;
     ctx.log.push({ kind: 'chat', message: reply, local: false });
   } catch (e) {
+    ctx.preview = undefined;
     ctx.log.retract(owner);
     ctx.log.say(errorText(e));
     restoreDraft(ctx, key, text);
@@ -470,7 +483,10 @@ async function interpret(
     return;
   }
   // 振り分けを待っているあいだに、相談が見えなくなったり変わったりしていたら、その答えは使わない
-  if (!ctx.host.isShown(target.key, origin.place)) {
+  if (
+    origin.isCurrent?.() === false ||
+    !ctx.host.isShown(target.key, origin.place)
+  ) {
     if (r.kind === 'answer' || r.kind === 'direction')
       await discard(ctx, target, r.interpretationId);
     ctx.log.retract(owner);
@@ -562,7 +578,11 @@ export function createReplyFlow(
     if (ctx.held) void cancelHeld(ctx, line);
   };
   return {
-    state: () => ({ entries: log.entries(), phase: ctx.phase }),
+    state: () => ({
+      entries: log.entries(),
+      phase: ctx.phase,
+      preview: ctx.preview,
+    }),
     subscribe: log.subscribe,
     submit: (text, target, origin) => submit(ctx, text, target, origin),
     cancel: () => cancelHeld(ctx, CANCELED_LINE),

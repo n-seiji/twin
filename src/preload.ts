@@ -33,7 +33,7 @@ const api: TwinApi = {
     return () => ipcRenderer.off('twin:loginEvent', handler);
   },
   openLoginUrl: (url) => ipcRenderer.invoke('twin:openLoginUrl', url),
-  overview: () => ipcRenderer.invoke('twin:overview'),
+  overview: (mode) => ipcRenderer.invoke('twin:overview', mode),
   repoRoutes: () => ipcRenderer.invoke('twin:repoRoutes'),
   definitions: () => ipcRenderer.invoke('twin:definitions'),
   saveDefinitions: (definitions, version) =>
@@ -43,8 +43,26 @@ const api: TwinApi = {
   getTicket: (id) => ipcRenderer.invoke('twin:getTicket', id),
   runLog: (id) => ipcRenderer.invoke('twin:runLog', id),
   ticketDiff: (id) => ipcRenderer.invoke('twin:ticketDiff', id),
-  askTwin: (question, history) =>
-    ipcRenderer.invoke('twin:askTwin', question, history),
+  askTwin: async (question, history, onPreview) => {
+    const id = crypto.randomUUID();
+    let frame: number | undefined;
+    let latest = '';
+    const receive = (_: IpcRendererEvent, key: string, text: string) => {
+      if (key !== id) return;
+      latest = text;
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        onPreview(latest);
+      });
+    };
+    ipcRenderer.on('twin:chatPreview', receive);
+    try {
+      return await ipcRenderer.invoke('twin:askTwin', question, history, id);
+    } finally {
+      ipcRenderer.off('twin:chatPreview', receive);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    }
+  },
   interpretReply: (id, consultationId, text, direction) =>
     ipcRenderer.invoke(
       'twin:interpretReply',
@@ -69,8 +87,8 @@ const api: TwinApi = {
   releaseTicket: (id) => ipcRenderer.invoke('twin:releaseTicket', id),
   setTicketKind: (id, kind) =>
     ipcRenderer.invoke('twin:setTicketKind', id, kind),
-  setTicketPriority: (id, priority) =>
-    ipcRenderer.invoke('twin:setTicketPriority', id, priority),
+  setTicketPriority: (id, key, on) =>
+    ipcRenderer.invoke('twin:setTicketPriority', id, key, on),
   runTicket: (id) => ipcRenderer.invoke('twin:runTicket', id),
   answerTicket: (id, text, consultationId, permitOption) =>
     ipcRenderer.invoke(

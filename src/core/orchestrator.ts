@@ -232,9 +232,14 @@ const TRIAGE_MAX_BUDGET_USD = 1;
 export function monthSpend(home: TwinHome, now = new Date()): number {
   const month = now.toISOString().slice(0, 7);
   return home
-    .readJsonl<RunRecord>('runs.jsonl')
-    .filter((r) => r.at.startsWith(month))
-    .reduce((sum, r) => sum + (r.costUsd || 0), 0);
+    .readJsonl<{ at?: unknown; costUsd?: unknown }>('runs.jsonl')
+    .reduce((sum, r) => {
+      if (typeof r?.at !== 'string' || !r.at.startsWith(month)) return sum;
+      const raw = r.costUsd;
+      if (typeof raw !== 'number' && typeof raw !== 'string') return sum;
+      const cost = Number(raw);
+      return Number.isFinite(cost) && cost >= 0 ? sum + cost : sum;
+    }, 0);
 }
 
 function runHook(
@@ -362,6 +367,9 @@ export async function runTicket(
   const lane: Lane = {};
   try {
     return await runTicketOnce(ref, deps, lane);
+  } catch (error) {
+    if (deps.signal.aborted && error === deps.signal.reason) return 'canceled';
+    throw error;
   } finally {
     lane.release?.();
     try {
@@ -393,11 +401,14 @@ async function runTicketOnce(
   lane: Lane,
 ): Promise<RunStatus> {
   const { workspaces, home, signal } = deps;
+  const config = home.loadConfig();
   const locks = deps.locks ?? new KeyedLock();
   const agent = deps.agent ?? runAgent;
   const { kinds, priority } = deps.definitions ?? DEFAULT_DEFINITIONS;
   // 種類はこの実行の開始時の定義で読む。途中で definitions.yaml が書き換わっても、ラベルから読む種類が途中で変わらないように
-  const tracker = deps.tracker.withKinds(kinds);
+  const tracker = deps.tracker.withKinds(kinds, signal);
+  // 投稿済みの処理の残りと、許可を使った記録だけは停止後も書く。秘密の値は直前のものを引き継ぐ。
+  const finishWrites = () => tracker.withKinds(kinds);
   const exec = deps.exec ?? execTool;
   // エージェントが書いたコードを動かすコマンド。使えないときは失敗させ、サンドボックスの外では動かさない
   const sandboxed = (
@@ -467,7 +478,6 @@ async function runTicketOnce(
     } satisfies RunRecord);
   };
 
-  const config = home.loadConfig();
   if (!config.repos.includes(ref.repo)) {
     log(
       'error',
@@ -562,6 +572,7 @@ async function runTicketOnce(
     routeFor(ticket.kind, routesOf(kinds)).includes('implementation')
   ) {
     const recovered = await recordMergeIfMissed({
+      signal,
       ref,
       branch,
       baseBranch: config.defaults.base_branch,
@@ -570,7 +581,7 @@ async function runTicketOnce(
       comments: await getComments(),
       tracker,
       workspaces,
-      gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
+      gitLock: (fn, stop) => locks.run(`git:${ref.repo}`, fn, stop),
       exec,
       approvals: home.readJsonl<ApprovalRecord>('state/approvals.jsonl'),
       consultations: home.readJsonl<ConsultationRecord>(
@@ -579,6 +590,7 @@ async function runTicketOnce(
       answers: home.readJsonl<AnswerRecord>('state/answers.jsonl'),
       log: (kind, text) => log(kind, text),
     });
+    if (signal.aborted) return 'canceled';
     if (recovered === 'recorded') {
       await tracker.setStage(ticket, 'done');
       log('done', '完了しました（マージ済みの PR の記録を書きました）');
@@ -853,7 +865,8 @@ async function runTicketOnce(
         `振り分けは済んでいるので、種類を「${markedKind.name}」に付け直します`,
       );
     } else {
-      const remaining = config.claude.monthly_budget_usd - monthSpend(home);
+      const remaining =
+        home.loadConfig().claude.monthly_budget_usd - monthSpend(home);
       if (remaining <= 0) {
         log(
           'error',
@@ -898,7 +911,8 @@ async function runTicketOnce(
         ref,
         triageComment(triage.output, skippedStages(route), ref.repo, kinds),
       );
-      ticket = await tracker.setKind(ticket, triage.output.kind);
+      const labels = finishWrites();
+      ticket = await labels.setKind(ticket, triage.output.kind);
       const { urgent, important } = triage.output;
       if (typeof urgent === 'boolean' && typeof important === 'boolean') {
         // 優先度は付け足しの記録。書けなくても、種類とステージは進める
@@ -917,7 +931,7 @@ async function runTicketOnce(
       } else
         log('info', '優先度の判断が返らなかったので、未設定のままにします');
       if (!staleKind || !route.includes(ticket.stage))
-        ticket = await tracker.setStage(ticket, route[0] as Stage);
+        ticket = await labels.setStage(ticket, route[0] as Stage);
       comments = await getComments();
       log(
         'info',
@@ -1023,7 +1037,8 @@ async function runTicketOnce(
         `許可できる操作の記録を残しました（確認 ${escalationId}、${permit.calls.length} 件）`,
       );
     }
-    ticket = await tracker.setNeedsHuman(ticket as Ticket, true);
+    ticket = await finishWrites().setNeedsHuman(ticket as Ticket, true);
+    if (signal.aborted) return 'canceled' as const;
     log('escalated', `本人に確認: ${e.headline}`);
     return 'escalated' as const;
   };
@@ -1033,17 +1048,19 @@ async function runTicketOnce(
    * どの種類にも無ければ undefined（手順に無いステージへ置くと、あとで黙って先へ進んでしまう）
    */
   const goTo = async (to: Stage): Promise<Ticket | undefined> => {
+    // 戻ると決めたコメントは投稿済みなので、途中で止められても移るところまで終える
+    const writer = finishWrites();
     const current = ticket as Ticket;
     if (routeFor(current.kind, routes).includes(to))
-      return tracker.setStage(current, to);
+      return writer.setStage(current, to);
     const widened = widenKind(current.kind, to, routes, kinds);
     if (!widened) return undefined;
-    await tracker.comment(ref, routeComment(current.kind, widened, to, kinds));
+    await writer.comment(ref, routeComment(current.kind, widened, to, kinds));
     log(
       'stage',
       `${STAGE_LABEL[to]}が要るので、種類を「${kindName(kinds, widened)}」に広げます`,
     );
-    return tracker.setStage(await tracker.setKind(current, widened), to);
+    return writer.setStage(await writer.setKind(current, widened), to);
   };
 
   /**
@@ -1466,10 +1483,10 @@ async function runTicketOnce(
       if (reportsOnly(kinds, ticket.kind))
         await verifyNoDelivery(branch, config.defaults.base_branch);
       if (stage === 'spec') await verifySpecNoDelivery(branch, beforeLead);
-      if (!lead.ok || !isStageOutput(lead.output)) {
+      if (signal.aborted || !lead.ok || !isStageOutput(lead.output)) {
         // 許可した操作を使ったあとで終わったときも、使ったことを Issue に残す（ステージのコメントは書けない）
         if (grantReport.some((r) => r.status === 'used'))
-          await tracker
+          await finishWrites()
             .comment(ref, grantOnlyComment(stage, grantReport))
             .catch((e: unknown) =>
               log(
@@ -1585,7 +1602,7 @@ async function runTicketOnce(
       ) {
         const n =
           comments.filter((c) => c.marker?.kind === 'decision').length + 1;
-        await tracker.comment(
+        await finishWrites().comment(
           ref,
           decisionComment(
             `d-${ref.repo.replace('/', '-')}-${ref.number}-${n}`,
@@ -2059,7 +2076,21 @@ async function runTicketOnce(
         // 順番を取ったあとに、コメントと、それに結びつく返答・記録をすべて読み直す
         const fresh = await getComments();
         const current = readLanding(fresh);
+        const checkMergeConfig = () => {
+          const latest = home.loadConfig();
+          if (
+            !latest.repos.includes(ref.repo) ||
+            latest.autonomy !== config.autonomy ||
+            latest.defaults.base_branch !== config.defaults.base_branch
+          )
+            throw new Error(
+              'マージの設定が変わりました。設定を確認して、もう一度実行してください',
+            );
+        };
+        checkMergeConfig();
         landing = await landPullRequest({
+          signal,
+          checkMergeConfig,
           ref,
           branch,
           baseBranch: config.defaults.base_branch,
@@ -2070,7 +2101,7 @@ async function runTicketOnce(
           comments: fresh,
           tracker,
           workspaces,
-          gitLock: (fn) => locks.run(`git:${ref.repo}`, fn),
+          gitLock: (fn, stop) => locks.run(`git:${ref.repo}`, fn, stop),
           exec,
           git,
           runSandboxed: (steps, cwd) =>
@@ -2097,7 +2128,12 @@ async function runTicketOnce(
           reply: current.reply,
         });
       } catch (error) {
-        if (error instanceof LockAbortedError) {
+        if (
+          error instanceof LockAbortedError ||
+          (signal.aborted &&
+            (error === signal.reason ||
+              (error instanceof Error && error.name === 'AbortError')))
+        ) {
           log('info', '中止しました');
           return 'canceled';
         }
@@ -2109,6 +2145,19 @@ async function runTicketOnce(
         lane.release?.();
         lane.release = undefined;
       }
+      if (landing.kind === 'done' && landing.merged) {
+        if (!signal.aborted) {
+          try {
+            await tracker.setStage(ticket, next);
+          } catch (error) {
+            if (!signal.aborted) throw error;
+          }
+        }
+        log('done', `完了しました（${landing.note}）`);
+        return 'done';
+      }
+      const conflict = landing.kind === 'fix' && landing.conflict;
+      if (signal.aborted && !conflict) return 'canceled';
       if (landing.kind === 'consult')
         return escalate(
           landing.reason,
@@ -2124,6 +2173,7 @@ async function runTicketOnce(
         notes = [landing.note];
         log('stage', `${STAGE_LABEL[to]}に戻ります`);
         const moved = await goTo(to);
+        if (signal.aborted) return 'canceled';
         if (!moved) return escalate('no_route', noRouteEscalation(stage, to));
         ticket = moved;
         comments = await getComments();

@@ -15,6 +15,7 @@ export type AuthMode = 'subscription' | 'apiKey';
 
 /** 画面に返す認証設定（秘密の値そのものは含めない） */
 export interface AuthSettingsView {
+  warning?: string;
   mode: AuthMode;
   /** API キーが保存済みか */
   hasApiKey: boolean;
@@ -153,6 +154,9 @@ export type TicketKind = string;
 /** Issue を閉じる理由（GitHub の state_reason）。完了、またはやらない */
 export type CloseReason = 'completed' | 'not_planned';
 
+/** Issue は閉じたが、返答待ちの印を外せなかった場合は、その理由も返す。 */
+export type CloseResult = Ticket & { labelError?: string };
+
 export interface Ticket {
   /** owner/repo#number */
   id: string;
@@ -195,6 +199,7 @@ export interface TicketComment {
 
 export interface PullRequest {
   repo: string;
+  head: string;
   number: number;
   title: string;
   url: string;
@@ -310,11 +315,13 @@ export interface Overview {
   home: string;
   spentThisMonthUsd: number;
   viewer?: string;
+  viewerError?: 'login' | 'unknown';
+  viewerPending?: true;
 }
 
 /** core が受け付ける RPC（main だけが呼ぶ） */
 export interface CoreRpc {
-  overview(): Promise<Overview>;
+  overview(mode?: 'cached'): Promise<Overview>;
   saveConfig(config: TwinConfig): Promise<Overview>;
   /** 設定の repo それぞれの、種類ごとの手順（読むだけ） */
   repoRoutes(): Promise<RepoRoutes[]>;
@@ -337,6 +344,7 @@ export interface CoreRpc {
     question: string,
     history: ChatTurn[],
     auth: AuthCredentials,
+    id: string,
   ): Promise<ChatMessage>;
   /**
    * 本人が打った 1 文の振り分け。読むだけ（道具を渡さない）。answer のときは、送る文ではなく、core が預かった返答の id（interpretationId）を返す。
@@ -369,12 +377,13 @@ export interface CoreRpc {
   cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
-  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  closeTicket(id: string, reason: CloseReason): Promise<CloseResult>;
   releaseTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   setTicketPriority(
     id: string,
-    priority: { urgent: boolean; important: boolean },
+    key: 'urgent' | 'important',
+    on: boolean,
   ): Promise<TicketPriority>;
   runTicket(id: string, auth: AuthCredentials): Promise<RunState>;
   answerTicket(
@@ -448,6 +457,7 @@ export type CoreEvent =
     }
   | { type: 'run'; event: RunEvent }
   | { type: 'runState'; state: RunState }
+  | { type: 'chatPreview'; id: string; text: string }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
 
 /** preload が renderer に公開する API */
@@ -472,7 +482,7 @@ export interface TwinApi {
   openLoginUrl(url: string): Promise<void>;
 
   // ---- チケット ----
-  overview(): Promise<Overview>;
+  overview(mode?: 'cached'): Promise<Overview>;
   saveConfig(config: TwinConfig): Promise<Overview>;
   /** 設定の repo それぞれの、種類ごとの手順（「手順と任せ方」の画面用） */
   repoRoutes(): Promise<RepoRoutes[]>;
@@ -490,7 +500,11 @@ export interface TwinApi {
   /** 「PR を見る」のための、作業ブランチの変更。失敗は例外ではなく、種類つきのエラーで返る。中身はエージェントが書いたコードそのまま */
   ticketDiff(id: string): Promise<TicketDiffResult>;
   /** 「分身に聞く」。会話のこれまでのやり取りを添えて送る。答えは文字として返るだけで、何も実行しない */
-  askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
+  askTwin(
+    question: string,
+    history: ChatTurn[],
+    onPreview: (text: string) => void,
+  ): Promise<ChatMessage>;
   /** 本人が打った 1 文の振り分け。読むだけで、何も送らない（仕様書 11.3 章）。direction が true なら、モデルを呼ばず、選択肢を選ばない方針として渡す返答にする */
   interpretReply(
     id: string,
@@ -510,7 +524,7 @@ export interface TwinApi {
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   /** 理由（完了、またはやらない）をつけて Issue を閉じ、相談の印を外す。実行中・順番待ちのチケットは不可 */
-  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  closeTicket(id: string, reason: CloseReason): Promise<CloseResult>;
   /** 任せるのをやめる。`twin` と `twin:*` のラベルを外す。Issue は開いたまま。実行中・順番待ちのチケットは不可 */
   releaseTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
@@ -518,7 +532,8 @@ export interface TwinApi {
   /** 急ぎ・大事を本人の判断として変える。分身は、あとから書き換えない */
   setTicketPriority(
     id: string,
-    priority: { urgent: boolean; important: boolean },
+    key: 'urgent' | 'important',
+    on: boolean,
   ): Promise<TicketPriority>;
   runTicket(id: string): Promise<RunState>;
   answerTicket(

@@ -401,17 +401,7 @@ async function readConsultation(
   deps: Pick<ReplyDeps, 'tracker' | 'home'>,
   ref: TicketRef,
   consultationId: number,
-): Promise<
-  | {
-      escalation: Escalation;
-      /** 選択肢の文面が、core が出したときから変わっている */
-      changed: boolean;
-      reason: string | undefined;
-      permitOption: number | undefined;
-      consultationId: number;
-    }
-  | undefined
-> {
+) {
   const { tracker, home } = deps;
   let read;
   try {
@@ -440,15 +430,20 @@ async function readConsultation(
   // 印の reason は誰でも書ける。core が確認を出したときの記録（印と同じ reason の分）だけを信じる
   const recorded = trustedConsultation(home, ticket.id, current, owner);
   return {
-    escalation,
-    // 出したあとにコメントの選択肢が書き換えられていたら、表の判定が当てにならない
-    changed:
-      !!recorded?.labels &&
-      recorded.labels.join('\n') !==
-        escalation.options.map((o) => o.text).join('\n'),
-    reason: recorded?.reason,
-    permitOption: trustedDenial(home, ticket.id, current, owner)?.permitOption,
-    consultationId: current.id,
+    comments,
+    owner,
+    consultation: {
+      escalation,
+      // 出したあとにコメントの選択肢が書き換えられていたら、表の判定が当てにならない
+      changed:
+        !!recorded?.labels &&
+        recorded.labels.join('\n') !==
+          escalation.options.map((o) => o.text).join('\n'),
+      reason: recorded?.reason,
+      permitOption: trustedDenial(home, ticket.id, current, owner)
+        ?.permitOption,
+      consultationId: current.id,
+    },
   };
 }
 
@@ -457,7 +452,8 @@ export async function interpretReply(
   ref: TicketRef,
   req: ReplyRequest,
 ): Promise<ReplyInterpretation> {
-  const consultation = await readConsultation(deps, ref, req.consultationId);
+  const consultation = (await readConsultation(deps, ref, req.consultationId))
+    ?.consultation;
   if (!consultation) return { kind: 'stale' };
   if (consultation.changed) return { kind: 'changed', notice: CHANGED_NOTICE };
   const choice: ChoiceInput = { ...consultation, typed: req.text };
@@ -546,15 +542,16 @@ export async function recheckTypedReply(
   deps: Pick<ReplyDeps, 'tracker' | 'home'>,
   ref: TicketRef,
   reply: TypedReply,
-): Promise<void> {
-  const c = await readConsultation(deps, ref, reply.consultationId);
-  if (!c) throw new TypedReplyError('stale');
+) {
+  const read = await readConsultation(deps, ref, reply.consultationId);
+  if (!read) throw new TypedReplyError('stale');
+  const c = read.consultation;
   if (c.changed) throw new TypedReplyError('changed');
   if (reply.option === undefined) {
     // 選択肢を選ばない返答。いまの記録でも、方針として渡せる確認でなければ送らない
     if (directionRoute(c.reason, c.escalation.options).kind !== 'direction')
       throw new TypedReplyError('no_direction');
-    return;
+    return read;
   }
   const option = c.escalation.options.find((o) => o.number === reply.option);
   if (
@@ -563,4 +560,5 @@ export async function recheckTypedReply(
     option.number === c.permitOption
   )
     throw new TypedReplyError('button_only');
+  return read;
 }

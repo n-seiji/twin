@@ -45,15 +45,6 @@ export const byPriority = (
   b: { priority?: TicketPriority },
 ): number => priorityRank(a.priority) - priorityRank(b.priority);
 
-/** 押した方だけ反転した、次の急ぎ・大事。もう一方は、渡された値のまま */
-export const flipPriority = (
-  current: Pick<TicketPriority, 'urgent' | 'important'>,
-  key: 'urgent' | 'important',
-): Pick<TicketPriority, 'urgent' | 'important'> => ({
-  urgent: key === 'urgent' ? !current.urgent : current.urgent,
-  important: key === 'important' ? !current.important : current.important,
-});
-
 /** 一覧の該当チケットに、記録した優先度を当てた新しい配列（一覧を読み直さずに画面を揃える） */
 export const withPriority = <
   T extends { id: string; priority?: TicketPriority },

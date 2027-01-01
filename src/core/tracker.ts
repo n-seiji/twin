@@ -1,7 +1,9 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { execFile } from 'node:child_process';
 import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
   CloseReason,
+  CloseResult,
   PullRequest,
   Stage,
   Ticket,
@@ -16,6 +18,7 @@ import {
   labelsForKind,
   labelsForStage,
   LABEL_PREFIX,
+  KIND_LABEL_PREFIX,
   parseMarker,
   routeFor,
   routesOf,
@@ -35,7 +38,11 @@ export type GhApi = (
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ) => Promise<unknown>;
+
+/** 接続前の失敗だけを経て、中止された。送信後の応答喪失とは区別する。 */
+export class CanceledBeforeSend extends Error {}
 
 /** 相手に届く前の失敗（名前解決、接続、TLS）。届いていないので、書き込みでもやり直してよい */
 const NOT_SENT =
@@ -49,20 +56,39 @@ export function retryTransient(
   gh: GhApi,
   delaysMs: number[] = [2000, 10000, 30000],
 ): GhApi {
-  return async (method, path, body) => {
+  return async (method, path, body, signal) => {
     for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw new CanceledBeforeSend();
       try {
         return await gh(method, path, body);
       } catch (error) {
         const delay = delaysMs[attempt];
+        const message = String(error);
+        // HTTP 応答の本文にも上流への接続エラーが載りうる。こちらから届かなかった証拠にはならない。
+        const notSent =
+          NOT_SENT.test(message) && !/HTTP \d{3}\b/i.test(message);
+        if (notSent && signal?.aborted) throw new CanceledBeforeSend();
         const retryable =
-          NOT_SENT.test(String(error)) ||
-          (method === 'GET' && SERVER_BUSY.test(String(error)));
+          notSent || (method === 'GET' && SERVER_BUSY.test(message));
         if (delay === undefined || !retryable) throw error;
-        await new Promise((r) => setTimeout(r, delay));
+        try {
+          await sleep(delay, undefined, { signal });
+        } catch (error) {
+          if (signal?.aborted) throw new CanceledBeforeSend();
+          throw error;
+        }
       }
     }
   };
+}
+
+export function ghNeedsLogin(error: unknown): boolean {
+  return (
+    (error instanceof Error && 'code' in error && error.code === 4) ||
+    /HTTP 401\b|bad credentials|gh auth login|not logged in|requires authentication/i.test(
+      String(error),
+    )
+  );
 }
 
 /** 実際の gh を呼ぶ */
@@ -88,9 +114,16 @@ export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
           },
           (error, stdout, stderr) => {
             if (error) {
+              // gh は HTTP ステータスを標準エラー、検証エラーの詳細を標準出力に分けて返す。
+              const duplicate =
+                /HTTP 422\b/.test(stderr) &&
+                /"code"\s*:\s*"already_exists"/.test(stdout);
               reject(
-                new Error(
-                  `gh api ${method} ${path}: ${(stderr || error.message).trim()}`,
+                Object.assign(
+                  new Error(
+                    `gh api ${method} ${path}: ${(stderr || error.message).trim()}${duplicate ? ' already_exists' : ''}`,
+                  ),
+                  { code: error.code },
                 ),
               );
               return;
@@ -206,16 +239,27 @@ function combineChecks(
   return 'none';
 }
 
-const labelNames = (issue: RawIssue): string[] =>
-  issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
+function labelFields(
+  raw: RawIssue['labels'],
+  kinds: readonly KindDef[],
+  closed: boolean,
+) {
+  const labels = raw.map((l) => (typeof l === 'string' ? l : l.name));
+  const kind = kindFromLabels(labels, kinds);
+  return {
+    labels,
+    stage: stageFromLabels(labels),
+    kind,
+    route: routeFor(kind, routesOf(kinds)),
+    needsHuman: !closed && labels.includes(NEEDS_HUMAN_LABEL),
+  };
+}
 
 function toTicket(
   repo: string,
   issue: RawIssue,
   kinds: readonly KindDef[],
 ): Ticket {
-  const labels = labelNames(issue);
-  const kind = kindFromLabels(labels, kinds);
   return {
     id: ticketId({ repo, number: issue.number }),
     repo,
@@ -225,13 +269,7 @@ function toTicket(
     author: issue.user?.login ?? '',
     url: issue.html_url,
     state: issue.state === 'closed' ? 'closed' : 'open',
-    labels,
-    stage: stageFromLabels(labels),
-    kind,
-    route: routeFor(kind, routesOf(kinds)),
-    // 閉じた Issue にラベルが残っていても、答える相手はもういない
-    // 閉じた Issue にラベルが残っていても、答える相手はもういない
-    needsHuman: issue.state !== 'closed' && labels.includes(NEEDS_HUMAN_LABEL),
+    ...labelFields(issue.labels, kinds, issue.state === 'closed'),
     updatedAt: issue.updated_at,
     ...(issue.closed_at ? { closedAt: issue.closed_at } : {}),
   };
@@ -265,8 +303,11 @@ export interface BranchPull {
 }
 
 export class Tracker {
-  private labelsReady = new Map<string, string>();
-  private viewerLogin?: Promise<string>;
+  private labelsReady = new Map<
+    string,
+    { signature: string; pending: Promise<void> }
+  >();
+  private viewerLogin?: { request: Promise<string>; name?: string };
   /** withKinds の元。本人の名前は元の Tracker が 1 度だけ読む */
   private parent?: Tracker;
   private secrets: string[] = [];
@@ -278,16 +319,18 @@ export class Tracker {
   constructor(
     private readonly gh: GhApi,
     private readonly kinds: () => readonly KindDef[] = () => DEFAULT_KINDS,
+    private readonly signal?: AbortSignal,
   ) {}
 
   /**
    * 種類の定義を kinds に固定した Tracker（gh、ラベルの用意済みの記録、本人の名前は共有する）。
    * 1 回の実行が、途中で定義ファイルが書き換わっても、ラベルから同じ種類を読み続けるために使う
    */
-  withKinds(kinds: readonly KindDef[]): Tracker {
-    const bound = new Tracker(this.gh, () => kinds);
+  withKinds(kinds: readonly KindDef[], signal?: AbortSignal): Tracker {
+    const bound = new Tracker(this.gh, () => kinds, signal);
+    bound.secrets = this.secrets;
     bound.labelsReady = this.labelsReady;
-    bound.parent = this;
+    bound.parent = this.parent ?? this;
     return bound;
   }
 
@@ -302,6 +345,8 @@ export class Tracker {
   ): Promise<Ticket[]> {
     const since = new Date(now.getTime() - CLOSED_WINDOW_MS).toISOString();
     const kinds = this.kinds(); // 定義のファイルを Issue ごとに読まない
+    const owner = this.parent ?? this;
+    const identity = owner.viewerLogin;
     const lists = await Promise.all(
       repos.map(async (repo) => {
         const base = `repos/${repo}/issues?labels=${BASE_LABEL}&per_page=100`;
@@ -322,7 +367,11 @@ export class Tracker {
             })),
         ];
       }),
-    );
+    ).catch((error: unknown) => {
+      if (ghNeedsLogin(error) && owner.viewerLogin === identity)
+        owner.viewerLogin = undefined;
+      throw error;
+    });
     return lists.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -368,6 +417,7 @@ export class Tracker {
               return {
                 repo,
                 number: pr.number,
+                head: pr.head.sha,
                 title: pr.title,
                 url: pr.html_url,
                 state: pr.merged
@@ -454,6 +504,7 @@ export class Tracker {
     number: number,
     text: { title: string; body: string },
   ): Promise<void> {
+    this.signal?.throwIfAborted();
     await this.gh('PATCH', `repos/${repo}/pulls/${number}`, text);
   }
 
@@ -516,6 +567,7 @@ export class Tracker {
     repo: string,
     pull: { title: string; body: string; head: string; base: string },
   ): Promise<{ number: number; url: string }> {
+    this.signal?.throwIfAborted();
     const made = (await this.gh('POST', `repos/${repo}/pulls`, {
       ...pull,
       draft: true,
@@ -556,15 +608,15 @@ export class Tracker {
   }
 
   /**
-   * その sha のファイルの中身。無ければ undefined（404 のときだけ。ほかの失敗は投げる:
+   * 指定したブランチやコミットのファイルの中身。無ければ undefined（404 のときだけ。ほかの失敗は投げる:
    * 読めなかったのに「無い」と読むと、リポジトリの設定が黙って既定に戻る）
    */
   async getFile(
     repo: string,
     file: string,
-    sha: string,
+    ref: string,
   ): Promise<string | undefined> {
-    return (await this.readFile(repo, file, sha))?.text;
+    return (await this.readFile(repo, file, ref))?.text;
   }
 
   /** getFile に加えて、ファイルの blob sha（書き換えの前提条件に使う）。応答に無ければ投げる */
@@ -594,13 +646,15 @@ export class Tracker {
       sha?: string;
     };
     try {
+      const encoded = ref.split('/').map(encodeURIComponent).join('/');
       raw = (await this.gh(
         'GET',
-        `repos/${repo}/contents/${file}?ref=${ref}`,
+        `repos/${repo}/contents/${file}?ref=${encoded}`,
       )) as typeof raw;
     } catch (error) {
       // ブランチが無い（改名、打ち間違い）ときも 404 が返る。ファイルが無いと読むと、黙って既定に戻る
-      if (/No commit found for the ref/i.test(String(error))) throw error;
+      if (/No commit found for the ref|Branch not found/i.test(String(error)))
+        throw error;
       if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
       throw error;
     }
@@ -688,11 +742,21 @@ export class Tracker {
   }
 
   /** sha を付けるので、承認したあとに head が動いていれば GitHub が断る */
-  async mergePull(repo: string, number: number, sha: string): Promise<void> {
-    await this.gh('PUT', `repos/${repo}/pulls/${number}/merge`, {
-      merge_method: 'squash',
-      sha,
-    });
+  async mergePull(
+    repo: string,
+    number: number,
+    sha: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await this.gh(
+      'PUT',
+      `repos/${repo}/pulls/${number}/merge`,
+      {
+        merge_method: 'squash',
+        sha,
+      },
+      signal,
+    );
   }
 
   async getTicket(ref: TicketRef): Promise<Ticket> {
@@ -728,25 +792,44 @@ export class Tracker {
     return all;
   }
 
-  /** 分身が使うラベルが無ければ作る（6.1） */
   async ensureLabels(repo: string): Promise<void> {
-    // 種類を足したあとも作り直せるよう、作り終えた種類の組を覚える
-    const signature = this.kinds()
-      .map((k) => `${k.id}:${k.name}`)
-      .join('\n');
-    if (this.labelsReady.get(repo) === signature) return;
-    const existing = new Set(
-      (
-        (await this.gh('GET', `repos/${repo}/labels?per_page=100`)) as {
-          name: string;
-        }[]
-      ).map((l) => l.name),
-    );
-    for (const def of labelDefs(this.kinds())) {
-      if (!existing.has(def.name))
-        await this.gh('POST', `repos/${repo}/labels`, def);
+    const kinds = this.kinds();
+    const signature = kinds.map((k) => k.id + ':' + k.name).join('\n');
+    const known = this.labelsReady.get(repo);
+    if (known?.signature === signature) return known.pending;
+    const pending = this.createMissingLabels(repo, kinds);
+    this.labelsReady.set(repo, { signature, pending });
+    try {
+      await pending;
+    } catch (error) {
+      if (this.labelsReady.get(repo)?.pending === pending)
+        this.labelsReady.delete(repo);
+      throw error;
     }
-    this.labelsReady.set(repo, signature);
+  }
+
+  private async createMissingLabels(repo: string, kinds: readonly KindDef[]) {
+    const path = 'repos/' + repo + '/labels';
+    const current = (await this.gh('GET', path + '?per_page=100')) as {
+      name: string;
+    }[];
+    const existing = new Set(current.map((l) => l.name));
+    const missing = labelDefs(kinds).filter((d) => !existing.has(d.name));
+    const results = await Promise.allSettled(
+      missing.map(async (def) => {
+        try {
+          await this.gh('POST', path, def);
+        } catch (error) {
+          if (
+            !/HTTP 422\b/.test(String(error)) ||
+            !/\balready_exists\b/.test(String(error))
+          )
+            throw error;
+        }
+      }),
+    );
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   async createTicket(
@@ -759,6 +842,13 @@ export class Tracker {
       title,
       body,
       labels: [BASE_LABEL],
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (NOT_SENT.test(message) || /HTTP 4\d\d\b/i.test(message)) throw error;
+      throw new Error(
+        `${message}\n作れているかもしれません。一覧か GitHub で確かめてから、もう一度送ってください`,
+        { cause: error },
+      );
     })) as RawIssue;
     return toTicket(repo, issue, this.kinds());
   }
@@ -773,9 +863,13 @@ export class Tracker {
   }
 
   /** 任せるのをやめる。`twin` と `twin:*` をすべて外す。Issue は開いたまま */
-  release(ticket: Ticket): Promise<Ticket> {
-    return this.putLabels(ticket, (l) =>
-      l.filter((x) => x !== BASE_LABEL && !x.startsWith(LABEL_PREFIX)),
+  async release(ref: TicketRef): Promise<Ticket> {
+    const current = await this.getTicket(ref);
+    return this.writeLabels(
+      current,
+      current.labels.filter(
+        (l) => l !== BASE_LABEL && !l.startsWith(LABEL_PREFIX),
+      ),
     );
   }
 
@@ -783,13 +877,25 @@ export class Tracker {
    * 理由をつけて Issue を閉じ、相談の印を外す。閉じるのを先にする:
    * 閉じる前に印だけ外れて失敗すると、開いたまま相談だけが消える（閉じた Issue の印は、needsHuman に数えない）
    */
-  async closeIssue(ticket: Ticket, reason: CloseReason): Promise<Ticket> {
-    await this.gh('PATCH', `repos/${ticket.repo}/issues/${ticket.number}`, {
-      state: 'closed',
-      state_reason: reason,
-    });
-    const cleared = await this.setNeedsHuman(ticket, false);
-    return { ...cleared, state: 'closed' };
+  async closeIssue(ref: TicketRef, reason: CloseReason): Promise<CloseResult> {
+    const issue = (await this.gh(
+      'PATCH',
+      `repos/${ref.repo}/issues/${ref.number}`,
+      {
+        state: 'closed',
+        state_reason: reason,
+      },
+    )) as RawIssue;
+    const closed = toTicket(ref.repo, issue, this.kinds());
+    if (!closed.labels.includes(NEEDS_HUMAN_LABEL)) return closed;
+    try {
+      return await this.setNeedsHuman(closed, false);
+    } catch (error) {
+      return {
+        ...closed,
+        labelError: `閉じました。返答待ちの印は外せませんでした（${error instanceof Error ? error.message : String(error)}）`,
+      };
+    }
   }
 
   /** この実行で、Issue のコメントに出してはいけない値（gh のトークン、API キー） */
@@ -799,6 +905,7 @@ export class Tracker {
 
   async comment(ref: TicketRef, body: string): Promise<TicketComment> {
     const viewer = await this.viewer();
+    this.signal?.throwIfAborted();
     return toComment(
       (await this.gh(
         'POST',
@@ -815,61 +922,94 @@ export class Tracker {
    * 書く直前に読み直した一覧から作る
    */
   private async putLabels(
-    ticket: Ticket,
-    change: (labels: string[]) => string[],
+    ref: TicketRef,
+    change: (current: Ticket) => string[],
   ): Promise<Ticket> {
-    await this.ensureLabels(ticket.repo);
-    const current = labelNames(
-      (await this.gh(
-        'GET',
-        `repos/${ticket.repo}/issues/${ticket.number}`,
-      )) as RawIssue,
-    );
-    const labels = change(current);
+    await this.ensureLabels(ref.repo);
+    const current = await this.getTicket(ref);
+    return this.writeLabels(current, change(current));
+  }
+
+  private async writeLabels(ticket: Ticket, labels: string[]): Promise<Ticket> {
+    this.signal?.throwIfAborted();
     await this.gh(
       'PUT',
       `repos/${ticket.repo}/issues/${ticket.number}/labels`,
       { labels },
     );
-    const kind = kindFromLabels(labels, this.kinds());
     return {
       ...ticket,
-      labels,
-      stage: stageFromLabels(labels),
-      kind,
-      route: routeFor(kind, routesOf(this.kinds())),
-      needsHuman: labels.includes(NEEDS_HUMAN_LABEL),
+      ...labelFields(labels, this.kinds(), ticket.state === 'closed'),
     };
   }
 
   setStage(ticket: Ticket, stage: Stage): Promise<Ticket> {
-    return this.putLabels(ticket, (l) => labelsForStage(l, stage));
+    return this.putLabels(ticket, (t) => labelsForStage(t.labels, stage));
   }
 
-  setKind(ticket: Ticket, kind: TicketKind): Promise<Ticket> {
-    return this.putLabels(ticket, (l) => labelsForKind(l, kind));
+  setKind(
+    ref: TicketRef,
+    kind: TicketKind,
+    by: 'owner' | 'twin' = 'twin',
+  ): Promise<Ticket> {
+    return this.putLabels(ref, (t) => {
+      const labels = labelsForKind(t.labels, kind);
+      // 消えた種類の選び直しには確認コメントが無い。本人が選んだときだけ、返答待ちも一緒に外す。
+      return by === 'owner' &&
+        !t.kind &&
+        t.labels.some((l) => l.startsWith(KIND_LABEL_PREFIX))
+        ? labels.filter((l) => l !== NEEDS_HUMAN_LABEL)
+        : labels;
+    });
   }
 
-  setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
-    return this.putLabels(ticket, (l) =>
-      on
-        ? [...new Set([...l, NEEDS_HUMAN_LABEL])]
-        : l.filter((x) => x !== NEEDS_HUMAN_LABEL),
-    );
+  async setNeedsHuman(ticket: Ticket, on: boolean): Promise<Ticket> {
+    const path = `repos/${ticket.repo}/issues/${ticket.number}/labels`;
+    let labels: RawIssue['labels'];
+    if (on) {
+      await this.ensureLabels(ticket.repo);
+      labels = (await this.gh('POST', path, {
+        labels: [NEEDS_HUMAN_LABEL],
+      })) as RawIssue['labels'];
+    } else {
+      try {
+        labels = (await this.gh(
+          'DELETE',
+          path + '/' + encodeURIComponent(NEEDS_HUMAN_LABEL),
+        )) as RawIssue['labels'];
+      } catch (error) {
+        if (!/HTTP 404\b/.test(String(error))) throw error;
+        // 実行中は Issue 自体の消失を「印がもう無い」と取り違えない。
+        if (ticket.state !== 'closed') return this.getTicket(ticket);
+        labels = ticket.labels.filter((l) => l !== NEEDS_HUMAN_LABEL);
+      }
+    }
+    return {
+      ...ticket,
+      ...labelFields(labels, this.kinds(), ticket.state === 'closed'),
+    };
+  }
+
+  get cachedViewer(): string | undefined {
+    return (this.parent ?? this).viewerLogin?.name;
   }
 
   /** gh でログインしているユーザー（本人の返信を見分けるのに使う） */
   viewer(): Promise<string> {
     if (this.parent) return this.parent.viewer();
-    this.viewerLogin ??= (
-      this.gh('GET', 'user') as Promise<{ login: string }>
-    ).then(
-      (u) => u.login,
-      (error: unknown) => {
-        this.viewerLogin = undefined; // 失敗は覚えない
+    if (this.viewerLogin) return this.viewerLogin.request;
+    const request = (this.gh('GET', 'user') as Promise<{ login: string }>)
+      .then(({ login }) => {
+        if (!login) throw new Error('gh の本人名を取得できませんでした');
+        if (this.viewerLogin?.request === request)
+          this.viewerLogin.name = login;
+        return login;
+      })
+      .catch((error: unknown) => {
+        if (this.viewerLogin?.request === request) this.viewerLogin = undefined;
         throw error;
-      },
-    );
-    return this.viewerLogin;
+      });
+    this.viewerLogin = { request };
+    return request;
   }
 }
