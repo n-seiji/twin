@@ -145,3 +145,22 @@ it('起動時にも編集中にも設定エラーを伝えて保存を止め、�
   expect(h.status.textContent).toContain('保存していない');
   expect(h.guide()).toBeUndefined();
 });
+
+it('保存できないときも入力を残し、同じ内容でもう一度保存できる', async () => {
+  const h = setup();
+  h.update(makeOverview());
+  h.type('demo/draft');
+  h.save.dispatchEvent(new Event('click'));
+  const message =
+    '設定（config.yaml）を保存できませんでした。ディスクの空き容量を増やしてください。';
+  h.pending.reject(new Error(message));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.status.textContent).toBe(message);
+  expect(h.repos.value).toBe('demo/draft');
+  expect(h.save.disabled).toBe(false);
+  h.save.dispatchEvent(new Event('click'));
+  expect(h.saveConfig).toHaveBeenCalledTimes(2);
+  expect(h.saveConfig).toHaveBeenLastCalledWith(
+    expect.objectContaining({ repos: ['demo/draft'] }),
+  );
+});

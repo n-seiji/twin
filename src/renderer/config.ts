@@ -251,7 +251,10 @@ export function mountConfig(
       } else status.textContent = '保存していない変更があります';
       window.dispatchEvent(new CustomEvent('twin:config'));
     } catch (error) {
-      status.textContent = `保存できませんでした: ${errorText(error)}`;
+      const message = errorText(error);
+      status.textContent = message.includes('保存できませんでした')
+        ? message
+        : `保存できませんでした: ${message}`;
     } finally {
       saving = false;
       showBar();

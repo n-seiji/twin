@@ -232,9 +232,14 @@ const TRIAGE_MAX_BUDGET_USD = 1;
 export function monthSpend(home: TwinHome, now = new Date()): number {
   const month = now.toISOString().slice(0, 7);
   return home
-    .readJsonl<RunRecord>('runs.jsonl')
-    .filter((r) => r.at.startsWith(month))
-    .reduce((sum, r) => sum + (r.costUsd || 0), 0);
+    .readJsonl<{ at?: unknown; costUsd?: unknown }>('runs.jsonl')
+    .reduce((sum, r) => {
+      if (typeof r?.at !== 'string' || !r.at.startsWith(month)) return sum;
+      const raw = r.costUsd;
+      if (typeof raw !== 'number' && typeof raw !== 'string') return sum;
+      const cost = Number(raw);
+      return Number.isFinite(cost) && cost >= 0 ? sum + cost : sum;
+    }, 0);
 }
 
 function runHook(

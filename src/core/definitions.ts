@@ -16,6 +16,7 @@ import {
 } from '../shared/definitions';
 import type { Stage } from '../shared/types';
 import { validateRoute, withDone } from './domain';
+import { replaceFile, saveFile } from './atomic-file';
 import type { TwinHome } from './home';
 
 /**
@@ -337,9 +338,13 @@ export class DefinitionsStore {
   private lastText: string | undefined;
   private last: DefinitionsState = { definitions: DEFAULT_DEFINITIONS };
 
-  constructor(private readonly home: Pick<TwinHome, 'file'>) {}
+  constructor(
+    private readonly home: Pick<TwinHome, 'file' | 'startupProblem'>,
+  ) {}
 
   state(): DefinitionsState {
+    if (this.home.startupProblem)
+      return { definitions: this.good, warning: this.home.startupProblem };
     let source: string;
     try {
       source = fs.readFileSync(this.home.file(DEFINITIONS_FILE), 'utf8');
@@ -379,6 +384,7 @@ export class DefinitionsStore {
    * 返す becameCodeChanging は、報告だけだった種類がコードを変えるものになった id（消して同じ id で足し直した場合も含む）
    */
   save(defs: Definitions, base: string | undefined): DefinitionsState {
+    if (this.home.startupProblem) throw new Error(this.home.startupProblem);
     const parsed = parseDefinitions(defs);
     if ('errors' in parsed)
       throw new Error(`定義に誤りがあります:\n- ${parsed.errors.join('\n- ')}`);
@@ -404,9 +410,9 @@ export class DefinitionsStore {
     const before = this.state().definitions.kinds;
     const next = editDefinitionsText(current, parsed.definitions);
     if (next !== current) {
-      const tmp = `${file}.tmp`;
-      fs.writeFileSync(tmp, next);
-      fs.renameSync(tmp, file);
+      saveFile('種類の定義（definitions.yaml）', () =>
+        replaceFile(file, next, { replaceEntry: true }),
+      );
     }
     this.lastText = undefined;
     const becameCodeChanging = before
