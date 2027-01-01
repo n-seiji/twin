@@ -248,7 +248,47 @@ export class TwinHome {
     fs.writeFileSync(this.file('profile.md'), text);
   }
 
-  appendJsonl(name: string, record: unknown): void {
+  readRecords(
+    name: string,
+    strict: boolean,
+    impact = 'このファイルの記録は変更していません。',
+  ): string {
+    const file = this.file(name);
+    try {
+      return fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (!strict || (error as NodeJS.ErrnoException).code === 'ENOENT')
+        return '';
+      throw new Error(
+        file +
+          ' を読めなかったため、' +
+          impact +
+          'ファイルとフォルダの読み取り権限を確認してください。',
+      );
+    }
+  }
+
+  appendJsonl(
+    name: string,
+    record: unknown,
+    atomic?: { what: string; impact: string },
+  ): void {
+    if (atomic) {
+      const file = this.file(name);
+      const before = this.readRecords(name, true);
+      const separator = before && !before.endsWith('\n') ? '\n' : '';
+      saveFile(
+        atomic.what,
+        () =>
+          replaceFile(
+            file,
+            before + separator + JSON.stringify(record) + '\n',
+            { create: true },
+          ),
+        { file, impact: atomic.impact },
+      );
+      return;
+    }
     // ログには道具の引数や発言が入るので、本人だけが読めるようにして作る
     fs.appendFileSync(this.file(name), JSON.stringify(record) + '\n', {
       mode: 0o600,
@@ -264,23 +304,22 @@ export class TwinHome {
     replaceFile(file, contents, { create: true });
   }
 
-  readJsonl<T>(name: string): T[] {
-    try {
-      return fs
-        .readFileSync(this.file(name), 'utf8')
-        .split('\n')
-        .filter(Boolean)
-        .flatMap((line) => {
-          try {
-            return [JSON.parse(line) as T];
-          } catch {
-            return [];
-          }
-        });
-    } catch {
-      return [];
-    }
+  readJsonl<T>(name: string, { strict = false } = {}): T[] {
+    return parseJsonl<T>(this.readRecords(name, strict));
   }
+}
+
+export function parseJsonl<T>(text: string): T[] {
+  return text
+    .split('\n')
+    .filter(Boolean)
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line) as T];
+      } catch {
+        return [];
+      }
+    });
 }
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;

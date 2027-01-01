@@ -1,4 +1,5 @@
 import './style.css';
+import { errorText } from './dom';
 import { mountConfig } from './config';
 import { mountMcp } from './mcp';
 import { mountKindEditor } from './kind-editor';
@@ -269,9 +270,11 @@ function renderAuth(view: AuthSettingsView): void {
   apiKeyInput.placeholder = view.hasApiKey
     ? 'API キー（保存済み。変更するときだけ入力）'
     : 'sk-ant-…';
-  authStatus.textContent = view.encryptionAvailable
-    ? 'キーチェーンで暗号化して保存します'
-    : 'この環境では暗号化が使えないため、API キーは保存できません';
+  authStatus.textContent =
+    view.warning ??
+    (view.encryptionAvailable
+      ? 'キーチェーンで暗号化して保存します'
+      : 'この環境では暗号化が使えないため、API キーは保存できません');
 }
 
 form.addEventListener('submit', (event) => {
@@ -286,10 +289,10 @@ form.addEventListener('submit', (event) => {
     .then((view) => {
       apiKeyInput.value = '';
       renderAuth(view);
-      authStatus.textContent = '保存しました';
+      authStatus.textContent = '保存しました。' + (view.warning ?? '');
     })
     .catch((error: unknown) => {
-      authStatus.textContent = `保存できませんでした: ${String(error)}`;
+      authStatus.textContent = errorText(error);
     });
 });
 
@@ -446,7 +449,12 @@ runButton.addEventListener('click', () => {
   });
 });
 
-void window.twin.getAuthSettings().then(renderAuth);
+void window.twin
+  .getAuthSettings()
+  .then(renderAuth)
+  .catch((error: unknown) => {
+    authStatus.textContent = errorText(error);
+  });
 void window.twin.getLoginStatus().then(renderLogin);
 
 // ---- 初回の準備 ----
