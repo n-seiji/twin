@@ -128,6 +128,7 @@ app.innerHTML = `
       <h2>確認</h2>
       <button id="run" type="button">確認を実行</button>
     </div>
+    <p id="checkError" role="status" hidden></p>
     <ul id="checks"></ul>
   </section>
   <p id="dataHome" class="muted"></p>
@@ -332,6 +333,13 @@ function setLoginPending(pending: boolean): void {
   }
 }
 
+const loginFailed = (error: unknown) => {
+  setLoginPending(false);
+  loginStatusText.className = 'muted';
+  loginStatusText.textContent = errorText(error);
+};
+window.twin.onCoreStopped(loginFailed);
+
 window.twin.onLoginEvent((event: LoginEvent) => {
   if (event.target !== 'claude') return;
   switch (event.type) {
@@ -344,17 +352,20 @@ window.twin.onLoginEvent((event: LoginEvent) => {
       break;
     case 'failed':
       setLoginPending(false);
-      void window.twin.getLoginStatus().then((status) => {
-        renderLogin(status);
-        loginStatusText.textContent = `${event.message} ／ ${describeLogin(status)}`;
-      });
+      void window.twin
+        .getLoginStatus()
+        .then((status) => {
+          renderLogin(status);
+          loginStatusText.textContent = `${event.message} ／ ${describeLogin(status)}`;
+        })
+        .catch(loginFailed);
       break;
   }
 });
 
 loginButton.addEventListener('click', () => {
   setLoginPending(true);
-  void window.twin.startLogin();
+  void window.twin.startLogin().catch(loginFailed);
 });
 
 loginLink.addEventListener('click', (event) => {
@@ -369,11 +380,11 @@ loginCodeButton.addEventListener('click', () => {
   const code = loginCodeInput.value.trim();
   if (!code) return;
   loginCodeInput.value = '';
-  void window.twin.submitLoginCode(code);
+  void window.twin.submitLoginCode(code).catch(loginFailed);
 });
 
 loginCancelButton.addEventListener('click', () => {
-  void window.twin.cancelLogin();
+  void window.twin.cancelLogin().catch(loginFailed);
 });
 
 logoutButton.addEventListener('click', () => {
@@ -387,6 +398,7 @@ logoutButton.addEventListener('click', () => {
   void window.twin
     .logout()
     .then(renderLogin)
+    .catch(loginFailed)
     .finally(() => (logoutButton.disabled = false));
 });
 
@@ -442,11 +454,30 @@ window.twin.onCheckUpdate((result) => {
   refreshReadiness();
 });
 
+const checkError = slot('checkError');
+const checksFailed = (error: unknown) => {
+  const summary = errorText(error);
+  for (const check of CHECKS) {
+    if (list.querySelector(`li.running[data-id="${check.id}"]`))
+      renderCheck({
+        ...check,
+        status: 'fail',
+        summary: '確認が中断されました',
+      });
+  }
+  checkError.textContent = summary;
+  checkError.hidden = false;
+};
+
 runButton.addEventListener('click', () => {
+  checkError.hidden = true;
   runButton.disabled = true;
-  void window.twin.runChecks().finally(() => {
-    runButton.disabled = false;
-  });
+  void window.twin
+    .runChecks()
+    .catch(checksFailed)
+    .finally(() => {
+      runButton.disabled = false;
+    });
 });
 
 void window.twin
@@ -455,11 +486,9 @@ void window.twin
   .catch((error: unknown) => {
     authStatus.textContent = errorText(error);
   });
-void window.twin.getLoginStatus().then(renderLogin);
+void window.twin.getLoginStatus().then(renderLogin).catch(loginFailed);
 
 // ---- 初回の準備 ----
 // 起動したら、お金のかからない確認（tools と entire）だけを自動で行い、足りないものがあれば一言で知らせる。
 // agent の確認は費用がかかり、browser の確認はプレビューを表に出すので、ここでは行わない
-void window.twin.runChecks(['tools', 'entire']).catch((error: unknown) => {
-  console.error('ツールの確認に失敗しました', error);
-});
+void window.twin.runChecks(['tools', 'entire']).catch(checksFailed);

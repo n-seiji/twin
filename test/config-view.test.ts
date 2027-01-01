@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG } from '../src/core/home';
 import { mountConfig, type ConfigSlots } from '../src/renderer/config';
 import { readinessProblem } from '../src/renderer/readiness';
-import type { Overview } from '../src/shared/types';
+import { CORE_STOPPED, type Overview } from '../src/shared/types';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -102,6 +102,23 @@ it('初回だけ確認中を表示し、再確認中は案内と本人名の表�
   h.update(checking);
   expect(h.sidebar.textContent).toContain('@demo');
   expect(h.guide()).toBeUndefined();
+});
+
+it('保存の応答前に core が止まったら、保存できなかったと断定しない', async () => {
+  const h = setup();
+  h.update(makeOverview());
+  h.type('demo/draft');
+  h.save.dispatchEvent(new Event('click'));
+  const message =
+    '保存は済んでいる可能性があります。裏側の処理が止まりました。twin を終了して、もう一度開いてください';
+  h.pending.reject(new Error(message));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.status.textContent).toBe(message);
+  expect(h.repos.value).toBe('demo/draft');
+  expect(h.save.disabled).toBe(false);
+  expect(h.saveConfig).toHaveBeenCalledTimes(1);
+  h.update({ error: CORE_STOPPED });
+  expect(h.status.textContent).toBe(message);
 });
 
 it('保存中に書き足した値は未保存のまま残し、次の保存で渡す', async () => {

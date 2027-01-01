@@ -1,5 +1,11 @@
 import { withPriority, type TicketPriority } from '../shared/priority';
-import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
+import {
+  CORE_STOPPED,
+  type RunEvent,
+  type RunState,
+  type Ticket,
+  type TicketDetail,
+} from '../shared/types';
 import { briefingOf, budgetMessage } from './briefing';
 import { closedPrOf } from './closed-pr';
 import { mountHome } from './home-view';
@@ -431,11 +437,10 @@ export function mountTickets(
     const o = await overview;
     if (!listReq.isLatest(seq)) return;
     if ('error' in o) {
-      listStatus.textContent = '';
+      const error = errorText(o.error);
+      listStatus.textContent = error === CORE_STOPPED ? CORE_STOPPED : '';
       window.dispatchEvent(
-        new CustomEvent('twin:overview', {
-          detail: { error: errorText(o.error) },
-        }),
+        new CustomEvent('twin:overview', { detail: { error } }),
       );
       return;
     }
@@ -1043,6 +1048,19 @@ export function mountTickets(
       void renderPane();
   };
 
+  window.twin.onCoreStopped((message) => {
+    const { active, last } = runState;
+    const results = { ...last };
+    for (const { ticket } of active) {
+      results[ticket] = 'failed';
+      runErrors.set(ticket, message);
+    }
+    updateRunState({ active: [], last: results });
+    drawList();
+    listStatus.textContent = message;
+    if (pane && selected && renderedId === selected && pane.phase)
+      showPane(selected, pane.detail);
+  });
   window.twin.onRunEvent(addEvent);
   // 実行の開始・終了で、Issue のラベル（要判断）と一覧の並びが変わるので、どちらも読み直す
   window.twin.onRunState((s) => {
@@ -1069,10 +1087,15 @@ export function mountTickets(
     if (refreshPane.resume(selected) && view === 'tickets') void renderPane();
   });
 
-  void window.twin.runState().then((s) => {
-    updateRunState(s);
-    drawList();
-  });
+  void window.twin
+    .runState()
+    .then((s) => {
+      updateRunState(s);
+      drawList();
+    })
+    .catch((error: unknown) => {
+      listStatus.textContent = errorText(error);
+    });
   showView();
   void renderList();
 }

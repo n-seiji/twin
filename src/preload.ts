@@ -9,6 +9,12 @@ import type {
 
 // renderer に公開するのはこの API だけ。秘密の値は renderer に戻さない。
 const api: TwinApi = {
+  onCoreStopped: (listener) => {
+    const handler = (_event: IpcRendererEvent, message: string) =>
+      listener(message);
+    ipcRenderer.on('twin:coreStopped', handler);
+    return () => ipcRenderer.off('twin:coreStopped', handler);
+  },
   getAuthSettings: () => ipcRenderer.invoke('twin:getAuthSettings'),
   updateAuthSettings: (update) =>
     ipcRenderer.invoke('twin:updateAuthSettings', update),

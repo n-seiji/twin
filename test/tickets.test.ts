@@ -92,6 +92,7 @@ async function setup() {
     runLog: async () => [],
     runState: async () => ({ active: [], last: {} }),
     onRunEvent: vi.fn(),
+    onCoreStopped: vi.fn(),
     onRunState: (fn: typeof notify) => {
       notify = fn;
     },

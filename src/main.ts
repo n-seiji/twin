@@ -25,6 +25,7 @@ import { checkSamples } from './main/transcribe-input';
 import { PREVIEW_FIXTURE_URL } from './main/preview-fixture';
 import type { Definitions } from './shared/definitions';
 import {
+  CORE_STOPPED,
   PREVIEW_TITLE,
   type AuthSettingsUpdate,
   type CheckId,
@@ -57,15 +58,56 @@ if (process.env.TWIN_NO_SANDBOX === '1')
 let mainWindow: BrowserWindow | undefined;
 let core: UtilityProcess | undefined;
 let coreReady: Promise<void> | undefined;
-const pending = new Map<string, (results: CheckResult[]) => void>();
-const pendingStatus = new Map<string, (status: ClaudeLoginStatus) => void>();
-const pendingRpc = new Map<
-  string,
-  { resolve: (v: unknown) => void; reject: (e: Error) => void }
->();
+let quitting = false;
+
+type Pending<T> = {
+  resolve: (value: T) => void;
+  reject: (error: Error) => void;
+  note: string;
+};
+const pending = new Map<string, Pending<CheckResult[]>>();
+const pendingStatus = new Map<string, Pending<ClaudeLoginStatus>>();
+const pendingRpc = new Map<string, Pending<unknown>>();
+
+const runningCore = () => {
+  if (!core) throw new Error(CORE_STOPPED);
+  return core;
+};
+
+const credentialsForCore = () => {
+  runningCore();
+  return getAuthCredentials();
+};
+
+const unconfirmed: Partial<Record<CoreRpcMethod, string>> = {
+  saveConfig: '保存は済んでいる可能性があります。',
+  saveDefinitions: '保存は済んでいる可能性があります。',
+  answerTicket: '返答は届いている可能性があります。',
+  sendTypedReply: '返答は届いている可能性があります。',
+  createTicket: 'Issue は作られている可能性があります。',
+  openPullRequestAndContinue: 'PR は出ている可能性があります。',
+  applyRouteProposal: '手順は変わっている可能性があります。',
+};
+
+const requestFromCore = <T>(
+  requests: Map<string, Pending<T>>,
+  request: CoreRequest & { requestId: string },
+): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const child = runningCore();
+    const note =
+      request.type === 'rpc' ? (unconfirmed[request.method] ?? '') : '';
+    requests.set(request.requestId, { resolve, reject, note });
+    try {
+      child.postMessage(request);
+    } catch (error) {
+      requests.delete(request.requestId);
+      reject(error);
+    }
+  });
 
 function startCore(): void {
-  core = utilityProcess.fork(path.join(__dirname, 'entry.cjs'), [], {
+  const child = utilityProcess.fork(path.join(__dirname, 'entry.cjs'), [], {
     serviceName: 'twin-core',
     stdio: 'inherit',
     env: {
@@ -76,8 +118,25 @@ function startCore(): void {
         : path.join(app.getAppPath(), 'assets/voice-models'),
     },
   });
-  coreReady = new Promise((resolve) => {
-    core?.on('message', (event: CoreEvent) => {
+  core = child;
+  coreReady = new Promise((resolve, reject) => {
+    child.once('exit', (code) => {
+      if (quitting) return;
+      core = undefined;
+      const error = new Error(CORE_STOPPED);
+      reject(error);
+      for (const requests of [pending, pendingStatus, pendingRpc]) {
+        for (const entry of requests.values())
+          entry.reject(
+            entry.note ? new Error(entry.note + CORE_STOPPED) : error,
+          );
+        requests.clear();
+      }
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      console.warn(`[core] exited with code ${code}`);
+      mainWindow.webContents.send('twin:coreStopped', CORE_STOPPED);
+    });
+    child.on('message', (event: CoreEvent) => {
       switch (event.type) {
         case 'ready':
           resolve();
@@ -86,11 +145,11 @@ function startCore(): void {
           mainWindow?.webContents.send('twin:checkUpdate', event.result);
           break;
         case 'checksDone':
-          pending.get(event.requestId)?.(event.results);
+          pending.get(event.requestId)?.resolve(event.results);
           pending.delete(event.requestId);
           break;
         case 'loginStatus':
-          pendingStatus.get(event.requestId)?.(event.status);
+          pendingStatus.get(event.requestId)?.resolve(event.status);
           pendingStatus.delete(event.requestId);
           break;
         case 'login':
@@ -130,7 +189,8 @@ function startCore(): void {
       }
     });
   });
-  core.on('exit', (code) => console.warn(`[core] exited with code ${code}`));
+  // 最初の要求が届く前に終了することもある。要求側は元の Promise を await する。
+  void coreReady.catch(() => {});
 }
 
 async function cdpEndpoint(timeoutMs = 5000): Promise<string | undefined> {
@@ -186,21 +246,18 @@ async function runChecks(
   beforePreviewClose?: (preview: Electron.WebContents) => Promise<void>,
 ): Promise<CheckResult[]> {
   await coreReady;
+  runningCore();
   const requestId = randomUUID();
   const cdpEndpointUrl = await cdpEndpoint();
   const request: CoreRequest = {
     type: 'runChecks',
     requestId,
     only,
-    auth: await getAuthCredentials(),
+    auth: await credentialsForCore(),
     cdpEndpoint: cdpEndpointUrl,
     previewTitle: PREVIEW_TITLE,
   };
-  const send = () =>
-    new Promise<CheckResult[]>((resolve) => {
-      pending.set(requestId, resolve);
-      core?.postMessage(request);
-    });
+  const send = () => requestFromCore(pending, request);
   // CDP が無いと browser の確認は skipped になるので、プレビューも作らない。
   // 起動時の自動確認（tools と entire）のように、ブラウザを使わない確認でも作らない
   const usesPreview = (!only || only.includes('browser')) && !!cdpEndpointUrl;
@@ -217,33 +274,25 @@ async function rpc<M extends CoreRpcMethod>(
   ...params: Parameters<CoreRpc[M]>
 ): Promise<Awaited<ReturnType<CoreRpc[M]>>> {
   await coreReady;
-  const requestId = randomUUID();
-  const value = await new Promise<unknown>((resolve, reject) => {
-    pendingRpc.set(requestId, { resolve, reject });
-    core?.postMessage({
-      type: 'rpc',
-      requestId,
-      method,
-      params,
-    } satisfies CoreRequest);
+  const value = await requestFromCore(pendingRpc, {
+    type: 'rpc',
+    requestId: randomUUID(),
+    method,
+    params,
   });
   return value as Awaited<ReturnType<CoreRpc[M]>>;
 }
 
 async function sendToCore(request: CoreRequest): Promise<void> {
   await coreReady;
-  core?.postMessage(request);
+  runningCore().postMessage(request);
 }
 
 async function requestLoginStatus(
   type: 'loginStatus' | 'logout',
 ): Promise<ClaudeLoginStatus> {
   await coreReady;
-  const requestId = randomUUID();
-  return new Promise((resolve) => {
-    pendingStatus.set(requestId, resolve);
-    core?.postMessage({ type, requestId } satisfies CoreRequest);
-  });
+  return requestFromCore(pendingStatus, { type, requestId: randomUUID() });
 }
 
 /** core（Claude Code）が出したログインの URL。MCP の認可のページは提供元ごとに違うので、出たものだけ開く */
@@ -344,7 +393,7 @@ ipcMain.handle('twin:saveConfig', (_e, config: TwinConfig) =>
 ipcMain.handle('twin:listTickets', async () =>
   rpc(
     'listTickets',
-    await getAuthCredentials().catch((error: unknown) => {
+    await credentialsForCore().catch((error: unknown) => {
       console.error('listTickets: could not read credentials', error);
       return undefined;
     }),
@@ -361,7 +410,7 @@ ipcMain.handle('twin:ticketDiff', (_e, id: string) =>
 ipcMain.handle(
   'twin:askTwin',
   async (_e, question: string, history: unknown, id: string) =>
-    rpc('askTwin', question, history as never, await getAuthCredentials(), id),
+    rpc('askTwin', question, history as never, await credentialsForCore(), id),
 );
 // 型と大きさの検証は core（境界）。ここでは認証情報を付けるだけ。cancelTypedReply はモデルを呼ばないので付けない
 ipcMain.handle(
@@ -378,14 +427,14 @@ ipcMain.handle(
       id,
       consultationId,
       text,
-      await getAuthCredentials(),
+      await credentialsForCore(),
       direction,
     ),
 );
 ipcMain.handle(
   'twin:sendTypedReply',
   async (_e, id: string, interpretationId: string) =>
-    rpc('sendTypedReply', id, interpretationId, await getAuthCredentials()),
+    rpc('sendTypedReply', id, interpretationId, await credentialsForCore()),
 );
 ipcMain.handle(
   'twin:cancelTypedReply',
@@ -423,7 +472,7 @@ ipcMain.handle(
 );
 // 認証情報は main で付ける（renderer には渡さない）
 ipcMain.handle('twin:runTicket', async (_e, id: string) =>
-  rpc('runTicket', String(id), await getAuthCredentials()),
+  rpc('runTicket', String(id), await credentialsForCore()),
 );
 ipcMain.handle(
   'twin:answerTicket',
@@ -438,14 +487,14 @@ ipcMain.handle(
       'answerTicket',
       String(id),
       String(text ?? ''),
-      await getAuthCredentials(),
+      await credentialsForCore(),
       typeof consultationId === 'number' ? consultationId : undefined,
       typeof permitOption === 'number' ? permitOption : undefined,
     ),
 );
 // チケットの id だけを渡す。状態・ブランチ・PR は core が GitHub から確かめる
 ipcMain.handle('twin:openPullRequestAndContinue', async (_e, id: string) =>
-  rpc('openPullRequestAndContinue', String(id), await getAuthCredentials()),
+  rpc('openPullRequestAndContinue', String(id), await credentialsForCore()),
 );
 ipcMain.handle('twin:stopRun', (_e, id: string) => rpc('stopRun', String(id)));
 ipcMain.handle('twin:runState', () => rpc('runState'));
@@ -548,7 +597,12 @@ app.whenReady().then(() => {
   );
   startCore();
   mainWindow = createWindow();
-  if (SPIKE_REPORT) void spikeReport();
+  if (SPIKE_REPORT)
+    void spikeReport().catch((error: unknown) => {
+      if (quitting) return;
+      console.error(error);
+      app.exit(1);
+    });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -558,7 +612,11 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  mainWindow = undefined;
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => core?.kill());
+app.on('before-quit', () => {
+  quitting = true;
+  core?.kill();
+});
