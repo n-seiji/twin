@@ -434,8 +434,11 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
     className = '';
     textContent = '';
     value = '';
+    disabled = false;
     click = () => {};
-    setAttribute() {}
+    setAttribute(name: string) {
+      if (name === 'disabled') this.disabled = true;
+    }
     submit = () => {};
     addEventListener(
       type: string,
@@ -464,6 +467,7 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
   function stubDom() {
     vi.stubGlobal('document', {
       createElement: () => new Node(),
+      querySelectorAll: () => [],
       createTextNode: (textContent: string) =>
         Object.assign(new Node(), { textContent }),
     });
@@ -485,6 +489,140 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
       },
     } as TicketDiffResult;
   }
+
+  it.each(['数えている', '送っている'])(
+    '%s間は指摘を消せず、同じ文を足しても入力に残る',
+    async (stage) => {
+      stubDom();
+      vi.useFakeTimers();
+      const sent = Promise.withResolvers<void>();
+      const flow = createReplyFlow(
+        {
+          interpretReply: async () => ({
+            kind: 'answer',
+            interpretationId: 'reply',
+            option: 2,
+            optionLabel: '直してほしい点を書く',
+            understood: '指摘',
+          }),
+          sendTypedReply: () => sent.promise,
+          cancelTypedReply: vi.fn(),
+          askTwin: vi.fn(),
+        },
+        {
+          isShown: (key) => t.host.isShown(key),
+          later: vi.fn(),
+          reload: vi.fn(),
+          answered: (target, text) =>
+            t.host.answered(target.ticketId, target.key, text),
+        },
+      );
+      let view: ReviewView;
+      const t = setup({
+        flow,
+        conversation: {
+          flow,
+          tickets: () => [],
+          open: vi.fn(),
+          redraw: vi.fn(),
+        },
+        load: async () => revision('h1'),
+        createView: (props) => (view = createReviewView(props)),
+      });
+      const pending = [comment('a')];
+      savePending(t.store, ID, pending);
+      await t.host.open(ID, detail);
+      const root = view!.input as unknown as Node;
+      const form = root.querySelector('.rv-form')!;
+      const add = form.querySelector('.secondary')!;
+      const input = form.querySelector('.chat-input')!;
+      const remove = () =>
+        root.querySelector('.rv-pending')!.querySelector('.link')!;
+      form.submit();
+      const counting = stage === '数えている';
+      await vi.advanceTimersByTimeAsync(counting ? 0 : 6000);
+      expect(flow.state().phase).toMatchObject(
+        counting ? { kind: 'countdown' } : { what: 'sending' },
+      );
+
+      expect(remove().disabled).toBe(true);
+      expect(add.disabled).toBe(true);
+      input.value = '指摘 a';
+      remove().click();
+      add.click();
+      form.submit(); // Enter は送信ボタンを通らない
+      expect(input.value).toBe('指摘 a');
+      input.value = '見た'; // 指摘にならない操作は、渡している間も効く
+      form.submit();
+      expect(input.value).toBe('');
+      input.value = '指摘 a';
+      expect(view!.comments()).toEqual(pending);
+      expect(loadPending(t.store, ID)).toEqual(pending);
+
+      if (counting) {
+        await flow.cancel();
+        expect(loadPending(t.store, ID)).toEqual(pending);
+        expect(remove().disabled).toBe(false);
+        remove().click();
+      } else {
+        sent.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(view!.comments()).toEqual([]);
+      expect(add.disabled).toBe(false);
+      add.click();
+      expect(view!.comments().map((c) => c.text)).toEqual(['指摘 a']);
+    },
+  );
+
+  it.each([
+    ['渡せる', '.secondary', {}],
+    ['渡す相談が無い', '.chat-send', { consultFor: () => undefined }],
+  ])(
+    'ホームの返事を処理している間も、指摘は書き溜められる（%s）',
+    async (_, button, over) => {
+      stubDom();
+      const flow = createReplyFlow(
+        {
+          interpretReply: () => new Promise(() => {}),
+          sendTypedReply: vi.fn(),
+          cancelTypedReply: vi.fn(),
+          askTwin: vi.fn(),
+        },
+        {
+          isShown: () => true,
+          later: vi.fn(),
+          reload: vi.fn(),
+          answered: vi.fn(),
+        },
+      );
+      let view: ReviewView;
+      const t = setup({
+        flow,
+        conversation: {
+          flow,
+          tickets: () => [],
+          open: vi.fn(),
+          redraw: vi.fn(),
+        },
+        load: async () => revision('h1'),
+        createView: (props) => (view = createReviewView(props)),
+        ...over,
+      });
+      await t.host.open(ID, detail);
+      void flow.submit('1', target, { place: 'home' });
+      expect(flow.state().phase).toMatchObject({ kind: 'busy', place: 'home' });
+      const root = view!.input as unknown as Node;
+      const form = root.querySelector('.rv-form')!;
+      const add = form.querySelector(button)!;
+      expect(add.disabled).toBe(false);
+      root.querySelector('.chat-input')!.value = '名前を直す';
+      // 送信ボタンは type=submit なので、押すとフォームが送られる
+      if (button === '.chat-send') form.submit();
+      else add.click();
+      expect(view!.comments().map((c) => c.text)).toEqual(['名前を直す']);
+    },
+  );
 
   it.each([
     ['数えている', 'h2', false],

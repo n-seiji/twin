@@ -62,7 +62,7 @@ import {
   sameDetail,
   withLatestPriority,
 } from './ticket-details';
-import { ticketPane, type Pane } from './ticket-pane';
+import { replacePane, ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
@@ -254,6 +254,7 @@ export function mountTickets(
     setKind: (id, kind) => window.twin.setTicketKind(id, kind),
   });
   const consultDeps: ConsultDeps = {
+    unchecked: new Map(),
     actions,
     detailOf,
     headlineOf: (t) => askOf(t)?.headline || undefined,
@@ -278,7 +279,11 @@ export function mountTickets(
       if (view === 'tickets' && selected === id && renderedId === id)
         showPane(id, detail);
     },
-    refresh: () => renderList(true),
+    refresh: async (tidied) => {
+      await renderList(true);
+      if (view === 'tickets' && selected && tidied?.has(selected))
+        await renderPane();
+    },
     flow,
     openReview: (visible) => void openReview(visible.ticket.id, visible),
   };
@@ -609,7 +614,7 @@ export function mountTickets(
 
   const renderHome = (change?: FlowChange) => {
     renderedId = undefined;
-    pane = undefined;
+    pane = replacePane(pane);
     detailRoot.classList.remove('tickets-mode');
     detailRoot.classList.add('home-mode');
     if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
@@ -750,7 +755,7 @@ export function mountTickets(
     const shown = listRoot.parentElement === detailRoot;
     if (!shown) {
       renderedId = undefined;
-      pane = undefined;
+      pane = replacePane(pane);
       clear(detailRoot, listRoot);
     }
     drawRows();
@@ -759,7 +764,7 @@ export function mountTickets(
 
   /** 何も選んでいないときの右の面 */
   const renderIdle = () => {
-    pane = undefined;
+    pane = replacePane(pane);
     renderedId = undefined;
     clear(
       paneBox,
@@ -841,7 +846,7 @@ export function mountTickets(
     const restoring = !events.get(id);
     if (cached) showPane(id, cached);
     else if (renderedId !== id) {
-      pane = undefined;
+      pane = replacePane(pane);
       renderedId = undefined;
       clear(
         paneBox,
@@ -910,7 +915,7 @@ export function mountTickets(
       consult &&
       chatScroll(body, consultScroll.forConsult(id, consult.targetKey));
     paneUpdates.restore(id, pane, next, reopened, position);
-    pane = next;
+    pane = replacePane(pane, next);
     clear(paneBox, next.root);
     renderedId = id;
     restoreFocus(paneBox, active);
@@ -979,7 +984,7 @@ export function mountTickets(
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
     if (Object.values(s.last).some(autoWaitOf)) continueCiWait();
     void renderList(true);
-    // 選んでいる課題の動き始め・止まりだけが面を変える。他の課題の実行で書きかけの返答を消さない
+    // 選んでいる課題は、実行中にならずに再開に失敗した場合も描き直す。他の課題の実行で書きかけの返答を消さない
     refreshRunRow();
     if (view === 'tickets' && shouldRedrawDetail(selected, prev, s))
       void renderPane();

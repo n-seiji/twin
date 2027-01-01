@@ -38,6 +38,8 @@ export interface DictationDeps {
   /** onEnded は、マイクが自分で止めたとき（抜かれた、権限を外されたなど。stop と cancel の結果は含まない）に呼ぶ */
   start(onEnded: () => void): Promise<Recording>;
   target(): Target;
+  /** 欄が見えているか。隠れたら録音は捨てるが、文字にしている途中のものは隠れた欄に入れる（話した内容を失わない） */
+  visible(): boolean;
   transcribe(samples: Int16Array): Promise<string>;
   insert(text: string): void;
   change(state: DictationState): void;
@@ -75,8 +77,8 @@ export function createDictation(
   let recording: Recording | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let began: Target = { connected: false, key: '' };
-  // 始めている最中に起きたこと（録音がまだ手元に無いので、始まったらすぐ捨てる）
-  let lost: 'none' | 'moved' | 'ended' = 'none';
+  // 遅れて届いたマイクを、次の録音と取り違えない。
+  let attempt = 0;
   const set = (phase: DictationPhase, note = '') => {
     current = { phase, note };
     deps.change(current);
@@ -105,11 +107,8 @@ export function createDictation(
 
   /** 録っている途中の録音を捨てて待ちに戻る。始めている最中なら、始まりしだい捨てる */
   function drop(why: 'moved' | 'ended'): void {
-    if (current.phase === 'starting') {
-      lost = why;
-      return;
-    }
-    if (current.phase !== 'recording') return;
+    if (current.phase !== 'starting' && current.phase !== 'recording') return;
+    attempt++;
     clearTimeout(timer);
     recording?.cancel();
     recording = undefined;
@@ -118,27 +117,31 @@ export function createDictation(
 
   return {
     state: () => current,
-    /** 欄が外れたか、別の相談になったかを確かめ、そうなら録音を捨てる（マイクを手放す） */
+    dispose: () => drop('moved'),
+    /** 欄が外れたか、隠れたか、別の相談になったかを確かめ、そうなら録音を捨てる（マイクを手放す） */
     check(): void {
       if (current.phase === 'idle' || current.phase === 'working') return;
-      if (!sameTarget(began, deps.target())) drop('moved');
+      if (!deps.visible() || !sameTarget(began, deps.target())) drop('moved');
     },
     async toggle(): Promise<void> {
       if (current.phase === 'recording') return finish();
       if (current.phase !== 'idle') return;
-      lost = 'none';
+      const mine = ++attempt;
       began = deps.target();
       set('starting');
       let started: Recording;
       try {
-        started = await deps.start(() => drop('ended'));
+        started = await deps.start(() => {
+          if (mine === attempt) drop('ended');
+        });
       } catch (error) {
+        if (mine !== attempt) return;
         console.error('dictation:', error);
         return set('idle', dictationError(error));
       }
-      if (lost !== 'none') {
+      if (mine !== attempt) {
         started.cancel();
-        return set('idle', lost === 'ended' ? MIC_LOST : '');
+        return;
       }
       recording = started;
       set('recording');
