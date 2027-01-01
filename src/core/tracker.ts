@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { execFile } from 'node:child_process';
 import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
@@ -37,7 +38,11 @@ export type GhApi = (
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ) => Promise<unknown>;
+
+/** 接続前の失敗だけを経て、中止された。送信後の応答喪失とは区別する。 */
+export class CanceledBeforeSend extends Error {}
 
 /** 相手に届く前の失敗（名前解決、接続、TLS）。届いていないので、書き込みでもやり直してよい */
 const NOT_SENT =
@@ -51,20 +56,39 @@ export function retryTransient(
   gh: GhApi,
   delaysMs: number[] = [2000, 10000, 30000],
 ): GhApi {
-  return async (method, path, body) => {
+  return async (method, path, body, signal) => {
     for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw new CanceledBeforeSend();
       try {
         return await gh(method, path, body);
       } catch (error) {
         const delay = delaysMs[attempt];
+        const message = String(error);
+        // HTTP 応答の本文にも上流への接続エラーが載りうる。こちらから届かなかった証拠にはならない。
+        const notSent =
+          NOT_SENT.test(message) && !/HTTP \d{3}\b/i.test(message);
+        if (notSent && signal?.aborted) throw new CanceledBeforeSend();
         const retryable =
-          NOT_SENT.test(String(error)) ||
-          (method === 'GET' && SERVER_BUSY.test(String(error)));
+          notSent || (method === 'GET' && SERVER_BUSY.test(message));
         if (delay === undefined || !retryable) throw error;
-        await new Promise((r) => setTimeout(r, delay));
+        try {
+          await sleep(delay, undefined, { signal });
+        } catch (error) {
+          if (signal?.aborted) throw new CanceledBeforeSend();
+          throw error;
+        }
       }
     }
   };
+}
+
+export function ghNeedsLogin(error: unknown): boolean {
+  return (
+    (error instanceof Error && 'code' in error && error.code === 4) ||
+    /HTTP 401\b|bad credentials|gh auth login|not logged in|requires authentication/i.test(
+      String(error),
+    )
+  );
 }
 
 /** 実際の gh を呼ぶ */
@@ -95,8 +119,11 @@ export function ghCli(env: NodeJS.ProcessEnv = process.env): GhApi {
                 /HTTP 422\b/.test(stderr) &&
                 /"code"\s*:\s*"already_exists"/.test(stdout);
               reject(
-                new Error(
-                  `gh api ${method} ${path}: ${(stderr || error.message).trim()}${duplicate ? ' already_exists' : ''}`,
+                Object.assign(
+                  new Error(
+                    `gh api ${method} ${path}: ${(stderr || error.message).trim()}${duplicate ? ' already_exists' : ''}`,
+                  ),
+                  { code: error.code },
                 ),
               );
               return;
@@ -280,7 +307,7 @@ export class Tracker {
     string,
     { signature: string; pending: Promise<void> }
   >();
-  private viewerLogin?: Promise<string>;
+  private viewerLogin?: { request: Promise<string>; name?: string };
   /** withKinds の元。本人の名前は元の Tracker が 1 度だけ読む */
   private parent?: Tracker;
   private secrets: string[] = [];
@@ -292,16 +319,18 @@ export class Tracker {
   constructor(
     private readonly gh: GhApi,
     private readonly kinds: () => readonly KindDef[] = () => DEFAULT_KINDS,
+    private readonly signal?: AbortSignal,
   ) {}
 
   /**
    * 種類の定義を kinds に固定した Tracker（gh、ラベルの用意済みの記録、本人の名前は共有する）。
    * 1 回の実行が、途中で定義ファイルが書き換わっても、ラベルから同じ種類を読み続けるために使う
    */
-  withKinds(kinds: readonly KindDef[]): Tracker {
-    const bound = new Tracker(this.gh, () => kinds);
+  withKinds(kinds: readonly KindDef[], signal?: AbortSignal): Tracker {
+    const bound = new Tracker(this.gh, () => kinds, signal);
+    bound.secrets = this.secrets;
     bound.labelsReady = this.labelsReady;
-    bound.parent = this;
+    bound.parent = this.parent ?? this;
     return bound;
   }
 
@@ -316,6 +345,8 @@ export class Tracker {
   ): Promise<Ticket[]> {
     const since = new Date(now.getTime() - CLOSED_WINDOW_MS).toISOString();
     const kinds = this.kinds(); // 定義のファイルを Issue ごとに読まない
+    const owner = this.parent ?? this;
+    const identity = owner.viewerLogin;
     const lists = await Promise.all(
       repos.map(async (repo) => {
         const base = `repos/${repo}/issues?labels=${BASE_LABEL}&per_page=100`;
@@ -336,7 +367,11 @@ export class Tracker {
             })),
         ];
       }),
-    );
+    ).catch((error: unknown) => {
+      if (ghNeedsLogin(error) && owner.viewerLogin === identity)
+        owner.viewerLogin = undefined;
+      throw error;
+    });
     return lists.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -468,6 +503,7 @@ export class Tracker {
     number: number,
     text: { title: string; body: string },
   ): Promise<void> {
+    this.signal?.throwIfAborted();
     await this.gh('PATCH', `repos/${repo}/pulls/${number}`, text);
   }
 
@@ -530,6 +566,7 @@ export class Tracker {
     repo: string,
     pull: { title: string; body: string; head: string; base: string },
   ): Promise<{ number: number; url: string }> {
+    this.signal?.throwIfAborted();
     const made = (await this.gh('POST', `repos/${repo}/pulls`, {
       ...pull,
       draft: true,
@@ -702,11 +739,21 @@ export class Tracker {
   }
 
   /** sha を付けるので、承認したあとに head が動いていれば GitHub が断る */
-  async mergePull(repo: string, number: number, sha: string): Promise<void> {
-    await this.gh('PUT', `repos/${repo}/pulls/${number}/merge`, {
-      merge_method: 'squash',
-      sha,
-    });
+  async mergePull(
+    repo: string,
+    number: number,
+    sha: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await this.gh(
+      'PUT',
+      `repos/${repo}/pulls/${number}/merge`,
+      {
+        merge_method: 'squash',
+        sha,
+      },
+      signal,
+    );
   }
 
   async getTicket(ref: TicketRef): Promise<Ticket> {
@@ -792,6 +839,13 @@ export class Tracker {
       title,
       body,
       labels: [BASE_LABEL],
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (NOT_SENT.test(message) || /HTTP 4\d\d\b/i.test(message)) throw error;
+      throw new Error(
+        `${message}\n作れているかもしれません。一覧か GitHub で確かめてから、もう一度送ってください`,
+        { cause: error },
+      );
     })) as RawIssue;
     return toTicket(repo, issue, this.kinds());
   }
@@ -848,6 +902,7 @@ export class Tracker {
 
   async comment(ref: TicketRef, body: string): Promise<TicketComment> {
     const viewer = await this.viewer();
+    this.signal?.throwIfAborted();
     return toComment(
       (await this.gh(
         'POST',
@@ -873,6 +928,7 @@ export class Tracker {
   }
 
   private async writeLabels(ticket: Ticket, labels: string[]): Promise<Ticket> {
+    this.signal?.throwIfAborted();
     await this.gh(
       'PUT',
       `repos/${ticket.repo}/issues/${ticket.number}/labels`,
@@ -931,18 +987,26 @@ export class Tracker {
     };
   }
 
+  get cachedViewer(): string | undefined {
+    return (this.parent ?? this).viewerLogin?.name;
+  }
+
   /** gh でログインしているユーザー（本人の返信を見分けるのに使う） */
   viewer(): Promise<string> {
     if (this.parent) return this.parent.viewer();
-    this.viewerLogin ??= (
-      this.gh('GET', 'user') as Promise<{ login: string }>
-    ).then(
-      (u) => u.login,
-      (error: unknown) => {
-        this.viewerLogin = undefined; // 失敗は覚えない
+    if (this.viewerLogin) return this.viewerLogin.request;
+    const request = (this.gh('GET', 'user') as Promise<{ login: string }>)
+      .then(({ login }) => {
+        if (!login) throw new Error('gh の本人名を取得できませんでした');
+        if (this.viewerLogin?.request === request)
+          this.viewerLogin.name = login;
+        return login;
+      })
+      .catch((error: unknown) => {
+        if (this.viewerLogin?.request === request) this.viewerLogin = undefined;
         throw error;
-      },
-    );
-    return this.viewerLogin;
+      });
+    this.viewerLogin = { request };
+    return request;
   }
 }
