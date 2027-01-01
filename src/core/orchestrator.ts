@@ -1,4 +1,5 @@
 import { monthlyAllowance, recordCost } from './costs';
+import { agentErrorText, stageErrorText } from './agent-error';
 import { parseEscalation } from '../shared/escalation';
 import { execFile } from 'node:child_process';
 import {
@@ -890,7 +891,7 @@ async function runTicketOnce(
             : undefined;
         log(
           'error',
-          `振り分けに失敗しました: ${unknownKind ?? triage.error ?? '出力の形が違います'}`,
+          `振り分けに失敗しました: ${unknownKind ?? agentErrorText(triage.error ?? '出力の形が違います')}`,
         );
         return 'failed';
       }
@@ -1469,7 +1470,7 @@ async function runTicketOnce(
         }
         log(
           'error',
-          `エージェントが失敗しました: ${lead.error ?? '出力の形が違います'}`,
+          `エージェントが失敗しました: ${stageErrorText(lead.error)}`,
         );
         return 'failed';
       }
@@ -1936,7 +1937,7 @@ async function runTicketOnce(
         if (signal.aborted) return 'canceled';
         log(
           'error',
-          `レビュアーが失敗しました: ${reviewer.error ?? '出力の形が違います'}`,
+          `レビュアーが失敗しました: ${stageErrorText(reviewer.error)}`,
         );
         return 'failed';
       }

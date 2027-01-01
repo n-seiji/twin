@@ -1,5 +1,6 @@
 import type { AuthCredentials } from '../shared/types';
 import { runAgent } from './agent';
+import { agentErrorText } from './agent-error';
 import type { TwinHome } from './home';
 import { isEscalation, type Escalation } from './prompts';
 import { remainingBudget, runReadOnlyModel } from './readonly-model';
@@ -235,7 +236,11 @@ export interface PanelInput {
 }
 
 const describe = (error: unknown): string =>
-  redact(error instanceof Error ? error.message : String(error ?? '原因不明'));
+  redact(
+    error instanceof Error
+      ? error.message
+      : agentErrorText(String(error ?? '原因不明')),
+  );
 
 /**
  * 相談の下書きを検討して磨く。投げない。失敗、時間切れ、予算切れ、答えが読めないときは、理由を log に残して下書きを返す。

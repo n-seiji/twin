@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Priority } from '../shared/definitions';
 import type { AuthCredentials, Ticket } from '../shared/types';
 import { runAgent } from './agent';
+import { agentErrorText } from './agent-error';
 import type { TwinHome } from './home';
 import { priorityCriteria } from './prompts';
 import {
@@ -297,4 +298,8 @@ export class PriorityBackfill {
 }
 
 const describe = (error: unknown): string =>
-  redact(error instanceof Error ? error.message : String(error ?? '原因不明'));
+  redact(
+    error instanceof Error
+      ? error.message
+      : agentErrorText(String(error ?? '原因不明')),
+  );
