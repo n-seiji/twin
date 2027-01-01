@@ -1,11 +1,11 @@
-import { clear, el } from './dom';
-import type { Stage } from '../shared/types';
+import { clear, el, focusByKey, trackKeyboardFocus } from './dom';
+import type { Stage, Ticket } from '../shared/types';
 import { UNQUEUE_LABEL, STOP_LABEL } from './run-state';
 import { stationName } from './home';
 import { currentKinds } from './kinds';
 import { markEl, stageMarks, type Mark } from './stage-mark';
 import type { ListGroup, ListRow, RunAction } from './ticket-list';
-import { TIDY_ACTIONS, canTidy } from './ticket-tidy';
+import { TIDY_ACTIONS, canTidy, type TicketActions } from './ticket-tidy';
 import { tidyButton } from './tidy-button';
 
 /** チケットの一覧（全チケットを、状態ごとの組に分けた行）の描画。値は必ず textContent で入れる。行の操作は、行の右の小さなメニューに置く */
@@ -17,15 +17,23 @@ const RUN_LABEL: Record<RunAction, string> = {
   unqueue: UNQUEUE_LABEL,
 };
 
+const menuItemKey = (id: string, label: string) => `menu:${id}:${label}`;
+
+// 同じ位置が「続きを進める」から「止める」に変わることがある。片付けの間は「…」も押せないので、同じ行の段階のボタンに戻す。
+const listFocusKeys = (focused: string) => {
+  const [kind, id] = focused.split(':');
+  return kind === 'menu' ? [focused, `menu:${id}`, `stages:${id}`] : [focused];
+};
+
 export interface ListViewDeps {
+  warm: (ticket: Ticket, row: HTMLElement) => () => void;
   /** 行を押す、またはメニューの「開く」。チケットの面を右に出す */
   select: (id: string) => void;
   /** 実行を始める、続ける */
   start: (id: string) => void;
   /** 実行を止める、順番から外す */
   stop: (id: string) => void;
-  /** 片付けたあと、読み直す */
-  refresh: () => void;
+  actions: TicketActions;
   /** 動いているチケットの、いま何をしているかの 1 行 */
   liveLine: (id: string) => string;
 }
@@ -51,18 +59,29 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
   /** 段階の線を開いている行（読み直しで描き直しても開いたままにする。メモリだけで、複数開ける） */
   const opened = new Set<string>();
 
+  const keyboardFocus = trackKeyboardFocus(root);
+
+  const inView = (button: HTMLElement) => {
+    const bounds = (
+      root.closest('.tickets-list') ?? root
+    ).getBoundingClientRect();
+    const rect = button.getBoundingClientRect();
+    return (
+      rect.top >= Math.max(0, bounds.top) &&
+      rect.bottom <= Math.min(bounds.bottom, window.innerHeight)
+    );
+  };
+
   const redraw = () => render(last);
   const closeMenu = (refocus = true) => {
-    const id = menuFor;
+    if (!menuFor) return;
+    const button = root.querySelector<HTMLElement>(
+      `[data-focus="${CSS.escape(`menu:${menuFor}`)}"]`,
+    );
+    root.querySelector('.tl-menu')?.remove();
+    button?.setAttribute('aria-expanded', 'false');
     menuFor = undefined;
-    redraw();
-    // 描き直しでボタンごと作り直すので、フォーカスは開いた行の「…」へ戻す（body に落とさない）
-    if (id && refocus)
-      root
-        .querySelector<HTMLElement>(
-          `[data-focus="${CSS.escape(`menu:${id}`)}"]`,
-        )
-        ?.focus();
+    if (refocus) button?.focus();
   };
   document.addEventListener('click', (e) => {
     if (menuFor && !(e.target as Element).closest('.tl-menu, .tl-menu-btn'))
@@ -89,7 +108,7 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
         },
         label,
       );
-    return el(
+    const panel = el(
       'div',
       { class: 'tl-menu', role: 'menu' },
       item('開く', () => deps.select(t.id)),
@@ -107,11 +126,14 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
               class: 'tl-menu-item',
               role: 'menuitem',
               pressed: closeMenu,
-              refresh: deps.refresh,
+              actions: deps.actions,
             }),
           )
         : []),
     );
+    for (const button of panel.querySelectorAll('button'))
+      button.dataset.focus = menuItemKey(t.id, button.textContent);
+    return panel;
   };
 
   /** 段階の線。チケットの面と同じ印と段階名。いまの段階の下に、動いていれば「いま何をしているか」、そうでなければ状態の 1 行を出す */
@@ -150,8 +172,22 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     );
   };
 
-  const rowView = (row: ListRow): HTMLElement => {
-    const t = row.ticket;
+  let warming: { id: string; cancel: () => void } | undefined;
+  const stopWarm = () => {
+    warming?.cancel();
+    warming = undefined;
+  };
+  const rowView = (data: ListRow): HTMLElement => {
+    const t = data.ticket;
+    const pending = deps.actions.pendingTidy(t.id);
+    const row = pending ? { ...data, line: pending.progress } : data;
+    const enter = (event: Event) => {
+      stopWarm();
+      warming = {
+        id: t.id,
+        cancel: deps.warm(t, event.currentTarget as HTMLElement),
+      };
+    };
     const selected = t.id === last.selected;
     const open = menuFor === t.id;
     const expanded = opened.has(t.id);
@@ -161,6 +197,23 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     const inTrack =
       marks.some((m) => m.mark !== 'passed' && m.mark !== 'todo') &&
       (row.state === 'running' || row.line !== '');
+    // 閉じている間は aria-controls の参照先だけ作り、段階は初めて開くときに作る。
+    const track = el('div', { class: 'tl-track-wrap', id: trackId });
+    const fillTrack = () => {
+      if (track.children.length) return;
+      track.append(
+        el(
+          'div',
+          { class: 'tl-track-clip' },
+          el(
+            'ol',
+            { class: 'tl-track', 'aria-label': `${row.label} の段階` },
+            ...marks.map((m) => trackItem(row, m.stage, m.mark)),
+          ),
+        ),
+      );
+    };
+    if (expanded) fillTrack();
     const item = el(
       'div',
       {
@@ -176,6 +229,10 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
             class: `tl-row${selected ? ' sel' : ''}`,
             'aria-pressed': String(selected),
             'data-focus': `row:${t.id}`,
+            onpointerenter: enter,
+            onpointerleave: stopWarm,
+            onfocus: enter,
+            onblur: stopWarm,
             onclick: () => deps.select(t.id),
           },
           el('span', { class: 'tl-id', title: t.id }, row.label),
@@ -208,8 +265,10 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
             onclick: (e) => {
               // 描き直さず、いまの要素の状態だけ替える（高さの動きを見せるため）
               const on = !opened.has(t.id);
-              if (on) opened.add(t.id);
-              else opened.delete(t.id);
+              if (on) {
+                fillTrack();
+                opened.add(t.id);
+              } else opened.delete(t.id);
               item.classList.toggle('expanded', on);
               (e.currentTarget as HTMLElement).setAttribute(
                 'aria-expanded',
@@ -224,32 +283,27 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
           {
             type: 'button',
             class: 'tl-menu-btn',
+            disabled: !!pending,
             'aria-label': `${row.label} の操作`,
             'aria-haspopup': 'menu',
             'aria-expanded': String(open),
             'data-focus': `menu:${t.id}`,
-            onclick: () => {
-              menuFor = open ? undefined : t.id;
-              redraw();
+            onclick: (e) => {
+              const wasOpen = menuFor === t.id;
+              closeMenu(false);
+              if (wasOpen) return;
+              const button = e.currentTarget as HTMLElement;
+              menuFor = t.id;
+              button.setAttribute('aria-expanded', 'true');
+              button.closest('.tl-head')?.append(menu(row));
+              openMenuUp();
             },
           },
           '…',
         ),
         open ? menu(row) : null,
       ),
-      el(
-        'div',
-        { class: 'tl-track-wrap', id: trackId },
-        el(
-          'div',
-          { class: 'tl-track-clip' },
-          el(
-            'ol',
-            { class: 'tl-track', 'aria-label': `${row.label} の段階` },
-            ...marks.map((m) => trackItem(row, m.stage, m.mark)),
-          ),
-        ),
-      ),
+      track,
     );
     return item;
   };
@@ -270,53 +324,130 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
       label,
     );
 
+  // 絞り込みで隠れた行も、一覧にある間は再利用する。
+  type SavedRow = { key: string; item: HTMLElement };
+  let rows = new Map<string, SavedRow>();
+  let layout = '';
+  let kinds = '';
+
+  const markSelected = (id: string | undefined, selected: boolean) => {
+    if (!id) return;
+    const button = rows
+      .get(id)
+      ?.item.querySelector<HTMLElement>(
+        `[data-focus="${CSS.escape(`row:${id}`)}"]`,
+      );
+    button?.classList.toggle('sel', selected);
+    button?.setAttribute('aria-pressed', String(selected));
+  };
+
   function render(args: ListViewArgs): void {
+    if (last.selected !== args.selected) {
+      markSelected(last.selected, false);
+      markSelected(args.selected, true);
+    }
     last = args;
-    // ボタンごと作り直すので、キーボードで押したあとのフォーカスは同じボタンに戻す。
-    // マウスで押したあとは戻さない（プログラムからの focus() で、キーボード用の輪が出てしまう）
-    const focused =
-      root.querySelector<HTMLElement>(':focus-visible')?.dataset.focus;
+    const definitions = JSON.stringify(currentKinds());
+    const sameKinds = kinds === definitions;
+    kinds = definitions;
+    const next = new Map<string, SavedRow>();
     const groups = ownerOnly
       ? args.groups.filter((g) => g.id === 'owner')
       : args.groups;
-    clear(
-      root,
-      el(
-        'div',
-        { class: 'tl-filter', role: 'group', 'aria-label': '絞り込み' },
-        filterButton('all', 'すべて'),
-        filterButton('owner', 'あなたの番'),
-      ),
-      ...groups.flatMap((g) => [
+    if (
+      menuFor &&
+      !groups.some((g) => g.rows.some((r) => r.ticket.id === menuFor))
+    )
+      closeMenu(false);
+    const replacements: [HTMLElement, HTMLElement][] = [];
+    for (const group of args.groups)
+      for (const row of group.rows) {
+        const { id } = row.ticket;
+        const previous = rows.get(id);
+        const cached = sameKinds ? previous : undefined;
+        if (ownerOnly && group.id !== 'owner') {
+          if (cached) next.set(id, cached);
+          continue;
+        }
+        const key = JSON.stringify([
+          row,
+          deps.actions.pendingTidy(id)?.progress,
+        ]);
+        if (cached?.key === key) {
+          next.set(id, cached);
+          // 実行イベントも直接書き換えるので、前回の値ではなく今の表示と比べる。
+          if (row.state === 'running') {
+            const line = deps.liveLine(id);
+            for (const n of cached.item.querySelectorAll('.live-line'))
+              if (n.textContent !== line) n.textContent = line;
+          }
+        } else {
+          const item = rowView(row);
+          next.set(id, { key, item });
+          if (previous) replacements.push([previous.item, item]);
+        }
+      }
+    if (warming && rows.get(warming.id) !== next.get(warming.id)) stopWarm();
+    rows = next;
+    const order = JSON.stringify([
+      ownerOnly,
+      groups.map((g) => [g.id, g.title, g.rows.map((r) => r.ticket.id)]),
+    ]);
+    // 選択だけが変わったときや同じ一覧が届いたときは、並べ直しも不要。
+    const sameOrder = layout === order;
+    if (sameOrder && !replacements.length) return;
+    layout = order;
+    const active = keyboardFocus();
+    const focused = active?.dataset.focus;
+    const visible = focused && active && inView(active);
+    if (sameOrder) {
+      for (const [before, after] of replacements) before.replaceWith(after);
+    } else
+      clear(
+        root,
         el(
-          'h3',
-          { class: `tl-group ${g.id}` },
-          g.title,
-          el('span', { class: 'tl-count' }, String(g.rows.length)),
+          'div',
+          { class: 'tl-filter', role: 'group', 'aria-label': '絞り込み' },
+          filterButton('all', 'すべて'),
+          filterButton('owner', 'あなたの番'),
         ),
-        ...g.rows.map(rowView),
-      ]),
-      ownerOnly && !groups.length
-        ? el(
-            'p',
-            { class: 'muted tl-empty' },
-            'あなたの番のチケットはありません',
-          )
-        : null,
-    );
-    if (focused)
-      root
-        .querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)
-        ?.focus();
+        ...groups.flatMap((g) => [
+          el(
+            'h3',
+            { class: `tl-group ${g.id}` },
+            g.title,
+            el('span', { class: 'tl-count' }, String(g.rows.length)),
+          ),
+          ...g.rows.map((r) => rows.get(r.ticket.id)!.item),
+        ]),
+        ownerOnly && !groups.length
+          ? el(
+              'p',
+              { class: 'muted tl-empty' },
+              'あなたの番のチケットはありません',
+            )
+          : null,
+      );
     openMenuUp();
+    if (!focused || (sameOrder && active && root.contains(active))) return;
+    const target = focusByKey(root, listFocusKeys(focused));
+    // 項目だけを端に寄せるとメニューの残りと、どの行の操作かが隠れる。
+    if (target && visible && !inView(target))
+      (target.closest('.tl-head') ?? target).scrollIntoView({
+        block: 'nearest',
+      });
   }
 
   /** 開いたメニューが、一覧のスクロール枠の下端（無ければ窓の下端）からはみ出すなら、上向きに開く */
   function openMenuUp(): void {
     const m = root.querySelector<HTMLElement>('.tl-menu');
-    if (!m) return;
+    if (!m) {
+      menuFor = undefined;
+      return;
+    }
     const box = (root.closest('.tickets-list') ?? root).getBoundingClientRect();
     const bottom = Math.min(box.bottom, window.innerHeight);
+    m.classList.toggle('up', false);
     m.classList.toggle('up', m.getBoundingClientRect().bottom > bottom);
   }
 
@@ -324,6 +455,7 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     root,
     render,
     filterOwner: (on) => {
+      if (ownerOnly === on) return;
       ownerOnly = on;
       redraw();
     },

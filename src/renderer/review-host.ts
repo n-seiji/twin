@@ -1,9 +1,10 @@
 import type { PullRequest, Ticket, TicketDetail } from '../shared/types';
-import type { Escalation } from '../shared/escalation';
+import { currentEscalation, type Escalation } from '../shared/escalation';
 import type { TicketDiffResult } from '../shared/ticket-diff';
 import type { ConversationDeps } from './conversation-view';
 import { errorText } from './dom';
 import type { ReplyFlow } from './reply-flow';
+import { prToReview, type ReviewPreview } from './review-entry';
 import { fixOption, sentComments } from './review-send';
 import {
   loadPending,
@@ -31,7 +32,7 @@ export interface ReviewHostDeps {
   conversation: ConversationDeps;
   store: KeyValueStore;
   /** PR の番号と題を読む（読めなくても、変更は見られる） */
-  getTicket: (id: string) => Promise<Pick<TicketDetail, 'pullRequests'>>;
+  getTicket: (id: string) => Promise<TicketDetail>;
   load: (id: string) => Promise<TicketDiffResult>;
   openGitHub: (url: string) => void;
   /** 画面を作る（画面は document に触るので、host の試験では作り物を渡す） */
@@ -45,7 +46,7 @@ export interface ReviewHostDeps {
 }
 
 export interface ReviewHost {
-  open(id: string): Promise<void>;
+  open(id: string, visible?: ReviewPreview): Promise<void>;
   close(): void;
   isOpen(): boolean;
   /** この画面で、その相談の指摘の入力と、数える行が、いま見えているか */
@@ -69,16 +70,31 @@ export interface ReviewHost {
   ): boolean;
 }
 
-/** 作業ブランチの PR のうち、まだ見る意味のあるもの（開いている、下書き）を先に */
-export const prToReview = (
-  prs: readonly PullRequest[],
-): PullRequest | undefined =>
-  prs.find((p) => p.state === 'open' || p.state === 'draft') ?? prs[0];
+function checkReview(
+  detail: TicketDetail,
+  shown: PullRequest | undefined,
+  pr: PullRequest | undefined,
+  head: string | undefined,
+) {
+  if (detail.pullRequestErrors.length)
+    return 'PR を確認できませんでした。読み直してください。';
+  if (shown && !pr) return 'PR が見つからないため、指摘は渡せません。';
+  if (pr && pr.state !== 'open' && pr.state !== 'draft')
+    return 'この PR は閉じています。';
+  if (!head) return '差分の確認が済むまで指摘は渡せません。';
+  const asked = currentEscalation(detail.comments)?.marker?.attrs?.head;
+  if (asked && asked !== head)
+    return '相談が指している版と違うため、指摘は渡せません。';
+  if (pr && pr.head !== head)
+    return 'PR とこの差分の先頭が違うため、指摘は渡せません。';
+  return undefined;
+}
 
 export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
   const { detailRoot, listRoot, flow, store } = deps;
-  let current: { id: string; view: ReviewView } | undefined;
-  let opening: string | undefined;
+  let current:
+    | { id: string; view: ReviewView; consult: () => ReviewConsult | undefined }
+    | undefined;
   const surfaced = new Set<string>();
   /** 相談（鍵）ごとの、指摘を渡せる選択肢の番号。見ていたあいだに控える */
   const fixOptions = new Map<string, number>();
@@ -90,30 +106,96 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
 
   const ticketOf = (id: string) => deps.tickets().find((t) => t.id === id);
 
-  async function open(id: string): Promise<void> {
-    if (current?.id === id || opening === id) return;
-    const ticket = ticketOf(id);
-    if (!ticket) return;
+  async function open(id: string, visible?: ReviewPreview): Promise<void> {
+    if (current?.id === id || deps.selected() !== id) return;
+    const ticket = visible?.ticket ?? ticketOf(id);
+    if (ticket?.id !== id) return;
     close();
-    // ほかの場所（ホーム、チケットの面）で数えていた返答は、この画面では渡さない
     flow.leave();
-    opening = id;
-    const detail = await deps.getTicket(id).catch((e: unknown) => {
-      console.error(`[twin] PR を読めませんでした: ${id}`, errorText(e));
-      return undefined;
-    });
-    // 読んでいるあいだに、閉じた・別のチケットを選んだなら、開かない（URL のハッシュと別のチケットを出さない）
-    if (opening !== id) return;
-    opening = undefined;
-    if (deps.selected() !== id) return;
-    const view = deps.createView({
+
+    const shown = prToReview(ticket.repo, visible?.pullRequests ?? []);
+    let pr = shown;
+    let confirmed: TicketDetail | undefined;
+    let head: string | undefined;
+    let seq = 0;
+    let notice: string | undefined;
+    let changed: string | undefined;
+    const currentConsult = () => {
+      const t = ticketOf(id);
+      return t ? deps.consultFor(t) : undefined;
+    };
+    const consult = () => {
+      if (
+        !confirmed ||
+        !head ||
+        notice ||
+        current?.view !== view ||
+        deps.selected() !== id ||
+        confirmed.ticket.id !== id ||
+        confirmed.ticket.state !== 'open' ||
+        !confirmed.ticket.needsHuman
+      )
+        return;
+      const c = currentConsult();
+      if (!c || c.target.closedPr) return;
+      const question = currentEscalation(confirmed.comments);
+      if (
+        question?.id !== c.target.consultationId ||
+        confirmed.ticket.answeredConsultation === question.id
+      )
+        return;
+      return c;
+    };
+
+    // 差分は GitHub の応答を待たずに描く。読み直すたびに、両方が同じ版だと分かるまで返答を止める。
+    const load = async () => {
+      flow.leave();
+      const mine = ++seq;
+      const stale = () =>
+        mine !== seq || current?.view !== view || deps.selected() !== id;
+      confirmed = undefined;
+      head = undefined;
+      notice = 'PR と差分を確認しています…';
+      view.refresh();
+      void deps.getTicket(id).then(
+        (detail) => {
+          if (stale()) return;
+          confirmed = detail;
+          const next = prToReview(ticket.repo, detail.pullRequests);
+          changed =
+            pr && next && (next.repo !== pr.repo || next.number !== pr.number)
+              ? `対象が ${next.repo} の PR #${next.number} に変わりました。`
+              : undefined;
+          pr = next;
+          notice = checkReview(detail, shown, pr, head);
+          view.refresh(true);
+        },
+        (e: unknown) => {
+          if (stale()) return;
+          console.error(`[twin] PR を読めませんでした: ${id}`, errorText(e));
+          notice = 'PR を確認できませんでした。読み直してください。';
+          view.refresh(true);
+        },
+      );
+      const result = await deps.load(id);
+      if (!stale()) {
+        head = result.ok ? result.diff.head : undefined;
+        if (confirmed) notice = checkReview(confirmed, shown, pr, head);
+      }
+      return result;
+    };
+
+    const view: ReviewView = deps.createView({
       ticket,
-      pr: prToReview(detail?.pullRequests ?? []),
-      load: () => deps.load(id),
-      consult: () => {
-        const t = ticketOf(id);
-        return t ? deps.consultFor(t) : undefined;
+      get pr() {
+        return pr;
       },
+      get notice() {
+        return [changed, notice].filter(Boolean).join(' ') || undefined;
+      },
+      load,
+      consult,
+      isMerge: () => currentConsult()?.isMerge ?? false,
       flow,
       conversation: deps.conversation,
       store,
@@ -124,14 +206,14 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
       },
       openGitHub: deps.openGitHub,
     });
-    current = { id, view };
+    current = { id, view, consult };
     listRoot.hidden = true;
     detailRoot.append(view.root);
     deps.changed();
+    await view.reload(true);
   }
 
   function close(): void {
-    opening = undefined;
     if (!current) return;
     // 数えている返答は、この画面の入力の真上でだけ渡す。画面が無くなるので、その場で取り消す（ほかの画面へ引き継がない）
     flow.leave();
@@ -147,17 +229,14 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
     close,
     isOpen: () => current !== undefined,
     isShown(key) {
-      const t = current && ticketOf(current.id);
       return Boolean(
-        t &&
         current &&
-        note(deps.consultFor(t))?.target.key === key &&
+        note(current.consult())?.target.key === key &&
         deps.onScreen(current.view.input),
       );
     },
     refresh() {
-      const t = current && ticketOf(current.id);
-      if (t) note(deps.consultFor(t));
+      note(current?.consult());
       current?.view.refresh();
     },
     ran: (id) => {

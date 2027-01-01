@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  chatScrollTarget,
+  createConsultPositions,
+  followChat,
   agoLabel,
   answeredFor,
   isWaiting,
@@ -12,6 +15,56 @@ import {
 } from '../src/renderer/home';
 import { DEFAULT_ROUTES } from '../src/core/domain';
 import type { Stage, Ticket } from '../src/shared/types';
+
+it('同じ相談の面を作り直しても、読んでいる位置を保つ。別の相談と一覧から外れたものは先頭から', () => {
+  const memory = createConsultPositions();
+  const first = memory.forConsult('a', 'a@1');
+  expect(first).toEqual({ top: 0, following: false });
+  first.top = 6191;
+  const other = memory.forConsult('b', 'b@2');
+  other.following = true;
+  memory.retain([{ id: 'a' }, { id: 'b' }]);
+  const again = memory.forConsult('a', 'a@1');
+  first.following = true;
+  expect(again).toEqual({ top: 6191, following: false });
+  expect(memory.forConsult('b', 'b@2').following).toBe(true);
+  expect(memory.forConsult('a', 'a@3')).toEqual({ top: 0, following: false });
+  memory.retain([{ id: 'a' }]);
+  expect(memory.forConsult('b', 'b@2')).toEqual({ top: 0, following: false });
+});
+
+it('入力欄が広がっただけでは追従を止めず、上へ動いたら離れ、末尾まで戻るとまた追う', () => {
+  expect(followChat({ following: true, top: 1265 }, 1265, 29)).toBe(true);
+  expect(followChat({ following: true, top: 1265 }, 1294.5, 28.5)).toBe(true);
+  expect(followChat({ following: true, top: 1294.5 }, 1100, 223)).toBe(false);
+  expect(followChat({ following: false, top: 1100 }, 1200, 123)).toBe(false);
+  expect(followChat({ following: false, top: 1200 }, 1322.5, 0.5)).toBe(true);
+});
+
+it('質問後は欄の高さが変わっても末尾を追い、読み返し中は確定時にも動かさない', () => {
+  const asking = {
+    newConsult: false,
+    newEntry: false,
+    busy: true,
+    following: true,
+  };
+  expect(chatScrollTarget(asking)).toBe('bottom');
+  expect(chatScrollTarget({ ...asking, following: false })).toBe('keep');
+  expect(
+    chatScrollTarget({ ...asking, following: false, newEntry: true }),
+  ).toBe('keep');
+  expect(
+    chatScrollTarget({
+      ...asking,
+      following: false,
+      newEntry: true,
+      busy: false,
+    }),
+  ).toBe('bottom');
+  expect(chatScrollTarget({ ...asking, newConsult: true, busy: false })).toBe(
+    'consult',
+  );
+});
 
 const t = (n: number, stage: Stage, over: Partial<Ticket> = {}): Ticket => ({
   id: `me/app#${n}`,

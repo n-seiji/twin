@@ -7,6 +7,7 @@ import {
   type ConsultDetail,
   type ShownOption,
 } from '../src/renderer/consultation-send';
+import { CLOSED_PR_LINE } from '../src/renderer/reply-flow';
 import { parseEscalation } from '../src/renderer/escalation-view';
 import type { PullRequest, TicketComment } from '../src/shared/types';
 
@@ -54,6 +55,7 @@ const fresh = (
 ) => ({
   ticket: { needsHuman, answeredConsultation },
   comments,
+  pullRequests: [] as PullRequest[],
 });
 
 describe('checkSend（送る直前の確かめ）', () => {
@@ -63,6 +65,25 @@ describe('checkSend（送る直前の確かめ）', () => {
     expect(r).toMatchObject({ ok: true, escalation: { id: 10 } });
     if (r.ok) expect(r.option.number).toBe(1);
   });
+
+  it.each(['closed', 'merged'] as const)(
+    'merge_head の確認で対象の PR が %s なら閉じた場合だけ止める',
+    (state) => {
+      const text =
+        body(SHOWN.consequence) +
+        '\n#### 見てほしいもの\n- [PR](https://github.com/me/app/pull/14/files)';
+      const now = fresh([comment(10, text, 'merge_head')]);
+      now.pullRequests = [pr(14, { state })];
+      expect(checkSend(10, SHOWN, now)).toMatchObject(
+        state === 'merged'
+          ? { ok: true }
+          : {
+              ok: false,
+              reason: CLOSED_PR_LINE,
+            },
+      );
+    },
+  );
 
   it('もう本人の返答待ちでなければ送らない', () => {
     const c = comment(10, body('PR をマージする。'));
@@ -227,6 +248,20 @@ describe('planSend: ボタンで 1 件に答える直前の確かめと、送る
       escalationId: 10,
       permitOption: undefined,
     });
+  });
+
+  it('作り直された PR が初めて見えたら止め、すでにその PR を見ていれば答える', () => {
+    const text =
+      body(SHOWN.consequence) +
+      '\n#### 見てほしいもの\n- [PR](https://github.com/me/app/pull/14/files)';
+    const old = detail(text, [pr(14)]);
+    const next = detail(text, [pr(14, { state: 'closed' }), pr(15)]);
+    const latest = {
+      ...fresh([old.escalation]),
+      pullRequests: next.pullRequests,
+    };
+    expect(planSend(pick, undefined, old, latest).ok).toBe(false);
+    expect(planSend(pick, undefined, next, latest).ok).toBe(true);
   });
 
   it('確認が新しくなっていたら送らない', () => {

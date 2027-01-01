@@ -22,7 +22,7 @@ export class SkipSend extends Error {}
 export interface ApplyItem {
   ticket: Ticket;
   /** そのチケット自身の確認に、そのチケット自身の選択肢で答える。送ってはいけないときは SkipSend を投げる */
-  send: () => Promise<void>;
+  send: () => Promise<void | string>;
 }
 
 export interface ApplyProgress {
@@ -46,8 +46,8 @@ export async function applyInOrder(
   for (const [index, item] of items.entries()) {
     set(index, { state: 'running' });
     try {
-      await item.send();
-      set(index, { state: 'done' });
+      const note = await item.send();
+      set(index, { state: 'done', ...(note ? { note } : {}) });
     } catch (e) {
       if (e instanceof SkipSend) {
         set(index, { state: 'skipped', note: e.message });
@@ -100,6 +100,9 @@ export function summarizeApply(
   const untried = of('untried');
   return [
     done.length ? `${w.done}: ${nums(done)}` : '',
+    ...done
+      .filter((p) => p.note)
+      .map((p) => `注意: #${p.ticket.number}（${p.note}）`),
     ...of('skipped').map(
       (p) =>
         `${w.skipped}（相談に残っています）: #${p.ticket.number}（${p.note ?? '理由は不明です'}）`,

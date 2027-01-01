@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AuthCredentials } from '../shared/types';
-import { runAgent, type AgentRunResult } from './agent';
+import { runAgent, type AgentRunOptions, type AgentRunResult } from './agent';
 import type { TwinHome } from './home';
 import { monthlyAllowance, recordCost } from './costs';
 
@@ -69,6 +69,7 @@ export interface ReadOnlyModelCall {
   home: TwinHome;
   auth: AuthCredentials;
   agent: typeof runAgent;
+  onTextDelta?: AgentRunOptions['onTextDelta'];
   now: () => Date;
   prompt: string;
   systemAppend: string;
@@ -124,6 +125,7 @@ export async function runReadOnlyModel(
         readOnly: true,
       },
       noTools: true,
+      onTextDelta: c.onTextDelta,
       maxTurns: CHAT_MAX_TURNS,
       model: config.claude.model,
       maxBudgetUsd: Math.min(

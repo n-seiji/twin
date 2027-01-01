@@ -6,12 +6,12 @@ import { STAGE_LABEL } from '../shared/types';
 import { ROUTE_RULES, STAGES } from './domain';
 import { NEEDS_A_STAGE } from './route-proposal';
 import { redact } from './redact';
-import { githubWorkflowReader, loadWorkflow } from './workflow';
+import { loadWorkflow } from './workflow';
 import type { Tracker } from './tracker';
 
 /**
  * 「分身に聞く」の材料のうち、手順（種類ごとのステージの並び）の部分。
- * 手順は、実行が読むのと同じ読み方（GitHub のベースブランチの WORKFLOW.md。無ければ既定）で、本体が読む。
+ * 手順の表示と会話は、ベースブランチの名前で読めなければ先頭の sha で読み直す。実行時は先頭の sha で固定する。
  * モデルは手順の変更を提案できるが、変えるのはカードのボタンを押した本人だけ
  */
 
@@ -32,7 +32,7 @@ export const describeError = (error: unknown): string =>
 
 /** 設定の repos それぞれの、いまの手順。1 つの repo を読めなくても、ほかは読む */
 export async function readRepoRoutes(
-  tracker: Pick<Tracker, 'getBranchSha' | 'getFile'>,
+  tracker: Pick<Tracker, 'getFile' | 'getBranchSha'>,
   repos: readonly string[],
   baseBranch: string,
   kinds: readonly KindDef[] = DEFAULT_KINDS,
@@ -41,7 +41,19 @@ export async function readRepoRoutes(
     repos.map(async (repo): Promise<RepoRoutes> => {
       try {
         const workflow = await loadWorkflow(
-          githubWorkflowReader(tracker, repo, baseBranch),
+          async () => {
+            // contents の 404 は repo の権限不足でも返る。改名先への転送は branches だけがたどる。
+            const head = Promise.allSettled([
+              tracker.getBranchSha(repo, baseBranch),
+            ]);
+            const text = await tracker
+              .getFile(repo, 'WORKFLOW.md', `refs/heads/${baseBranch}`)
+              .catch(() => undefined);
+            if (text !== undefined) return text;
+            const [result] = await head;
+            if (result.status === 'rejected') throw result.reason;
+            return tracker.getFile(repo, 'WORKFLOW.md', result.value);
+          },
           undefined,
           kinds,
         );

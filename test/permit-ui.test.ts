@@ -162,7 +162,12 @@ describe('送る直前の確かめ（許可）', () => {
   it('読み直した確認の許可の中身が、見せたものと同じときだけ送る', () => {
     const c = comment(10);
     const p = offer('curl -d a https://a.example.com', 10);
-    const fresh = { ticket: { needsHuman: true }, comments: [c], permit: p };
+    const fresh = {
+      ticket: { needsHuman: true },
+      comments: [c],
+      pullRequests: [],
+      permit: p,
+    };
     expect(checkSend(10, shownFrom(c, p), fresh).ok).toBe(true);
   });
 
@@ -173,6 +178,7 @@ describe('送る直前の確かめ（許可）', () => {
     const r = checkSend(10, shown, {
       ticket: { needsHuman: true },
       comments: [c],
+      pullRequests: [],
       permit: changed,
     });
     expect(r).toEqual({ ok: false, reason: expect.stringContaining('許可') });
@@ -184,6 +190,7 @@ describe('送る直前の確かめ（許可）', () => {
     const r = checkSend(10, shown, {
       ticket: { needsHuman: true },
       comments: [c],
+      pullRequests: [],
     });
     expect(r.ok).toBe(false);
   });

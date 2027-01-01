@@ -367,18 +367,16 @@ export class DefinitionsStore {
   }
 
   private interpret(source: string): DefinitionsState {
+    // YAML.parse は警告をファイルの抜粋つきで stderr に出す。伏せ字を通らないので使わない
     const doc = YAML.parseDocument(source);
-    if (doc.errors.length)
-      return this.fallback(
-        `YAML として読めません（${doc.errors[0]?.message ?? ''}）`,
-      );
-    let value: unknown;
+    let raw: unknown;
     try {
-      value = doc.toJS();
+      if (doc.errors[0]) throw doc.errors[0];
+      raw = doc.toJS();
     } catch (error) {
       return this.fallback(`YAML として読めません（${reasons(error)}）`);
     }
-    const parsed = parseDefinitions(value);
+    const parsed = parseDefinitions(raw);
     if ('errors' in parsed) return this.fallback(parsed.errors.join(' / '));
     this.good = parsed.definitions;
     return { definitions: parsed.definitions };
