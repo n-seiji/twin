@@ -439,7 +439,9 @@ describe('TwinService: 準備の途中で止める', () => {
         return [];
       },
     });
-    const answering = service.answerTicket(ID(1), '2 で', auth);
+    const answering = expect(
+      service.answerTicket(ID(1), '2 で', auth),
+    ).rejects.toThrow('返答は投稿していません');
     await reading.promise;
     await service.stopRun(ID(1));
     read.open();

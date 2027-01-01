@@ -373,6 +373,18 @@ describe('本人が許可を答える', () => {
       g.comments.find((c) => c.body.startsWith('<!-- twin:grant'))?.body,
     ).toContain('使いました');
   });
+  it('投稿の前に止めた許可は作らず、もう一度選べる', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, scriptedAgent([]).agent);
+    const permit = () =>
+      service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
+    const stopped = expect(permit()).rejects.toThrow('返答は投稿していません');
+    await service.stopRun(ID);
+    await stopped;
+    expect(readGrants(home)).toEqual([]);
+    await permit();
+    expect(readGrants(home)).toHaveLength(1);
+  });
   it('返答の準備中に止めて保存できず、未読の開始記録があれば再起動を警告する', async () => {
     const { g } = await raise();
     home.appendJsonl('state/answer-marks.jsonl', {
@@ -381,7 +393,9 @@ describe('本人が許可を答える', () => {
       consultationCommentId: 1,
     });
     const service = serviceFor(g);
-    const answer = service.answerTicket(ID, '別案', auth);
+    const answer = expect(
+      service.answerTicket(ID, '別案', auth),
+    ).rejects.toThrow('返答は投稿していません');
     const spy = vi.spyOn(home, 'appendJsonl').mockImplementationOnce(() => {
       throw new Error('ENOSPC');
     });

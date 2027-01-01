@@ -155,7 +155,7 @@ export function pullCreators(d: {
         signal: d.signal,
       });
       d.onToken?.(token);
-      const tracker = new Tracker(d.ghFor(token));
+      const tracker = new Tracker(d.ghFor(token), undefined, d.signal);
       return {
         identity: 'agent',
         create: (repo, pull) => tracker.createDraftPull(repo, pull),
@@ -215,7 +215,7 @@ const NO_PERMISSION =
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
- * PR があることを確かめ、無ければ作る。投げない（失敗は kind: 'failed'）。
+ * PR があることを確かめ、無ければ作る。中止だけは呼び出し元に伝える（失敗は kind: 'failed'）。
  * 作る条件は、GitHub が見せるものだけ: 作業ブランチが GitHub にあり、ベースより先のコミットがあり、この作業ブランチの PR が
  * どの状態でも無い（閉じた PR は本人が断ったもの、マージ済みは終わったもの。どちらも作り直さない）。
  * エージェントが書き換えられるローカルの git は見ない
@@ -249,6 +249,7 @@ export async function ensurePullRequest(
           const made = await agent.create(c.repo, pull);
           return { kind: 'created', ...made, identity: 'agent' };
         } catch (error) {
+          if (c.tracker.isCancellation(error)) throw error;
           // 作り方の違い（トークンを作れない、権限が無い）だけ、本人の身元に切り替える。内容を断られた（422 など）ときは、身元を変えても同じ
           if (
             !NO_PERMISSION.test(message(error)) &&
@@ -266,6 +267,7 @@ export async function ensurePullRequest(
         ...(fallback ? { fallback } : {}),
       };
     } catch (error) {
+      if (c.tracker.isCancellation(error)) throw error;
       // 同時に別の経路が作っていたときは、できているので成功にする
       const raced = await c.tracker
         .findBranchPulls(c.repo, c.branch)
@@ -275,6 +277,7 @@ export async function ensurePullRequest(
       throw error;
     }
   } catch (error) {
+    if (c.tracker.isCancellation(error)) throw error;
     return { kind: 'failed', error: message(error) };
   }
 }
@@ -297,7 +300,7 @@ export async function ensurePullRequestWithRetry(
  * 実装が提案した title と body で、プログラムが作った draft の PR の文を更新する。
  * 再実行では、PR を実装の前に（既定の文で）作るので、エージェントの文は、実装が終わってからでないと使えない。
  * 更新するのは、いま GitHub にある PR が、プログラムが書いたまま（印とハッシュが合う）のときだけ。本人が編集した PR は書き換えない。
- * 投げない。結果の種類だけ返す
+ * 中止だけは呼び出し元に伝える
  */
 export async function refreshPullText(
   c: EnsureContext,
@@ -321,7 +324,8 @@ export async function refreshPullText(
       return 'unchanged';
     await c.tracker.updatePull(c.repo, number, next);
     return 'updated';
-  } catch {
+  } catch (error) {
+    if (c.tracker.isCancellation(error)) throw error;
     return 'failed';
   }
 }

@@ -284,7 +284,7 @@ export class Tracker {
   private readonly deniedDisplay = new Set<string>();
   private labelsReady = new Map<
     string,
-    { signature: string; pending: Promise<void> }
+    { signature: string; pending: Promise<void>; signal?: AbortSignal }
   >();
   private viewerLogin?: { request: Promise<string>; name?: string };
   /** withKinds の元。本人の名前は元の Tracker が 1 度だけ読む */
@@ -493,14 +493,34 @@ export class Tracker {
       }));
   }
 
+  /** 中止できるのは送る前だけ。送信後の応答は最後まで読む。 */
+  private async write(
+    method: Exclude<Parameters<GhApi>[0], 'GET'>,
+    path: string,
+    body?: unknown,
+    signal = this.signal,
+  ) {
+    if (!signal) return this.gh(method, path, body);
+    signal.throwIfAborted();
+    try {
+      return await this.gh(method, path, body, signal);
+    } catch (error) {
+      if (error instanceof CanceledBeforeSend) signal.throwIfAborted();
+      throw error;
+    }
+  }
+
+  isCancellation(error: unknown): boolean {
+    return this.signal?.aborted === true && error === this.signal.reason;
+  }
+
   /** PR のタイトルと本文を書き換える（それ以外は触らない） */
   async updatePull(
     repo: string,
     number: number,
     text: { title: string; body: string },
   ): Promise<void> {
-    this.signal?.throwIfAborted();
-    await this.gh('PATCH', `repos/${repo}/pulls/${number}`, text);
+    await this.write('PATCH', `repos/${repo}/pulls/${number}`, text);
   }
 
   /**
@@ -562,8 +582,7 @@ export class Tracker {
     repo: string,
     pull: { title: string; body: string; head: string; base: string },
   ): Promise<{ number: number; url: string }> {
-    this.signal?.throwIfAborted();
-    const made = (await this.gh('POST', `repos/${repo}/pulls`, {
+    const made = (await this.write('POST', `repos/${repo}/pulls`, {
       ...pull,
       draft: true,
       maintainer_can_modify: false,
@@ -791,9 +810,19 @@ export class Tracker {
     const kinds = this.kinds();
     const signature = kinds.map((k) => k.id + ':' + k.name).join('\n');
     const known = this.labelsReady.get(repo);
-    if (known?.signature === signature) return known.pending;
+    if (known?.signature === signature) {
+      try {
+        return await known.pending;
+      } catch (error) {
+        // 用意を始めた実行だけが止まった場合、待っていた別の実行は不足分を調べ直す。
+        if (!known.signal?.aborted || error !== known.signal.reason)
+          throw error;
+        this.signal?.throwIfAborted();
+        return this.ensureLabels(repo);
+      }
+    }
     const pending = this.createMissingLabels(repo, kinds);
-    this.labelsReady.set(repo, { signature, pending });
+    this.labelsReady.set(repo, { signature, pending, signal: this.signal });
     try {
       await pending;
     } catch (error) {
@@ -813,7 +842,7 @@ export class Tracker {
     const results = await Promise.allSettled(
       missing.map(async (def) => {
         try {
-          await this.gh('POST', path, def);
+          await this.write('POST', path, def);
         } catch (error) {
           if (
             !/HTTP 422\b/.test(String(error)) ||
@@ -851,7 +880,7 @@ export class Tracker {
   /** 既存の Issue を分身に任せる（`twin` ラベルを付ける） */
   async adopt(ref: TicketRef): Promise<Ticket> {
     await this.ensureLabels(ref.repo);
-    await this.gh('POST', `repos/${ref.repo}/issues/${ref.number}/labels`, {
+    await this.write('POST', `repos/${ref.repo}/issues/${ref.number}/labels`, {
       labels: [BASE_LABEL],
     });
     return this.getTicket(ref);
@@ -898,15 +927,19 @@ export class Tracker {
     this.secrets = values;
   }
 
-  async comment(ref: TicketRef, body: string): Promise<TicketComment> {
+  async comment(
+    ref: TicketRef,
+    body: string,
+    signal = this.signal,
+  ): Promise<TicketComment> {
     const viewer = await this.viewer();
-    this.signal?.throwIfAborted();
     return toComment(
-      (await this.gh(
+      (await this.write(
         'POST',
         `repos/${ref.repo}/issues/${ref.number}/comments`,
         // エージェントの出力や、止めたコマンドの全文は、トークンを含みうる。Issue は残り続け、共有もされる
         { body: redact(body, this.secrets) },
+        signal,
       )) as RawComment,
       viewer,
     );
@@ -926,8 +959,7 @@ export class Tracker {
   }
 
   private async writeLabels(ticket: Ticket, labels: string[]): Promise<Ticket> {
-    this.signal?.throwIfAborted();
-    await this.gh(
+    await this.write(
       'PUT',
       `repos/${ticket.repo}/issues/${ticket.number}/labels`,
       { labels },
@@ -963,12 +995,12 @@ export class Tracker {
     let labels: RawIssue['labels'];
     if (on) {
       await this.ensureLabels(ticket.repo);
-      labels = (await this.gh('POST', path, {
+      labels = (await this.write('POST', path, {
         labels: [NEEDS_HUMAN_LABEL],
       })) as RawIssue['labels'];
     } else {
       try {
-        labels = (await this.gh(
+        labels = (await this.write(
           'DELETE',
           path + '/' + encodeURIComponent(NEEDS_HUMAN_LABEL),
         )) as RawIssue['labels'];

@@ -516,7 +516,9 @@ describe('止めた後の一覧更新', () => {
     const service = newService();
     const post = vi.fn(postComment);
     postComment = post;
-    const answer = service.answerTicket(ID(1), '2 で', auth);
+    const answer = expect(
+      service.answerTicket(ID(1), '2 で', auth),
+    ).rejects.toThrow('返答は投稿していません');
     await service.stopRun(ID(1));
     await answer;
     await service.listTickets(auth);
