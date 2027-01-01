@@ -431,6 +431,9 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
   });
   class Node {
     children: Node[] = [];
+    scrollLeft = 0;
+    dataset = {};
+    style = {};
     className = '';
     textContent = '';
     value = '';
@@ -467,6 +470,7 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
   function stubDom() {
     vi.stubGlobal('document', {
       createElement: () => new Node(),
+      createDocumentFragment: () => new Node(),
       querySelectorAll: () => [],
       createTextNode: (textContent: string) =>
         Object.assign(new Node(), { textContent }),
@@ -475,6 +479,14 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
       'IntersectionObserver',
       class {
         disconnect() {}
+        constructor(
+          private notify: (
+            entries: { target: Node; isIntersecting: boolean }[],
+          ) => void,
+        ) {}
+        observe(target: Node) {
+          this.notify([{ target, isIntersecting: true }]);
+        }
       },
     );
   }
@@ -698,6 +710,66 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
       }
     },
   );
+
+  it('最後の「見た」を付け外ししても、差分の横位置とボタンを保つ', async () => {
+    stubDom();
+    const result = revision('h1');
+    if (!result.ok) throw new Error();
+    result.diff.groups[0]!.files = ['a'];
+    result.diff.files = [
+      {
+        path: 'a',
+        oldPath: 'a',
+        newPath: 'a',
+        status: 'modified',
+        binary: false,
+        truncated: false,
+        added: 1,
+        removed: 0,
+        hunks: [
+          {
+            header: '@@ -0,0 +1 @@',
+            oldStart: 0,
+            oldCount: 0,
+            newStart: 1,
+            newCount: 1,
+            lines: [
+              {
+                kind: 'added',
+                oldLine: null,
+                newLine: 1,
+                text: 'x'.repeat(300),
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    let view: ReviewView;
+    const t = setup({
+      load: async () => result,
+      createView: (props) => (view = createReviewView(props)),
+    });
+    await t.host.open(ID, detail);
+    const root = view!.root as unknown as Node;
+    const seen = root.querySelector('.rv-seenb')!;
+    root.querySelector('.rv-scroll')!.scrollLeft = 120;
+    for (const marked of [true, false, true]) {
+      seen.click();
+      expect(root.querySelector('.rv-scroll')!.scrollLeft).toBe(120);
+      expect(root.querySelector('.rv-seenb') === seen).toBe(true);
+      expect(root.querySelector('.rv-gi')!.className.includes('seen')).toBe(
+        marked,
+      );
+      expect(root.all().some((n) => n.textContent === 'マージの確認へ')).toBe(
+        marked,
+      );
+      const saved = JSON.parse(t.store.getItem('twin.review.seen.' + ID)!) as {
+        seen: number[];
+      };
+      expect(saved.seen).toEqual(marked ? [0] : []);
+    }
+  });
 
   it.each([true, false])(
     '先に GitHub が返る=%s。マージの確認に戻れ、見たボタンと差分は作り直さない',
