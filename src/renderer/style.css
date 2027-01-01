@@ -1826,8 +1826,19 @@ button.conv-status-owner:hover:not(:disabled) {
 .deleg-meaning {
   flex: 1 1 20em;
   max-width: 56ch;
+  text-wrap: balance;
   margin: 4px 0 0;
   color: var(--text-2);
+}
+
+.deleg-meaning summary {
+  margin-top: 4px;
+  cursor: pointer;
+}
+
+.deleg-meaning p {
+  text-wrap: wrap;
+  margin: 8px 0 0;
 }
 
 .ask-always {
@@ -2180,8 +2191,13 @@ button.ke-move {
   color: var(--muted);
 }
 
+#apiKey,
+#auth > .row {
+  margin-left: 24px;
+}
+
 #apiKey {
-  margin: 0 0 8px 24px;
+  margin-bottom: 8px;
   width: min(360px, calc(100% - 24px));
 }
 
