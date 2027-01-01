@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isFileError } from './atomic-file';
 import {
   findKind,
   type Definitions,
@@ -1034,12 +1035,18 @@ export class TwinService implements CoreRpc {
       at: new Date().toISOString(),
     };
     this.hooks.onRunEvent(event);
-    this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
-      ticket,
-      event: 'info',
-      text: event.text,
-      at: event.at,
-    });
+    try {
+      this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+        ticket,
+        event: 'info',
+        text: event.text,
+        at: event.at,
+      });
+    } catch (error) {
+      if (!isFileError(error)) throw error;
+      // 画面には知らせてある。記録に残せないだけで、返答の投稿や PR の作成を失敗にしない
+      console.error('[twin] お知らせを記録できませんでした', error);
+    }
   }
 
   /** 保存してある「分身に聞く」の会話（新しい 100 件） */

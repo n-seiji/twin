@@ -335,12 +335,16 @@ describe('着地の前の、承認の固定', () => {
     const { agent } = scriptedAgent([
       advance('直した'),
       advance('確かめた'),
-      () => ({ ok: false, error: 'error_max_budget_usd' }),
+      () => ({
+        ok: false,
+        error: 'error_max_budget_usd',
+        errorDetail: '詳しい理由',
+      }),
     ]);
     const events: RunEvent[] = [];
     expect(await run(g.gh, agent, undefined, events)).toBe('failed');
     expect(events.map((e) => e.text).join('\n')).toContain(
-      'レビュアーが失敗しました: 費用の上限に達したので、途中で止めました',
+      'レビュアーが失敗しました: 費用の上限に達したので、途中で止めました。上限は設定で変えられます（詳しい理由）',
     );
   });
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentRunOptions } from '../src/core/agent';
+import { sdkFailure, type AgentRunOptions } from '../src/core/agent';
 import { createDenialRecorder } from '../src/core/guard';
 import { TwinHome } from '../src/core/home';
 import { runTicket } from '../src/core/orchestrator';
@@ -66,6 +66,120 @@ const decision = {
 };
 
 describe('実行の記録の保存', () => {
+  const failLogs = (error: Error) => {
+    const append = home.appendJsonl.bind(home);
+    vi.spyOn(home, 'appendJsonl').mockImplementation((...args) => {
+      if (args[0].startsWith('logs/')) throw error;
+      append(...args);
+    });
+  };
+
+  it.each(['ENOSPC', 'EACCES', 'EIO', 'EROFS'])(
+    'ログだけが %s なら一度だけ知らせ、調査を完了する',
+    async (code) => {
+      failLogs(Object.assign(new Error(code), { code }));
+      const g = fakeGitHub();
+      g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/investigation' }];
+      const events: RunEvent[] = [];
+      const { agent } = scriptedAgent([advance('調査'), advance('まとめ')]);
+      expect(await run(g.gh, agent, events)).toBe('done');
+      expect(
+        events.filter((e) => e.text.includes('記録をファイルに保存できません')),
+      ).toHaveLength(1);
+    },
+  );
+
+  it('ログの組み立ての誤りは隠さない', async () => {
+    const bug = Object.assign(new TypeError('入力の誤り'), {
+      code: 'ERR_INVALID_ARG_TYPE',
+    });
+    failLogs(bug);
+    await expect(run(fakeGitHub().gh, scriptedAgent([]).agent)).rejects.toBe(
+      bug,
+    );
+  });
+
+  it('詳細が無いときは失敗の種類だけを返す', () => {
+    const subtype = 'error_during_execution';
+    for (const errors of [undefined, [], [false, '  ', null]]) {
+      expect(sdkFailure({ subtype, errors })).toEqual({ error: subtype });
+    }
+  });
+
+  it('SDK の失敗は説明のあとに秘密を伏せた短い詳細を画面とログに残す', async () => {
+    const failure = sdkFailure({
+      subtype: 'error_during_execution',
+      errors: [
+        null,
+        'worker\r\n interrupted',
+        42,
+        'sk-ant-abcdefgh1234 ' + 'x'.repeat(300),
+      ],
+    });
+    expect(failure.error).toBe('error_during_execution');
+    const events: RunEvent[] = [];
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/investigation' }];
+    const { agent } = scriptedAgent([() => ({ ok: false, ...failure })]);
+    expect(await run(g.gh, agent, events)).toBe('failed');
+    const shown = events.find((e) => e.kind === 'error')?.text;
+    expect(shown).toMatch(
+      /エラーが起きて止まりました.*worker interrupted \[秘匿\]/,
+    );
+    expect(shown).not.toMatch(/[\r\n]|sk-ant-|x{201}/);
+    const logs = home.readJsonl<{ text: string }>(
+      `logs/${new Date().toISOString().slice(0, 10)}.jsonl`,
+    );
+    expect(logs.map((row) => row.text)).toContain(shown);
+    expect(JSON.stringify(logs)).not.toContain('sk-ant-');
+  });
+
+  it('要素に分かれた秘密も、長さの境目にある秘密も、詳細に残さない', () => {
+    const key = 'my-configured-key';
+    const detail = (errors: string[]) =>
+      sdkFailure({ subtype: 'error_during_execution', errors }, [key])
+        .errorDetail;
+    const pem = [
+      '-----BEGIN PRIVATE KEY-----',
+      ...Array.from({ length: 8 }, () => 'QUJD'.repeat(16)),
+      '-----END PRIVATE KEY-----',
+    ];
+    expect(detail(pem)).not.toContain('QUJD');
+    expect(detail(['Bearer', 'eyJhbGciOiJIUzI1NiJ9.abc'])).not.toContain('eyJ');
+    expect(detail(['x'.repeat(190) + ' ' + key])).not.toContain('my-conf');
+  });
+
+  it('振り分けの失敗にも詳細を添える', async () => {
+    const events: RunEvent[] = [];
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }];
+    const { agent } = scriptedAgent([
+      () => ({
+        ok: false,
+        error: 'error_during_execution',
+        errorDetail: '接続が切れた',
+      }),
+    ]);
+    expect(await run(g.gh, agent, events)).toBe('failed');
+    expect(events.find((e) => e.kind === 'error')?.text).toMatch(
+      /振り分けに失敗しました.*（接続が切れた）/,
+    );
+  });
+
+  it('回数の上限では詳細を Issue に書かずに相談する', async () => {
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/investigation' }];
+    const failure = sdkFailure({
+      subtype: 'error_max_turns',
+      errors: ['private detail'],
+    });
+    const { agent } = scriptedAgent([() => ({ ok: false, ...failure })]);
+    expect(await run(g.gh, agent)).toBe('escalated');
+    const comments = g.comments.map((c) => c.body).join('\n');
+    expect(comments).toContain('max_turns');
+    expect(comments).not.toContain('private detail');
+  });
+
   it('エージェントの発言と道具の使用も、画面に出すのと同じものを logs に書く（再起動後に読み戻すため）', async () => {
     const g = fakeGitHub();
     g.issue.labels = [
