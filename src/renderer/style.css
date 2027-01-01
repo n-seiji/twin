@@ -621,6 +621,11 @@ select {
   height: 32px;
 }
 
+select {
+  appearance: base-select;
+  align-items: center;
+}
+
 input[type='number'] {
   font-variant-numeric: tabular-nums;
 }
@@ -1890,7 +1895,7 @@ p.rt-repo-name {
   margin-top: 12px;
 }
 
-.rt-foot .link {
+.rt-foot button {
   display: block;
   margin-top: 4px;
 }
@@ -2230,6 +2235,10 @@ code {
 }
 
 /* ---- MCP ---- */
+#mcp .new > input + input {
+  margin-top: 8px;
+}
+
 .mcp {
   padding: 8px 0;
   border-top: 1px solid var(--line);
@@ -2268,7 +2277,6 @@ code {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 4px;
-  margin: 0 -6px;
 }
 
 .chat-example,

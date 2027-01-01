@@ -4,7 +4,7 @@ import { mountMcp } from './mcp';
 import { mountKindEditor } from './kind-editor';
 import { mountProcedure } from './procedure-view';
 import { mountTickets } from './tickets';
-import { readinessProblem } from './readiness';
+import { activeAuthMode, readinessProblem } from './readiness';
 import type {
   AuthMode,
   AuthSettingsView,
@@ -236,17 +236,27 @@ const authStatus = document.getElementById('authStatus') as HTMLSpanElement;
 const runButton = document.getElementById('run') as HTMLButtonElement;
 const list = document.getElementById('checks') as HTMLUListElement;
 
+let savedMode: AuthMode | undefined;
+let loggedIn: boolean | undefined;
+function renderAuthBadges(): void {
+  // ログイン状態を読むまでは出さない（ログイン済みでも、一瞬「未使用」と出てしまう）
+  if (!savedMode || loggedIn === undefined) return;
+  const active = activeAuthMode(savedMode, loggedIn);
+  for (const badge of form.querySelectorAll<HTMLElement>('[data-badge]')) {
+    const inUse = badge.dataset.badge === active;
+    badge.textContent = inUse ? '使用中' : '未使用';
+    badge.classList.toggle('in-use', inUse);
+  }
+}
+
 function renderAuth(view: AuthSettingsView): void {
   for (const radio of form.querySelectorAll<HTMLInputElement>(
     'input[name=mode]',
   )) {
     radio.checked = radio.value === view.mode;
   }
-  for (const badge of form.querySelectorAll<HTMLElement>('[data-badge]')) {
-    const inUse = badge.dataset.badge === view.mode;
-    badge.textContent = inUse ? '使用中' : '未使用';
-    badge.classList.toggle('in-use', inUse);
-  }
+  savedMode = view.mode;
+  renderAuthBadges();
   apiKeyInput.placeholder = view.hasApiKey
     ? 'API キー（保存済み。変更するときだけ入力）'
     : 'sk-ant-…';
@@ -290,6 +300,8 @@ function describeLogin(status: ClaudeLoginStatus): string {
 }
 
 function renderLogin(status: ClaudeLoginStatus): void {
+  loggedIn = status.loggedIn;
+  renderAuthBadges();
   loginStatusText.textContent = describeLogin(status);
   loginStatusText.className = status.loggedIn ? 'ok-text' : 'muted';
   loginButton.textContent = status.loggedIn
