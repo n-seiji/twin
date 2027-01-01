@@ -278,13 +278,36 @@ export async function askTwin(
       };
     else note = check.reason;
   }
-  const body = [...parsed.text].slice(0, CHAT_TURN_MAX_CHARS).join('');
+  // 足す説明は切らず、答えのほうを縮める。上限を超えると、次の質問の履歴として受け取れない
+  const textWith = (...notes: string[]): string => {
+    const tail = notes.join('\n\n');
+    const room = CHAT_TURN_MAX_CHARS - (tail ? [...tail].length + 2 : 0);
+    const body = [...parsed.text].slice(0, Math.max(0, room)).join('');
+    return [body, tail].filter(Boolean).join('\n\n');
+  };
+  const notes = note ? [proposalNote(note)] : [];
   const reply: ChatMessage = {
     role: 'assistant',
-    text: note ? [body, proposalNote(note)].filter(Boolean).join('\n\n') : body,
+    text: textWith(...notes),
     at: now().toISOString(),
     ...(proposal ? { proposal } : {}),
   };
-  appendChat(home, [{ role: 'user', text: question, at: askedAt }, reply]);
+  try {
+    appendChat(home, [{ role: 'user', text: question, at: askedAt }, reply]);
+  } catch (error) {
+    const reason =
+      error instanceof Error
+        ? error.message
+        : '保存できませんでした。保存先を確認してください。';
+    const warning =
+      reason +
+      '開き直すと今回の質問と回答は消えます。' +
+      (proposal ? '手順の変更カードは使えません。' : '');
+    return {
+      role: 'assistant',
+      at: reply.at,
+      text: textWith(...notes, '（' + warning + '）'),
+    };
+  }
   return reply;
 }

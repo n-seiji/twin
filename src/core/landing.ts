@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Autonomy, PullRequest, TicketComment } from '../shared/types';
@@ -19,7 +20,7 @@ import {
   type LookAtPlace,
 } from './prompts';
 import type { SandboxedStep } from './sandboxed-command';
-import type { PullStatus, Tracker } from './tracker';
+import { CanceledBeforeSend, type PullStatus, type Tracker } from './tracker';
 import type { Workflow } from './workflow';
 import { uncommittedPaths } from './workspace-checks';
 import type { Exec, Gits, Workspaces } from './workspace';
@@ -137,7 +138,7 @@ export function parseLandingReply(reason: LandingReason, text: string): Choice {
 
 export type LandingResult =
   /** ステージを done にする。note は完了のログに添える、何が起きたか */
-  | { kind: 'done'; note: string }
+  | { kind: 'done'; note: string; merged?: true }
   | {
       kind: 'consult';
       reason: LandingReason;
@@ -152,6 +153,8 @@ export type LandingResult =
   | { kind: 'wait'; note: string; waitFor: 'ci' | 'mergeable' };
 
 export interface LandingContext {
+  signal: AbortSignal;
+  checkMergeConfig(): void;
   ref: TicketRef;
   branch: string;
   baseBranch: string;
@@ -163,7 +166,7 @@ export interface LandingContext {
   tracker: Tracker;
   workspaces: Pick<Workspaces, 'rootClone'>;
   /** 同じ repo の共有クローンを触る git 操作（fetch、worktree の追加と削除、hop rm）を、ほかの実行と重ねないための鍵 */
-  gitLock: <T>(fn: () => Promise<T>) => Promise<T>;
+  gitLock: <T>(fn: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   /** gh、hop を呼ぶ。git は git を通す */
   exec: Exec;
   git: Gits;
@@ -236,7 +239,7 @@ export interface ConsultationRecord {
 /**
  * アプリが本人の返答を書くたびに残す記録。GitHub に直接書いた返答は、ここに無い。
  * コメントの id は投稿のあとでしか分からないので、投稿の前に「途中」の記録（pendingId、text、at）を書き、
- * 投稿のあとに id を付けた記録（同じ pendingId）を書く。途中のまま残った記録は、書いた直後の同じ文面の返信を、アプリの答えとして扱う
+ * 投稿のあとに id を付けた記録（同じ pendingId）を書く。旧版の途中のまま残った記録は、書いた直後の同じ文面の返信を、アプリの答えとして扱う
  */
 export interface AnswerRecord {
   ticket: string;
@@ -245,6 +248,7 @@ export interface AnswerRecord {
   /** 本人が答えた選択肢の番号（その相談の選択肢の行に答えた文が一致したとき）。方針を書いた答えなどには無い */
   option?: number;
   pendingId?: string;
+  requireCommentId?: true;
   text?: string;
   at?: string;
 }
@@ -364,7 +368,8 @@ export function landingAnswer(
         a.consultationCommentId === escalation.id &&
         (a.commentId === last.id ||
           // 投稿のあとの記録が書かれなかったもの（途中の記録だけが残っている）
-          (a.pendingId !== undefined &&
+          (!a.requireCommentId &&
+            a.pendingId !== undefined &&
             a.commentId === undefined &&
             a.text === text &&
             !rec.answers.some(
@@ -434,7 +439,19 @@ function approvedReview(
 const short = (sha: string) => sha.slice(0, 7);
 const tail = (text: string, n = 1500) =>
   text.length > n ? `…${text.slice(-n)}` : text;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function waitForGitHub({ signal, sleep }: LandingContext, ms: number) {
+  signal.throwIfAborted();
+  if (!sleep) return delay(ms, undefined, { signal });
+  const stopped = Promise.withResolvers<void>();
+  const abort = () => stopped.resolve();
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    await Promise.race([sleep(ms), stopped.promise]);
+    signal.throwIfAborted();
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
 
 const filesUrl = (repo: string, n: number) =>
   `https://github.com/${repo}/pull/${n}/files`;
@@ -586,11 +603,16 @@ async function verifyInCleanCheckout(
   verify: string,
 ): Promise<string> {
   fs.mkdirSync(c.verifyRoot, { recursive: true });
+  c.signal.throwIfAborted();
   const dir = fs.mkdtempSync(path.join(c.verifyRoot, 'v-'));
+  let added = false;
   try {
-    await c.gitLock(() =>
-      c.git.root(['worktree', 'add', '--detach', dir, sha]),
-    );
+    await c.gitLock(() => {
+      c.signal.throwIfAborted();
+      return c.git.root(['worktree', 'add', '--detach', dir, sha]);
+    }, c.signal);
+    added = true;
+    c.signal.throwIfAborted();
     // 依存の入れ直しなど、作業用のコピーを作るときの準備も要る（WORKFLOW.md はベースブランチのもの）。
     // 承認したコミットの package.json などを読むので、verify と同じサンドボックスで動かす
     const after = c.workflow.hooks.after_create;
@@ -602,14 +624,15 @@ async function verifyInCleanCheckout(
       dir,
     );
   } finally {
-    await c
-      .gitLock(() => c.git.root(['worktree', 'remove', '--force', dir]))
-      .catch((error: unknown) =>
-        c.log(
-          'error',
-          `確認用のコピーを片付けられませんでした: ${String(error)}`,
-        ),
-      );
+    if (added)
+      await c
+        .gitLock(() => c.git.root(['worktree', 'remove', '--force', dir]))
+        .catch((error: unknown) =>
+          c.log(
+            'error',
+            `確認用のコピーを片付けられませんでした: ${String(error)}`,
+          ),
+        );
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -618,6 +641,7 @@ export async function landPullRequest(
   c: LandingContext,
 ): Promise<LandingResult> {
   const { ref, tracker, exec, workflow, log } = c;
+  c.signal.throwIfAborted();
   let confirmed = false;
   let forceReasons: string[] = [];
 
@@ -687,7 +711,7 @@ export async function landPullRequest(
   // 作ったばかりの PR は、GitHub がマージできるかをまだ判定していないことがある
   for (const wait of [1000, 3000]) {
     if (status.mergeable !== null) break;
-    await (c.sleep ?? sleep)(wait);
+    await waitForGitHub(c, wait);
     status = await tracker.getPull(ref.repo, pr.number);
   }
 
@@ -779,11 +803,15 @@ export async function landPullRequest(
         '分身は一度、自分で直すために実装へ戻りましたが、まだコンフリクトが残っています。',
       );
     // エージェントは remote の参照を更新できない。こちらで取り込んでおかないと、古い origin/<base> をマージして試行が無駄になる
-    await c
-      .gitLock(() => c.git.root(['fetch', 'origin', c.baseBranch]))
-      .catch((error: unknown) =>
-        log('error', `fetch できませんでした: ${String(error)}`),
-      );
+    await c.gitLock(() => {
+      c.signal.throwIfAborted();
+      return c.git
+        .root(['fetch', 'origin', c.baseBranch])
+        .catch((error: unknown) =>
+          log('error', `fetch できませんでした: ${String(error)}`),
+        );
+    }, c.signal);
+    c.signal.throwIfAborted();
     const have = (
       await c.git.root(['rev-parse', `origin/${c.baseBranch}`]).catch(() => '')
     ).trim();
@@ -792,6 +820,7 @@ export async function landPullRequest(
         `ベースブランチ（${c.baseBranch}）の最新（${short(base)}）を作業用のコピーに取り込めなかったので、分身は直しに戻っていません。`,
       );
     // 試した記録は、直す前に書く。書けなければここで落ちるので、記録なしに何度も試すことはない
+    c.signal.throwIfAborted();
     const posted = await tracker.comment(
       ref,
       conflictComment(pr, c.baseBranch, base),
@@ -852,18 +881,21 @@ export async function landPullRequest(
     checksSeen = (await tracker.getCheckState(ref.repo, approved)).seen;
     try {
       // gh は作業用のコピーの git を読ませない（--repo で足りる）
+      c.signal.throwIfAborted();
       await exec(
         'gh',
         ['pr', 'ready', String(pr.number), '--repo', ref.repo],
         {},
       );
       draft = false;
-      await (c.sleep ?? sleep)(READY_SETTLE_MS);
+      await waitForGitHub(c, READY_SETTLE_MS);
     } catch (error) {
+      c.signal.throwIfAborted();
       log('error', `PR を ready にできませんでした: ${String(error)}`);
     }
   }
   const state = await tracker.getCheckState(ref.repo, approved);
+  c.signal.throwIfAborted();
   const checks = state.checks;
   if (checks === 'failing')
     return blockedConsult(
@@ -922,8 +954,10 @@ export async function landPullRequest(
           'info',
           `確認が成功しました: ${tail((await verifyInCleanCheckout(c, approved, verify)).trim(), 600)}`,
         );
+        c.signal.throwIfAborted();
         c.onVerified({ ticket: ticketId(ref), head: approved, verify });
       } catch (error) {
+        c.signal.throwIfAborted();
         const output = tail(
           String(error instanceof Error ? error.message : error),
         );
@@ -936,30 +970,58 @@ export async function landPullRequest(
         );
       }
     }
-    await tracker.mergePull(ref.repo, pr.number, approved);
-    if (!(await tracker.getPull(ref.repo, pr.number)).merged)
+    c.checkMergeConfig();
+    c.signal.throwIfAborted();
+    try {
+      await tracker.mergePull(ref.repo, pr.number, approved, c.signal);
+    } catch (error) {
+      if (!c.signal.aborted) throw error;
+      if (error instanceof CanceledBeforeSend) throw c.signal.reason;
+      // 応答が途切れても GitHub でマージが済んでいることがある。
+    }
+    const actual = await tracker
+      .getPull(ref.repo, pr.number)
+      .catch((error: unknown) => {
+        if (!c.signal.aborted) throw error;
+        throw new Error(
+          `PR #${pr.number} はマージされている可能性があります。GitHub で確かめてください`,
+          { cause: error },
+        );
+      });
+    if (!actual.merged || actual.head !== approved)
       throw new Error(
-        `PR #${pr.number} をマージしましたが、マージ済みと確認できませんでした`,
+        `PR #${pr.number} にマージを要求しましたが、承認したコミットのマージを確認できませんでした`,
       );
-    await tracker.comment(
-      ref,
-      mergedComment(pr, approved, {
-        repo: ref.repo,
-        by: confirmed
-          ? 'owner'
-          : carry.applies
-            ? { approvedHead: carry.approvedHead, head: approved }
-            : 'criteria',
-        reviewReason: review?.reason ?? '',
-        stat: {
-          lines: status.additions + status.deletions,
-          files: status.changedFiles,
-        },
-        verified: verify ? `${verify} が成功` : 'GitHub のチェックが成功',
-      }),
-    );
+    const done = {
+      kind: 'done',
+      merged: true,
+      note: `PR #${pr.number} をマージしました`,
+    } as const;
+    if (c.signal.aborted) return done;
+    try {
+      await tracker.comment(
+        ref,
+        mergedComment(pr, approved, {
+          repo: ref.repo,
+          by: confirmed
+            ? 'owner'
+            : carry.applies
+              ? { approvedHead: carry.approvedHead, head: approved }
+              : 'criteria',
+          reviewReason: review?.reason ?? '',
+          stat: {
+            lines: status.additions + status.deletions,
+            files: status.changedFiles,
+          },
+          verified: verify ? `${verify} が成功` : 'GitHub のチェックが成功',
+        }),
+      );
+    } catch (error) {
+      if (!c.signal.aborted) throw error;
+      return done;
+    }
     await cleanup(c);
-    return { kind: 'done', note: `PR #${pr.number} をマージしました` };
+    return done;
   }
 
   // 本人に聞く
@@ -1143,14 +1205,19 @@ PR #${pr.number}（${pr.url}）を ${short(sha)} で squash マージしまし�
 async function cleanup(
   c: Pick<
     LandingContext,
-    'ref' | 'branch' | 'workspaces' | 'gitLock' | 'exec' | 'log'
+    'ref' | 'branch' | 'workspaces' | 'gitLock' | 'exec' | 'log' | 'signal'
   >,
 ): Promise<void> {
   try {
+    if (c.signal.aborted) return;
     const root = await c.workspaces.rootClone(c.ref.repo);
-    await c.gitLock(() => c.exec('hop', ['rm', c.branch], { cwd: root }));
-    c.log('info', '作業用のコピーを片付けました');
+    await c.gitLock(async () => {
+      if (c.signal.aborted) return;
+      await c.exec('hop', ['rm', c.branch], { cwd: root });
+      c.log('info', '作業用のコピーを片付けました');
+    }, c.signal);
   } catch (error) {
+    if (c.signal.aborted) return;
     c.log('error', `作業用のコピーを片付けられませんでした: ${String(error)}`);
   }
 }
@@ -1179,6 +1246,7 @@ function mergeRecorded(
   return c.answers.some(
     (a) =>
       a.ticket === ticket &&
+      a.commentId !== undefined &&
       c.consultations.some(
         (k) =>
           k.ticket === ticket &&
@@ -1198,6 +1266,7 @@ function mergeRecorded(
 export async function recordMergeIfMissed(
   c: Pick<
     LandingContext,
+    | 'signal'
     | 'ref'
     | 'branch'
     | 'baseBranch'
@@ -1237,6 +1306,7 @@ export async function recordMergeIfMissed(
     );
     return 'foreign';
   }
+  if (c.signal.aborted) return 'none';
   await c.tracker.comment(
     c.ref,
     `${marker('merged', { pr: pr.number, sha: head })}

@@ -10,7 +10,11 @@ import { Tracker, type GhApi } from '../src/core/tracker';
 import type { Workspaces } from '../src/core/workspace';
 import { CHAT_TIMEOUT_MESSAGE } from '../src/core/chat';
 import { appendChat } from '../src/core/chat-store';
-import { CHAT_HISTORY_MAX_TURNS } from '../src/shared/chat';
+import {
+  CHAT_HISTORY_MAX_TURNS,
+  CHAT_TURN_MAX_CHARS,
+  parseChatRequest,
+} from '../src/shared/chat';
 import { PROPOSAL_CLOSE, PROPOSAL_OPEN } from '../src/shared/route-change';
 import { ESCALATION_BODY } from './chat-fixtures';
 
@@ -559,6 +563,67 @@ describe('askTwin: 手順の変更の提案', () => {
     expect(logged).toContain('me/app の手順を読めませんでした');
     expect(logged).toContain('HTTP 500');
   });
+
+  it.each(['read', 'write'])(
+    '会話の %s 失敗でも答えと対処を返し、未保存のカードは出さない',
+    async (kind) => {
+      const { service, home, calls } = setup({
+        reply: { text: `調査を省きます。\n${BLOCK(BUG_NO_PROBLEM)}` },
+      });
+      const f = home.file('chat.jsonl');
+      if (kind === 'read') fs.mkdirSync(f);
+      else fs.writeFileSync(f, 'old');
+      const rename = fs.renameSync;
+      const spy = vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
+        if (b === fs.realpathSync(f))
+          throw Object.assign(new Error('private'), { code: 'ENOSPC' });
+        rename(a, b);
+      });
+      try {
+        const reply = await service.askTwin(
+          'バグは最初の調査を省いて',
+          [],
+          auth,
+        );
+        expect(reply.text).toMatch(
+          /^調査を省きます。\n\n（.*保存できませんでした.*開き直.*消え/,
+        );
+        expect(reply.text).toContain(
+          kind === 'read' ? '読み取り権限' : '空き容量',
+        );
+        expect(reply.text.match(/保存できませんでした/g)).toHaveLength(1);
+        expect(reply.text).not.toMatch(/private|入力欄/);
+        expect(reply.proposal).toBeUndefined();
+        expect(calls).toHaveLength(1);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+  it.each(['保存の失敗', '使えない提案'])(
+    '長い答えに%sの説明を足しても上限に収め、次の質問の履歴として渡せる',
+    async (kind) => {
+      const long = 'あ'.repeat(CHAT_TURN_MAX_CHARS);
+      const { service, home } = setup({
+        reply: {
+          text:
+            kind === '保存の失敗' ? long : `${long}\n${BLOCK('repo: 他/repo')}`,
+        },
+      });
+      if (kind === '保存の失敗') fs.mkdirSync(home.file('chat.jsonl'));
+      const reply = await service.askTwin('質問', [], auth);
+      expect([...reply.text]).toHaveLength(CHAT_TURN_MAX_CHARS);
+      expect(reply.text).toMatch(
+        kind === '保存の失敗' ? /消えます。）$/ : /使えませんでした/,
+      );
+      expect(() =>
+        parseChatRequest('次の質問', [
+          { role: 'user', text: '質問' },
+          { role: 'assistant', text: reply.text },
+        ]),
+      ).not.toThrow();
+    },
+  );
 
   it('決まりを守る提案は、カード（pending）にして答えと一緒に保存し、答えの文にブロックを残さない', async () => {
     const { service } = setup({
