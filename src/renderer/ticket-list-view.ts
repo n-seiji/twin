@@ -1,5 +1,5 @@
 import { clear, el, focusByKey, trackKeyboardFocus } from './dom';
-import type { Stage } from '../shared/types';
+import type { Stage, Ticket } from '../shared/types';
 import { UNQUEUE_LABEL, STOP_LABEL } from './run-state';
 import { stationName } from './home';
 import { currentKinds } from './kinds';
@@ -26,6 +26,7 @@ const listFocusKeys = (focused: string) => {
 };
 
 export interface ListViewDeps {
+  warm: (ticket: Ticket, row: HTMLElement) => () => void;
   /** 行を押す、またはメニューの「開く」。チケットの面を右に出す */
   select: (id: string) => void;
   /** 実行を始める、続ける */
@@ -173,10 +174,19 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     );
   };
 
+  let cancelWarm: (() => void) | undefined;
+  const stopWarm = () => {
+    cancelWarm?.();
+    cancelWarm = undefined;
+  };
   const rowView = (data: ListRow): HTMLElement => {
     const t = data.ticket;
     const pending = deps.actions.pendingTidy(t.id);
     const row = pending ? { ...data, line: pending.progress } : data;
+    const enter = (event: Event) => {
+      stopWarm();
+      cancelWarm = deps.warm(t, event.currentTarget as HTMLElement);
+    };
     const selected = t.id === last.selected;
     const open = menuFor === t.id;
     const expanded = opened.has(t.id);
@@ -201,6 +211,10 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
             class: `tl-row${selected ? ' sel' : ''}`,
             'aria-pressed': String(selected),
             'data-focus': `row:${t.id}`,
+            onpointerenter: enter,
+            onpointerleave: stopWarm,
+            onfocus: enter,
+            onblur: stopWarm,
             onclick: () => deps.select(t.id),
           },
           el('span', { class: 'tl-id', title: t.id }, row.label),
@@ -297,6 +311,7 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     );
 
   function render(args: ListViewArgs): void {
+    stopWarm();
     last = args;
     const active = keyboardFocus();
     const focused = active?.dataset.focus;
