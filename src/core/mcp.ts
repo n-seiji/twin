@@ -1,5 +1,6 @@
 import os from 'node:os';
 import type { McpAddRequest, McpServer, McpStatus } from '../shared/types';
+import { redact } from './redact';
 import {
   lastLine,
   run,
@@ -78,9 +79,7 @@ export function mcpAddArgs(r: McpAddRequest): string[] {
   if (r.transport === 'stdio') {
     for (const e of r.env ?? []) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(e))
-        throw new Error(
-          `環境変数は KEY=value の形にしてください: ${e.split('=')[0]}`,
-        );
+        throw new Error('環境変数は KEY=value の形にしてください');
       args.push('-e', e);
     }
     const parts = (r.command ?? '').trim().split(/\s+/).filter(Boolean);
@@ -111,8 +110,21 @@ export async function addMcp(env: Env, r: McpAddRequest): Promise<void> {
     30_000,
     os.homedir(),
   );
-  if (code !== 0)
-    throw new Error(lastLine(stderr || stdout) || 'MCP を追加できませんでした');
+  if (code === 0) return;
+  // 理由（すでにある、など）は出す。渡した値が混じっていたら、秘密かもしれないので理由ごと出さない
+  const reason = lastLine(stderr || stdout);
+  const values = [
+    ...[...(r.headers ?? []), ...(r.env ?? [])].flatMap((e) =>
+      e.replace(/^[^:=]*[:=]/, '').split(/\s+/),
+    ),
+    r.url ?? '',
+    r.command ?? '',
+  ].filter(Boolean);
+  throw new Error(
+    reason && !values.some((v) => reason.includes(v))
+      ? redact(reason)
+      : 'MCP を追加できませんでした',
+  );
 }
 
 export async function removeMcp(env: Env, name: string): Promise<void> {

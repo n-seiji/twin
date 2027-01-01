@@ -183,6 +183,10 @@ export function mountKindEditor(root: HTMLElement): void {
   }
 
   async function save(): Promise<void> {
+    if (!canSave()) return;
+    const active = document.activeElement as HTMLElement | null;
+    const focused =
+      active?.dataset.key && root.contains(active) ? active : undefined;
     saving = true;
     errors = [];
     notice = '';
@@ -212,6 +216,8 @@ export function mountKindEditor(root: HTMLElement): void {
     } finally {
       saving = false;
       render();
+      if (document.activeElement === document.body && focused)
+        restoreFocus(root, focused);
     }
   }
 
@@ -370,6 +376,7 @@ export function mountKindEditor(root: HTMLElement): void {
       value: k.name,
       maxlength: '40',
       'aria-label': '呼び名',
+      'data-key': `${k.id}:name`,
       oninput: (e) => {
         const value = (e.target as HTMLInputElement).value;
         change(updateKind(draft, id, { name: value }));
@@ -383,6 +390,7 @@ export function mountKindEditor(root: HTMLElement): void {
         rows: '3',
         maxlength: '400',
         'aria-label': '定義',
+        'data-key': `${k.id}:definition`,
         oninput: (e) => {
           const value = (e.target as HTMLTextAreaElement).value;
           change(updateKind(draft, id, { definition: value }));
@@ -461,6 +469,7 @@ export function mountKindEditor(root: HTMLElement): void {
             value: rejected ?? k.id,
             maxlength: '40',
             'aria-label': 'id',
+            'data-key': `${k.id}:id`,
             'aria-invalid': String(rejected !== undefined),
             oninput: (e) => {
               const input = e.target as HTMLInputElement;
@@ -514,7 +523,7 @@ export function mountKindEditor(root: HTMLElement): void {
       },
       el(
         'summary',
-        { class: 'ke-sum' },
+        { class: 'ke-sum', 'data-key': `${k.id}:summary` },
         kindMarkOf(k),
         nameLabel,
         definitionLabel,
@@ -634,7 +643,7 @@ export function mountKindEditor(root: HTMLElement): void {
 
   const saveButton = el(
     'button',
-    { type: 'button', onclick: () => void save() },
+    { type: 'button', 'data-key': 'save', onclick: () => void save() },
     '保存',
   );
   const revertButton = el(
@@ -653,8 +662,9 @@ export function mountKindEditor(root: HTMLElement): void {
   const statusText = el('span', { class: 'muted', role: 'status' });
   const dirtyNote = el('span', { class: 'ke-dirty', role: 'status' });
 
+  const canSave = () => !saving && dirty() && rejectedIds.size === 0;
   function syncBar(): void {
-    saveButton.disabled = saving || !dirty() || rejectedIds.size > 0;
+    saveButton.setAttribute('aria-disabled', String(!canSave()));
     revertButton.disabled = saving || !dirty();
     statusText.textContent = status;
     dirtyNote.textContent = dirty() ? '保存していない変更があります' : '';
@@ -662,6 +672,7 @@ export function mountKindEditor(root: HTMLElement): void {
 
   function render(): void {
     const active = document.activeElement as HTMLElement | null;
+    const inside = active?.dataset.key && root.contains(active);
     const warning = definitionsWarning();
     clear(
       root,
@@ -672,14 +683,18 @@ export function mountKindEditor(root: HTMLElement): void {
         'チケットを振り分ける種類です。先頭の種類は、種類が決まっていないチケットの受け皿で、報告だけにはできません',
       ),
       warning ? el('p', { class: 'rt-problem' }, warning) : null,
-      el('div', { class: 'ke-list' }, ...draft.map(kindRow)),
-      removals.length
-        ? el(
-            'ul',
-            { class: 'ke-removals', 'aria-label': '消す種類' },
-            ...removals.map(removalNote),
-          )
-        : null,
+      el(
+        'fieldset',
+        { class: 'ke-fields', disabled: saving },
+        el('div', { class: 'ke-list' }, ...draft.map(kindRow)),
+        removals.length
+          ? el(
+              'ul',
+              { class: 'ke-removals', 'aria-label': '消す種類' },
+              ...removals.map(removalNote),
+            )
+          : null,
+      ),
       stale
         ? el(
             'div',
@@ -690,6 +705,7 @@ export function mountKindEditor(root: HTMLElement): void {
               {
                 type: 'button',
                 class: 'secondary small',
+                disabled: saving,
                 onclick: () => void discardAndReload(),
               },
               '読み直す',
@@ -731,7 +747,7 @@ export function mountKindEditor(root: HTMLElement): void {
     );
     syncBar();
     // 描き直しで、触っていた欄の位置を失わない
-    restoreFocus(root, active?.dataset.key ? active : undefined);
+    restoreFocus(root, inside ? active : undefined);
   }
 
   window.addEventListener('twin:settings', (e) => {

@@ -551,7 +551,8 @@ button:hover:not(
   opacity: 0.88;
 }
 
-button:disabled {
+button:disabled,
+.ke-foot button[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -1993,6 +1994,13 @@ p.rt-repo-name {
 .ke-intro {
   max-width: 72ch;
   margin: 0 0 8px;
+}
+
+.ke-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
 }
 
 .ke-list {
