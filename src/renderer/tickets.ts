@@ -64,7 +64,7 @@ import {
   sameDetail,
   withLatestPriority,
 } from './ticket-details';
-import { ticketPane, type Pane } from './ticket-pane';
+import { replacePane, ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
@@ -642,7 +642,7 @@ export function mountTickets(
 
   const renderHome = (change?: FlowChange) => {
     renderedId = undefined;
-    pane = undefined;
+    pane = replacePane(pane);
     detailRoot.classList.remove('tickets-mode');
     detailRoot.classList.add('home-mode');
     if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
@@ -772,7 +772,7 @@ export function mountTickets(
     const shown = listRoot.parentElement === detailRoot;
     if (!shown) {
       renderedId = undefined;
-      pane = undefined;
+      pane = replacePane(pane);
       clear(detailRoot, listRoot);
     }
     drawRows();
@@ -781,7 +781,7 @@ export function mountTickets(
 
   /** 何も選んでいないときの右の面 */
   const renderIdle = () => {
-    pane = undefined;
+    pane = replacePane(pane);
     renderedId = undefined;
     clear(
       paneBox,
@@ -860,7 +860,7 @@ export function mountTickets(
     const restoring = !events.get(id);
     if (cached) showPane(id, cached);
     else if (renderedId !== id) {
-      pane = undefined;
+      pane = replacePane(pane);
       renderedId = undefined;
       clear(
         paneBox,
@@ -912,7 +912,7 @@ export function mountTickets(
       consult &&
       chatScroll(body, consultScroll.forConsult(id, consult.targetKey));
     paneUpdates.restore(id, pane, next, reopened, position);
-    pane = next;
+    pane = replacePane(pane, next);
     clear(paneBox, next.root);
     renderedId = id;
     restoreFocus(paneBox, active);

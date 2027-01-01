@@ -11,6 +11,7 @@ import {
   type ReplyTarget,
 } from './conversation-log';
 import { isChoiceText } from './closed-pr';
+import { SEND_WAIT_NOTE } from './dictation';
 import { errorText } from './dom';
 
 export type {
@@ -150,7 +151,7 @@ export interface ReplyFlow {
    * 声の入力が動いている欄（source）の印。1 つでも立っているあいだは、入力の submit と direct を断る（下書きは消さない）。
    * 送ると、先に打った文だけが渡り、あとから文字になった結果が空の欄に残る。欄は複数あるので、欄ごとに数える
    */
-  setDictating(source: object, on: boolean): void;
+  setDictating(source: { check(): void }, on: boolean): void;
   /** その場所で、その相談が、いま見えているか */
   shown(key: string, place: Place): boolean;
   /** 入力の下書き。相談ごと（相談が無いときは空の鍵）に持つので、ホームと面で同じ相談なら同じ文になる */
@@ -194,7 +195,7 @@ interface Ctx {
   kept: Set<string>;
   phase: Phase;
   held: Held | undefined;
-  dictating: Set<object>;
+  dictating: Set<{ check(): void }>;
 }
 
 type Typed = Extract<ReplyInterpretation, { kind: 'answer' | 'direction' }>;
@@ -513,7 +514,10 @@ async function submit(
   const key = target?.key ?? '';
   if (ctx.phase.kind === 'busy') return;
   // 「PR を見る」は別の入力の文なので、声の入力には巻き込まない
-  if (ctx.dictating.size && origin.place !== 'review') return;
+  if (ctx.dictating.size && origin.place !== 'review') {
+    ctx.log.say(SEND_WAIT_NOTE);
+    return;
+  }
   if (ctx.held) {
     if (!isCancelWords(text)) {
       ctx.log.say(COUNTDOWN_REFUSAL);
@@ -590,6 +594,7 @@ export function createReplyFlow(
     cancel: () => cancelHeld(ctx, 'cancel'),
     leave,
     recheck() {
+      for (const source of ctx.dictating) source.check();
       const h = ctx.held;
       if (h && !host.isShown(h.target.key, h.origin.place)) leave();
     },
