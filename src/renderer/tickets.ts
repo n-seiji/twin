@@ -3,14 +3,19 @@ import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
 import { briefingOf } from './briefing';
 import { closedPrOf } from './closed-pr';
 import { mountHome } from './home-view';
-import { answeredFor, isWaiting, needsOwner } from './home';
+import { answeredFor, createPaneScroll, isWaiting, needsOwner } from './home';
 import {
   createReplyFlow,
   type FlowChange,
   type Place,
   type ReplyFlow,
 } from './reply-flow';
-import type { ConversationDeps } from './conversation-view';
+import {
+  chatScroll,
+  followBottom,
+  updateChatPreview,
+  type ConversationDeps,
+} from './conversation-view';
 import {
   isApplying,
   reportFailure,
@@ -116,6 +121,7 @@ export function mountTickets(
   let ticketsLoaded = false;
   /** 今月の費用が上限に達しているか。一覧と同じときに読み直す */
   let budgetReached = false;
+  const consultScroll = createPaneScroll();
   const detailReq = latestWins();
   const listReq = latestWins();
   // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
@@ -441,6 +447,7 @@ export function mountTickets(
     if (!repos.length) {
       tickets = [];
       details.retain(tickets);
+      consultScroll.retain(tickets);
       ticketsLoaded = true;
       drawList();
       listStatus.textContent =
@@ -456,6 +463,7 @@ export function mountTickets(
       const known = new Map(tickets.map((t) => [t.id, t.priority]));
       tickets = result.items.map((t) => withLatestPriority(t, known.get(t.id)));
       details.retain(tickets);
+      consultScroll.retain(tickets);
       ticketsLoaded = true;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
       if (!newTask.keepSelection(selected, tickets) && selected) {
@@ -630,8 +638,13 @@ export function mountTickets(
   };
   flow.subscribe((change) => {
     if (change === 'tick') return;
+    if (change === 'preview')
+      return updateChatPreview(detailRoot, flow.state().preview!);
     if (view === 'home') renderHome(change);
-    else pane?.consult?.redraw();
+    else if (pane?.consult) {
+      pane.consult.redraw();
+      if (change === 'sent' && !review.isOpen()) followBottom(pane.body);
+    }
   });
   window.twin.chatHistory().then(
     (saved) => flow.loadHistory(saved),
@@ -690,7 +703,11 @@ export function mountTickets(
     // 相談の面（本文の先頭に置いている相談の頭）へ戻る
     toConsult: () =>
       requestAnimationFrame(() => {
-        if (pane?.consult) pane.body.scrollTop = 0;
+        if (!pane?.consult) return;
+        const position = chatScroll(pane.body);
+        position.following = false;
+        position.top = 0;
+        pane.body.scrollTop = 0;
       }),
   });
 
@@ -857,23 +874,27 @@ export function mountTickets(
       : undefined;
     const hadConsult = Boolean(pane?.consult);
     const next = buildPane(id, detail);
+    const { body, consult } = next;
+    const position =
+      consult &&
+      chatScroll(body, consultScroll.forConsult(id, consult.targetKey));
     pane = next;
     clear(paneBox, next.root);
     renderedId = id;
     restoreFocus(paneBox, active);
     flow.recheck();
-    const { body, consult } = next;
-    // 開いたときは、相談があれば先頭（相談が本文の最初にある）、無ければ記録の最後まで送る。Issue の本文を畳むかの測り直し（次のフレーム）のあとで合わせる。
-    // 描き直しでも、相談が出たか消えたときは同じに送る（先頭に相談が入ると、見ていた位置のままでは相談が画面の上に外れる。消えたあとは、続きの記録の最後に付いていく）
     const scroll = paneScroll({
       reopened,
       hadConsult,
       consult: Boolean(consult),
       atBottom,
     });
+    // 本文の高さを測り直してから、同じ相談は読んでいた位置、新しい相談は先頭に合わせる。相談が無ければ、開いたときと最後にいたときは記録の最後まで送る
     requestAnimationFrame(() => {
-      body.scrollTop =
-        scroll === 'bottom' ? body.scrollHeight : scroll === 'top' ? 0 : keep;
+      if (pane !== next) return;
+      if (position?.following) followBottom(body);
+      else if (position) body.scrollTop = position.top;
+      else body.scrollTop = scroll === 'bottom' ? body.scrollHeight : keep;
     });
   };
 
