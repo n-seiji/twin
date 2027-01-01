@@ -1,4 +1,4 @@
-import { flipPriority, type TicketPriority } from '../shared/priority';
+import type { TicketPriority } from '../shared/priority';
 import { errorText, el } from './dom';
 import type { Ticket } from '../shared/types';
 
@@ -11,7 +11,7 @@ const WHO: Record<TicketPriority['by'], string> = {
 
 /** 1 行の説明（だれが付けたか、理由）。付いていなければ、まだ付いていない旨 */
 function priorityNote(p: TicketPriority | undefined): string {
-  if (!p) return 'まだ付いていません。ここで付けることもできます';
+  if (!p) return '優先度はまだ付いていません。押すと付けられます';
   return p.reason ? `${WHO[p.by]}: ${p.reason}` : WHO[p.by];
 }
 
@@ -43,7 +43,7 @@ function priorityToggles(
   const press = (key: 'urgent' | 'important') => {
     error.textContent = '';
     show(true);
-    window.twin.setTicketPriority(t.id, flipPriority(current, key)).then(
+    window.twin.setTicketPriority(t.id, key, !current[key]).then(
       (saved) => {
         current = { urgent: saved.urgent, important: saved.important };
         show(false);

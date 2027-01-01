@@ -115,6 +115,7 @@ export interface RecordArgs {
   asking: boolean;
   /** 分身がもう動いたチケットか（空のときの案内の出し分け） */
   started: boolean;
+  failed: () => boolean;
   /** 開閉の記憶（描き直しても、本人が開いた段階や畳んだ記録を保つ） */
   openState: OpenState;
   /** 段階の見出しの下に置く操作（レビューの段階の「PR を見る」）。描き直しのたびに呼ばれる */
@@ -139,7 +140,7 @@ function stationBody(
     ).filter((n): n is HTMLElement => n !== null),
     ...eventBody(r.events, last, args.openState, keyBase),
   ];
-  if (!parts.length && r.current)
+  if (!parts.length && r.current && !args.failed())
     parts.push(
       el(
         'p',

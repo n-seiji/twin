@@ -1,13 +1,32 @@
 import { askGroupOf } from '../shared/ask-group';
 import type { PullRequest, TicketComment } from '../shared/types';
 import { currentEscalation, parseEscalation } from './escalation-view';
-import { linkedPullRequestOf, type ConsultDetail } from './consultation-send';
+import type { ConsultDetail } from './consultation-send';
 
 /**
  * 閉じた PR について、マージしてよいかを聞いている相談の判定。ホームのカード、チケットの面、一覧の副題、
  * ホームの一文、「いまの状況」が、すべてここを使う（画面ごとに判定が違うと、片方だけ嘘になる）。
  * DOM にも通信にも依存しない。PR の状態は、相談を読んだときの詳細（ConsultDetail.pullRequests）にあるものだけを使う
  */
+
+/**
+ * 着地の確認が「見てほしいもの」に置く URL は PR の files（または commits）画面で、PR の URL そのものではない。
+ * 末尾の画面名と、クエリ・ハッシュを外して突き合わせる（外さないと、本番の確認はどれも一致しない）
+ */
+const prBase = (url: string): string =>
+  url
+    .replace(/[?#].*$/, '')
+    .replace(/\/(files|commits)(\/.*)?$/, '')
+    .replace(/\/$/, '');
+
+/** 確認が指している PR（見てほしいものの URL に合うもの）。合わなければ undefined。「開いている PR が 1 つだけなら」の代わりは使わない */
+export function linkedPullRequestOf(
+  d: Pick<ConsultDetail, 'parsed' | 'pullRequests'>,
+): PullRequest | undefined {
+  return d.pullRequests.find((p) =>
+    d.parsed.lookAt.some((l) => prBase(l.url) === prBase(p.url)),
+  );
+}
 
 /**
  * 閉じた PR のマージ確認なら、その PR。次のすべてのときだけ（推測で変えない）:

@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TwinHome } from '../src/core/home';
+import { TwinService } from '../src/core/service';
+import { Tracker } from '../src/core/tracker';
+import type { RunEvent } from '../src/shared/types';
+import { fakeExec, fakeGitHub, fakeWorkspaces, scriptedAgent } from './helpers';
 import {
   SANDBOX_EXEC,
   buildSandboxProfile,
@@ -319,6 +324,48 @@ describe('呼び出し（spawn を差し替える）', () => {
   });
 });
 
+it.each([true, false])(
+  '中止と作業場所の失敗が重なったら、中止扱いのまま秘密を伏せた失敗を残す（ログへ書ける %s）',
+  async (writable) => {
+    const home = new TwinHome(tmp('home'));
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const workspaces = fakeWorkspaces(() => home.dir);
+    const work = Promise.withResolvers<string>();
+    const ensure = vi.spyOn(workspaces, 'ensure').mockReturnValue(work.promise);
+    const events: RunEvent[] = [];
+    const service = new TwinService(
+      home,
+      { onRunEvent: (e) => events.push(e), onRunState: () => {} },
+      {
+        tracker: new Tracker(fakeGitHub().gh),
+        workspaces,
+        run: { exec: fakeExec({}).exec, agent: scriptedAgent([]).agent },
+      },
+    );
+    const id = 'me/app#1';
+    await service.runTicket(id, { mode: 'subscription' });
+    await vi.waitFor(() => expect(ensure).toHaveBeenCalled());
+    await service.stopRun(id);
+    if (!writable) {
+      fs.renameSync(home.file('logs'), home.file('old-logs'));
+      fs.writeFileSync(home.file('logs'), '');
+    }
+    work.reject(new Error('ENOSPC: sk-ant-abcdefgh1234'));
+    await vi.waitFor(async () =>
+      expect((await service.runState()).active).toHaveLength(0),
+    );
+    expect((await service.runState()).last[id]).toBe('canceled');
+    for (const log of writable
+      ? [events, await service.runLog(id)]
+      : [events]) {
+      expect(log.filter((e) => e.kind === 'error').map((e) => e.text)).toEqual([
+        'ENOSPC: [秘匿]',
+      ]);
+    }
+  },
+);
+
 /** macOS は sandbox の中から sandbox-exec を重ねて呼べない。リポジトリのテストを verify として動かしたときは、ここを飛ばす */
 const canSandbox = (() => {
   if (process.platform !== 'darwin') return false;
@@ -335,6 +382,48 @@ const canSandbox = (() => {
 })();
 
 describe.skipIf(!canSandbox)('実際に sandbox-exec で動かす', () => {
+  it('after_create の実行中に本人が止めたら失敗にしない', async () => {
+    const home = new TwinHome(tmp('home'));
+    home.ensure();
+    home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
+    const workspace = tmp('ws');
+    const g = fakeGitHub();
+    g.setWorkflow(
+      '---\nhooks:\n  after_create: "touch ready && sleep 10"\n---\n',
+    );
+    const events: RunEvent[] = [];
+    const service = new TwinService(
+      home,
+      { onRunEvent: (e) => events.push(e), onRunState: () => {} },
+      {
+        tracker: new Tracker(g.gh),
+        workspaces: fakeWorkspaces(() => workspace),
+        run: {
+          exec: fakeExec({ ahead: 1 }).exec,
+          agent: scriptedAgent([]).agent,
+        },
+      },
+    );
+    const id = 'me/app#1';
+    await service.runTicket(id, { mode: 'subscription' });
+    await vi.waitFor(
+      () =>
+        expect(
+          fs.existsSync(path.join(workspace, 'ready')),
+          JSON.stringify(events),
+        ).toBe(true),
+      { timeout: 3000 },
+    );
+    await service.stopRun(id);
+    await vi.waitFor(async () =>
+      expect((await service.runState()).active).toHaveLength(0),
+    );
+    expect((await service.runState()).last[id], JSON.stringify(events)).toBe(
+      'canceled',
+    );
+    expect(events.some((e) => e.kind === 'error')).toBe(false);
+  });
+
   const setup = () => {
     const cwd = tmp('cwd');
     fs.mkdirSync(path.join(cwd, '.git'));

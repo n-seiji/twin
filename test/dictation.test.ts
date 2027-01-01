@@ -15,6 +15,7 @@ function setup(
       onEnded: () => void,
     ) => Promise<{ stop(): Promise<Int16Array>; cancel(): void }>;
     target: () => { connected: boolean; key: string };
+    visible: () => boolean;
     transcribe: (s: Int16Array) => Promise<string>;
   }> = {},
 ) {
@@ -23,6 +24,7 @@ function setup(
   const states: DictationState[] = [];
   const deps = {
     target: vi.fn(over.target ?? (() => ({ connected: true, key: 'a' }))),
+    visible: over.visible ?? (() => true),
     start: vi.fn(over.start ?? (async () => ({ stop, cancel }))),
     transcribe: vi.fn(over.transcribe ?? (async () => 'こんにちは')),
     insert: vi.fn(),
@@ -242,6 +244,29 @@ describe('欄が変わったとき', () => {
     expect(deps.insert).not.toHaveBeenCalled();
   });
 
+  it('録っている間に欄が隠れたら捨て、文字にしている間なら隠れた欄に入れる', async () => {
+    let visible = true;
+    let heard: (text: string) => void = () => {};
+    const { deps, dictation, cancel } = setup({
+      visible: () => visible,
+      transcribe: () => new Promise((r) => (heard = r)),
+    });
+    await dictation.toggle();
+    visible = false;
+    dictation.check();
+    expect(cancel).toHaveBeenCalledOnce();
+    visible = true;
+    await dictation.toggle();
+    const pending = dictation.toggle();
+    await flush();
+    visible = false;
+    dictation.check();
+    heard('こんにちは');
+    await pending;
+    expect(deps.insert).toHaveBeenCalledWith('こんにちは');
+    expect(dictation.state()).toEqual({ phase: 'idle', note: '' });
+  });
+
   it('始めている最中に欄が変わったら、始まった録音をすぐ捨てる', async () => {
     let key = 'a';
     let release: (r: {
@@ -256,6 +281,7 @@ describe('欄が変わったとき', () => {
     const pending = dictation.toggle();
     key = 'b';
     dictation.check();
+    expect(dictation.state().phase).toBe('idle');
     release({ stop: async () => new Int16Array(1), cancel });
     await pending;
     expect(cancel).toHaveBeenCalledTimes(1);
@@ -334,12 +360,11 @@ describe('声の入力が終わったら、送れる状態に戻る', () => {
     over: Parameters<typeof setup>[0],
     flow: ReturnType<typeof flowWith>['flow'],
   ) => {
-    const token = {};
     const s = setup(over);
     const dictation = createDictation(
       {
         ...s.deps,
-        change: (st) => flow.setDictating(token, st.phase !== 'idle'),
+        change: (st) => flow.setDictating(dictation, st.phase !== 'idle'),
       },
       20_000,
     );
@@ -403,6 +428,23 @@ describe('声の入力が終わったら、送れる状態に戻る', () => {
     expect(interpretReply).toHaveBeenCalledTimes(1);
   });
 
+  it('画面を描き直しても録音を続け、欄が隠れたら止めて別の面から送れる', async () => {
+    const { flow, interpretReply } = flowWith();
+    let connected = true;
+    const { dictation, cancel } = wired(
+      { target: () => ({ connected, key: 'a' }) },
+      flow,
+    );
+    await dictation.toggle();
+    flow.recheck();
+    expect(cancel).not.toHaveBeenCalled();
+    connected = false;
+    flow.recheck();
+    expect(cancel).toHaveBeenCalledOnce();
+    await flow.submit('a', tgt, { place: 'pane' });
+    expect(interpretReply).toHaveBeenCalledOnce();
+  });
+
   it('録音中に欄が付け替わる', async () => {
     const { flow, interpretReply } = flowWith();
     let key = 'a';
@@ -416,4 +458,14 @@ describe('声の入力が終わったら、送れる状態に戻る', () => {
     await flow.submit('a', tgt, { place: 'home' });
     expect(interpretReply).toHaveBeenCalledTimes(1);
   });
+});
+
+it('欄を捨てると、画面から外れる前でもマイクを手放して時間切れを取り消す', async () => {
+  const { dictation, cancel, stop } = setup();
+  await dictation.toggle();
+  dictation.dispose();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(dictation.state().phase).toBe('idle');
+  expect(vi.getTimerCount()).toBe(0);
+  expect(stop).not.toHaveBeenCalled();
 });

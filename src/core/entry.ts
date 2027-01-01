@@ -41,6 +41,9 @@ const service = new TwinService(
   {
     onRunEvent: (event) => send({ type: 'run', event }),
     onRunState: (state) => send({ type: 'runState', state }),
+    onChatPreview: (id, text) => send({ type: 'chatPreview', id, text }),
+    onMergeAsk: (requestId, reason) =>
+      send({ type: 'mergeAsk', requestId, reason }),
   },
   { voice, listener },
 );

@@ -40,11 +40,41 @@ const api: TwinApi = {
     ipcRenderer.invoke('twin:saveDefinitions', definitions, version),
   saveConfig: (config) => ipcRenderer.invoke('twin:saveConfig', config),
   listTickets: () => ipcRenderer.invoke('twin:listTickets'),
-  getTicket: (id) => ipcRenderer.invoke('twin:getTicket', id),
+  getTicket: async (id, onMerge) => {
+    if (!onMerge) return ipcRenderer.invoke('twin:getTicket', id);
+    const requestId = crypto.randomUUID();
+    const receive = (_: IpcRendererEvent, key: string, reason: string) => {
+      if (key === requestId) onMerge(reason);
+    };
+    ipcRenderer.on('twin:mergeAsk', receive);
+    try {
+      return await ipcRenderer.invoke('twin:getTicket', id, requestId);
+    } finally {
+      ipcRenderer.off('twin:mergeAsk', receive);
+    }
+  },
   runLog: (id) => ipcRenderer.invoke('twin:runLog', id),
   ticketDiff: (id) => ipcRenderer.invoke('twin:ticketDiff', id),
-  askTwin: (question, history) =>
-    ipcRenderer.invoke('twin:askTwin', question, history),
+  askTwin: async (question, history, onPreview) => {
+    const id = crypto.randomUUID();
+    let frame: number | undefined;
+    let latest = '';
+    const receive = (_: IpcRendererEvent, key: string, text: string) => {
+      if (key !== id) return;
+      latest = text;
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        onPreview(latest);
+      });
+    };
+    ipcRenderer.on('twin:chatPreview', receive);
+    try {
+      return await ipcRenderer.invoke('twin:askTwin', question, history, id);
+    } finally {
+      ipcRenderer.off('twin:chatPreview', receive);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    }
+  },
   interpretReply: (id, consultationId, text, direction) =>
     ipcRenderer.invoke(
       'twin:interpretReply',
@@ -69,8 +99,8 @@ const api: TwinApi = {
   releaseTicket: (id) => ipcRenderer.invoke('twin:releaseTicket', id),
   setTicketKind: (id, kind) =>
     ipcRenderer.invoke('twin:setTicketKind', id, kind),
-  setTicketPriority: (id, priority) =>
-    ipcRenderer.invoke('twin:setTicketPriority', id, priority),
+  setTicketPriority: (id, key, on) =>
+    ipcRenderer.invoke('twin:setTicketPriority', id, key, on),
   runTicket: (id) => ipcRenderer.invoke('twin:runTicket', id),
   answerTicket: (id, text, consultationId, permitOption) =>
     ipcRenderer.invoke(

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import YAML from 'yaml';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DefinitionsStore,
   defaultDefinitionsText,
@@ -326,6 +326,33 @@ describe('DefinitionsStore', () => {
     const s = store.state();
     expect(s.definitions).toEqual(good.definitions);
     expect(s.warning).toMatch(/definitions\.yaml/);
+  });
+
+  it('未定義の別名でも前の定義を使い、直すまで理由を表示する', () => {
+    const { home, store } = setup();
+    const good = store.state();
+    fs.writeFileSync(home.file('definitions.yaml'), 'kinds: *nai');
+    const broken = store.state();
+    expect(broken.definitions).toBe(good.definitions);
+    expect(broken.warning).toMatch(/前に読めた定義.*YAML.*nai/);
+    expect(store.state().warning).toBe(broken.warning);
+    fs.writeFileSync(home.file('definitions.yaml'), defaultDefinitionsText());
+    expect(store.state().warning).toBeUndefined();
+  });
+
+  it('知らないタグがあっても、ファイルの中身を標準エラーに出さない', () => {
+    const { home, store } = setup();
+    const emit = vi.spyOn(process, 'emitWarning').mockReturnValue(undefined);
+    try {
+      fs.writeFileSync(
+        home.file('definitions.yaml'),
+        defaultDefinitionsText() + '\nmemo: !foo secret\n',
+      );
+      store.state();
+      expect(emit).not.toHaveBeenCalled();
+    } finally {
+      emit.mockRestore();
+    }
   });
 
   it('検証に通らないファイルも、最後に読めた定義のまま警告する。直せば警告は消える', () => {

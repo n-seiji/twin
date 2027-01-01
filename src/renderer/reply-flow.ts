@@ -11,6 +11,7 @@ import {
   type ReplyTarget,
 } from './conversation-log';
 import { isChoiceText } from './closed-pr';
+import { SEND_WAIT_NOTE } from './dictation';
 import { errorText } from './dom';
 
 export type {
@@ -39,8 +40,9 @@ export const COUNTDOWN_REFUSAL =
   '渡す前の返答があります。取り消してから、打ち直してください';
 export const UNDERNEATH_LINE =
   '打っているあいだに相談が変わりました。読み直します。打った文は入力に戻しました';
-export const LEFT_LINE =
-  '相談が見えなくなったので、渡すのをやめました。打った文は入力に戻しました';
+const LEFT_REASON = '相談が見えなくなったので、渡すのをやめました。';
+const KEPT_LINE = '指摘は「PR を見る」の一覧に残っています';
+export const LEFT_LINE = LEFT_REASON + '打った文は入力に戻しました';
 export const STALE_LINE = 'この相談はもう変わっています。読み直します';
 export const CLOSED_PR_LINE =
   'この PR は閉じているので、マージの返答としては送りません。チケットをどうするかは、上の「完了にして閉じる」などのボタンで選んでください';
@@ -80,9 +82,12 @@ export interface Origin {
    * 戻すと、同じ指摘が、一覧と返答の下書きの両方に出て二重になる
    */
   keep?: boolean;
+  /** 同じ相談でも、指摘の文を作ってから解釈を待つ間に差分の版が変わりうる。 */
+  isCurrent?: () => boolean;
 }
 
 export interface FlowState {
+  preview?: string;
   entries: readonly Entry[];
   phase: Phase;
 }
@@ -96,7 +101,11 @@ export interface FlowApi {
   ): Promise<ReplyInterpretation>;
   sendTypedReply(id: string, interpretationId: string): Promise<unknown>;
   cancelTypedReply(id: string, interpretationId: string): Promise<void>;
-  askTwin(question: string, history: ChatTurn[]): Promise<ChatMessage>;
+  askTwin(
+    question: string,
+    history: ChatTurn[],
+    onPreview: (text: string) => void,
+  ): Promise<ChatMessage>;
 }
 
 export interface FlowHost {
@@ -124,6 +133,7 @@ const NOTHING_FORCED: Forced = { all: false, options: new Set() };
 
 export interface ReplyFlow {
   state(): FlowState;
+  canRefreshPane(): boolean;
   subscribe(listener: (change: FlowChange) => void): () => void;
   /** 渡せなかった文は、下書き（draft）に戻る */
   submit(
@@ -142,7 +152,7 @@ export interface ReplyFlow {
    * 声の入力が動いている欄（source）の印。1 つでも立っているあいだは、入力の submit と direct を断る（下書きは消さない）。
    * 送ると、先に打った文だけが渡り、あとから文字になった結果が空の欄に残る。欄は複数あるので、欄ごとに数える
    */
-  setDictating(source: object, on: boolean): void;
+  setDictating(source: { check(): void }, on: boolean): void;
   /** その場所で、その相談が、いま見えているか */
   shown(key: string, place: Place): boolean;
   /** 入力の下書き。相談ごと（相談が無いときは空の鍵）に持つので、ホームと面で同じ相談なら同じ文になる */
@@ -175,6 +185,7 @@ const COUNTDOWN_TICK_MS = 1000;
 const UNCLEAR_BEFORE_OFFER = 2;
 
 interface Ctx {
+  preview?: string;
   api: FlowApi;
   host: FlowHost;
   log: ConversationLog;
@@ -185,7 +196,7 @@ interface Ctx {
   kept: Set<string>;
   phase: Phase;
   held: Held | undefined;
-  dictating: Set<object>;
+  dictating: Set<{ check(): void }>;
 }
 
 type Typed = Extract<ReplyInterpretation, { kind: 'answer' | 'direction' }>;
@@ -220,28 +231,27 @@ async function discard(ctx: Ctx, t: ReplyTarget, interpretationId: string) {
   }
 }
 
-/** 数えている返答を、渡さずに捨てる。打った文は入力に戻す */
-async function cancelHeld(ctx: Ctx, line: string) {
+async function cancelHeld(ctx: Ctx, reason: 'leave' | 'cancel') {
   const h = ctx.held;
   if (!h) return;
   clearTimeout(h.timer);
   ctx.held = undefined;
   setPhase(ctx, { kind: 'idle' });
-  ctx.log.say(line);
+  if (reason === 'leave')
+    ctx.log.say(h.origin.keep ? LEFT_REASON + KEPT_LINE : LEFT_LINE);
+  else
+    ctx.log.say(
+      h.origin.keep ? CANCELED_LINE + '。' + KEPT_LINE : CANCELED_LINE,
+    );
   restoreDraft(ctx, h.target.key, h.text);
   await discard(ctx, h.target, h.interpretationId);
 }
 
 async function sendHeld(ctx: Ctx, h: Held) {
-  ctx.held = undefined;
   const { target } = h;
-  if (!ctx.host.isShown(target.key, h.origin.place)) {
-    setPhase(ctx, { kind: 'idle' });
-    ctx.log.say(LEFT_LINE);
-    restoreDraft(ctx, target.key, h.text);
-    await discard(ctx, target, h.interpretationId);
-    return;
-  }
+  if (!ctx.host.isShown(target.key, h.origin.place))
+    return cancelHeld(ctx, 'leave');
+  ctx.held = undefined;
   setPhase(ctx, {
     kind: 'busy',
     what: 'sending',
@@ -282,7 +292,7 @@ function schedule(ctx: Ctx, h: Held) {
     if (ctx.held !== h) return;
     // 数えているあいだに見えなくなった（設定の画面を開いた、など）ら、数えるのをやめる。見えない所で渡さない
     if (!ctx.host.isShown(h.target.key, h.origin.place)) {
-      void cancelHeld(ctx, LEFT_LINE);
+      void cancelHeld(ctx, 'leave');
       return;
     }
     h.secondsLeft -= 1;
@@ -326,10 +336,15 @@ async function ask(
 ) {
   setPhase(ctx, { kind: 'busy', what: 'asking', key, place });
   try {
-    const reply = await ctx.api.askTwin(text, turns);
+    const reply = await ctx.api.askTwin(text, turns, (value) => {
+      ctx.preview = value;
+      ctx.log.emit('preview');
+    });
     ctx.log.replace(owner, { ...owner, local: false });
+    ctx.preview = undefined;
     ctx.log.push({ kind: 'chat', message: reply, local: false });
   } catch (e) {
+    ctx.preview = undefined;
     ctx.log.retract(owner);
     ctx.log.say(errorText(e));
     restoreDraft(ctx, key, text);
@@ -470,11 +485,18 @@ async function interpret(
     return;
   }
   // 振り分けを待っているあいだに、相談が見えなくなったり変わったりしていたら、その答えは使わない
-  if (!ctx.host.isShown(target.key, origin.place)) {
+  if (
+    origin.isCurrent?.() === false ||
+    !ctx.host.isShown(target.key, origin.place)
+  ) {
     if (r.kind === 'answer' || r.kind === 'direction')
       await discard(ctx, target, r.interpretationId);
     ctx.log.retract(owner);
-    ctx.log.say(UNDERNEATH_LINE);
+    ctx.log.say(
+      origin.keep
+        ? '返答を渡さず、相談を読み直します。' + KEPT_LINE
+        : UNDERNEATH_LINE,
+    );
     restoreDraft(ctx, target.key, text);
     ctx.host.reload(target);
     setPhase(ctx, { kind: 'idle' });
@@ -493,7 +515,10 @@ async function submit(
   const key = target?.key ?? '';
   if (ctx.phase.kind === 'busy') return;
   // 「PR を見る」は別の入力の文なので、声の入力には巻き込まない
-  if (ctx.dictating.size && origin.place !== 'review') return;
+  if (ctx.dictating.size && origin.place !== 'review') {
+    ctx.log.say(SEND_WAIT_NOTE);
+    return;
+  }
   if (ctx.held) {
     if (!isCancelWords(text)) {
       ctx.log.say(COUNTDOWN_REFUSAL);
@@ -501,7 +526,7 @@ async function submit(
     }
     if (!origin.keep) clearDraft(ctx, key);
     ctx.log.push(ctx.log.chat('user', text, true));
-    await cancelHeld(ctx, CANCELED_LINE);
+    await cancelHeld(ctx, 'cancel');
     return;
   }
   // 「PR を見る」の指摘は入力の下書きではないので、同じ相談の下書き（ホームや面で書きかけの文）を消さない
@@ -558,18 +583,23 @@ export function createReplyFlow(
     held: undefined,
     dictating: new Set(),
   };
-  const leave = (line: string) => {
-    if (ctx.held) void cancelHeld(ctx, line);
-  };
+  const leave = () => void cancelHeld(ctx, 'leave');
   return {
-    state: () => ({ entries: log.entries(), phase: ctx.phase }),
+    state: () => ({
+      entries: log.entries(),
+      phase: ctx.phase,
+      preview: ctx.preview,
+    }),
+    canRefreshPane: () =>
+      ctx.phase.kind === 'idle' && !ctx.held && !ctx.dictating.size,
     subscribe: log.subscribe,
     submit: (text, target, origin) => submit(ctx, text, target, origin),
-    cancel: () => cancelHeld(ctx, CANCELED_LINE),
-    leave: () => leave(LEFT_LINE),
+    cancel: () => cancelHeld(ctx, 'cancel'),
+    leave,
     recheck() {
+      for (const source of ctx.dictating) source.check();
       const h = ctx.held;
-      if (h && !host.isShown(h.target.key, h.origin.place)) leave(LEFT_LINE);
+      if (h && !host.isShown(h.target.key, h.origin.place)) leave();
     },
     direct: (from) => direct(ctx, from),
     setDictating(source, on) {
