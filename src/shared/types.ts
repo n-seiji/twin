@@ -334,7 +334,7 @@ export interface CoreRpc {
   ): Promise<DefinitionsState>;
   /** auth を渡すと、優先度が未設定のチケットを背景で補完する（4.8） */
   listTickets(auth?: AuthCredentials): Promise<Ticket[]>;
-  getTicket(id: string): Promise<TicketDetail>;
+  getTicket(id: string, requestId?: string): Promise<TicketDetail>;
   /** 直近 7 日の logs から、そのチケットの実行の記録（最後の 500 件） */
   runLog(id: string): Promise<RunEvent[]>;
   /** 「PR を見る」のための、作業ブランチの変更（ベースとの merge base から）。失敗は例外ではなく、種類つきのエラーで返る */
@@ -458,6 +458,7 @@ export type CoreEvent =
   | { type: 'run'; event: RunEvent }
   | { type: 'runState'; state: RunState }
   | { type: 'chatPreview'; id: string; text: string }
+  | { type: 'mergeAsk'; requestId: string; reason: string }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
 
 /** preload が renderer に公開する API */
@@ -494,7 +495,11 @@ export interface TwinApi {
     version: string | undefined,
   ): Promise<DefinitionsState>;
   listTickets(): Promise<Ticket[]>;
-  getTicket(id: string): Promise<TicketDetail>;
+  /** マージの相談なら、詳細を待たずにコメントの reason を onMerge で知らせる（並び順にだけ使う） */
+  getTicket(
+    id: string,
+    onMerge?: (reason: string) => void,
+  ): Promise<TicketDetail>;
   /** 再起動後も実行の記録を見せるため、logs から読み戻す */
   runLog(id: string): Promise<RunEvent[]>;
   /** 「PR を見る」のための、作業ブランチの変更。失敗は例外ではなく、種類つきのエラーで返る。中身はエージェントが書いたコードそのまま */

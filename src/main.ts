@@ -107,6 +107,13 @@ function startCore(): void {
         case 'run':
           mainWindow?.webContents.send('twin:runEvent', event.event);
           break;
+        case 'mergeAsk':
+          mainWindow?.webContents.send(
+            'twin:mergeAsk',
+            event.requestId,
+            event.reason,
+          );
+          break;
         case 'chatPreview':
           mainWindow?.webContents.send(
             'twin:chatPreview',
@@ -343,8 +350,8 @@ ipcMain.handle('twin:listTickets', async () =>
     }),
   ),
 );
-ipcMain.handle('twin:getTicket', (_e, id: string) =>
-  rpc('getTicket', String(id)),
+ipcMain.handle('twin:getTicket', (_e, id: string, requestId?: string) =>
+  rpc('getTicket', String(id), requestId),
 );
 ipcMain.handle('twin:runLog', (_e, id: string) => rpc('runLog', String(id)));
 ipcMain.handle('twin:ticketDiff', (_e, id: string) =>

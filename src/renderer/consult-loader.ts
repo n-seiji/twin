@@ -9,7 +9,16 @@ import type { ConsultDetail } from './consultation-send';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { escalationAsk } from '../shared/escalation';
 import { errorText } from './dom';
-import { needsOwner } from './home';
+import { needsOwner, isWaiting } from './home';
+import { byPriority } from '../shared/priority';
+import { permitSignature } from '../shared/permit';
+import { closedPrOf } from './closed-pr';
+import {
+  buildQueue,
+  type Consultation,
+  type QueueEntry,
+  type QueueMemory,
+} from './consultation-queue';
 
 /**
  * 判断待ちの相談の、見出しとおすすめと、カードに出す中身（背景、選択肢、確認のコメント）を、getTicket 1 回で読む。
@@ -20,9 +29,14 @@ import { needsOwner } from './home';
 
 const DETAIL_RETRY_MS = 5 * 60_000;
 const DETAIL_CONCURRENCY = 3;
+// 通常の PR 確認を待てる長さにし、時間を過ぎたら通常の順に戻す。
+const FIRST_WAIT_MS = 1500;
 
 export interface ConsultLoaderDeps {
-  getTicket: (id: string) => Promise<TicketDetail>;
+  getTicket: (
+    id: string,
+    onMerge: (reason: string) => void,
+  ) => Promise<TicketDetail>;
   tickets: () => Ticket[];
   runState: () => RunState;
   /** 読み終えた（一覧を描き直す） */
@@ -32,23 +46,45 @@ export interface ConsultLoaderDeps {
 }
 
 export interface ConsultLoader {
+  homeQueue(
+    memory: QueueMemory,
+    answeredAlready: (t: Ticket) => boolean,
+  ): Consultation[] | undefined;
   askOf(t: Ticket): TicketAsk | undefined;
   detailOf(t: Ticket): ConsultDetail | undefined;
   /** 更新日時が変わっていても、最後に読めた中身（答えを渡した相談を、読み直すまでの間、また出さないために使う） */
   lastDetailOf(t: Ticket): ConsultDetail | undefined;
   /** 中身を読めなかった理由（読めたか、まだ読んでいなければ undefined） */
   errorOf(t: Ticket): string | undefined;
-  /** 読み直す相談の記憶を先に捨てる（一覧の更新日時が同じあいだは読み直さないため） */
+  accept(d: TicketDetail): void;
   forget(t: Ticket): void;
   loadDetails(): void;
+}
+
+function askFor(d: ConsultDetail): QueueEntry['ask'] {
+  const reason = d.escalation.marker?.attrs.reason;
+  return {
+    reason,
+    options: d.parsed.options,
+    blocked: d.permit ? permitSignature(d.permit) : d.parsed.blocked?.command,
+    closedPr: closedPrOf(reason, d) !== undefined,
+  };
 }
 
 export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
   const asks = new Map<string, TicketAsk>();
   const details = new Map<string, ConsultDetail & { updatedAt: string }>();
-  const detailFailures = new Map<string, { at: number; message: string }>();
+  const detailFailures = new Map<
+    string,
+    { updatedAt: string; at: number; message: string }
+  >();
+  const mergeHints = new Map<string, { updatedAt: string; reason: string }>();
+  const failureOf = (t: Ticket) => {
+    const failed = detailFailures.get(t.id);
+    return failed?.updatedAt === t.updatedAt ? failed : undefined;
+  };
   // 読み始める前のものも含む（一覧を読み直すたびに、同じ課題を並べ直さない）
-  const detailsLoading = new Set<string>();
+  const detailsLoading = new Map<string, Ticket>();
   const queue: Ticket[] = [];
   let running = 0;
 
@@ -59,38 +95,122 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
     return d?.updatedAt === t.updatedAt ? d : undefined;
   };
 
+  let initial = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const queueNow = (
+    memory: QueueMemory,
+    answeredAlready: (t: Ticket) => boolean,
+  ) => {
+    const state = deps.runState();
+    const entries: QueueEntry[] = [];
+    let pendingMerge = false;
+    let unknown = false;
+    for (const ticket of deps.tickets()) {
+      if (!needsOwner(ticket, state)) continue;
+      const d = detailOf(ticket);
+      const hint = mergeHints.get(ticket.id);
+      const merge =
+        hint?.updatedAt === ticket.updatedAt ? hint.reason : undefined;
+      const waiting =
+        isWaiting(ticket, state, d?.escalation.id) && !answeredAlready(ticket);
+      // 答え済みに見える課題も、コメント ID が違えば別の相談として先頭に来うる。
+      if (!d && !failureOf(ticket)) {
+        if (merge && waiting) pendingMerge = true;
+        else unknown = true;
+      }
+      if (!waiting) continue;
+      entries.push({
+        ticket,
+        ask: d ? askFor(d) : { reason: merge ?? askOf(ticket)?.reason },
+      });
+    }
+    entries.sort(
+      (a, b) => Date.parse(a.ticket.updatedAt) - Date.parse(b.ticket.updatedAt),
+    );
+    const queue = buildQueue(entries, memory);
+    // マージ同士が後でまとまっても、最上位の優先度・あとでの順を超えない。
+    // 同順位では通常の相談が必ず先。マージ自体は閉じた PR とまとまりの確定を待つ。
+    const first = queue[0];
+    const ready =
+      !unknown &&
+      (!pendingMerge ||
+        (first !== undefined &&
+          first.group !== 'merge' &&
+          first.tickets.every(detailOf)));
+    return { queue, ready: ready || !queue.length };
+  };
+
+  const homeQueue: ConsultLoader['homeQueue'] = (memory, answeredAlready) => {
+    const { queue, ready } = queueNow(memory, answeredAlready);
+    if (!initial) return queue;
+    if (ready) {
+      clearTimeout(timer);
+      initial = false;
+      return queue;
+    }
+    timer ??= setTimeout(() => {
+      initial = false;
+      mergeHints.clear();
+      deps.changed();
+    }, FIRST_WAIT_MS);
+    return undefined;
+  };
+
+  const save = (t: Ticket, d: TicketDetail) => {
+    mergeHints.delete(t.id);
+    asks.set(t.id, escalationAsk(d.comments) ?? { headline: '' });
+    const escalation = currentEscalation(d.comments);
+    if (!escalation) {
+      details.delete(t.id);
+      return false;
+    }
+    detailFailures.delete(t.id);
+    deps.loaded(t, escalation);
+    details.set(t.id, {
+      updatedAt: t.updatedAt,
+      escalation,
+      parsed: parseEscalation(escalation.body),
+      pullRequests: d.pullRequests,
+      permit: d.permit,
+      operations: d.operations,
+      canOpenPullRequest: d.canOpenPullRequest,
+    });
+    return true;
+  };
+
   const read = (t: Ticket): Promise<void> =>
     deps
-      .getTicket(t.id)
+      .getTicket(t.id, (reason) => {
+        if (!initial || detailsLoading.get(t.id) !== t) return;
+        mergeHints.set(t.id, { updatedAt: t.updatedAt, reason });
+        deps.changed();
+      })
       .then((d) => {
-        asks.set(t.id, escalationAsk(d.comments) ?? { headline: '' });
-        const escalation = currentEscalation(d.comments);
-        if (!escalation) throw new Error('相談のコメントがありません');
-        detailFailures.delete(t.id);
-        deps.loaded(t, escalation);
-        details.set(t.id, {
-          updatedAt: t.updatedAt,
-          escalation,
-          parsed: parseEscalation(escalation.body),
-          pullRequests: d.pullRequests,
-          permit: d.permit,
-          operations: d.operations,
-          canOpenPullRequest: d.canOpenPullRequest,
-        });
+        if (detailsLoading.get(t.id) !== t) return;
+        if (!save(t, d)) throw new Error('相談のコメントがありません');
         deps.changed();
       })
       // 読めなくても、その相談は中身なしで 1 件ずつ出る（まとめない）。理由はカードに出し、ログにも残す
       .catch((e: unknown) => {
+        if (detailsLoading.get(t.id) !== t) return;
         console.error(`[twin] 相談の中身を読めませんでした: ${t.id}`, e);
-        detailFailures.set(t.id, { at: Date.now(), message: errorText(e) });
+        mergeHints.delete(t.id);
+        detailFailures.set(t.id, {
+          updatedAt: t.updatedAt,
+          at: Date.now(),
+          message: errorText(e),
+        });
         deps.changed();
       })
-      .finally(() => detailsLoading.delete(t.id));
+      .finally(() => {
+        if (detailsLoading.get(t.id) === t) detailsLoading.delete(t.id);
+      });
 
   const pump = (): void => {
     while (running < DETAIL_CONCURRENCY) {
       const t = queue.shift();
       if (!t) return;
+      if (detailsLoading.get(t.id) !== t) continue;
       if (!deps.tickets().some((x) => x.id === t.id)) {
         detailsLoading.delete(t.id);
         continue;
@@ -104,28 +224,39 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
   };
 
   return {
+    homeQueue,
     askOf,
     detailOf,
     lastDetailOf: (t) => details.get(t.id),
-    errorOf: (t) => detailFailures.get(t.id)?.message,
+    errorOf: (t) => failureOf(t)?.message,
+    accept(d) {
+      save(d.ticket, d);
+    },
     forget(t) {
       details.delete(t.id);
+      mergeHints.delete(t.id);
       detailFailures.delete(t.id);
     },
     loadDetails() {
       for (const t of deps.tickets()) {
-        const failed = detailFailures.get(t.id);
+        const failed = failureOf(t);
         if (
           // 答え済みに見えるチケットも読む。別の場所で出た新しい相談かどうかは、コメントを読まないと分からない
           !needsOwner(t, deps.runState()) ||
           detailOf(t) ||
-          detailsLoading.has(t.id) ||
+          detailsLoading.get(t.id)?.updatedAt === t.updatedAt ||
           (failed !== undefined && Date.now() - failed.at < DETAIL_RETRY_MS)
         )
           continue;
-        detailsLoading.add(t.id);
+        detailFailures.delete(t.id);
+        mergeHints.delete(t.id);
+        detailsLoading.set(t.id, t);
         queue.push(t);
       }
+      queue.sort(
+        (a, b) =>
+          byPriority(a, b) || Date.parse(a.updatedAt) - Date.parse(b.updatedAt),
+      );
       pump();
     },
   };

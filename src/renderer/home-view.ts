@@ -66,7 +66,7 @@ export interface HomeArgs {
   /** 帯の「あなたの番」から、あなたの番のチケットだけの一覧を開く */
   showOwnerTurn: () => void;
   /** 相談の列（先頭が、いま本人に来ている 1 つ） */
-  queue: Consultation[];
+  queue: Consultation[] | undefined;
   consult: ConsultDeps;
   /** 先頭の相談を、列の後ろへ回す */
   defer: (c: Consultation) => void;
@@ -312,14 +312,17 @@ export function mountHome(
     const { entries, phase } = flow.state();
     // 答えている最中は、先頭の相談は画面に出ていないので、打った文を向けない
     const applying = isApplying();
-    const current = applying ? undefined : args.queue[0];
+    const loading = !applying && !args.queue;
+    const current = applying ? undefined : args.queue?.[0];
     const target = current && replyTarget(current, args.consult);
     const at = target
       ? Math.min(flow.anchor(target.key), entries.length)
       : entries.length;
     const shown = applying
       ? applyingView()
-      : consultationView(current, args.consult, { tidy: true });
+      : loading
+        ? el('p', { class: 'muted' }, '相談を読み込んでいます…')
+        : consultationView(current, args.consult, { tidy: true });
     const top = scroll.scrollTop;
     const end = entries.at(-1);
     const key = target?.key;
@@ -331,7 +334,7 @@ export function mountHome(
       top,
       (id) => {
         // 未読の課題は、まとまりが確定するまで単独で並ぶ。
-        const ticket = args.queue.find((c) => c.id === id)?.tickets[0];
+        const ticket = args.queue?.find((c) => c.id === id)?.tickets[0];
         return (
           !!ticket &&
           !args.consult.detailOf(ticket) &&
@@ -356,9 +359,9 @@ export function mountHome(
     );
     const restoredTop = restore();
     box.update({
-      scope: scopeOf(current, target),
+      scope: loading ? { kind: 'loading' } : scopeOf(current, target),
       later:
-        current && args.queue.length > 1
+        current && args.queue && args.queue.length > 1
           ? () => args.defer(current)
           : undefined,
       examples: examplesOf(args.stopped),

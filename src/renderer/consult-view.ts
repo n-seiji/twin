@@ -1,4 +1,4 @@
-import type { AskGroup } from '../shared/ask-group';
+import { askGroupOf, type AskGroup } from '../shared/ask-group';
 import { recommendWords } from '../shared/escalation';
 import {
   PERMIT_SUBMIT_LABEL,
@@ -92,8 +92,8 @@ export interface ConsultDeps {
   redraw: () => void;
   /** 答えを送ったので、その相談を（一覧を読み直すまで）また出さない */
   answered: (key: string) => void;
-  /** 読み直す相談の記憶を捨てる（一覧の更新日時が同じあいだは読み直さないので、断った片付けのあとに必要） */
-  forget: (t: Ticket) => void;
+  /** 送信を見送った場合も、直前に読んだ PR の状態を画面に反映する */
+  accept: (detail: TicketDetail) => void;
   /** 送る直前に、そのチケットを読み直す */
   reread: (t: Ticket) => Promise<TicketDetail>;
   /** 相談の中身を読めなかった理由（読めていれば undefined） */
@@ -388,6 +388,28 @@ const common = (
   return texts[0] && texts.every((x) => x === texts[0]) ? texts[0] : '';
 };
 
+async function rereadForSend(
+  t: Ticket,
+  read: ConsultDetail,
+  deps: ConsultDeps,
+) {
+  const fresh = await deps.reread(t);
+  const shown = pullRequestOf(read);
+  // 関係のないリポジトリが読めないだけなら止めない。見せた PR が読めていれば、状態を確かめられる
+  if (
+    askGroupOf(deps.reasonOf(t)) === 'merge' &&
+    fresh.pullRequestErrors.length &&
+    shown &&
+    !fresh.pullRequests.some(
+      (p) => p.repo === shown.repo && p.number === shown.number,
+    )
+  )
+    throw new SkipSend(
+      'PR を読めなかったので送りませんでした。もう一度お試しください。',
+    );
+  return fresh;
+}
+
 /** 1 件を読み直して送る。送る直前に、本人が読んだ確認と選択肢のままかを確かめる（planSend） */
 function sendOne(
   t: Ticket,
@@ -399,8 +421,13 @@ function sendOne(
     const read = deps.detailOf(t);
     if (!read)
       throw new SkipSend('相談の中身を読めていないので、答えませんでした');
-    const plan = planSend(pick, seen, read, await deps.reread(t));
-    if (!plan.ok) throw new SkipSend(plan.reason);
+    const fresh = await rereadForSend(t, read, deps);
+    const plan = planSend(pick, seen, read, fresh);
+    if (!plan.ok) {
+      // PR だけが閉じたときは Issue の更新日時が変わらない。
+      deps.accept(fresh);
+      throw new SkipSend(plan.reason);
+    }
     await window.twin.answerTicket(
       t.id,
       plan.text,
@@ -492,10 +519,11 @@ function tidyWith(
     const read = deps.detailOf(t);
     if (!read)
       throw new SkipSend('相談の中身を読めていないので、片付けませんでした');
-    const check = tidyCheck(await deps.reread(t));
+    const fresh = await rereadForSend(t, read, deps);
+    const check = tidyCheck(fresh);
     if (!check.ok) {
       // 読み直した結果を、記憶に反映する（記憶が閉じた PR のままだと、更新日時が動くまで抜けられない）
-      deps.forget(t);
+      deps.accept(fresh);
       throw new SkipSend(check.reason);
     }
     const result = await action.run(t.id);

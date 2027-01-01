@@ -40,7 +40,10 @@ function fakeTracker(over: { comment?: () => Promise<unknown> } = {}) {
 }
 
 let states: RunState[];
-const make = (tracker: Tracker) => {
+const make = (
+  tracker: Tracker,
+  onMergeAsk?: (requestId: string, reason: string) => void,
+) => {
   const home = new TwinHome(
     fs.mkdtempSync(path.join(os.tmpdir(), 'twin-svc-')),
   );
@@ -48,7 +51,7 @@ const make = (tracker: Tracker) => {
   home.saveConfig({ ...home.loadConfig(), repos: ['me/app'] });
   return new TwinService(
     home,
-    { onRunEvent: () => {}, onRunState: (s) => states.push(s) },
+    { onRunEvent: () => {}, onRunState: (s) => states.push(s), onMergeAsk },
     { tracker, workspaces: {} as Workspaces, run: { exec: async () => '' } },
   );
 };
@@ -549,6 +552,79 @@ describe('TwinService.answerTicket は、最新でない確認への答えを断
 });
 
 describe('TwinService.getTicket', () => {
+  function withAsks(...reasons: string[]) {
+    const comments = reasons.map((reason, id) => ({
+      id,
+      author: 'me',
+      body: '',
+      marker: { kind: 'escalation', attrs: { reason } },
+    }));
+    const getComments = vi.fn(async () => comments);
+    const tracker = {
+      ...fakeTracker().tracker,
+      getTicket: async () => ({
+        id: 'me/app#1',
+        repo: 'me/app',
+        needsHuman: true,
+      }),
+      getFileWithSha: async () => undefined,
+      getComments,
+    } as unknown as Tracker;
+    const onMergeAsk = vi.fn();
+    return {
+      tracker,
+      comments,
+      getComments,
+      onMergeAsk,
+      service: make(tracker, onMergeAsk),
+    };
+  }
+
+  it.each(['merge', 'merge_head'])(
+    'PR の取得中に最新の相談 %s を知らせ、詳細にも同じコメントを使う',
+    async (reason) => {
+      const { tracker, comments, getComments, onMergeAsk, service } = withAsks(
+        'agent',
+        reason,
+      );
+      const pr = Promise.withResolvers<void>();
+      const listPullRequests = vi
+        .spyOn(tracker, 'listPullRequests')
+        .mockImplementation(async () => {
+          await pr.promise;
+          return { pullRequests: [], errors: ['me/app'] };
+        });
+      const detail = service.getTicket('me/app#1', 'read-1');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(onMergeAsk.mock.calls).toEqual([['read-1', reason]]);
+      pr.resolve();
+      expect(await detail).toMatchObject({
+        comments,
+        pullRequestErrors: ['me/app'],
+      });
+      expect(getComments).toHaveBeenCalledTimes(1);
+      expect(listPullRequests).toHaveBeenCalledTimes(1);
+      expect(onMergeAsk).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('マージの相談が古いときや、途中の通知を求めていないときは知らせない', async () => {
+    const old = withAsks('merge', 'merge_blocked');
+    await old.service.getTicket('me/app#1', 'read-2');
+    expect(old.onMergeAsk).not.toHaveBeenCalled();
+    const plain = withAsks('merge');
+    await plain.service.getTicket('me/app#1');
+    expect(plain.onMergeAsk).not.toHaveBeenCalled();
+  });
+
+  it('途中の通知用の ID が不正なら読み始める前に断る', async () => {
+    const { service, getComments } = withAsks('merge');
+    for (const id of ['', 'a'.repeat(65), 123 as never]) {
+      await expect(service.getTicket('me/app#1', id)).rejects.toThrow('ID');
+    }
+    expect(getComments).not.toHaveBeenCalled();
+  });
+
   it('設定に無い repo のチケットは読まない', async () => {
     const { tracker } = fakeTracker();
     await expect(make(tracker).getTicket('other/repo#1')).rejects.toThrow(
