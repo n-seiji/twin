@@ -288,6 +288,7 @@ export function mountTickets(
     setKind: (id, kind) => window.twin.setTicketKind(id, kind),
   });
   const consultDeps: ConsultDeps = {
+    unchecked: new Map(),
     actions,
     detailOf,
     headlineOf: (t) => askOf(t)?.headline || undefined,
@@ -306,7 +307,11 @@ export function mountTickets(
     reread: (t) => window.twin.getTicket(t.id),
     errorOf: loader.errorOf,
     forget: loader.forget,
-    refresh: () => renderList(true),
+    refresh: async (tidied) => {
+      await renderList(true);
+      if (view === 'tickets' && selected && tidied?.has(selected))
+        await renderPane();
+    },
     flow,
     openReview: (visible) => void openReview(visible.ticket.id, visible),
   };

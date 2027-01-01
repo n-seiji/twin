@@ -22,6 +22,8 @@ export interface BandState {
   cannotSend: string | undefined;
   /** 渡している途中（読み取り中、5 秒の取り消し待ち、送信中） */
   busy: boolean;
+  /** この画面の指摘を渡している途中。渡す文と一覧が食い違わないように、足す・消すを止める */
+  locked: boolean;
   note: string | undefined;
   /** 指摘を渡す相談の鍵（受け取った内容と数える行を、この相談の動きにだけ出す。相談が無ければ空） */
   key: string;
@@ -50,6 +52,7 @@ const NONE: BandState = {
   head: '',
   cannotSend: undefined,
   busy: false,
+  locked: false,
   note: undefined,
   key: '',
 };
@@ -126,7 +129,14 @@ export function createBand(on: BandHandlers, flow: ReplyFlow): Band {
         : null,
       el(
         'button',
-        { type: 'button', class: 'link', onclick: () => on.remove(c.id) },
+        {
+          type: 'button',
+          class: 'link',
+          disabled: state.locked,
+          onclick: () => {
+            if (!state.locked) on.remove(c.id);
+          },
+        },
         '消す',
       ),
     );
@@ -171,8 +181,8 @@ export function createBand(on: BandHandlers, flow: ReplyFlow): Band {
       send.textContent = sendable
         ? `分身に渡す${next.comments.length ? `（${next.comments.length} 件）` : ''}`
         : '指摘に加える';
-      send.disabled = next.busy;
-      add.disabled = false;
+      send.disabled = sendable ? next.busy : next.locked;
+      add.disabled = next.locked;
     },
     thread: (nodes) => {
       clear(thread, ...nodes);

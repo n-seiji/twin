@@ -109,7 +109,7 @@ export function pullRequestCard(pr: PullRequest): HTMLElement {
       pr.url,
       false,
       { class: 'pr-body' },
-      el('summary', {}, '説明を読む'),
+      el('summary', { 'data-focus': 'pr:' + pr.url }, '説明を読む'),
       pr.body.trim()
         ? commentBody(pr.body)
         : el('p', { class: 'muted' }, '説明はありません'),

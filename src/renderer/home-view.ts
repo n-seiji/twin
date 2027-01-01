@@ -18,6 +18,7 @@ import {
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
 import { clear, el } from './dom';
+import { trackHomeFocus } from './home-focus';
 import { chatScrollTarget, repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
 import { replyBox, type ReplyScope } from './reply-box';
@@ -86,6 +87,7 @@ function workingItem(
       {
         type: 'button',
         class: 'working-row',
+        'data-focus': `open:${t.id}`,
         onclick: () => args.open(t.id),
       },
       el('span', { class: 'working-id' }, `${repoName(t.repo)}#${t.number}`),
@@ -118,6 +120,7 @@ function workingRows(args: HomeArgs, consulting: boolean): HTMLElement | null {
           {
             type: 'button',
             class: 'danger small',
+            'data-focus': `${phase}:${t.id}`,
             onclick: () => args.stop(t.id),
           },
           phase === 'running' ? STOP_LABEL : UNQUEUE_LABEL,
@@ -134,6 +137,7 @@ function workingRows(args: HomeArgs, consulting: boolean): HTMLElement | null {
           {
             type: 'button',
             class: 'small',
+            'data-focus': `resume:${t.id}`,
             onclick: () => args.resume(t.id),
           },
           '続きを進める',
@@ -226,6 +230,7 @@ export function mountHome(
   const col = el('div', { class: 'conv-col' });
   const scroll = el('div', { class: 'conv-scroll' }, col);
   const position = chatScroll(scroll);
+  const prepareFocus = trackHomeFocus(col);
   const box = replyBox(flow, '分身への返事、質問、頼みごと', 'home');
   const bar = el('div', { class: 'conv-status', role: 'status', hidden: true });
   // 件数の帯と同じく、会話のスクロールの外に固定する（履歴が長くても、いつも見える）。読み上げの対象にはしない（帯が role="status" で、同じ件数を読む）
@@ -318,6 +323,22 @@ export function mountHome(
     const top = scroll.scrollTop;
     const end = entries.at(-1);
     const key = target?.key;
+    const restore = prepareFocus(
+      shown,
+      current?.id,
+      key,
+      !!current?.closed,
+      top,
+      (id) => {
+        // 未読の課題は、まとまりが確定するまで単独で並ぶ。
+        const ticket = args.queue.find((c) => c.id === id)?.tickets[0];
+        return (
+          !!ticket &&
+          !args.consult.detailOf(ticket) &&
+          !args.consult.errorOf(ticket)
+        );
+      },
+    );
     const destination = chatScrollTarget({
       newConsult: !!shown && (key !== last.key || change === 'history'),
       newEntry: end !== last.end && change !== 'history',
@@ -333,6 +354,7 @@ export function mountHome(
       chatPreview(flow),
       workingRows(args, !!shown),
     );
+    const restoredTop = restore();
     box.update({
       scope: scopeOf(current, target),
       later:
@@ -341,7 +363,8 @@ export function mountHome(
           : undefined,
       examples: examplesOf(args.stopped),
     });
-    if (destination === 'bottom') followBottom(scroll);
+    if (restoredTop !== undefined) scroll.scrollTop = restoredTop;
+    else if (destination === 'bottom') followBottom(scroll);
     else if (destination === 'consult' && shown)
       scroll.scrollTop = Math.max(0, shown.offsetTop - 8);
     else scroll.scrollTop = top;

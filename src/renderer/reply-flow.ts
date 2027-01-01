@@ -39,8 +39,9 @@ export const COUNTDOWN_REFUSAL =
   '渡す前の返答があります。取り消してから、打ち直してください';
 export const UNDERNEATH_LINE =
   '打っているあいだに相談が変わりました。読み直します。打った文は入力に戻しました';
-export const LEFT_LINE =
-  '相談が見えなくなったので、渡すのをやめました。打った文は入力に戻しました';
+const LEFT_REASON = '相談が見えなくなったので、渡すのをやめました。';
+const KEPT_LINE = '指摘は「PR を見る」の一覧に残っています';
+export const LEFT_LINE = LEFT_REASON + '打った文は入力に戻しました';
 export const STALE_LINE = 'この相談はもう変わっています。読み直します';
 export const CLOSED_PR_LINE =
   'この PR は閉じているので、マージの返答としては送りません。チケットをどうするかは、上の「完了にして閉じる」などのボタンで選んでください';
@@ -228,28 +229,27 @@ async function discard(ctx: Ctx, t: ReplyTarget, interpretationId: string) {
   }
 }
 
-/** 数えている返答を、渡さずに捨てる。打った文は入力に戻す */
-async function cancelHeld(ctx: Ctx, line: string) {
+async function cancelHeld(ctx: Ctx, reason: 'leave' | 'cancel') {
   const h = ctx.held;
   if (!h) return;
   clearTimeout(h.timer);
   ctx.held = undefined;
   setPhase(ctx, { kind: 'idle' });
-  ctx.log.say(line);
+  if (reason === 'leave')
+    ctx.log.say(h.origin.keep ? LEFT_REASON + KEPT_LINE : LEFT_LINE);
+  else
+    ctx.log.say(
+      h.origin.keep ? CANCELED_LINE + '。' + KEPT_LINE : CANCELED_LINE,
+    );
   restoreDraft(ctx, h.target.key, h.text);
   await discard(ctx, h.target, h.interpretationId);
 }
 
 async function sendHeld(ctx: Ctx, h: Held) {
-  ctx.held = undefined;
   const { target } = h;
-  if (!ctx.host.isShown(target.key, h.origin.place)) {
-    setPhase(ctx, { kind: 'idle' });
-    ctx.log.say(LEFT_LINE);
-    restoreDraft(ctx, target.key, h.text);
-    await discard(ctx, target, h.interpretationId);
-    return;
-  }
+  if (!ctx.host.isShown(target.key, h.origin.place))
+    return cancelHeld(ctx, 'leave');
+  ctx.held = undefined;
   setPhase(ctx, {
     kind: 'busy',
     what: 'sending',
@@ -290,7 +290,7 @@ function schedule(ctx: Ctx, h: Held) {
     if (ctx.held !== h) return;
     // 数えているあいだに見えなくなった（設定の画面を開いた、など）ら、数えるのをやめる。見えない所で渡さない
     if (!ctx.host.isShown(h.target.key, h.origin.place)) {
-      void cancelHeld(ctx, LEFT_LINE);
+      void cancelHeld(ctx, 'leave');
       return;
     }
     h.secondsLeft -= 1;
@@ -490,7 +490,11 @@ async function interpret(
     if (r.kind === 'answer' || r.kind === 'direction')
       await discard(ctx, target, r.interpretationId);
     ctx.log.retract(owner);
-    ctx.log.say(UNDERNEATH_LINE);
+    ctx.log.say(
+      origin.keep
+        ? '返答を渡さず、相談を読み直します。' + KEPT_LINE
+        : UNDERNEATH_LINE,
+    );
     restoreDraft(ctx, target.key, text);
     ctx.host.reload(target);
     setPhase(ctx, { kind: 'idle' });
@@ -517,7 +521,7 @@ async function submit(
     }
     if (!origin.keep) clearDraft(ctx, key);
     ctx.log.push(ctx.log.chat('user', text, true));
-    await cancelHeld(ctx, CANCELED_LINE);
+    await cancelHeld(ctx, 'cancel');
     return;
   }
   // 「PR を見る」の指摘は入力の下書きではないので、同じ相談の下書き（ホームや面で書きかけの文）を消さない
@@ -574,9 +578,7 @@ export function createReplyFlow(
     held: undefined,
     dictating: new Set(),
   };
-  const leave = (line: string) => {
-    if (ctx.held) void cancelHeld(ctx, line);
-  };
+  const leave = () => void cancelHeld(ctx, 'leave');
   return {
     state: () => ({
       entries: log.entries(),
@@ -585,11 +587,11 @@ export function createReplyFlow(
     }),
     subscribe: log.subscribe,
     submit: (text, target, origin) => submit(ctx, text, target, origin),
-    cancel: () => cancelHeld(ctx, CANCELED_LINE),
-    leave: () => leave(LEFT_LINE),
+    cancel: () => cancelHeld(ctx, 'cancel'),
+    leave,
     recheck() {
       const h = ctx.held;
-      if (h && !host.isShown(h.target.key, h.origin.place)) leave(LEFT_LINE);
+      if (h && !host.isShown(h.target.key, h.origin.place)) leave();
     },
     direct: (from) => direct(ctx, from),
     setDictating(source, on) {
