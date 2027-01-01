@@ -488,15 +488,8 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
     vi.stubGlobal(
       'IntersectionObserver',
       class {
+        observe() {}
         disconnect() {}
-        constructor(
-          private notify: (
-            entries: { target: Node; isIntersecting: boolean }[],
-          ) => void,
-        ) {}
-        observe(target: Node) {
-          this.notify([{ target, isIntersecting: true }]);
-        }
       },
     );
   }
