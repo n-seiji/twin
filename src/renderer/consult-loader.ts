@@ -15,6 +15,7 @@ import { permitSignature } from '../shared/permit';
 import { closedPrOf } from './closed-pr';
 import {
   buildQueue,
+  bundleKey,
   type Consultation,
   type QueueEntry,
   type QueueMemory,
@@ -105,6 +106,7 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
     const entries: QueueEntry[] = [];
     let pendingMerge = false;
     let unknown = false;
+    const unread: Ticket[] = [];
     for (const ticket of deps.tickets()) {
       if (!needsOwner(ticket, state)) continue;
       const d = detailOf(ticket);
@@ -115,6 +117,7 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
         isWaiting(ticket, state, d?.escalation.id) && !answeredAlready(ticket);
       // 答え済みに見える課題も、コメント ID が違えば別の相談として先頭に来うる。
       if (!d && !failureOf(ticket)) {
+        unread.push(ticket);
         if (merge && waiting) pendingMerge = true;
         else unknown = true;
       }
@@ -131,12 +134,26 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
     // マージ同士が後でまとまっても、最上位の優先度・あとでの順を超えない。
     // 同順位では通常の相談が必ず先。マージ自体は閉じた PR とまとまりの確定を待つ。
     const first = queue[0];
+    // まとまりの優先度は最上位の 1 件で決まる。未読に答え済みのように見える課題も含めて比べる。
+    // 同じ種類の未読が先頭に加わり得る間は、件数と返答先を確定できない。
+    const top = first?.tickets[0];
+    const detail = top && detailOf(top);
+    const next = queue[1];
+    const fixed =
+      top &&
+      detail &&
+      !first.deferred &&
+      (!next || next.deferred || byPriority(top, next.tickets[0]!) < 0) &&
+      unread.every((t) => byPriority(top, t) < 0) &&
+      (!bundleKey({ ticket: top, ask: askFor(detail) }) ||
+        unread.every((t) => t.kind !== top.kind));
     const ready =
-      !unknown &&
-      (!pendingMerge ||
-        (first !== undefined &&
-          first.group !== 'merge' &&
-          first.tickets.every(detailOf)));
+      fixed ||
+      (!unknown &&
+        (!pendingMerge ||
+          (first !== undefined &&
+            first.group !== 'merge' &&
+            first.tickets.every(detailOf))));
     return { queue, ready: ready || !queue.length };
   };
 
