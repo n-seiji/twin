@@ -1,3 +1,4 @@
+import { currentEscalation } from '../shared/escalation';
 import type { Ticket, TicketDetail, TwinApi } from '../shared/types';
 
 // 優先度の変更は Issue の更新日時に表れない。先読みと読み直しのどちらも、保存時刻が新しい方を使う。
@@ -33,6 +34,7 @@ export interface DetailPreview {
 interface Entry {
   detail?: TicketDetail;
   reading?: boolean;
+  startup?: { until: number; result: Promise<TicketDetail | undefined> };
   warm?: Promise<TicketDetail | undefined>;
   retryAt?: number;
 }
@@ -59,6 +61,9 @@ function matching(t: Ticket, d?: TicketDetail) {
   return { ...d, ticket: withLatestPriority(d.ticket, t.priority) };
 }
 
+// 起動時の先読みを使うのも、待つのも、この時間まで。過ぎたら普段どおり読む。
+const STARTUP_MS = 10_000;
+
 export function createTicketDetails(read: TwinApi['getTicket']) {
   const entries = new Map<string, Entry>();
   let busyUntil = 0;
@@ -69,11 +74,31 @@ export function createTicketDetails(read: TwinApi['getTicket']) {
     put(detail: TicketDetail) {
       entries.set(detail.ticket.id, { detail });
     },
+    warmFirst(id: string) {
+      const fetched = read(id).then(
+        (d) =>
+          d.ticket.needsHuman &&
+          !d.pullRequestErrors.length &&
+          currentEscalation(d.comments)
+            ? d
+            : undefined,
+        () => undefined,
+      );
+      const result = Promise.race([
+        fetched,
+        new Promise<undefined>((done) =>
+          setTimeout(() => done(undefined), STARTUP_MS),
+        ),
+      ]);
+      entries.set(id, { startup: { until: Date.now() + STARTUP_MS, result } });
+      return result;
+    },
     async load(
-      id: string,
+      target: string | Ticket,
       onMerge?: (reason: string) => void,
       preview?: DetailPreview,
     ) {
+      const id = typeof target === 'string' ? target : target.id;
       const previous = entries.get(id);
       // 古い取得が後から終わっても、この入れ物には書けない。
       const entry: Entry = {
@@ -91,7 +116,12 @@ export function createTicketDetails(read: TwinApi['getTicket']) {
         });
       }
       try {
-        entry.detail = await read(id, onMerge);
+        const startup = previous?.startup;
+        const early =
+          typeof target !== 'string' && startup && Date.now() < startup.until
+            ? matching(target, await startup.result)
+            : undefined;
+        entry.detail = early ?? (await read(id, onMerge));
         return entry.detail;
       } finally {
         entry.reading = false;

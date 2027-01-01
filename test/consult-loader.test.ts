@@ -1,7 +1,10 @@
+import { createTicketDetails } from '../src/renderer/ticket-details';
+import { consultIds } from '../src/renderer/view-state';
 import { describe, expect, it, vi } from 'vitest';
 import { EMPTY_MEMORY } from '../src/renderer/consultation-queue';
 import { createConsultLoader } from '../src/renderer/consult-loader';
 import type {
+  TwinApi,
   RunState,
   Ticket,
   TicketComment,
@@ -61,7 +64,7 @@ function setup(
 ) {
   const changed = vi.fn();
   const loader = createConsultLoader({
-    getTicket,
+    getTicket: (t, onMerge) => getTicket(t.id, onMerge),
     tickets: () => tickets,
     runState: () => idle,
     changed,
@@ -517,3 +520,294 @@ it('一覧より古い応答では相談を通知しない', () => {
   });
   expect(loader.askOf(listed)).toBeUndefined();
 });
+
+describe('起動時の相談', () => {
+  function start(read: TwinApi['getTicket'], saved = '["me/app#1"]') {
+    const details = createTicketDetails(read);
+    const items: Ticket[] = [];
+    const loader = createConsultLoader({
+      getTicket: details.load,
+      tickets: () => items,
+      runState: () => idle,
+      changed() {},
+      loaded() {},
+    });
+    loader.preload(consultIds(saved, ['me/app']), details.warmFirst);
+    return {
+      loader,
+      details,
+      list(...tickets: Ticket[]) {
+        items.splice(0, items.length, ...tickets);
+        details.retain(items);
+        loader.loadDetails();
+      },
+      first: () => loader.homeQueue(EMPTY_MEMORY, () => false)?.[0],
+    };
+  }
+
+  const three = JSON.stringify(['me/app#3', 'me/app#2', 'me/app#1']);
+  const result = (n: number) => ({ ...detail('相談' + n), ticket: ticket(n) });
+
+  it('3 件を順に先読みし、一覧に残った同じ版だけを使う', async () => {
+    const read = vi.fn(async (id: string) => result(Number(id.split('#')[1])));
+    const app = start(read, three);
+    expect(read.mock.calls.map(([id]) => id)).toEqual(JSON.parse(three));
+    await flush();
+    expect(app.loader.askOf(ticket(1))).toBeUndefined();
+    app.list(ticket(1), ticket(3));
+    await flush();
+    expect(app.loader.askOf(ticket(2))).toBeUndefined();
+    expect(app.loader.askOf(ticket(1))?.headline).toBe('相談1');
+    expect(app.loader.askOf(ticket(3))?.headline).toBe('相談3');
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('失敗と版違いはその課題だけ読み直す', async () => {
+    const read = vi
+      .fn(async (id: string) =>
+        id === 'me/app#1'
+          ? { ...result(1), ticket: ticket(1, 'v2') }
+          : result(2),
+      )
+      .mockResolvedValueOnce(result(3))
+      .mockRejectedValueOnce(new Error('404'))
+      .mockResolvedValueOnce(result(1));
+    const app = start(read, three);
+    app.list(ticket(1, 'v2'), ticket(2), ticket(3));
+    await flush();
+    expect(read.mock.calls.map(([id]) => id).sort()).toEqual([
+      'me/app#1',
+      'me/app#1',
+      'me/app#2',
+      'me/app#2',
+      'me/app#3',
+    ]);
+    for (const n of [1, 2, 3])
+      expect(app.loader.askOf(ticket(n))?.headline).toBe('相談' + n);
+  });
+
+  it('未完の先読みで同じ枠を二度数えず、先に読めた別の相談を使える', async () => {
+    const pending = Promise.withResolvers<TicketDetail>();
+    const read = vi.fn(async (id: string) =>
+      id === 'me/app#3' ? result(3) : pending.promise,
+    );
+    const app = start(read, three);
+    app.list(ticket(1), ticket(2), ticket(3));
+    await flush();
+    expect(app.loader.askOf(ticket(3))?.headline).toBe('相談3');
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('外れた先読みに、今回の相談を待たせない', async () => {
+    const pending = Promise.withResolvers<void>();
+    const read = vi.fn(async (id: string) => {
+      await pending.promise;
+      return result(Number(id.split('#')[1]));
+    });
+    const app = start(read, three);
+    app.list(ticket(4), ticket(5), ticket(6), ticket(7));
+    expect(read).toHaveBeenCalledTimes(6);
+    pending.resolve();
+    await flush();
+    expect(read).toHaveBeenCalledTimes(7);
+    expect(app.loader.askOf(ticket(7))?.headline).toBe('相談7');
+  });
+
+  it('今回も要る先読みは、相談の同時 3 件に数える', async () => {
+    const pending = Promise.withResolvers<void>();
+    const read = vi.fn(async (id: string) => {
+      await pending.promise;
+      return result(Number(id.split('#')[1]));
+    });
+    const app = start(read, '["me/app#1","me/app#2"]');
+    app.list(ticket(1), ticket(2), ticket(3), ticket(4));
+    expect(read.mock.calls.map(([id]) => id)).toEqual([
+      'me/app#1',
+      'me/app#2',
+      'me/app#3',
+    ]);
+    pending.resolve();
+    await flush();
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(app.loader.askOf(ticket(4))?.headline).toBe('相談4');
+  });
+
+  it('先読み中に右の面を開くと、面は待たずに新しく読み、遅れて届いた先読みで戻さない', async () => {
+    const pending = Promise.withResolvers<TicketDetail>();
+    const read = vi
+      .fn(async () => result(1))
+      .mockReturnValueOnce(pending.promise);
+    const app = start(read);
+    app.list(ticket(1));
+    app.list(ticket(1));
+    const opened = app.details.load('me/app#1', undefined, {
+      current: () => ticket(1),
+      show: vi.fn(),
+    });
+    expect(await opened).toEqual(result(1));
+    pending.resolve({ ...detail('古い相談'), ticket: ticket(1) });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(app.loader.askOf(ticket(1))?.headline).toBe('相談1');
+  });
+
+  it('返らない先読みは 10 秒であきらめ、普段どおり読む', async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi
+        .fn(async () => result(1))
+        .mockReturnValueOnce(new Promise(() => {}));
+      const app = start(read);
+      app.list(ticket(1));
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(app.loader.askOf(ticket(1))?.headline).toBe('相談1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('読み終えた先読みも、10 秒を過ぎたら使わず読み直す', async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn(async () => result(1));
+      const app = start(read);
+      await vi.advanceTimersByTimeAsync(10_000);
+      app.list(ticket(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.loader.askOf(ticket(1))?.headline).toBe('相談1');
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('判断待ちでなくなっていた先読みは使わない', async () => {
+    const read = vi
+      .fn(async () => result(1))
+      .mockResolvedValueOnce({
+        ...result(1),
+        ticket: { ...ticket(1), needsHuman: false },
+      });
+    const app = start(read);
+    app.list(ticket(1));
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('取得中に一覧が新しくなれば古い結果を出さない', async () => {
+    const pending = Promise.withResolvers<TicketDetail>();
+    const read = vi
+      .fn(async () => ({ ...detail('新しい相談'), ticket: ticket(1, 'v2') }))
+      .mockReturnValueOnce(pending.promise);
+    const app = start(read);
+    app.list(ticket(1));
+    app.list(ticket(1, 'v2'));
+    pending.resolve(result(1));
+    await flush();
+    expect(app.loader.askOf(ticket(1))?.headline).toBe('新しい相談');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('一覧を待たずに読み始め、一覧が届くまで出さず、同じ版は一度だけ読む', async () => {
+    const read = vi.fn(async () => detail('前回の先頭'));
+    const app = start(read);
+    expect(read).toHaveBeenCalledWith('me/app#1');
+    await flush();
+    expect(app.loader.detailOf(ticket(1))).toBeUndefined();
+    app.list(ticket(1));
+    await flush();
+    expect(app.first()?.id).toBe('me/app#1');
+    expect(app.loader.askOf(ticket(1))?.headline).toBe('前回の先頭');
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('一覧が先に着いても先読みを共有し、今回の先頭だけを先に出す', async () => {
+    const pending = Promise.withResolvers<TicketDetail>();
+    const read = vi.fn(async (id: string) =>
+      id === 'me/app#1'
+        ? pending.promise
+        : { ...detail('今回'), ticket: high(2) },
+    );
+    const app = start(read);
+    app.list(ticket(1), { ...high(2), kind: 'bug' });
+    await flush();
+    expect(app.first()?.id).toBe('me/app#2');
+    pending.resolve(detail('前回'));
+    await flush();
+    expect(app.first()?.id).toBe('me/app#2');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('一覧にない前回の相談が遅れて届いても、その内容を出さない', async () => {
+    const pending = Promise.withResolvers<TicketDetail>();
+    const read = vi.fn(async (id: string) =>
+      id === 'me/app#1'
+        ? pending.promise
+        : { ...detail('今回'), ticket: ticket(2) },
+    );
+    const app = start(read);
+    app.list(ticket(2));
+    await flush();
+    expect(app.first()?.id).toBe('me/app#2');
+    pending.resolve(detail('前回'));
+    await flush();
+    expect(app.loader.detailOf(ticket(1))).toBeUndefined();
+    expect(app.first()?.id).toBe('me/app#2');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([ticket(1, 'v2'), { ...ticket(1), answeredConsultation: 1 }])(
+    '一覧の版が違えば通常の読み取りに戻る %j',
+    async (listed) => {
+      const read = vi
+        .fn(async () => ({ ...detail('今回'), ticket: listed }))
+        .mockResolvedValueOnce(detail('前回'));
+      const app = start(read);
+      app.list(listed);
+      await flush();
+      expect(app.loader.askOf(listed)?.headline).toBe('今回');
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('先読みの失敗を表示せず通常の読み取りを妨げない', async () => {
+    const read = vi
+      .fn(async () => detail('今回'))
+      .mockRejectedValueOnce(new Error('404'));
+    const app = start(read);
+    await flush();
+    app.list(ticket(1));
+    await flush();
+    expect(app.loader.errorOf(ticket(1))).toBeUndefined();
+    expect(app.loader.askOf(ticket(1))?.headline).toBe('今回');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    'other/app#1',
+    'me/app#0',
+    'me/app#-1',
+    'me/app#1/2',
+    'me/app#9007199254740992',
+    '',
+  ])('対象外や壊れた値 %s を読まない', (saved) => {
+    const read = vi.fn();
+    start(read, JSON.stringify([saved]));
+    expect(read).not.toHaveBeenCalled();
+  });
+});
+
+it.each([{ comments: [] }, { pullRequestErrors: ['timeout'] }])(
+  '一部を読めなかった先読みは採用しない %j',
+  async (missing) => {
+    const read = vi
+      .fn(async () => detail('今回'))
+      .mockResolvedValueOnce({ ...detail('不完全'), ...missing });
+    const details = createTicketDetails(read);
+    details.warmFirst('me/app#1');
+    expect(await details.load(ticket(1))).toEqual(detail('今回'));
+    expect(read).toHaveBeenCalledTimes(2);
+  },
+);

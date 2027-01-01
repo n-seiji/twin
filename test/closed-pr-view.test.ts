@@ -155,7 +155,7 @@ const setup = async (prState: (id: string) => string, ids = [13]) => {
     pullRequestErrors: [],
   }));
   const loader = createConsultLoader({
-    getTicket: api.getTicket,
+    getTicket: (t, onMerge) => api.getTicket(t.id, onMerge),
     tickets: () => tickets,
     runState: () => ({ active: [], last: {} }) as never,
     changed() {},
