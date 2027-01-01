@@ -1,3 +1,4 @@
+import { createTicketActions } from '../src/renderer/ticket-tidy';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { closedPrOf } from '../src/renderer/closed-pr';
 import { createConsultLoader } from '../src/renderer/consult-loader';
@@ -125,8 +126,9 @@ beforeEach(() => {
   });
 });
 
-const setup = async (prState: () => string) => {
-  const t = tk(13);
+const setup = async (prState: () => string, ids = [13]) => {
+  const tickets = ids.map(tk);
+  const t = tickets[0]!;
   api.getTicket.mockImplementation(async () => ({
     ticket: t,
     comments: [esc],
@@ -134,7 +136,7 @@ const setup = async (prState: () => string) => {
   }));
   const loader = createConsultLoader({
     getTicket: api.getTicket,
-    tickets: () => [t],
+    tickets: () => tickets,
     runState: () => ({ active: [], last: {} }) as never,
     changed() {},
     loaded() {},
@@ -166,6 +168,13 @@ const setup = async (prState: () => string) => {
     answered: vi.fn(),
     reread: (x: { id: string }) => api.getTicket(x.id),
     errorOf: () => undefined,
+    actions: createTicketActions({
+      closed: vi.fn(),
+      redrawList() {},
+      paneOf: () => undefined,
+      refresh: async () => loader.loadDetails(),
+      setKind: vi.fn(),
+    }),
     refresh: () => loader.loadDetails(),
     forget,
     flow,
@@ -174,7 +183,7 @@ const setup = async (prState: () => string) => {
   const c = () =>
     ({
       id: t.id,
-      tickets: [t],
+      tickets,
       group: 'merge',
       closed: closedPrOf('merge', loader.detailOf(t)) !== undefined,
       why: '',
@@ -201,6 +210,28 @@ it('再オープンで片付けを断ったら、読み直しの記憶を捨て�
     h.view().all((n) => n.className === 'cv-title')[0]!.textContent,
   ).not.toContain('閉じられています');
 });
+
+it.each([{ ids: [13] }, { ids: [13, 15] }])(
+  '印だけ外せなかったら片付け済みに注意を添え、残りも閉じる $ids',
+  async ({ ids }) => {
+    const h = await setup(() => 'closed', ids);
+    api.closeTicket.mockResolvedValueOnce({
+      ...h.t,
+      state: 'closed',
+      labelError: '閉じました。返答待ちの印は外せませんでした',
+    });
+    btn(h.view(), '完了にして').click();
+    await tick();
+    expect(api.closeTicket.mock.calls.map(([id]: [string]) => id)).toEqual(
+      ids.map((n) => 'me/app#' + n),
+    );
+    const text = cv.reportNotice(() => {})?.textContent;
+    expect(text).toContain('片付けた: ' + ids.map((n) => '#' + n).join('、'));
+    expect(text).toContain('注意: #13');
+    expect(text).toContain('返答待ちの印は外せませんでした');
+    expect(text).not.toContain('片付けられなかった');
+  },
+);
 
 it('片付けの結果と進み具合は、答えたとは言わず、片付けたと言う', async () => {
   let st = 'closed';

@@ -148,6 +148,12 @@ function handle(s) {
         },
       };
     }
+    if (sub === 'labels' && method === 'DELETE' && parts[3]) {
+      const name = decodeURIComponent(parts[3]);
+      const labels = issue.labels.filter((l) => l.name !== name);
+      if (labels.length === issue.labels.length) return { out: NOT_FOUND };
+      return { out: labels, next: replace(touched(issue, { labels })) };
+    }
     if (sub === 'labels' && (method === 'POST' || method === 'PUT')) {
       const given = named(body.labels);
       const labels =

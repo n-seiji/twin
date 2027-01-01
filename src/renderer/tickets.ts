@@ -53,6 +53,7 @@ import {
 } from './ticket-list';
 import { createTicketListView } from './ticket-list-view';
 import { paneResizeHandle } from './pane-resize';
+import { afterClose, createTicketActions } from './ticket-tidy';
 import {
   createTicketDetails,
   sameDetail,
@@ -252,7 +253,23 @@ export function mountTickets(
       reloadAfter();
     },
   });
+  const actions = createTicketActions({
+    redrawList: () => (view === 'home' ? renderHome() : drawRows()),
+    paneOf: (id) => (renderedId === id ? pane : undefined),
+    closed: (ticket, reason) => {
+      tickets = afterClose(tickets, ticket, reason);
+      drawList();
+    },
+    refresh: async (id) => {
+      await Promise.all([
+        renderList(true),
+        view === 'tickets' && selected === id ? renderPane() : undefined,
+      ]);
+    },
+    setKind: (id, kind) => window.twin.setTicketKind(id, kind),
+  });
   const consultDeps: ConsultDeps = {
+    actions,
     detailOf,
     headlineOf: (t) => askOf(t)?.headline || undefined,
     reasonOf: (t) =>
@@ -270,7 +287,7 @@ export function mountTickets(
     reread: (t) => window.twin.getTicket(t.id),
     errorOf: loader.errorOf,
     forget: loader.forget,
-    refresh: () => void renderList(true),
+    refresh: () => renderList(true),
     flow,
     openReview: (id) => void openReview(id),
   };
@@ -578,6 +595,7 @@ export function mountTickets(
   const runErrors = new Map<string, string>();
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
   const runNoteText = (id: string) => {
+    if (actions.pendingKind(id)) return '種類を変えています…';
     const failed = runErrors.get(id);
     if (failed) return failed;
     const phase = phaseOf(runState, id);
@@ -658,10 +676,7 @@ export function mountTickets(
     select: (id) => select(id),
     start: (id) => resumeRun(id),
     stop: (id) => stopRun(id),
-    refresh: () => {
-      void renderList(true);
-      void renderPane();
-    },
+    actions,
     liveLine: (id) => liveLineOf(id),
   });
   const listBox = el('div', { class: 'tickets-list' }, listView.root);
@@ -793,7 +808,7 @@ export function mountTickets(
       events: () => events.get(id) ?? [],
       started,
       phase: phaseOf(runState, id),
-      runNote: runNoteText(id),
+      runNote: () => runNoteText(id),
       autoWait: autoWaitingIds().get(id),
       openState,
       answered: (key) => answeredKeys.has(key),
@@ -805,10 +820,6 @@ export function mountTickets(
       start: () => resumeRun(id),
       stop: () => stopRun(id),
       openReview: () => void openReview(id),
-      refresh: () => {
-        void renderList(true);
-        void renderPane();
-      },
       prioritySaved: applyPriority,
     });
   };

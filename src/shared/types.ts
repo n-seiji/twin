@@ -154,6 +154,9 @@ export type TicketKind = string;
 /** Issue を閉じる理由（GitHub の state_reason）。完了、またはやらない */
 export type CloseReason = 'completed' | 'not_planned';
 
+/** Issue は閉じたが、返答待ちの印を外せなかった場合は、その理由も返す。 */
+export type CloseResult = Ticket & { labelError?: string };
+
 export interface Ticket {
   /** owner/repo#number */
   id: string;
@@ -373,7 +376,7 @@ export interface CoreRpc {
   cancelRouteProposal(id: string): Promise<ChatProposal>;
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
-  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  closeTicket(id: string, reason: CloseReason): Promise<CloseResult>;
   releaseTicket(id: string): Promise<Ticket>;
   setTicketKind(id: string, kind: TicketKind): Promise<Ticket>;
   setTicketPriority(
@@ -520,7 +523,7 @@ export interface TwinApi {
   createTicket(repo: string, title: string, body: string): Promise<Ticket>;
   adoptTicket(id: string): Promise<Ticket>;
   /** 理由（完了、またはやらない）をつけて Issue を閉じ、相談の印を外す。実行中・順番待ちのチケットは不可 */
-  closeTicket(id: string, reason: CloseReason): Promise<Ticket>;
+  closeTicket(id: string, reason: CloseReason): Promise<CloseResult>;
   /** 任せるのをやめる。`twin` と `twin:*` のラベルを外す。Issue は開いたまま。実行中・順番待ちのチケットは不可 */
   releaseTicket(id: string): Promise<Ticket>;
   /** 種類を変える（実行中のチケットは不可）。手順がそれに合わせて変わる */
