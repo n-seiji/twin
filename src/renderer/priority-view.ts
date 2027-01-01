@@ -51,7 +51,7 @@ function priorityToggles(
       },
       (e: unknown) => {
         show(false);
-        error.textContent = `記録できませんでした: ${errorText(e)}`;
+        error.textContent = errorText(e);
       },
     );
   };

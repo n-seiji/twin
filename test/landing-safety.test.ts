@@ -396,6 +396,19 @@ describe('I5: チェックは ready にしたあとに読み、証拠になら�
     expect(g.merges).toHaveLength(1);
   });
 
+  it('ready にしたあとに設定が読めなくなれば、マージしない', async () => {
+    setAutonomy('dark');
+    const g = atLanding();
+    g.openPull();
+    g.readyHooks.push(() => {
+      fs.writeFileSync(env.home.file('config.yaml'), '[');
+    });
+    const events: RunEvent[] = [];
+    expect(await run(g.gh, undefined, undefined, events)).toBe('failed');
+    expect(g.merges).toEqual([]);
+    expect(text(events)).toContain('config.yaml');
+  });
+
   it('ready にしたあとに失敗していたら、マージしない', async () => {
     setAutonomy('dark');
     const g = atLanding();

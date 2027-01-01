@@ -12,7 +12,16 @@ import type { RunEvent, RunState, RunStatus } from '../src/shared/types';
 const control = vi.hoisted(() => ({
   started: [] as string[],
   locks: [] as unknown[],
-  runs: new Map<string, { finish: (s: string) => void; signal: AbortSignal }>(),
+  /** 中止の合図を受けても、テストが終わらせるまで動き続ける */
+  slowStop: false,
+  runs: new Map<
+    string,
+    {
+      finish: (s: string) => void;
+      fail: (error: Error) => void;
+      signal: AbortSignal;
+    }
+  >(),
 }));
 vi.mock('../src/core/orchestrator', async (original) => ({
   ...(await original<typeof import('../src/core/orchestrator')>()),
@@ -24,12 +33,18 @@ vi.mock('../src/core/orchestrator', async (original) => ({
       locks?: unknown;
     },
   ) =>
-    new Promise<string>((resolve) => {
+    new Promise<string>((resolve, reject) => {
       const id = `${ref.repo}#${ref.number}`;
       control.started.push(id);
       control.locks.push(deps.locks);
-      control.runs.set(id, { finish: resolve, signal: deps.signal });
-      deps.signal.addEventListener('abort', () => resolve('canceled'));
+      control.runs.set(id, {
+        finish: resolve,
+        fail: reject,
+        signal: deps.signal,
+      });
+      deps.signal.addEventListener('abort', () => {
+        if (!control.slowStop) resolve('canceled');
+      });
       deps.emit({
         ticket: id,
         kind: 'info',
@@ -79,12 +94,53 @@ beforeEach(() => {
   control.started.length = 0;
   control.locks.length = 0;
   control.runs.clear();
+  control.slowStop = false;
   states = [];
   events = [];
   comments = [];
 });
 
 describe('TwinService: 複数のチケットを同時に動かす', () => {
+  it('開始の印を書けなくても、直したら同じチケットを始められる', async () => {
+    const service = make();
+    vi.spyOn(home, 'appendJsonl').mockImplementationOnce(() => {
+      throw new Error('容量不足');
+    });
+    await expect(service.runTicket(ID(1), auth)).rejects.toThrow('容量不足');
+    expect((await service.runState()).active).toEqual([]);
+    await service.runTicket(ID(1), auth);
+    expect(control.started).toEqual([ID(1)]);
+  });
+
+  it('未定義の YAML エイリアスは警告を残し、既定の定義で実行できる', async () => {
+    const service = make();
+    fs.writeFileSync(home.file('definitions.yaml'), 'kinds: *missing');
+    await service.runTicket(ID(1), auth);
+    expect((await service.definitions()).warning).toContain('既定の定義');
+    expect(control.started).toEqual([ID(1)]);
+    finish(1);
+    await vi.waitFor(() => expect(states.at(-1)?.active).toEqual([]));
+  });
+
+  it('例外のログも書けないときは元の失敗を知らせ、空いた 1 枠だけ次に渡す', async () => {
+    const service = make();
+    for (let n = 1; n <= MAX_PARALLEL_RUNS + 2; n++)
+      await service.runTicket(ID(n), auth);
+    fs.renameSync(home.file('logs'), home.file('logs-off'));
+    control.runs.get(ID(1))!.fail(new Error('実行の失敗'));
+    await vi.waitFor(() => expect(states.at(-1)?.last[ID(1)]).toBe('failed'));
+    expect(events).toContainEqual(
+      expect.objectContaining({ kind: 'error', text: '実行の失敗' }),
+    );
+    expect(control.started).toEqual([1, 2, 3, 4].map(ID));
+    await expect(service.runTicket(ID(2), auth)).rejects.toThrow('実行中');
+    await service.stopRun(ID(2));
+    expect(control.runs.get(ID(2))!.signal.aborted).toBe(true);
+    await vi.waitFor(() =>
+      expect(control.started).toEqual([1, 2, 3, 4, 5].map(ID)),
+    );
+  });
+
   it('2 つのチケットが同時に動き、実行の記録はチケットごとに分かれる', async () => {
     const service = make();
     await service.runTicket(ID(1), auth);
@@ -157,6 +213,23 @@ describe('TwinService: 複数のチケットを同時に動かす', () => {
     );
     expect(phases(state)[ID(1)]).toBe('running');
     expect(phases(states.at(-1)!)).toEqual({ [ID(1)]: 'running' });
+  });
+
+  it('止めた実行が終わるまでは枠を返さず、同じチケットも次のチケットも始めない', async () => {
+    control.slowStop = true;
+    const service = make();
+    for (let n = 1; n <= MAX_PARALLEL_RUNS + 1; n++)
+      await service.runTicket(ID(n), auth);
+    await service.stopRun(ID(1));
+    await service.stopRun(ID(1));
+    await expect(service.runTicket(ID(1), auth)).rejects.toThrow(
+      'すでに実行中',
+    );
+    expect(control.started).toHaveLength(MAX_PARALLEL_RUNS);
+    finish(1, 'canceled');
+    await vi.waitFor(() =>
+      expect(control.started.at(-1)).toBe(ID(MAX_PARALLEL_RUNS + 1)),
+    );
   });
 
   it('順番待ちのものは、止めると名簿から外れる。送った返答は GitHub に残り、続きを進めると拾われる', async () => {
