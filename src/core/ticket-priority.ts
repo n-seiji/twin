@@ -42,14 +42,22 @@ export function oneLineReason(v: unknown): string {
 /** チケット id → 最新の優先度。形の合わない行は捨てる */
 export function storedPriorities(
   home: Pick<TwinHome, 'readJsonl'>,
+  strict = false,
 ): Record<string, TicketPriority> {
   const out: Record<string, TicketPriority> = {};
-  for (const r of home.readJsonl<unknown>(TICKET_PRIORITY_FILE)) {
+  for (const r of home.readJsonl<unknown>(TICKET_PRIORITY_FILE, { strict })) {
     if (!isRecord(r)) continue;
     const { ticket, ...priority } = r;
     out[ticket] = priority;
   }
   return out;
+}
+
+function savePriority(home: TwinHome, record: Record_) {
+  home.appendJsonl(TICKET_PRIORITY_FILE, record, {
+    what: '優先度',
+    impact: '優先度は変更されていません。',
+  });
 }
 
 /**
@@ -62,8 +70,8 @@ export function recordTwinPriority(
   p: { urgent: boolean; important: boolean; reason: string },
   now: Date = new Date(),
 ): boolean {
-  if (storedPriorities(home)[ticket]?.by === 'owner') return false;
-  home.appendJsonl(TICKET_PRIORITY_FILE, {
+  if (storedPriorities(home, true)[ticket]?.by === 'owner') return false;
+  savePriority(home, {
     ticket,
     urgent: p.urgent,
     important: p.important,
@@ -91,7 +99,7 @@ export function recordOwnerPriority(
     by: 'owner',
     at: now.toISOString(),
   };
-  home.appendJsonl(TICKET_PRIORITY_FILE, record);
+  savePriority(home, record);
   const { ticket: _t, ...priority } = record;
   return priority;
 }
