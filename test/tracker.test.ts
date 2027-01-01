@@ -23,6 +23,28 @@ const failing = (errors: string[]): { gh: GhApi; calls: () => number } => {
   };
 };
 
+describe('Issue 作成に失敗したときの案内', () => {
+  it.each([
+    ['issues', 'unexpected EOF', true],
+    ['issues', 'gh: Forbidden (HTTP 403)', false],
+    ['issues', 'dial tcp: lookup api.github.com: no such host', false],
+    ['labels', 'unexpected EOF', false],
+  ] as const)('%s の %s', async (step, reason, uncertain) => {
+    const tracker = new Tracker(async (method, path) => {
+      if (path.endsWith('/' + step) && method === 'POST')
+        throw new Error(reason);
+      return [];
+    });
+    const result = tracker.createTicket('me/app', '課題', '初稿');
+    await expect(result).rejects.toThrow(reason);
+    if (uncertain)
+      await expect(result).rejects.toThrow(
+        '作れているかもしれません。一覧か GitHub で確かめてから、もう一度送ってください',
+      );
+    else await expect(result).rejects.not.toThrow('作れているかもしれません');
+  });
+});
+
 describe('retryTransient', () => {
   it('つながらなかっただけの失敗はやり直す', async () => {
     const f = failing([

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeTickets, touchedBetween } from '../src/renderer/run-state';
+import { activeTickets, startedBetween } from '../src/renderer/run-state';
 import type { RunState, Ticket } from '../src/shared/types';
 
 const t = (n: number) => ({ id: `me/app#${n}`, number: n }) as Ticket;
@@ -33,8 +33,8 @@ describe('activeTickets（画面に並べる、動いているものと順番待
   });
 });
 
-describe('touchedBetween（前の失敗の文を消す対象）', () => {
-  it('前か後のどちらかで動いている・順番待ちのチケットを、重ねずに返す', () => {
+describe('startedBetween（前の失敗の文を消す対象）', () => {
+  it('終了や順番待ちからの移行で警告は消さず、新しい開始と順番待ちだけを返す', () => {
     const prev: RunState = {
       active: [
         { ticket: 'me/app#1', phase: 'running' },
@@ -46,13 +46,10 @@ describe('touchedBetween（前の失敗の文を消す対象）', () => {
       active: [
         { ticket: 'me/app#2', phase: 'running' },
         { ticket: 'me/app#3', phase: 'running' },
+        { ticket: 'me/app#4', phase: 'queued' },
       ],
       last: {},
     };
-    expect(touchedBetween(prev, next).sort()).toEqual([
-      'me/app#1',
-      'me/app#2',
-      'me/app#3',
-    ]);
+    expect(startedBetween(prev, next).sort()).toEqual(['me/app#3', 'me/app#4']);
   });
 });
