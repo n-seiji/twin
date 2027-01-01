@@ -980,7 +980,7 @@ export function mountTickets(
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
     if (Object.values(s.last).some(autoWaitOf)) continueCiWait();
     void renderList(true);
-    // 選んでいる課題の動き始め・止まりだけが面を変える。他の課題の実行で書きかけの返答を消さない
+    // 選んでいる課題は、実行中にならずに再開に失敗した場合も描き直す。他の課題の実行で書きかけの返答を消さない
     refreshRunRow();
     if (view === 'tickets' && shouldRedrawDetail(selected, prev, s))
       void renderPane();
