@@ -59,8 +59,16 @@ const PR_CHECKS: Record<PullRequest['checks'], string> = {
   none: '',
 };
 
-// 相談も面も、読み直しのたびにカードを作り直す。開いた説明が、読んでいる途中で閉じないように覚える
+// カードを作り直しても、開いた説明が、読んでいる途中で閉じないように覚える
 const bodyOpen: OpenState = new Map();
+
+export function refreshPullRequestTimes(card: HTMLElement): void {
+  for (const time of card.querySelectorAll<HTMLTimeElement>('.pr-meta time')) {
+    const text = time.firstChild;
+    const label = agoLabel(time.dateTime);
+    if (text && text.textContent !== label) text.textContent = label;
+  }
+}
 
 /** 説明は畳んで出す。相談の中で開いておくと、確定のボタンが何画面も下に下がる */
 export function pullRequestCard(pr: PullRequest): HTMLElement {
@@ -101,7 +109,8 @@ export function pullRequestCard(pr: PullRequest): HTMLElement {
       el(
         'span',
         { class: 'muted' },
-        `+${pr.additions} −${pr.deletions} ・ ${pr.changedFiles} ファイル ・ ${agoLabel(pr.updatedAt)}`,
+        `+${pr.additions} −${pr.deletions} ・ ${pr.changedFiles} ファイル ・ `,
+        el('time', { datetime: pr.updatedAt }, agoLabel(pr.updatedAt)),
       ),
     ),
     rememberedDetails(
