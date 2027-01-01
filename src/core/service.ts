@@ -681,7 +681,7 @@ export class TwinService implements CoreRpc {
     this.pump();
   }
 
-  /** 空きの数だけ、順番待ちの先頭から始める。名簿が変わるたびに画面へ知らせる */
+  /** 空きの数だけ、順番待ちの先頭から始める。後続がなくても、枠を返した結果を一度だけ知らせる */
   private pump(): void {
     let running = [...this.runs.values()].filter(
       (e) => e.phase === 'running',
