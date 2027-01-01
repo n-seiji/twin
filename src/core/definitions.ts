@@ -272,7 +272,16 @@ export function editDefinitionsText(
     throw new Error(
       `${DEFINITIONS_FILE} を読めないため、書き換えを取りやめました: ${doc.errors[0]?.message ?? ''}`,
     );
-  const read = parseDefinitions(doc.toJS());
+  let value: unknown;
+  try {
+    value = doc.toJS();
+  } catch (error) {
+    throw new Error(
+      `${DEFINITIONS_FILE} を読めないため、書き換えを取りやめました。参照先や YAML の書き方を確認してください（${reasons(error)}）`,
+      { cause: error },
+    );
+  }
+  const read = parseDefinitions(value);
   if ('definitions' in read && isDeepStrictEqual(read.definitions, defs))
     return source;
   if (!isRecord(doc.contents?.toJSON() ?? null) && doc.contents !== null)

@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { execFile } from 'node:child_process';
 import { DEFAULT_KINDS, type KindDef } from '../shared/definitions';
 import type {
@@ -35,7 +36,11 @@ export type GhApi = (
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ) => Promise<unknown>;
+
+/** 接続前の失敗だけを経て、中止された。送信後の応答喪失とは区別する。 */
+export class CanceledBeforeSend extends Error {}
 
 /** 相手に届く前の失敗（名前解決、接続、TLS）。届いていないので、書き込みでもやり直してよい */
 const NOT_SENT =
@@ -49,17 +54,27 @@ export function retryTransient(
   gh: GhApi,
   delaysMs: number[] = [2000, 10000, 30000],
 ): GhApi {
-  return async (method, path, body) => {
+  return async (method, path, body, signal) => {
     for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw new CanceledBeforeSend();
       try {
         return await gh(method, path, body);
       } catch (error) {
         const delay = delaysMs[attempt];
+        const message = String(error);
+        // HTTP 応答の本文にも上流への接続エラーが載りうる。こちらから届かなかった証拠にはならない。
+        const notSent =
+          NOT_SENT.test(message) && !/HTTP \d{3}\b/i.test(message);
+        if (notSent && signal?.aborted) throw new CanceledBeforeSend();
         const retryable =
-          NOT_SENT.test(String(error)) ||
-          (method === 'GET' && SERVER_BUSY.test(String(error)));
+          notSent || (method === 'GET' && SERVER_BUSY.test(message));
         if (delay === undefined || !retryable) throw error;
-        await new Promise((r) => setTimeout(r, delay));
+        try {
+          await sleep(delay, undefined, { signal });
+        } catch (error) {
+          if (signal?.aborted) throw new CanceledBeforeSend();
+          throw error;
+        }
       }
     }
   };
@@ -290,14 +305,16 @@ export class Tracker {
   constructor(
     private readonly gh: GhApi,
     private readonly kinds: () => readonly KindDef[] = () => DEFAULT_KINDS,
+    private readonly signal?: AbortSignal,
   ) {}
 
   /**
    * 種類の定義を kinds に固定した Tracker（gh、ラベルの用意済みの記録、本人の名前は共有する）。
    * 1 回の実行が、途中で定義ファイルが書き換わっても、ラベルから同じ種類を読み続けるために使う
    */
-  withKinds(kinds: readonly KindDef[]): Tracker {
-    const bound = new Tracker(this.gh, () => kinds);
+  withKinds(kinds: readonly KindDef[], signal?: AbortSignal): Tracker {
+    const bound = new Tracker(this.gh, () => kinds, signal);
+    bound.secrets = this.secrets;
     bound.labelsReady = this.labelsReady;
     bound.parent = this.parent ?? this;
     return bound;
@@ -472,6 +489,7 @@ export class Tracker {
     number: number,
     text: { title: string; body: string },
   ): Promise<void> {
+    this.signal?.throwIfAborted();
     await this.gh('PATCH', `repos/${repo}/pulls/${number}`, text);
   }
 
@@ -534,6 +552,7 @@ export class Tracker {
     repo: string,
     pull: { title: string; body: string; head: string; base: string },
   ): Promise<{ number: number; url: string }> {
+    this.signal?.throwIfAborted();
     const made = (await this.gh('POST', `repos/${repo}/pulls`, {
       ...pull,
       draft: true,
@@ -706,11 +725,21 @@ export class Tracker {
   }
 
   /** sha を付けるので、承認したあとに head が動いていれば GitHub が断る */
-  async mergePull(repo: string, number: number, sha: string): Promise<void> {
-    await this.gh('PUT', `repos/${repo}/pulls/${number}/merge`, {
-      merge_method: 'squash',
-      sha,
-    });
+  async mergePull(
+    repo: string,
+    number: number,
+    sha: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    await this.gh(
+      'PUT',
+      `repos/${repo}/pulls/${number}/merge`,
+      {
+        merge_method: 'squash',
+        sha,
+      },
+      signal,
+    );
   }
 
   async getTicket(ref: TicketRef): Promise<Ticket> {
@@ -761,8 +790,10 @@ export class Tracker {
       ).map((l) => l.name),
     );
     for (const def of labelDefs(this.kinds())) {
-      if (!existing.has(def.name))
+      if (!existing.has(def.name)) {
+        this.signal?.throwIfAborted();
         await this.gh('POST', `repos/${repo}/labels`, def);
+      }
     }
     this.labelsReady.set(repo, signature);
   }
@@ -824,6 +855,7 @@ export class Tracker {
 
   async comment(ref: TicketRef, body: string): Promise<TicketComment> {
     const viewer = await this.viewer();
+    this.signal?.throwIfAborted();
     return toComment(
       (await this.gh(
         'POST',
@@ -851,6 +883,7 @@ export class Tracker {
       )) as RawIssue,
     );
     const labels = change(current);
+    this.signal?.throwIfAborted();
     await this.gh(
       'PUT',
       `repos/${ticket.repo}/issues/${ticket.number}/labels`,

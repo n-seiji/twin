@@ -9,6 +9,11 @@ import type { Workspaces } from '../src/core/workspace';
 import type { RunEvent, Ticket } from '../src/shared/types';
 
 /** runTicket の代わり。チケットごとに、終わらせる手と中止の合図を預かる */
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: () => {
+    throw new Error('本物のモデルは禁止');
+  },
+}));
 const control = vi.hoisted(() => ({
   started: [] as string[],
   runs: new Map<string, { finish: (s: string) => void; signal: AbortSignal }>(),
@@ -53,11 +58,18 @@ const ticket = (n: number, over: Partial<Ticket> = {}): Ticket =>
     ...over,
   }) as Ticket;
 
-const newService = () =>
+const newService = (onRunState: () => void = () => {}) =>
   new TwinService(
     home,
-    { onRunEvent: (e) => events.push(e), onRunState: () => {} },
+    { onRunEvent: (e) => events.push(e), onRunState },
     {
+      agent: async () => ({
+        ok: true,
+        text: '[]',
+        costUsd: 0,
+        turns: 1,
+        blocked: [],
+      }),
       tracker: {
         viewer: async () => 'me',
         listTickets: async () => listed,
@@ -278,6 +290,315 @@ describe('TwinService: 失われた実行を、本人の手を借りずに始め
   });
 });
 
+describe('止めた後の一覧更新', () => {
+  beforeEach(() => {
+    comments = [escalationComment()];
+    home.appendJsonl('state/consultations.jsonl', {
+      ticket: ID(1),
+      commentId: ESCALATION,
+      reason: 'agent',
+    });
+  });
+
+  const failMarks = () => {
+    const append = home.appendJsonl.bind(home);
+    return vi.spyOn(home, 'appendJsonl').mockImplementation((file, ...args) => {
+      if (file === 'state/answer-marks.jsonl') throw new Error('容量不足');
+      append(file, ...args);
+    });
+  };
+
+  it.each(['waiting_ci', 'waiting_mergeable'])(
+    '実行が %s を返して結果を受け取る前に停止したら中止になる',
+    async (status) => {
+      const service = newService();
+      await service.runTicket(ID(1), auth);
+      control.runs.get(ID(1))!.finish(status);
+      await service.stopRun(ID(1));
+      await settle();
+      expect((await service.runState()).last[ID(1)]).toBe('canceled');
+    },
+  );
+  it.each(['answers', 'started'])(
+    '投稿後の %s の保存失敗で古い開始記録が残っても再開しない',
+    async (failure) => {
+      seedAnswered();
+      const service = newService();
+      const append = home.appendJsonl.bind(home);
+      const spy = vi
+        .spyOn(home, 'appendJsonl')
+        .mockImplementation((file, row, ...args) => {
+          if (
+            file === 'state/answer-marks.jsonl' ||
+            (failure === 'answers' &&
+              file === 'state/answers.jsonl' &&
+              (row as { commentId?: number }).commentId)
+          )
+            throw new Error('容量不足');
+          append(file, row, ...args);
+        });
+      await service.answerTicket(ID(1), '2 で', auth);
+      spy.mockRestore();
+      control.runs.get(ID(1))?.finish('failed');
+      await settle();
+      await service.listTickets(auth);
+      expect(control.started).toHaveLength(failure === 'answers' ? 0 : 1);
+    },
+  );
+  it.each(['waiting_ci', 'waiting_mergeable'] as const)(
+    '実行のない %s も停止する',
+    async (status) => {
+      const s = newService();
+      await s.runTicket(ID(1), auth);
+      control.runs.get(ID(1))!.finish(status);
+      await settle();
+      expect((await s.runState()).last[ID(1)]).toBe(status);
+      await s.stopRun(ID(1));
+      expect((await s.runState()).last[ID(1)]).toBe('canceled');
+    },
+  );
+  it('投稿中に止めて投稿が失敗しても前の CI 待ちに戻らない', async () => {
+    const s = newService();
+    await s.runTicket(ID(1), auth);
+    control.runs.get(ID(1))!.finish('waiting_ci');
+    await settle();
+    const started = Promise.withResolvers<void>(),
+      posted = Promise.withResolvers<{ id: number }>();
+    postComment = () => {
+      started.resolve();
+      return posted.promise;
+    };
+    const answer = s.answerTicket(ID(1), 'x', auth);
+    await started.promise;
+    await s.stopRun(ID(1));
+    posted.reject(new Error('500'));
+    await expect(answer).rejects.toThrow('500');
+    expect((await s.runState()).last[ID(1)]).toBe('canceled');
+  });
+  it('手動の実行で停止記録を書けなくても再起動の警告は出さない', async () => {
+    const s = newService();
+    await s.runTicket(ID(1), auth);
+    const spy = failMarks();
+    const message = await s.stopRun(ID(1)).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    spy.mockRestore();
+    expect(message).toContain('容量不足');
+    expect(message).not.toContain('再起動');
+  });
+  it('返答の投稿後に記録できなくても再送させない', async () => {
+    const s = newService();
+    const append = home.appendJsonl.bind(home);
+    const spy = vi
+      .spyOn(home, 'appendJsonl')
+      .mockImplementation((name, row, ...args) => {
+        if (
+          name === 'state/answers.jsonl' &&
+          (row as { commentId?: number }).commentId
+        )
+          throw new Error('容量不足');
+        append(name, row, ...args);
+      });
+    await s.answerTicket(ID(1), '2 で', auth);
+    spy.mockRestore();
+    expect(
+      events.some(
+        (e) => e.text.includes('再送は不要') && e.text.includes('続きを進める'),
+      ),
+    ).toBe(true);
+    expect(
+      (await newService().listTickets(auth))[0]?.answeredConsultation,
+    ).toBe(ESCALATION);
+    expect(control.started).toEqual([]);
+    expect((await s.listTickets(auth))[0]?.answeredConsultation).toBe(
+      ESCALATION,
+    );
+  });
+  it('停止後に手で始めたら、その後に届いた別の相談の開始記録は有効になる', async () => {
+    seedAnswered();
+    const service = newService();
+    await service.stopRun(ID(1));
+    await service.runTicket(ID(1), auth);
+    control.runs.get(ID(1))!.finish('failed');
+    await settle();
+    await service.listTickets(auth);
+    expect(control.started).toEqual([ID(1)]);
+    seedAnswered(1, ESCALATION + 1);
+    await service.listTickets(auth);
+    expect(control.started).toEqual([ID(1), ID(1)]);
+  });
+
+  it('停止後に新しい相談に答えたら、未読のまま終わっても一度は始め直す', async () => {
+    seedAnswered();
+    const service = newService();
+    await service.stopRun(ID(1));
+    const next = ESCALATION + 1;
+    home.appendJsonl('state/consultations.jsonl', {
+      ticket: ID(1),
+      commentId: next,
+      reason: 'agent',
+    });
+    comments.push(escalationComment(next));
+    await service.answerTicket(ID(1), '2 で', auth, next);
+    control.runs.get(ID(1))!.finish('failed');
+    await settle();
+    await service.listTickets(auth);
+    expect(control.started).toEqual([ID(1), ID(1)]);
+  });
+
+  it('順番から外した通知が失敗しても停止を保存し、この起動中も始め直さない', async () => {
+    const notify = vi.fn();
+    const service = newService(notify);
+    for (let n = 2; n <= MAX_PARALLEL_RUNS + 1; n++)
+      await service.runTicket(ID(n), auth);
+    await service.answerTicket(ID(1), '2 で', auth);
+    notify.mockImplementationOnce(() => {
+      throw new Error('画面');
+    });
+    await service.stopRun(ID(1));
+    expect(marks().at(-1)?.kind).toBe('stopped');
+    seedAnswered();
+    await service.listTickets(auth);
+    expect(
+      (await service.runState()).active.some((a) => a.ticket === ID(1)),
+    ).toBe(false);
+  });
+
+  it('マージの返答を投稿中に止めたら、投稿完了後も再起動後も手で押すまで動かない', async () => {
+    const posting = Promise.withResolvers<void>();
+    const posted = Promise.withResolvers<{ id: number }>();
+    postComment = () => {
+      posting.resolve();
+      return posted.promise;
+    };
+    const service = newService();
+    const answer = service.answerTicket(ID(1), '1. マージする', auth);
+    await posting.promise;
+    await service.stopRun(ID(1));
+    posted.resolve({ id: 900 });
+    await answer;
+    expect((await service.listTickets(auth))[0]?.answeredConsultation).toBe(
+      ESCALATION,
+    );
+    await newService().listTickets(auth);
+    expect(control.started).toEqual([]);
+    expect(marks().at(-1)?.kind).toBe('stopped');
+    await service.runTicket(ID(1), auth);
+    expect(control.started).toEqual([ID(1)]);
+  });
+
+  it('投稿前の準備中に止めると、前の開始記録があっても再開しない', async () => {
+    seedAnswered();
+    const service = newService();
+    const post = vi.fn(postComment);
+    postComment = post;
+    const answer = service.answerTicket(ID(1), '2 で', auth);
+    await service.stopRun(ID(1));
+    await answer;
+    await service.listTickets(auth);
+    expect(post).not.toHaveBeenCalled();
+    expect(control.started).toEqual([]);
+    await service.runTicket(ID(1), auth);
+    expect(control.started).toEqual([ID(1)]);
+  });
+
+  it.each(['実行中', '順番待ち', '自動再開直前'])(
+    '%s に停止の記録だけ失敗してもこの起動では再開しない',
+    async (phase) => {
+      const service = newService();
+      if (phase === '順番待ち')
+        for (let n = 2; n <= MAX_PARALLEL_RUNS + 1; n++)
+          await service.runTicket(ID(n), auth);
+      if (phase === '自動再開直前') seedAnswered();
+      else await service.answerTicket(ID(1), '2 で', auth);
+      const started = [...control.started];
+      const failure = failMarks();
+      const reason = await service
+        .stopRun(ID(1))
+        .catch((error: Error) => error.message);
+      failure.mockRestore();
+      if (phase === '実行中')
+        expect(control.runs.get(ID(1))?.signal.aborted).toBe(true);
+      await vi.waitFor(async () =>
+        expect(
+          (await service.runState()).active.some((a) => a.ticket === ID(1)),
+        ).toBe(false),
+      );
+      await service.listTickets(auth);
+      expect(control.started).toEqual(started);
+      expect(
+        (await service.runState()).active.some((a) => a.ticket === ID(1)),
+      ).toBe(false);
+      expect(reason).toMatch(/再起動.*容量不足/);
+      if (phase === '順番待ち') {
+        control.runs.get(ID(2))!.finish('done');
+        await vi.waitFor(async () =>
+          expect((await service.runState()).active).toHaveLength(
+            MAX_PARALLEL_RUNS - 1,
+          ),
+        );
+        expect(control.started).toEqual(started);
+      }
+      const reopened = newService();
+      await reopened.listTickets(auth);
+      expect(control.started).toEqual([...started, ID(1)]);
+      await reopened.stopRun(ID(1));
+      await vi.waitFor(async () =>
+        expect((await reopened.runState()).active).toEqual([]),
+      );
+      await reopened.runTicket(ID(1), auth);
+      expect(control.started).toEqual([...started, ID(1), ID(1)]);
+    },
+  );
+
+  it('一覧取得中で自動再開の直前でも止めれば、再起動後も本人が押すまで動かない', async () => {
+    seedAnswered();
+    const service = newService();
+    const listing = service.listTickets(auth);
+    await service.stopRun(ID(1));
+    await listing;
+    await newService().listTickets(auth);
+    expect(control.started).toEqual([]);
+    await service.runTicket(ID(1), auth);
+    expect(control.started).toEqual([ID(1)]);
+  });
+
+  it('投稿後の開始記録を書けなくても投稿は成功し、古い印から二重に再開しない', async () => {
+    seedAnswered();
+    const post = vi.fn(postComment);
+    postComment = post;
+    const service = newService();
+    const failure = failMarks();
+    fs.renameSync(home.file('logs'), home.file('logs-off'));
+    await service.answerTicket(ID(1), '2 で', auth);
+    failure.mockRestore();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(
+      events.some(
+        (e) => e.text.includes('投稿') && e.text.includes('容量不足'),
+      ),
+    ).toBe(true);
+    await service.listTickets(auth);
+    control.runs.get(ID(1))!.finish('failed');
+    await vi.waitFor(async () =>
+      expect((await service.runState()).active).toEqual([]),
+    );
+    await service.listTickets(auth);
+    expect(control.started).toEqual([ID(1)]);
+  });
+
+  it('自動再開のログが書けなくても一覧と残りの課題を返す', async () => {
+    listed = [ticket(1), ticket(2)];
+    seedAnswered(1);
+    seedAnswered(2);
+    const service = newService();
+    fs.renameSync(home.file('logs'), home.file('logs-off'));
+    await expect(service.listTickets(auth)).resolves.toHaveLength(2);
+    expect(control.started).toEqual([ID(1), ID(2)]);
+  });
+});
+
 describe('TwinService.stopRun の記録', () => {
   it('順番待ちを外すと、そのとき答えていた相談の id つきで止めた記録を残す', async () => {
     const service = newService();
@@ -314,6 +635,17 @@ describe('TwinService.stopRun の記録', () => {
     await service.runTicket(ID(1), auth);
     await service.stopRun(ID(1));
     expect(marks().map((m) => m.kind)).toEqual(['started', 'stopped']);
+  });
+
+  it('返答が読まれた後に停止が届いても、過去の相談を止めたことにはしない', async () => {
+    seedAnswered();
+    home.appendJsonl('state/answer-marks.jsonl', {
+      ticket: ID(1),
+      kind: 'consumed',
+      consultationCommentId: ESCALATION,
+    });
+    await newService().stopRun(ID(1));
+    expect(marks().map((m) => m.kind)).toEqual(['started', 'consumed']);
   });
 
   it('動いていないチケットを止めても、何も書かない', async () => {
