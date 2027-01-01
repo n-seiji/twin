@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   appendChat,
   CHAT_MAX_STORED,
@@ -82,6 +82,52 @@ function setup(opts: { file?: string | undefined; card?: ChatProposal } = {}) {
 }
 
 describe('applyRouteProposal', () => {
+  function failSave() {
+    return vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('rename failed'), { code: 'EROFS' });
+    });
+  }
+  it('取り消しが保存できなければ待ったまま残し、再試行できる', async () => {
+    const { home, writes } = setup();
+    const spy = failSave();
+    try {
+      expect(() => cancelProposal(home, ID)).toThrow(/読み取り専用/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(findProposal(home, ID)?.status).toBe('pending');
+    expect(cancelProposal(home, ID).status).toBe('cancelled');
+    expect(writes).toHaveLength(0);
+  });
+  it('失敗の記録も書けなければ両方の理由を知らせる', async () => {
+    const { service, home, writes } = setup({
+      card: proposal({ baseBranch: 'other' }),
+    });
+    const spy = failSave();
+    try {
+      await expect(service.applyRouteProposal(ID)).rejects.toThrow(
+        /ベースブランチ.*読み取り専用/s,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(findProposal(home, ID)?.status).toBe('pending');
+    expect(writes).toHaveLength(0);
+  });
+  it('コミット後に記録が失敗しても再度の操作で二重投稿しない', async () => {
+    const { service, home, g } = setup();
+    const spy = failSave();
+    try {
+      const done = await service.applyRouteProposal(ID);
+      expect(done.status).toBe('applied');
+      expect.soft(done.note).toContain('読み取り専用');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(findProposal(home, ID)?.status).toBe('pending');
+    await expect(service.applyRouteProposal(ID)).rejects.toThrow();
+    expect(g.puts).toHaveLength(1);
+  });
   it('ベースブランチの WORKFLOW.md の routes.<kind> だけを、blob sha を前提にコミットし、カードを適用済みにする', async () => {
     const { g, service, home, writes } = setup();
     const done = await service.applyRouteProposal(ID);
@@ -435,6 +481,18 @@ describe('コミットのあとのカードの更新', () => {
     expect(g.puts).toHaveLength(1);
   });
 
+  it('コミット後の読み取り失敗では会話の記録だけが変わっていないと伝える', async () => {
+    const { service, home, hooks } = setup();
+    hooks.beforePut = () => {
+      fs.rmSync(home.file('chat.jsonl'));
+      fs.mkdirSync(home.file('chat.jsonl'));
+    };
+    const done = await service.applyRouteProposal(ID);
+    expect(done.status).toBe('applied');
+    expect(done.note).toMatch(
+      /コミットは済んでいます.*chat\.jsonl.*このファイルの記録は変更していません/,
+    );
+  });
   it('コミットは済んだのにカードを更新できなかったら、エラーにせず、コミットの結果と注意を返す', async () => {
     const { service, home, hooks, g } = setup();
     hooks.beforePut = () => {

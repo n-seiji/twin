@@ -59,6 +59,8 @@ function setup() {
     reason: 'agent',
   });
   const gh: typeof g.gh = async (method, p, body) => {
+    if (method === 'GET' && p.startsWith('repos/me/app/issues?'))
+      return p.endsWith('state=open') ? [g.issue] : [];
     if (method === 'POST' && p === 'repos/me/app/pulls') {
       creating();
       await gate;
@@ -69,6 +71,13 @@ function setup() {
     home,
     { onRunEvent: () => {}, onRunState: (s) => states.push(s) },
     {
+      agent: async () => ({
+        ok: true,
+        text: '[]',
+        costUsd: 0,
+        turns: 1,
+        blocked: [],
+      }),
       tracker: new Tracker(gh),
       workspaces: fakeWorkspaces(() =>
         fs.mkdtempSync(path.join(os.tmpdir(), 'ws-')),
@@ -114,6 +123,7 @@ describe('openPullRequestAndContinue と同時実行', () => {
     open();
     await opening;
     expect(g.comments).toHaveLength(1);
+    await service.listTickets(auth);
     expect(control.started).toEqual([]);
     expect(states.at(-1)).toMatchObject({
       active: [],

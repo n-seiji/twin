@@ -4,6 +4,8 @@ import { clear, el, errorText } from './dom';
 
 /** 上の帯の「新しい課題を渡す」。Issue を作っても、既存の Issue を任せても、そのまま分身を始める */
 export function newTaskForm(deps: {
+  place: () => string;
+  replying: () => boolean;
   /** 任せたあと、一覧を読み直す */
   refresh: () => Promise<void>;
   /** 分身を始める。失敗は開いたチケットの「始める」の横に出る（この欄は閉じるので、ここには書かない） */
@@ -26,61 +28,88 @@ export function newTaskForm(deps: {
   });
   const adoptButton = el(
     'button',
-    {
-      type: 'button',
-      class: 'secondary',
-      onclick: () => {
-        adoptButton.disabled = true;
-        formStatus.textContent = '分身に任せる準備をしています…';
-        void window.twin
-          .adoptTicket(adoptInput.value)
-          .then((t) => {
-            adoptInput.value = '';
-            return begin(t.id);
-          })
-          .catch((e: unknown) => (formStatus.textContent = errorText(e)))
-          .finally(() => (adoptButton.disabled = false));
-      },
-    },
+    { type: 'button', class: 'secondary', onclick: () => void submit('adopt') },
     '任せる',
   );
   const note = el('p', { class: 'muted form-note' });
-  const formStatus = el('span', { class: 'muted' });
+  const formStatus = el('span', { class: 'muted', role: 'status' });
+  const awaitingList = new Set<string>();
   const createButton = el(
     'button',
-    {
-      type: 'button',
-      onclick: () => {
-        createButton.disabled = true;
-        formStatus.textContent = 'Issue を作っています…';
-        void window.twin
-          .createTicket(repoSelect.value, title.value, body.value)
-          .then(async (t) => {
-            title.value = '';
-            body.value = '';
-            await begin(t.id);
-          })
-          .catch((e: unknown) => (formStatus.textContent = errorText(e)))
-          .finally(() => (createButton.disabled = false));
-      },
-    },
+    { type: 'button', onclick: () => void submit('create') },
     'Issue を作って任せる',
   );
 
-  const begin = async (id: string) => {
-    formStatus.textContent = '分身を始めています…';
-    await deps.refresh();
-    formStatus.textContent = '';
-    // 開いたら、帯の上に開いたままの欄を残さない
-    root.open = false;
-    deps.open(id);
+  const submit = async (kind: 'create' | 'adopt') => {
+    const create = kind === 'create';
+    const button = create ? createButton : adoptButton;
+    const place = deps.place();
+    const canReturn = () =>
+      place === deps.place() &&
+      !deps.replying() &&
+      (document.activeElement === document.body ||
+        document.activeElement === button);
+    const inputs = create ? [repoSelect, title, body] : [adoptInput];
+    const controls = [...inputs, createButton, adoptButton];
+    for (const field of controls) field.disabled = true;
+    formStatus.textContent = create
+      ? 'Issue を作っています…'
+      : '分身に任せる準備をしています…';
+    let id: string | undefined;
+    try {
+      const ticket = create
+        ? await window.twin.createTicket(
+            repoSelect.value,
+            title.value,
+            body.value,
+          )
+        : await window.twin.adoptTicket(adoptInput.value);
+      id = ticket.id;
+    } catch (error) {
+      formStatus.textContent = errorText(error);
+    } finally {
+      for (const field of controls) field.disabled = false;
+    }
+    if (!id) {
+      if (canReturn()) button.focus();
+      return;
+    }
+    if (create) {
+      title.value = '';
+      body.value = '';
+    } else adoptInput.value = '';
+    const open = () => {
+      root.open = false;
+      formStatus.textContent = '';
+      deps.open(id);
+    };
+    const follow = canReturn();
+    // 作成前の一覧応答で選択が外れないよう、先に読み直しを始める。
+    awaitingList.add(id);
+    void deps.refresh();
+    if (follow) open();
+    else {
+      formStatus.textContent =
+        id + (create ? ' を作りました。 ' : ' を任せました。 ');
+      formStatus.append(
+        el('button', { type: 'button', class: 'link', onclick: open }, '開く'),
+      );
+    }
     deps.start(id);
   };
 
   const root = el(
     'details',
     { class: 'new' },
-    el('summary', {}, '新しい課題を渡す'),
+    el(
+      'summary',
+      {
+        onclick: (e) => {
+          if (createButton.disabled) e.preventDefault();
+        },
+      },
+      '新しい課題を渡す',
+    ),
     el(
       'div',
       { class: 'new-panel' },
@@ -95,12 +124,13 @@ export function newTaskForm(deps: {
   );
 
   // 作っている・任せている最中は閉じない（失敗の文が、この欄の中に出る）
-  const closable = () =>
-    root.open && !createButton.disabled && !adoptButton.disabled;
+  const closable = () => root.open && !createButton.disabled;
   // click ではなく pointerdown: 欄の字を選ぶドラッグを外で放しても閉じない
-  document.addEventListener('pointerdown', (e) => {
+  const closeOutside = (e: Event) => {
     if (closable() && !root.contains(e.target as Node)) root.open = false;
-  });
+  };
+  document.addEventListener('pointerdown', closeOutside);
+  document.addEventListener('focusin', closeOutside);
   document.addEventListener('keydown', (e) => {
     // 変換中の Escape は、変換の取り消し
     if (e.key !== 'Escape' || e.isComposing || !closable()) return;
@@ -111,8 +141,20 @@ export function newTaskForm(deps: {
 
   return {
     root,
+    /** 作成直後は GitHub の一覧にまだ載らないことがある。一度載った後は通常どおり扱う。 */
+    keepSelection: (
+      selected: string | undefined,
+      tickets: readonly { id: string }[],
+    ) => {
+      for (const t of tickets) awaitingList.delete(t.id);
+      return (
+        selected &&
+        (awaitingList.has(selected) || tickets.some((t) => t.id === selected))
+      );
+    },
     /** 読み直しのたびに呼ばれる。選んでいるリポジトリは、まだ一覧にあれば保つ */
     setRepos: (repos: string[]) => {
+      if (repoSelect.disabled) return;
       const chosen = repoSelect.value;
       clear(repoSelect, ...repos.map((r) => el('option', { value: r }, r)));
       if (repos.includes(chosen)) repoSelect.value = chosen;
