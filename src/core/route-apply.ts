@@ -79,12 +79,11 @@ export async function applyProposal(
     tracker: Pick<Tracker, 'getBranchSha' | 'getFileWithSha' | 'putFile'>;
     home: TwinHome;
     /** いま定義されている種類（definitions.yaml）。省くと既定 */
-    kinds?: readonly KindDef[];
+    loadKinds?: () => readonly KindDef[];
   },
   rawId: unknown,
 ): Promise<ChatProposal> {
   const { tracker, home } = deps;
-  const kinds = deps.kinds ?? DEFAULT_KINDS;
   const p = pendingProposal(home, rawId);
   const fail = (reason: string): never => {
     try {
@@ -98,17 +97,25 @@ export async function applyProposal(
     }
     throw new Error(reason);
   };
-  const config = home.loadConfig();
-  const base = config.defaults.base_branch;
   // カードが言ったこと（コミットの先、PR のマージの扱い）は、カードを出したときの設定のもの。変わっていれば、言ったことが嘘になる
-  if (base !== p.baseBranch)
-    return fail(
-      `ベースブランチの設定が変わりました（カード: ${p.baseBranch}、いま: ${base}）。変更していません。もう一度頼んでください`,
-    );
-  if (config.autonomy !== p.autonomy)
-    return fail(
-      `任せ方の設定が変わりました（カード: ${p.autonomy}、いま: ${config.autonomy}）。カードの「起きること」が合わなくなったので、変更していません。もう一度頼んでください`,
-    );
+  const checkedConfig = () => {
+    const config = home.loadConfig();
+    const base = config.defaults.base_branch;
+    if (base !== p.baseBranch)
+      return fail(
+        `ベースブランチの設定が変わりました（カード: ${p.baseBranch}、いま: ${base}）。変更していません。もう一度頼んでください`,
+      );
+    if (config.autonomy !== p.autonomy)
+      return fail(
+        `任せ方の設定が変わりました（カード: ${p.autonomy}、いま: ${config.autonomy}）。カードの「起きること」が合わなくなったので、変更していません。もう一度頼んでください`,
+      );
+    if (!config.repos.includes(p.repo))
+      return fail(
+        `対象リポジトリの設定が変わり、${p.repo} が対象から外れました。変更していません。もう一度頼んでください`,
+      );
+    return config;
+  };
+  const base = checkedConfig().defaults.base_branch;
 
   let file: { text: string; sha: string } | undefined;
   try {
@@ -123,7 +130,9 @@ export async function applyProposal(
     );
   }
 
-  // いまのファイルで、もう一度確かめる（カードを出してから変わっているかもしれない）
+  // 通信中の変更も拾う。ここから PUT までは非同期処理を挟まない。
+  const config = checkedConfig();
+  const kinds = deps.loadKinds?.() ?? DEFAULT_KINDS;
   let current: Workflow;
   try {
     current = file
@@ -137,7 +146,7 @@ export async function applyProposal(
   const now = current.routes[p.kind];
   if (!now)
     return fail(
-      `種類「${p.kind}」は、いまの定義（definitions.yaml）にありません。変更していません`,
+      `種類「${p.kind}」は、いまの定義（definitions.yaml）にありません。変更していません。もう一度頼んでください`,
     );
   if (!routeEquals(now, p.before))
     return fail(

@@ -20,7 +20,7 @@ import { Tracker, type GhApi } from '../src/core/tracker';
 import { DEFAULT_WORKFLOW, parseWorkflow } from '../src/core/workflow';
 import type { ChatProposal } from '../src/shared/route-change';
 import type { Workspaces } from '../src/core/workspace';
-import { fakeGitHub } from './helpers';
+import { fakeGitHub, scriptedAgent } from './helpers';
 
 const ID = '0b5e2d9c-8f6a-4c1e-9d3b-1a2b3c4d5e6f';
 const FILE = `---
@@ -66,17 +66,25 @@ function setup(opts: { file?: string | undefined; card?: ChatProposal } = {}) {
     },
   ]);
   const writes: string[] = [];
-  /** PUT の直前に動かすもの（書き込みの途中に、別の操作が割り込む場面を作る） */
-  const hooks: { beforePut?: () => Promise<void> | void } = {};
+  const hooks: {
+    duringRead?: () => Promise<void> | void;
+    beforePut?: () => Promise<void> | void;
+  } = {};
   const gh: GhApi = async (method, p, body) => {
     if (method !== 'GET') writes.push(`${method} ${p}`);
+    if (method === 'GET' && p.includes('/contents/WORKFLOW.md?'))
+      await hooks.duringRead?.();
     if (method === 'PUT') await hooks.beforePut?.();
     return g.gh(method, p, body);
   };
   const service = new TwinService(
     home,
     { onRunEvent: () => {}, onRunState: () => {} },
-    { tracker: new Tracker(gh), workspaces: {} as Workspaces },
+    {
+      tracker: new Tracker(gh),
+      agent: scriptedAgent([]).agent,
+      workspaces: {} as Workspaces,
+    },
   );
   return { g, home, service, writes, hooks };
 }
@@ -346,6 +354,59 @@ describe('cancelRouteProposal', () => {
 });
 
 describe('設定が変わったとき（カードが言ったことが嘘にならないように）', () => {
+  it.each([
+    ['種類の既定の手順', '手順が変わっていました'],
+    ['任せ方', '任せ方の設定が変わりました'],
+    ['ベースブランチ', 'ベースブランチの設定が変わりました'],
+    ['対象リポジトリ', 'me/app が対象から外れました'],
+  ] as const)(
+    'WORKFLOW.md の取得中に%sが変わったら、書かずに再提案を促す',
+    async (change, reason) => {
+      const { service, home, hooks, writes } = setup({ file: undefined });
+      hooks.duringRead = async () => {
+        const config = home.loadConfig();
+        switch (change) {
+          case '種類の既定の手順': {
+            const { definitions, version } = structuredClone(
+              await service.definitions(),
+            );
+            definitions.kinds.find((k) => k.id === 'docs')!.route = [
+              'problem',
+              'report',
+              'done',
+            ];
+            await service.saveDefinitions(definitions, version);
+            break;
+          }
+          case '任せ方':
+            home.saveConfig({ ...config, autonomy: 'assist' });
+            break;
+          case 'ベースブランチ':
+            home.saveConfig({
+              ...config,
+              defaults: { ...config.defaults, base_branch: 'develop' },
+            });
+            break;
+          case '対象リポジトリ':
+            home.saveConfig({ ...config, repos: ['me/other'] });
+            break;
+        }
+      };
+      await expect(service.applyRouteProposal(ID)).rejects.toThrow(reason);
+      expect(writes).toEqual([]);
+      expect(findProposal(home, ID)).toMatchObject({
+        status: 'failed',
+        reason: expect.stringContaining('もう一度頼んでください'),
+      });
+    },
+  );
+
+  it('取得中に前提が変わらなければ、既定の手順からの変更を1回だけ書く', async () => {
+    const { service, writes } = setup({ file: undefined });
+    expect((await service.applyRouteProposal(ID)).status).toBe('applied');
+    expect(writes).toEqual([`PUT repos/me/app/contents/${WORKFLOW_FILE}`]);
+  });
+
   it('ベースブランチの設定がカードのときと違えば、書かずに失敗にする', async () => {
     const { service, home, writes, g } = setup();
     home.saveConfig({
