@@ -363,7 +363,13 @@ export class DefinitionsStore {
       return this.fallback(
         `YAML として読めません（${doc.errors[0]?.message ?? ''}）`,
       );
-    const parsed = parseDefinitions(doc.toJS());
+    let value: unknown;
+    try {
+      value = doc.toJS();
+    } catch (error) {
+      return this.fallback(`YAML として読めません（${reasons(error)}）`);
+    }
+    const parsed = parseDefinitions(value);
     if ('errors' in parsed) return this.fallback(parsed.errors.join(' / '));
     this.good = parsed.definitions;
     return { definitions: parsed.definitions };

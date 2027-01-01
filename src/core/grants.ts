@@ -493,7 +493,11 @@ function expire(
       }
       e.status = 'expired';
       count++;
-      notify?.(expiredText(e, reason));
+      try {
+        notify?.(expiredText(e, reason));
+      } catch {
+        // 通知できなくても、残りの操作を失効させる
+      }
     }
   return count;
 }
