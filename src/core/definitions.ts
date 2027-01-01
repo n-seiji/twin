@@ -16,6 +16,7 @@ import {
 } from '../shared/definitions';
 import type { Stage } from '../shared/types';
 import { validateRoute, withDone } from './domain';
+import { replaceFile, saveFile } from './atomic-file';
 import type { TwinHome } from './home';
 
 /**
@@ -271,7 +272,16 @@ export function editDefinitionsText(
     throw new Error(
       `${DEFINITIONS_FILE} を読めないため、書き換えを取りやめました: ${doc.errors[0]?.message ?? ''}`,
     );
-  const read = parseDefinitions(doc.toJS());
+  let value: unknown;
+  try {
+    value = doc.toJS();
+  } catch (error) {
+    throw new Error(
+      `${DEFINITIONS_FILE} を読めないため、書き換えを取りやめました。参照先や YAML の書き方を確認してください（${reasons(error)}）`,
+      { cause: error },
+    );
+  }
+  const read = parseDefinitions(value);
   if ('definitions' in read && isDeepStrictEqual(read.definitions, defs))
     return source;
   if (!isRecord(doc.contents?.toJSON() ?? null) && doc.contents !== null)
@@ -337,9 +347,13 @@ export class DefinitionsStore {
   private lastText: string | undefined;
   private last: DefinitionsState = { definitions: DEFAULT_DEFINITIONS };
 
-  constructor(private readonly home: Pick<TwinHome, 'file'>) {}
+  constructor(
+    private readonly home: Pick<TwinHome, 'file' | 'startupProblem'>,
+  ) {}
 
   state(): DefinitionsState {
+    if (this.home.startupProblem)
+      return { definitions: this.good, warning: this.home.startupProblem };
     let source: string;
     try {
       source = fs.readFileSync(this.home.file(DEFINITIONS_FILE), 'utf8');
@@ -358,7 +372,13 @@ export class DefinitionsStore {
       return this.fallback(
         `YAML として読めません（${doc.errors[0]?.message ?? ''}）`,
       );
-    const parsed = parseDefinitions(doc.toJS());
+    let value: unknown;
+    try {
+      value = doc.toJS();
+    } catch (error) {
+      return this.fallback(`YAML として読めません（${reasons(error)}）`);
+    }
+    const parsed = parseDefinitions(value);
     if ('errors' in parsed) return this.fallback(parsed.errors.join(' / '));
     this.good = parsed.definitions;
     return { definitions: parsed.definitions };
@@ -379,6 +399,7 @@ export class DefinitionsStore {
    * 返す becameCodeChanging は、報告だけだった種類がコードを変えるものになった id（消して同じ id で足し直した場合も含む）
    */
   save(defs: Definitions, base: string | undefined): DefinitionsState {
+    if (this.home.startupProblem) throw new Error(this.home.startupProblem);
     const parsed = parseDefinitions(defs);
     if ('errors' in parsed)
       throw new Error(`定義に誤りがあります:\n- ${parsed.errors.join('\n- ')}`);
@@ -404,9 +425,9 @@ export class DefinitionsStore {
     const before = this.state().definitions.kinds;
     const next = editDefinitionsText(current, parsed.definitions);
     if (next !== current) {
-      const tmp = `${file}.tmp`;
-      fs.writeFileSync(tmp, next);
-      fs.renameSync(tmp, file);
+      saveFile('種類の定義（definitions.yaml）', () =>
+        replaceFile(file, next, { replaceEntry: true }),
+      );
     }
     this.lastText = undefined;
     const becameCodeChanging = before
