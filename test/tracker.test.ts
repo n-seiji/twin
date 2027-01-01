@@ -150,6 +150,7 @@ describe('Tracker.listPullRequests', () => {
         repo: 'me/app',
         number: 7,
         title: 'PR 7',
+        head: 'sha7',
         url: 'https://github.com/me/app/pull/7',
         state: 'open',
         body: '本文 7',

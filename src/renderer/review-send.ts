@@ -50,11 +50,12 @@ export const placeOf = (
 /** 前の版に付けた指摘の行番号は、いまの版の行を指さない。分身が取り違えないよう、送る文に印を付ける */
 export const OLD_VERSION_MARK = '（前の版の行番号）';
 
-/** 指摘を付けた版が、いまの版と違うか。いまの版が分からなければ、違うとは言わない */
+/** 指摘を付けた版が、いまの版と違うか。行番号の出どころが分からなければ前の版と同じ印を付ける */
 export const onOldVersion = (
-  c: Pick<ReviewComment, 'head'>,
+  c: Pick<ReviewComment, 'head' | 'path' | 'line'>,
   head: string | undefined,
-): boolean => Boolean(head && c.head && c.head !== head);
+): boolean =>
+  c.head ? Boolean(head && c.head !== head) : placeOf(c) !== undefined;
 
 /** 1 つの指摘の文。場所があれば 1 行目に path:line（前の版に付けたものは印を付ける）。stale は、印を付けた形 */
 function block(c: ReviewComment, stale: boolean): string {

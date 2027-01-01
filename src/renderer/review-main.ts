@@ -27,7 +27,7 @@ export function drawMain(
   s: MainState,
   deps: DiffDeps,
   on: FootHandlers,
-): DiffBoxes | undefined {
+): (DiffBoxes & Pick<ReturnType<typeof foot>, 'refreshFoot'>) | undefined {
   const { diff } = s;
   if (s.failure !== undefined || !diff) {
     clear(
@@ -48,6 +48,16 @@ export function drawMain(
   }
   const files: DiffFile[] = diff.files.filter((f) => g.files.includes(f.path));
   const boxes = diffBoxes(files, deps);
+  const footer = foot(
+    {
+      diff,
+      groups,
+      pos: s.pos,
+      isMerge: s.isMerge,
+      prUrl: s.prUrl,
+    },
+    on,
+  );
   const summary = groupSummary(groups, s.pos.current);
   clear(
     main,
@@ -60,16 +70,7 @@ export function drawMain(
       escapeHiddenChars(summary.text),
     ),
     ...boxes.nodes,
-    foot(
-      {
-        diff,
-        groups,
-        pos: s.pos,
-        isMerge: s.isMerge,
-        prUrl: s.prUrl,
-      },
-      on,
-    ),
+    footer.root,
   );
-  return boxes;
+  return { ...boxes, refreshFoot: footer.refreshFoot };
 }

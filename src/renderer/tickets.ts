@@ -64,6 +64,7 @@ import { ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
+import type { ReviewPreview } from './review-entry';
 import { createReviewWiring } from './review-wiring';
 import {
   NO_RUNS,
@@ -289,7 +290,7 @@ export function mountTickets(
     forget: loader.forget,
     refresh: () => renderList(true),
     flow,
-    openReview: (id) => void openReview(id),
+    openReview: (visible) => void openReview(visible.ticket.id, visible),
   };
   const conversation: ConversationDeps = {
     flow,
@@ -361,13 +362,13 @@ export function mountTickets(
     go('tickets');
   };
   /** 「PR を見る」画面を開く。ホームの相談からでも、そのチケットの面に移ってから開く */
-  const openReview = async (id: string) => {
+  const openReview = async (id: string, visible: ReviewPreview) => {
     if (view !== 'tickets' || selected !== id) {
       review.close();
       selected = id;
       go('tickets');
     }
-    await review.open(id);
+    await review.open(id, visible);
   };
   window.addEventListener('twin:go-home', () => go('home'));
   // 手順の画面の「ホームで頼む」。ホームを開き、頼みごとの例を入力欄に置く（送るのは本人）
@@ -819,7 +820,7 @@ export function mountTickets(
       close: () => select(undefined),
       start: () => resumeRun(id),
       stop: () => stopRun(id),
-      openReview: () => void openReview(id),
+      openReview: () => void openReview(id, detail),
       prioritySaved: applyPriority,
     });
   };
