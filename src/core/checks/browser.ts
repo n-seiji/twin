@@ -1,4 +1,3 @@
-import { chromium } from 'playwright-core';
 import type { CheckResult } from '../../shared/types';
 import { errorMessage } from './agent';
 
@@ -24,6 +23,8 @@ export async function checkBrowser(
   }
   let browser;
   try {
+    // 読み込みに 0.1 秒かかり、確かめるときしか使わない。起動を待たせないよう、ここで読む
+    const { chromium } = await import('playwright-core');
     browser = await chromium.connectOverCDP(cdpEndpoint, { timeout: 15_000 });
     const pages = browser.contexts().flatMap((context) => context.pages());
     const titles = await Promise.all(

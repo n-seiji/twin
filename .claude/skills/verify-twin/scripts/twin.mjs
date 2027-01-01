@@ -152,6 +152,10 @@ function childEnv(port) {
     TWIN_CDP_PORT: String(port),
     TWIN_VERIFY_DIR: dir,
     TWIN_VERIFY_GH_DELAY_MS: process.env.TWIN_VERIFY_GH_DELAY_MS ?? '0',
+    // 窓を見たいときだけ、本人の前に出す
+    ...(process.env.TWIN_VERIFY_SHOW !== '1' && {
+      NODE_OPTIONS: `--require ${JSON.stringify(path.join(here, 'background.cjs'))}`,
+    }),
     CLAUDE_CONFIG_DIR: path.join(dir, 'claude'),
   };
 }

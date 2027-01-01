@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as orchestrator from '../src/core/orchestrator';
 import { TwinHome } from '../src/core/home';
 import { MAX_PARALLEL_RUNS, TwinService } from '../src/core/service';
 import type { Tracker } from '../src/core/tracker';
@@ -169,6 +170,28 @@ describe('TwinService: 失われた実行を、本人の手を借りずに始め
     expect((await service.runState()).active).toEqual([
       { ticket: ID(1), phase: 'running' },
     ]);
+  });
+
+  it('自動再開を始められなかったとき、最後に失敗の理由が残る', async () => {
+    seedAnswered();
+    const service = newService();
+    const run = vi
+      .spyOn(orchestrator, 'runTicket')
+      .mockImplementationOnce(() => {
+        throw new Error('開始できません');
+      });
+    try {
+      await service.listTickets(auth);
+      expect((await service.runState()).last[ID(1)]).toBe('failed');
+      expect(events.at(-1)).toMatchObject({
+        ticket: ID(1),
+        kind: 'error',
+        text: '開始できません',
+      });
+      expect((await service.runLog(ID(1))).at(-1)?.text).toBe('開始できません');
+    } finally {
+      run.mockRestore();
+    }
   });
 
   it('設定が壊れている間は自動再開せず、直せば再開でき、再度壊れても中止できる', async () => {
