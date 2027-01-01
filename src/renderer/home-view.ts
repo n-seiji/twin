@@ -7,6 +7,7 @@ import {
   entryViews,
   refLink,
   type ConversationDeps,
+  type EntryCache,
 } from './conversation-view';
 import {
   applyingView,
@@ -17,7 +18,7 @@ import {
   type ConsultDeps,
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
-import { clear, el } from './dom';
+import { clear, el, syncRows } from './dom';
 import { trackHomeFocus } from './home-focus';
 import { chatScrollTarget, repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
@@ -227,7 +228,21 @@ export function mountHome(
     if (fresh) voice.reply(reply.text);
   });
 
-  const col = el('div', { class: 'conv-col' });
+  const cache: EntryCache = new WeakMap();
+  const notice = el('div');
+  const before = el('div');
+  const consult = el('div');
+  const after = el('div');
+  const tail = el('div');
+  const col = el(
+    'div',
+    { class: 'conv-col' },
+    notice,
+    before,
+    consult,
+    after,
+    tail,
+  );
   const scroll = el('div', { class: 'conv-scroll' }, col);
   const position = chatScroll(scroll);
   const prepareFocus = trackHomeFocus(col);
@@ -352,15 +367,12 @@ export function mountHome(
       busy: phase.kind === 'busy',
       following: position.following,
     });
-    clear(
-      col,
-      reportNotice(args.consult.redraw),
-      ...entryViews(entries.slice(0, at), conversation),
-      shown,
-      ...entryViews(entries.slice(at), conversation),
-      chatPreview(flow),
-      workingRows(args, !!shown),
-    );
+    const rows = entryViews(entries, conversation, cache);
+    clear(notice, reportNotice(args.consult.redraw));
+    syncRows(before, rows.slice(0, at));
+    clear(consult, shown);
+    syncRows(after, rows.slice(at));
+    clear(tail, chatPreview(flow), workingRows(args, !!shown));
     const restoredTop = restore();
     box.update({
       scope: loading ? { kind: 'loading' } : scopeOf(current, target),

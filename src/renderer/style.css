@@ -788,6 +788,21 @@ ol {
   outline: none;
 }
 
+/* 一覧を開いても履歴の折り返しを計算し直さずに済むよう、同じ幅で残す。 */
+.detail.tickets-mode {
+  position: relative;
+}
+
+.conv[inert] {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+
+.conv-scroll > .conv-col > div {
+  display: contents;
+}
+
 .conv {
   position: relative;
   display: flex;

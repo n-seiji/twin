@@ -179,7 +179,10 @@ export function replyBox(
   };
   const dictation = createDictation({
     start: startMicrophone,
-    target: () => ({ connected: root.isConnected, key: draftId }),
+    target: () => ({
+      connected: root.isConnected && !root.closest('[inert]'),
+      key: draftId,
+    }),
     visible: () => !root.closest('[hidden]'),
     transcribe: (samples) => window.twin.transcribe(samples),
     // カーソルの位置に入れる（選んでいる文字は置き換える）。欄を触っていなければ末尾

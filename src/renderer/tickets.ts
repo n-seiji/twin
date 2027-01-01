@@ -641,6 +641,8 @@ export function mountTickets(
     pane = replacePane(pane);
     detailRoot.classList.remove('tickets-mode');
     detailRoot.classList.add('home-mode');
+    listRoot.remove();
+    home.root.inert = false;
     if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
     const queue = homeQueue();
     home.render(
@@ -678,7 +680,10 @@ export function mountTickets(
   flow.subscribe((change) => {
     if (change === 'tick') return;
     if (change === 'preview')
-      return updateChatPreview(detailRoot, flow.state().preview!);
+      return updateChatPreview(
+        view === 'home' ? home.root : listRoot,
+        flow.state().preview!,
+      );
     if (view === 'home') renderHome(change);
     else if (pane?.consult) {
       pane.consult.redraw();
@@ -780,7 +785,8 @@ export function mountTickets(
     if (!shown) {
       renderedId = undefined;
       pane = replacePane(pane);
-      clear(detailRoot, listRoot);
+      if (detailRoot.contains(home.root)) home.root.inert = true;
+      detailRoot.append(listRoot);
     }
     drawRows();
     if (selected !== renderedId || !selected) void renderPane();
