@@ -1,10 +1,15 @@
 import './style.css';
+import { errorText } from './dom';
 import { mountConfig } from './config';
 import { mountMcp } from './mcp';
 import { mountKindEditor } from './kind-editor';
 import { mountProcedure } from './procedure-view';
 import { mountTickets } from './tickets';
-import { readinessProblem } from './readiness';
+import {
+  activeAuthMode,
+  readinessProblem,
+  type OverviewResult,
+} from './readiness';
 import type {
   AuthMode,
   AuthSettingsView,
@@ -201,6 +206,7 @@ mountTickets(document.getElementById('tools') as HTMLElement, detail);
 const slot = (id: string) => document.getElementById(id) as HTMLElement;
 mountKindEditor(slot('kinds'));
 mountProcedure(slot('procedure'), slot('stopped'));
+let overview: OverviewResult | undefined;
 mountConfig(
   {
     delegation: slot('delegation'),
@@ -211,6 +217,10 @@ mountConfig(
     bar: slot('saveBar'),
   },
   document.getElementById('overview') as HTMLSpanElement,
+  (result) => {
+    overview = result;
+    refreshReadiness();
+  },
 );
 mountMcp(document.getElementById('mcp') as HTMLElement);
 
@@ -236,23 +246,35 @@ const authStatus = document.getElementById('authStatus') as HTMLSpanElement;
 const runButton = document.getElementById('run') as HTMLButtonElement;
 const list = document.getElementById('checks') as HTMLUListElement;
 
+let savedMode: AuthMode | undefined;
+let loggedIn: boolean | undefined;
+function renderAuthBadges(): void {
+  // ログイン状態を読むまでは出さない（ログイン済みでも、一瞬「未使用」と出てしまう）
+  if (!savedMode || loggedIn === undefined) return;
+  const active = activeAuthMode(savedMode, loggedIn);
+  for (const badge of form.querySelectorAll<HTMLElement>('[data-badge]')) {
+    const inUse = badge.dataset.badge === active;
+    badge.textContent = inUse ? '使用中' : '未使用';
+    badge.classList.toggle('in-use', inUse);
+  }
+}
+
 function renderAuth(view: AuthSettingsView): void {
   for (const radio of form.querySelectorAll<HTMLInputElement>(
     'input[name=mode]',
   )) {
     radio.checked = radio.value === view.mode;
   }
-  for (const badge of form.querySelectorAll<HTMLElement>('[data-badge]')) {
-    const inUse = badge.dataset.badge === view.mode;
-    badge.textContent = inUse ? '使用中' : '未使用';
-    badge.classList.toggle('in-use', inUse);
-  }
+  savedMode = view.mode;
+  renderAuthBadges();
   apiKeyInput.placeholder = view.hasApiKey
     ? 'API キー（保存済み。変更するときだけ入力）'
     : 'sk-ant-…';
-  authStatus.textContent = view.encryptionAvailable
-    ? 'キーチェーンで暗号化して保存します'
-    : 'この環境では暗号化が使えないため、API キーは保存できません';
+  authStatus.textContent =
+    view.warning ??
+    (view.encryptionAvailable
+      ? 'キーチェーンで暗号化して保存します'
+      : 'この環境では暗号化が使えないため、API キーは保存できません');
 }
 
 form.addEventListener('submit', (event) => {
@@ -267,10 +289,10 @@ form.addEventListener('submit', (event) => {
     .then((view) => {
       apiKeyInput.value = '';
       renderAuth(view);
-      authStatus.textContent = '保存しました';
+      authStatus.textContent = '保存しました。' + (view.warning ?? '');
     })
     .catch((error: unknown) => {
-      authStatus.textContent = `保存できませんでした: ${String(error)}`;
+      authStatus.textContent = errorText(error);
     });
 });
 
@@ -290,6 +312,8 @@ function describeLogin(status: ClaudeLoginStatus): string {
 }
 
 function renderLogin(status: ClaudeLoginStatus): void {
+  loggedIn = status.loggedIn;
+  renderAuthBadges();
   loginStatusText.textContent = describeLogin(status);
   loginStatusText.className = status.loggedIn ? 'ok-text' : 'muted';
   loginButton.textContent = status.loggedIn
@@ -404,7 +428,19 @@ for (const check of CHECKS)
     summary: '「確認を実行」を押してください',
   });
 
-window.twin.onCheckUpdate(renderCheck);
+let checks: CheckResult[] = [];
+function refreshReadiness(): void {
+  if (overview === undefined) return;
+  readinessText.textContent = readinessProblem(checks, overview) ?? '';
+  readiness.hidden = !readinessText.textContent || !settings.hidden;
+}
+window.twin.onCheckUpdate((result) => {
+  renderCheck(result);
+  if (result.id !== 'tools' || !['ok', 'warn', 'fail'].includes(result.status))
+    return;
+  checks = [result];
+  refreshReadiness();
+});
 
 runButton.addEventListener('click', () => {
   runButton.disabled = true;
@@ -413,25 +449,17 @@ runButton.addEventListener('click', () => {
   });
 });
 
-void window.twin.getAuthSettings().then(renderAuth);
+void window.twin
+  .getAuthSettings()
+  .then(renderAuth)
+  .catch((error: unknown) => {
+    authStatus.textContent = errorText(error);
+  });
 void window.twin.getLoginStatus().then(renderLogin);
 
 // ---- 初回の準備 ----
 // 起動したら、お金のかからない確認（tools と entire）だけを自動で行い、足りないものがあれば一言で知らせる。
 // agent の確認は費用がかかり、browser の確認はプレビューを表に出すので、ここでは行わない
-let startupChecks: CheckResult[] = [];
-function refreshReadiness(): void {
-  void window.twin
-    .overview()
-    .then((o) => {
-      readinessText.textContent = readinessProblem(startupChecks, o) ?? '';
-      readiness.hidden = !readinessText.textContent || !settings.hidden;
-    })
-    .catch(() => {});
-}
-void window.twin
-  .runChecks(['tools', 'entire'])
-  .then((results) => (startupChecks = results))
-  .catch(() => {})
-  .finally(refreshReadiness);
-window.addEventListener('twin:config', refreshReadiness);
+void window.twin.runChecks(['tools', 'entire']).catch((error: unknown) => {
+  console.error('ツールの確認に失敗しました', error);
+});
