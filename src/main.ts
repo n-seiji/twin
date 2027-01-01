@@ -328,7 +328,7 @@ ipcMain.handle('twin:submitLoginCode', (_event, code: string) =>
 );
 ipcMain.handle('twin:cancelLogin', () => sendToCore({ type: 'loginCancel' }));
 ipcMain.handle('twin:logout', () => requestLoginStatus('logout'));
-ipcMain.handle('twin:overview', () => rpc('overview'));
+ipcMain.handle('twin:overview', (_, mode?: 'cached') => rpc('overview', mode));
 ipcMain.handle('twin:repoRoutes', () => rpc('repoRoutes'));
 ipcMain.handle('twin:definitions', () => rpc('definitions'));
 ipcMain.handle(

@@ -255,6 +255,25 @@ describe('I-2: GitHub に書かれた「マージする」では、エージェ�
       expect(calls).toHaveLength(0);
     });
 
+    it('投稿済みの表示の印だけで、新しい返答をマージの承認にしない', async () => {
+      const g = await askedOnce();
+      const consultationCommentId = g.comments.at(-1)!.id;
+      env.home.appendJsonl('state/answers.jsonl', {
+        ...PENDING,
+        consultationCommentId,
+        at: at(g),
+        requireCommentId: true,
+      });
+      env.home.appendJsonl('state/answer-marks.jsonl', {
+        ticket: PENDING.ticket,
+        consultationCommentId,
+        kind: 'posted',
+      });
+      g.reply('1. マージする');
+      expect(await run(g.gh)).toBe('escalated');
+      expect(g.merges).toHaveLength(0);
+    });
+
     it('途中の記録が完了済み（別のコメントで記録された）なら、同じ文面の別の返信は読まない', async () => {
       const g = await askedOnce();
       const consult = g.comments.at(-1)!;

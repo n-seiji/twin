@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { escalationComment } from '../src/core/prompts';
 import type { RunEvent } from '../src/shared/types';
 import {
@@ -10,6 +10,11 @@ import {
 } from './helpers';
 import { labelsOf as labels, landingEnv, lastBody } from './landing-env';
 
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: () => {
+    throw new Error('本物のモデルは禁止');
+  },
+}));
 const env = landingEnv();
 const { setAutonomy, run, atLanding } = env;
 const stop = () => scriptedAgent([() => ({ ok: false, error: 'stop' })]).agent;
@@ -238,28 +243,31 @@ describe('M-1: マージ済みの PR を、分身のマージとして記録す�
     expect(labels(g)).toContain('twin:done');
   });
 
-  it('確認のコミットに、アプリの答えの記録があれば印を書く', async () => {
-    setAutonomy('supervised');
-    const g = atLanding(approveNeedsHuman, HEAD_SHA, false);
-    const pull = g.openPull();
-    env.home.appendJsonl('state/consultations.jsonl', {
-      ticket: 'me/app#1',
-      commentId: 40,
-      reason: 'merge',
-      head: HEAD_SHA,
-    });
-    env.home.appendJsonl('state/answers.jsonl', {
-      ticket: 'me/app#1',
-      commentId: 41,
-      consultationCommentId: 40,
-    });
-    pull.merged = true;
-    pull.state = 'closed';
-    pull.draft = false;
-    g.issue.state = 'closed';
-    expect(await run(g.gh)).toBe('done');
-    expect(markers(g)).toHaveLength(1);
-  });
+  it.each([true, false])(
+    '確認のコミットに投稿済みの答えがある場合だけ印を書く（投稿済み %s）',
+    async (posted) => {
+      setAutonomy('supervised');
+      const g = atLanding(approveNeedsHuman, HEAD_SHA, false);
+      const pull = g.openPull();
+      env.home.appendJsonl('state/consultations.jsonl', {
+        ticket: 'me/app#1',
+        commentId: 40,
+        reason: 'merge',
+        head: HEAD_SHA,
+      });
+      env.home.appendJsonl('state/answers.jsonl', {
+        ticket: 'me/app#1',
+        ...(posted ? { commentId: 41 } : {}),
+        consultationCommentId: 40,
+      });
+      pull.merged = true;
+      pull.state = 'closed';
+      pull.draft = false;
+      g.issue.state = 'closed';
+      expect(await run(g.gh)).toBe('done');
+      expect(markers(g)).toHaveLength(posted ? 1 : 0);
+    },
+  );
 });
 
 describe('I-3: ready にした直後の CI の取りこぼし', () => {
