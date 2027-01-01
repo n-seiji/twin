@@ -1,9 +1,9 @@
-import fs from 'node:fs';
+import { replaceFile, saveFile } from './atomic-file';
 import { CHAT_TURN_MAX_CHARS, type ChatMessage } from '../shared/chat';
 import type { ChatProposal } from '../shared/route-change';
 import { KIND_ID } from '../shared/definitions';
 import { STAGE_LABEL } from '../shared/types';
-import type { TwinHome } from './home';
+import { parseJsonl, type TwinHome } from './home';
 import { redact } from './redact';
 
 /**
@@ -51,9 +51,8 @@ const isMessage = (m: unknown): m is ChatMessage => {
 };
 
 /** 保存した行を読む。カードの形が壊れていれば、カードだけ捨てて、文は残す */
-const readAll = (home: TwinHome): ChatMessage[] =>
-  home
-    .readJsonl<unknown>(FILE)
+const messagesFrom = (text: string): ChatMessage[] =>
+  parseJsonl<unknown>(text)
     .filter(isMessage)
     .map((m) => {
       const { proposal, ...rest } = m;
@@ -74,35 +73,49 @@ const serialize = (m: ChatMessage): ChatMessage => ({
     : {}),
 });
 
-const writeAll = (home: TwinHome, messages: ChatMessage[]): void => {
-  const tmp = home.file(`${FILE}.tmp`);
-  fs.writeFileSync(
-    tmp,
-    messages.map((m) => JSON.stringify(m)).join('\n') + '\n',
-    {
-      mode: 0o600,
-    },
+const writeAll = (
+  home: TwinHome,
+  messages: ChatMessage[],
+  before = '',
+): void => {
+  replaceFile(
+    home.file(FILE),
+    before +
+      (before && !before.endsWith('\n') ? '\n' : '') +
+      messages.map((m) => JSON.stringify(m)).join('\n') +
+      '\n',
+    { create: true },
   );
-  fs.renameSync(tmp, home.file(FILE));
 };
 
 export function loadChat(
   home: TwinHome,
   limit: number = CHAT_LOAD_MESSAGES,
 ): ChatMessage[] {
-  return readAll(home).slice(-limit);
+  return messagesFrom(home.readRecords(FILE, false)).slice(-limit);
 }
 
 export function appendChat(home: TwinHome, messages: ChatMessage[]): void {
-  for (const m of messages) home.appendJsonl(FILE, serialize(m));
-  const all = readAll(home);
-  if (all.length <= CHAT_MAX_STORED) return;
-  const keep = all.length - Math.floor(CHAT_MAX_STORED / 2);
-  writeAll(
-    home,
-    all
-      .filter((m, i) => i >= keep || m.proposal?.status === 'pending')
-      .map(serialize),
+  const before = home.readRecords(
+    FILE,
+    true,
+    '今回の質問と回答を保存できませんでした。',
+  );
+  saveFile(
+    '今回の質問と回答',
+    () => {
+      const added = messages.map(serialize);
+      const all = [...messagesFrom(before), ...added];
+      if (all.length <= CHAT_MAX_STORED) return writeAll(home, added, before);
+      const keep = all.length - Math.floor(CHAT_MAX_STORED / 2);
+      writeAll(
+        home,
+        all
+          .filter((m, i) => i >= keep || m.proposal?.status === 'pending')
+          .map(serialize),
+      );
+    },
+    { file: home.file(FILE), impact: '' },
   );
 }
 
@@ -111,7 +124,9 @@ export function findProposal(
   home: TwinHome,
   id: string,
 ): ChatProposal | undefined {
-  return readAll(home).find((m) => m.proposal?.id === id)?.proposal;
+  return messagesFrom(home.readRecords(FILE, true)).find(
+    (m) => m.proposal?.id === id,
+  )?.proposal;
 }
 
 /** カードの状態を書き換える（会話の文は変えない）。見つからなければ投げる */
@@ -121,7 +136,7 @@ export function updateProposal(
   patch: Pick<ChatProposal, 'status'> &
     Partial<Pick<ChatProposal, 'commitUrl' | 'reason'>>,
 ): ChatProposal {
-  const all = readAll(home);
+  const all = messagesFrom(home.readRecords(FILE, true));
   let updated: ChatProposal | undefined;
   const next = all.map((m) => {
     if (m.proposal?.id !== id) return m;
@@ -130,6 +145,10 @@ export function updateProposal(
     return { ...m, proposal: updated };
   });
   if (!updated) throw new Error('この提案は会話に残っていません');
-  writeAll(home, next.map(serialize));
+  saveFile(
+    '手順の変更カードの状態',
+    () => writeAll(home, next.map(serialize)),
+    { file: home.file(FILE), impact: '保存済みのカードは変更されていません。' },
+  );
   return updated;
 }
