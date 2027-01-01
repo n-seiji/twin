@@ -37,13 +37,25 @@ interface Entry {
   retryAt?: number;
 }
 
+const sameVersion = (a: Ticket, b?: Ticket) =>
+  a.id === b?.id &&
+  a.updatedAt === b.updatedAt &&
+  a.answeredConsultation === b.answeredConsultation;
+
+export function shouldRefreshPane(
+  listed: Ticket,
+  shown: Ticket,
+  failed: Ticket | undefined,
+  manual: boolean,
+) {
+  return (
+    listed.id === shown.id &&
+    (manual || (!sameVersion(listed, shown) && !sameVersion(listed, failed)))
+  );
+}
+
 function matching(t: Ticket, d?: TicketDetail) {
-  if (
-    d?.ticket.id !== t.id ||
-    d.ticket.updatedAt !== t.updatedAt ||
-    d.ticket.answeredConsultation !== t.answeredConsultation
-  )
-    return undefined;
+  if (!d || !sameVersion(t, d.ticket)) return undefined;
   return { ...d, ticket: withLatestPriority(d.ticket, t.priority) };
 }
 
@@ -128,4 +140,61 @@ export function createTicketDetails(read: TwinApi['getTicket']) {
 
 export function sameDetail(a: TicketDetail, b: TicketDetail): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// 一覧が面の読み取りに相乗りするのは、実際に取得している間だけ。
+export function createPaneRefresh(loadDetails: (paneId?: string) => void) {
+  let reading: { id: string; forList: boolean } | undefined;
+  let hidden: string | undefined;
+  let composing: Pick<Node, 'isConnected'> | undefined;
+  let pending: (() => void) | undefined;
+  const drawWhenReady = () => {
+    if (composing?.isConnected) return;
+    composing = undefined;
+    const draw = pending;
+    pending = undefined;
+    draw?.();
+  };
+  const loadList = () => {
+    if (reading) reading.forList = true;
+    loadDetails(reading?.id);
+  };
+  return {
+    loadList,
+    reading: () => reading !== undefined,
+    async read(id: string, fetch: () => Promise<void>) {
+      hidden = undefined;
+      const current = { id, forList: false };
+      reading = current;
+      try {
+        await fetch();
+      } finally {
+        if (reading === current) reading = undefined;
+        // 失敗・見送り・版違いで相談が足りない場合は一覧で補う。
+        if (current.forList) loadList();
+      }
+    },
+    deferHidden(id: string, visible: boolean) {
+      if (!visible) hidden = id;
+      return !visible;
+    },
+    resume(id: string | undefined) {
+      const resume = hidden !== undefined && hidden === id;
+      hidden = undefined;
+      return resume;
+    },
+    compositionStart(input: Pick<Node, 'isConnected'>) {
+      composing = input;
+    },
+    compositionEnd() {
+      composing = undefined;
+      // 確定の input が届くまで、入力欄を DOM から外さない。
+      setTimeout(drawWhenReady, 0);
+    },
+    show(draw: () => void) {
+      // 変換中の欄が外れると compositionend が来ない。次に開く面まで待たせない。
+      pending = draw;
+      drawWhenReady();
+    },
+  };
 }

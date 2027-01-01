@@ -1,6 +1,8 @@
 import { afterEach, vi, describe, expect, it } from 'vitest';
 import {
+  createPaneRefresh,
   createTicketDetails,
+  shouldRefreshPane,
   sameDetail,
   withLatestPriority,
   paneScroll,
@@ -237,5 +239,94 @@ describe('行で止まったときの先読み', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(read).toHaveBeenCalledTimes(1);
     expect(await cache.load(row.id)).toEqual(result);
+  });
+});
+
+describe('一覧を読んだ後の面', () => {
+  const next = { ...t, updatedAt: 'next' };
+  it('同じ版は手動の時だけ。優先度の保存でも読み直さない', () => {
+    expect(shouldRefreshPane(t, t, undefined, false)).toBe(false);
+    expect(
+      shouldRefreshPane(
+        {
+          ...t,
+          priority: {
+            urgent: true,
+            important: true,
+            at: '',
+            reason: '',
+            by: 'owner',
+          },
+        },
+        t,
+        undefined,
+        false,
+      ),
+    ).toBe(false);
+    expect(shouldRefreshPane(t, t, undefined, true)).toBe(true);
+  });
+  it('更新日時と返答済みの確認を比べ、開いていない面には使わない', () => {
+    expect(shouldRefreshPane(next, t, undefined, false)).toBe(true);
+    expect(
+      shouldRefreshPane(
+        { ...t, answeredConsultation: 42 },
+        t,
+        undefined,
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      shouldRefreshPane(next, { ...t, id: 'other' }, undefined, true),
+    ).toBe(false);
+  });
+  it('失敗した版は手動か次の変更で再試行する', () => {
+    expect(shouldRefreshPane(next, t, next, false)).toBe(false);
+    expect(shouldRefreshPane(next, t, next, true)).toBe(true);
+    expect(
+      shouldRefreshPane({ ...next, updatedAt: 'later' }, t, next, false),
+    ).toBe(true);
+  });
+});
+
+describe('一覧と面の読み取り', () => {
+  it('PR 表示中と相談を忘れた後も、面が読まないなら一覧で読む', () => {
+    const load = vi.fn();
+    const pane = createPaneRefresh(load);
+    pane.loadList();
+    expect(load).toHaveBeenCalledWith(undefined);
+    expect(pane.deferHidden(t.id, false)).toBe(true);
+    pane.loadList();
+    expect(load.mock.calls).toEqual([[undefined], [undefined]]);
+  });
+  it('隠れている間の実行停止を同じ版でも復帰時に一度反映する', () => {
+    const pane = createPaneRefresh(vi.fn());
+    pane.deferHidden(t.id, false);
+    expect(pane.resume(t.id)).toBe(true);
+    expect(pane.resume(t.id)).toBe(false);
+  });
+  it('面の読み取り中だけ一覧で同じ課題を省き、失敗しても一覧に戻す', async () => {
+    const load = vi.fn();
+    const pane = createPaneRefresh(load);
+    const read = pane.read(t.id, async () => {
+      throw Error('失敗');
+    });
+    pane.loadList();
+    await expect(read).rejects.toThrow('失敗');
+    expect(load.mock.calls).toEqual([[t.id], [undefined]]);
+  });
+  it('読み取り中に変換が始まっても確定後に最新の面を描く', async () => {
+    const pane = createPaneRefresh(vi.fn());
+    const show = vi.fn();
+    const read = pane.read(t.id, async () => {
+      await Promise.resolve();
+      pane.show(() => show('旧'));
+      pane.show(() => show('新'));
+    });
+    pane.compositionStart({ isConnected: true });
+    await read;
+    expect(show).not.toHaveBeenCalled();
+    pane.compositionEnd();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(show.mock.calls).toEqual([['新']]);
   });
 });

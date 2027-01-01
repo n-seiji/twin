@@ -316,9 +316,12 @@ export class TwinService implements CoreRpc {
         )
           continue;
         this.restarted.add(mark);
+        let reserved: RunEntry | undefined;
         await this.prepareRun(ref, auth, (entry) => {
           entry.consultation = consultation;
+          reserved = entry;
         });
+        if (this.runs.get(key) !== reserved) continue;
         this.reportRecovery(
           key,
           '本人の返答が実行に渡っていないので、自動で続きを始めます',
@@ -697,7 +700,7 @@ export class TwinService implements CoreRpc {
     this.pump();
   }
 
-  /** 空きの数だけ、順番待ちの先頭から始める。名簿が変わるたびに画面へ知らせる */
+  /** 空きの数だけ、順番待ちの先頭から始める。後続がなくても、枠を返した結果を一度だけ知らせる */
   private pump(): void {
     let running = [...this.runs.values()].filter(
       (e) => e.phase === 'running',
@@ -706,8 +709,8 @@ export class TwinService implements CoreRpc {
       if (running >= MAX_PARALLEL_RUNS) break;
       if (entry.phase !== 'queued') continue;
       entry.phase = 'running';
-      running++;
       entry.start?.();
+      running++;
     }
     this.notifyRuns();
   }
@@ -724,6 +727,34 @@ export class TwinService implements CoreRpc {
   /** 終わった結果を残す */
   private finish(key: string, status: RunStatus): void {
     this.last = { ...this.last, [key]: status };
+  }
+
+  private recordRunError(id: string, error: unknown): void {
+    const event: RunEvent = {
+      ticket: id,
+      kind: 'error',
+      text: redact(error instanceof Error ? error.message : String(error)),
+      at: new Date().toISOString(),
+    };
+    // 画面に知らせられない、空き容量不足でログに書けない、のどちらでも、もう片方には残し、実行の枠は返す。
+    for (const record of [
+      () => this.hooks.onRunEvent(event),
+      () =>
+        this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+          ticket: id,
+          event: 'error',
+          text: event.text,
+          at: event.at,
+        }),
+    ])
+      try {
+        record();
+      } catch (cause) {
+        console.error(
+          '[twin] 実行の失敗を記録に残せませんでした',
+          redact(String(cause)),
+        );
+      }
   }
 
   private async execute(
@@ -761,23 +792,7 @@ export class TwinService implements CoreRpc {
           error instanceof SandboxAbortedError)
       )
         return;
-      try {
-        const event: RunEvent = {
-          ticket: id,
-          kind: 'error',
-          text: redact(error instanceof Error ? error.message : String(error)),
-          at: new Date().toISOString(),
-        };
-        this.hooks.onRunEvent(event);
-        this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
-          ticket: id,
-          event: 'error',
-          text: event.text,
-          at: event.at,
-        });
-      } catch {
-        // 失敗を記録できなくても、元の終了結果を保つ
-      }
+      this.recordRunError(id, error);
     }
   }
 

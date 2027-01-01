@@ -59,7 +59,8 @@ export interface ConsultLoader {
   errorOf(t: Ticket): string | undefined;
   accept(d: TicketDetail): void;
   forget(t: Ticket): void;
-  loadDetails(): void;
+  /** 右の面が読む課題は accept で受け取る */
+  loadDetails(paneId?: string): void;
 }
 
 function askFor(d: ConsultDetail): QueueEntry['ask'] {
@@ -91,9 +92,13 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
 
   // 更新日時が変わって読み直しているあいだは、前の相談のまま組分けする（読み終わるまで行が別の組へ跳ばないように）
   const askOf = (t: Ticket): TicketAsk | undefined => asks.get(t.id);
+  // 一覧より先に面で新しい版を読んだ場合も、その相談を使う。
+  const newer = (a: string, b: string) => Date.parse(a) > Date.parse(b);
   const detailOf = (t: Ticket): ConsultDetail | undefined => {
     const d = details.get(t.id);
-    return d?.updatedAt === t.updatedAt ? d : undefined;
+    return d && (d.updatedAt === t.updatedAt || newer(d.updatedAt, t.updatedAt))
+      ? d
+      : undefined;
   };
 
   let initial = true;
@@ -179,7 +184,14 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
     const escalation = currentEscalation(d.comments);
     if (!escalation) {
       details.delete(t.id);
-      return false;
+      const message = '相談のコメントがありません';
+      console.error(`[twin] 相談の中身を読めませんでした: ${t.id}`, message);
+      detailFailures.set(t.id, {
+        updatedAt: t.updatedAt,
+        at: Date.now(),
+        message,
+      });
+      return;
     }
     detailFailures.delete(t.id);
     deps.loaded(t, escalation);
@@ -192,7 +204,6 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
       operations: d.operations,
       canOpenPullRequest: d.canOpenPullRequest,
     });
-    return true;
   };
 
   const read = (t: Ticket): Promise<void> =>
@@ -204,7 +215,7 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
       })
       .then((d) => {
         if (detailsLoading.get(t.id) !== t) return;
-        if (!save(t, d)) throw new Error('相談のコメントがありません');
+        save(t, d);
         deps.changed();
       })
       // 読めなくても、その相談は中身なしで 1 件ずつ出る（まとめない）。理由はカードに出し、ログにも残す
@@ -247,6 +258,19 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
     lastDetailOf: (t) => details.get(t.id),
     errorOf: (t) => failureOf(t)?.message,
     accept(d) {
+      const { id, updatedAt } = d.ticket;
+      const loading = detailsLoading.get(id);
+      const listed = deps.tickets().find((t) => t.id === id);
+
+      if (
+        [listed, loading, details.get(id), detailFailures.get(id)].some(
+          (t) => t && newer(t.updatedAt, updatedAt),
+        )
+      )
+        return;
+      // 同じ版の取得は継続する。古い版の応答だけが後から上書きしないようにする。
+      if (loading && newer(updatedAt, loading.updatedAt))
+        detailsLoading.delete(id);
       save(d.ticket, d);
     },
     forget(t) {
@@ -254,11 +278,12 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
       mergeHints.delete(t.id);
       detailFailures.delete(t.id);
     },
-    loadDetails() {
+    loadDetails(paneId) {
       for (const t of deps.tickets()) {
         const failed = failureOf(t);
         if (
           // 答え済みに見えるチケットも読む。別の場所で出た新しい相談かどうかは、コメントを読まないと分からない
+          t.id === paneId ||
           !needsOwner(t, deps.runState()) ||
           detailOf(t) ||
           detailsLoading.get(t.id)?.updatedAt === t.updatedAt ||
