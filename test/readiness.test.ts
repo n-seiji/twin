@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readinessProblem } from '../src/renderer/readiness';
+import { activeAuthMode, readinessProblem } from '../src/renderer/readiness';
 import type { CheckResult, Overview } from '../src/shared/types';
 
 const overview = (over: Partial<Overview> = {}): Overview => ({
@@ -48,6 +48,32 @@ describe('readinessProblem', () => {
     ).toContain('gh');
   });
 
+  it('設定を読めないときは追加を求めず、空のときだけ追加先を示す', () => {
+    expect(readinessProblem([], null)).toContain('設定を確認できませんでした');
+    expect(
+      readinessProblem(
+        [],
+        overview({ config: { repos: [] } as unknown as Overview['config'] }),
+      ),
+    ).toContain('「手順と任せ方」の「扱うリポジトリ」');
+  });
+
+  it('認証が必要なときだけログインを促し、確認できないときは再読み込みを案内する', () => {
+    expect(
+      readinessProblem(
+        [],
+        overview({ viewer: undefined, viewerError: 'login' }),
+      ),
+    ).toContain('gh auth login');
+    const failed = readinessProblem(
+      [],
+      overview({ viewer: undefined, viewerError: 'unknown' }),
+    );
+    expect(failed).toContain('確認できませんでした');
+    expect(failed).not.toContain('gh auth login');
+    expect(failed).toContain('GitHub から読み直す');
+  });
+
   it('確認がまだ返っていなくても、リポジトリと gh は見る。Entire の注意だけでは出さない', () => {
     expect(readinessProblem([], overview({ viewer: undefined }))).toContain(
       'gh',
@@ -69,5 +95,17 @@ describe('readinessProblem', () => {
       }),
     )!;
     expect(msg.split('。').filter(Boolean)).toHaveLength(1);
+  });
+});
+
+describe('ログイン画面の「使用中」', () => {
+  it('サブスクリプションはログイン済みのときだけ使える', () => {
+    expect(activeAuthMode('subscription', false)).toBeUndefined();
+    expect(activeAuthMode('subscription', true)).toBe('subscription');
+  });
+
+  it('API キーを選んだときは Claude のログイン状態に左右されない', () => {
+    expect(activeAuthMode('apiKey', false)).toBe('apiKey');
+    expect(activeAuthMode('apiKey', true)).toBe('apiKey');
   });
 });

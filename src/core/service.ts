@@ -45,6 +45,8 @@ import { TicketRoutes } from './ticket-routes';
 import type { TicketPriority } from '../shared/priority';
 import {
   attachAnswered,
+  lastAnswerStart,
+  recordPosted,
   recordStarted,
   recordStopped,
   startedForAnswer,
@@ -63,7 +65,7 @@ import { TypedReplyStore, type TypedReply } from './typed-replies';
 import type { runAgent } from './agent';
 import { buildAgentEnv } from './env';
 import { addMcp, listMcp, removeMcp } from './mcp';
-import { normalizeConfig, type TwinHome } from './home';
+import { ConfigError, type TwinHome } from './home';
 import {
   lastTrustedEscalation,
   type AnswerRecord,
@@ -77,6 +79,7 @@ import {
   recordedOperationsFor,
   readGrants,
   trustedDenial,
+  sha256Hex,
   type DenialRecord,
 } from './grants';
 import { mintAgentToken } from './agent-identity';
@@ -100,7 +103,7 @@ import {
   storedTicketSummary,
 } from './ticket-stored';
 import { computeTicketDiff } from './ticket-diff';
-import { Tracker, ghCli } from './tracker';
+import { Tracker, ghCli, ghNeedsLogin } from './tracker';
 import { execTool, Workspaces } from './workspace';
 
 /** 同時に動かすチケットの数。ほかは順番を待つ（Claude の利用枠と CPU・メモリが、これ以上は見合わない） */
@@ -130,9 +133,13 @@ export class TwinService implements CoreRpc {
   private last: RunState['last'] = {};
   /** アプリを開いてから、自動で始め直した「チケット@相談」。同じ相談を、死に続ける実行のために毎回始め直さない */
   private readonly restarted = new Set<string>();
+  private readonly postedWithoutStart = new Map<
+    string,
+    { consultation: number; digest: string }
+  >();
+  private readonly blockedRestarts = new Set<string>();
   /** 同じ repo の共有クローンへの git 操作と、マージを、チケットをまたいで 1 つずつにする */
   private readonly locks = new KeyedLock();
-  private viewerLogin?: string;
   /** 読むだけのモデル呼び出し（分身に聞く、返答の振り分け）を、同時に 1 つにする */
   private readonly modelLock = new ModelLock();
   /** 打った文の振り分けが決めた、送れる返答（画面には id だけを返す） */
@@ -198,20 +205,31 @@ export class TwinService implements CoreRpc {
     });
   }
 
-  async overview(): Promise<Overview> {
-    if (!this.viewerLogin)
-      this.viewerLogin = await this.tracker.viewer().catch(() => undefined);
-    return {
+  async overview(mode?: 'cached'): Promise<Overview> {
+    const local = {
       config: this.home.loadConfig(),
       home: this.home.dir,
       spentThisMonthUsd: monthSpend(this.home),
-      viewer: this.viewerLogin,
     };
+    const viewer = this.tracker.cachedViewer;
+    if (viewer) return { ...local, viewer };
+    if (mode === 'cached') return { ...local, viewerPending: true };
+    try {
+      return { ...local, viewer: await this.tracker.viewer() };
+    } catch (error) {
+      const viewerError = ghNeedsLogin(error) ? 'login' : 'unknown';
+      if (viewerError === 'unknown')
+        console.error(
+          'GitHub の本人確認に失敗しました',
+          redact(error instanceof Error ? error.message : String(error)),
+        );
+      return { ...local, viewerError };
+    }
   }
 
   async saveConfig(config: TwinConfig): Promise<Overview> {
-    this.home.saveConfig(normalizeConfig(config));
-    return this.overview();
+    this.home.saveConfig(config);
+    return this.overview('cached');
   }
 
   /** 手順の画面用。「分身に聞く」の材料と同じ読み方。読めない repo があっても、ほかは読む */
@@ -251,6 +269,7 @@ export class TwinService implements CoreRpc {
           defaults.base_branch,
         ),
       ),
+      this.postedWithoutStart,
     );
     if (auth)
       void this.priorityBackfill.run(
@@ -258,7 +277,7 @@ export class TwinService implements CoreRpc {
         this.definitionsStore.state().definitions.priority,
         auth,
       );
-    if (auth) this.restartLostRuns(tickets, auth);
+    if (auth) await this.restartLostRuns(tickets, auth);
     return tickets;
   }
 
@@ -270,7 +289,10 @@ export class TwinService implements CoreRpc {
    * 閉じたチケットと完了の駅のチケット（画面に出ない）、このアプリを開いてからもう 1 回始め直した相談（死に続ける実行を 60 秒ごとに始めない）も始めない。
    * 一覧を返すことを優先し、失敗は記録に残すだけで投げない
    */
-  private restartLostRuns(tickets: Ticket[], auth: AuthCredentials): void {
+  private async restartLostRuns(
+    tickets: Ticket[],
+    auth: AuthCredentials,
+  ): Promise<void> {
     for (const t of tickets) {
       const consultation = t.answeredConsultation;
       if (
@@ -286,20 +308,22 @@ export class TwinService implements CoreRpc {
         this.assertRepo(ref.repo);
         const key = ticketId(ref);
         if (
+          this.blockedRestarts.has(key) ||
           this.runs.has(key) ||
           !startedForAnswer(this.home, key, consultation)
         )
           continue;
         this.restarted.add(mark);
-        const entry = this.reserve(key);
-        entry.consultation = consultation;
-        this.launch(ref, key, entry, auth);
-        this.logInfo(
+        await this.prepareRun(ref, auth, (entry) => {
+          entry.consultation = consultation;
+        });
+        this.reportRecovery(
           key,
           '本人の返答が実行に渡っていないので、自動で続きを始めます',
         );
       } catch (error) {
-        this.logInfo(
+        if (error instanceof ConfigError) throw error;
+        this.reportRecovery(
           t.id,
           `本人の返答のあとの実行を始め直せません: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -323,6 +347,7 @@ export class TwinService implements CoreRpc {
             attachAnswered(
               this.home,
               attachPriorities(this.home, [t as Ticket]),
+              this.postedWithoutStart,
             )[0] as Ticket,
         ),
       this.tracker.getComments(ref),
@@ -396,25 +421,11 @@ export class TwinService implements CoreRpc {
   ): Promise<RunState> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    const key = ticketId(ref);
-    const entry = this.reserve(key);
-    let answer: { text: string; consultationId: number };
-    try {
-      answer = await this.openPullRequest(id, ref, auth);
-    } catch (error) {
-      this.release(key, entry);
-      throw error;
-    }
-    // PR は作ってしまったが、止められたあとに返答は書かず、実行も始めない
-    if (entry.abort.signal.aborted) return this.cancelPreparing(key, entry);
-    return this.answer(
-      ref,
-      key,
-      entry,
-      answer.text,
-      auth,
-      answer.consultationId,
-    );
+    return this.prepareRun(ref, auth, async (entry, key) => {
+      const answer = await this.openPullRequest(id, ref, auth);
+      if (entry.abort.signal.aborted) return;
+      await this.answer(ref, key, entry, answer.text, answer.consultationId);
+    });
   }
 
   /** 枠を持ったまま、条件を確かめて PR を作る。作れたら、本人の返答として書く文と、答える相談の id を返す */
@@ -624,53 +635,50 @@ export class TwinService implements CoreRpc {
   async runTicket(id: string, auth: AuthCredentials): Promise<RunState> {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    const key = ticketId(ref);
-    const entry = this.reserve(key);
-    // 手で始めたものは、相談の id を持たせない。自動の始め直しの証拠にしない（startedForAnswer）
-    recordStarted(this.home, key);
-    return this.launch(ref, key, entry, auth);
+    return this.prepareRun(ref, auth, (_, key) => {
+      recordStarted(this.home, key);
+      this.blockedRestarts.delete(key);
+    });
   }
 
-  /** このチケットの枠を取る。同じチケットがもう動いている、または順番を待っているなら断る */
-  private reserve(key: string): RunEntry {
-    if (this.runs.has(key))
-      throw new Error(`${key} はすでに実行中か、順番を待っています`);
+  private async prepareRun(
+    ref: TicketRef,
+    auth: AuthCredentials,
+    prepare: (entry: RunEntry, key: string) => void | Promise<void>,
+  ): Promise<RunState> {
+    const key = ticketId(ref);
+    this.assertNotActive(key);
     const entry: RunEntry = {
       abort: new AbortController(),
       phase: 'preparing',
     };
     this.runs.set(key, entry);
-    return entry;
+    try {
+      const pending = prepare(entry, key);
+      if (pending) await pending;
+      if (entry.abort.signal.aborted) {
+        this.finish(key, 'canceled');
+      } else {
+        entry.start = () => {
+          void this.execute(ref, key, entry, auth).finally(() =>
+            this.release(key, entry),
+          );
+        };
+        entry.phase = 'queued';
+        this.runs.delete(key);
+        this.runs.set(key, entry);
+        this.pump();
+      }
+    } finally {
+      if (entry.phase === 'preparing') this.release(key, entry);
+    }
+    return this.state();
   }
 
-  /** 枠を返す。止められて名簿から外れたあとの枠は、触らない */
   private release(key: string, entry: RunEntry): void {
     if (this.runs.get(key) !== entry) return;
     this.runs.delete(key);
     this.pump();
-  }
-
-  /** 準備の途中で止められたものを、始めずに枠を返して終える（止める側は枠を外さない。準備の非同期処理がまだ続いているため） */
-  private cancelPreparing(key: string, entry: RunEntry): RunState {
-    this.last = { ...this.last, [key]: 'canceled' };
-    this.release(key, entry);
-    return this.state();
-  }
-
-  /** 実行を始められる状態にして、空きがあればすぐ始める。空きが無ければ、順番を待つ */
-  private launch(
-    ref: TicketRef,
-    key: string,
-    entry: RunEntry,
-    auth: AuthCredentials,
-  ): RunState {
-    entry.start = () => this.execute(ref, key, entry, auth);
-    entry.phase = 'queued';
-    // 並びは、始められるようになった順にする
-    this.runs.delete(key);
-    this.runs.set(key, entry);
-    this.pump();
-    return this.state();
   }
 
   /** 空きの数だけ、順番待ちの先頭から始める。後続がなくても、枠を返した結果を一度だけ知らせる */
@@ -685,7 +693,16 @@ export class TwinService implements CoreRpc {
       running++;
       entry.start?.();
     }
-    this.hooks.onRunState(this.state());
+    this.notifyRuns();
+  }
+
+  private notifyRuns(): void {
+    try {
+      this.hooks.onRunState(this.state());
+    } catch {
+      // 通知先が閉じても、投稿や停止の成否は変わらない。
+      console.error('実行の状態を画面に通知できませんでした');
+    }
   }
 
   /** 終わった結果を残す */
@@ -693,31 +710,42 @@ export class TwinService implements CoreRpc {
     this.last = { ...this.last, [key]: status };
   }
 
-  private execute(
+  private async execute(
     ref: TicketRef,
     id: string,
     entry: RunEntry,
     auth: AuthCredentials,
-  ): void {
-    void runTicket(ref, {
-      tracker: this.tracker,
-      workspaces: this.workspaces,
-      home: this.home,
-      auth,
-      signal: entry.abort.signal,
-      emit: (e) => this.hooks.onRunEvent(e),
-      definitions: this.definitionsStore.state().definitions,
-      locks: this.locks,
-      ...this.runDeps,
-    })
-      .catch((error: unknown) => {
-        const canceled = entry.abort.signal.aborted;
-        if (
-          canceled &&
-          (error instanceof LockAbortedError ||
-            error instanceof SandboxAbortedError)
-        )
-          return 'canceled' as const;
+  ): Promise<void> {
+    try {
+      const status = await runTicket(ref, {
+        tracker: this.tracker,
+        workspaces: this.workspaces,
+        home: this.home,
+        auth,
+        signal: entry.abort.signal,
+        emit: (e) => this.hooks.onRunEvent(e),
+        definitions: this.definitionsStore.state().definitions,
+        locks: this.locks,
+        ...this.runDeps,
+      });
+      this.finish(
+        id,
+        entry.abort.signal.aborted &&
+          (status === 'waiting_ci' || status === 'waiting_mergeable')
+          ? 'canceled'
+          : status,
+      );
+    } catch (error) {
+      const canceled = entry.abort.signal.aborted;
+      this.finish(id, canceled ? 'canceled' : 'failed');
+      this.expireAfterFailure(id, 'run_ended');
+      if (
+        canceled &&
+        (error instanceof LockAbortedError ||
+          error instanceof SandboxAbortedError)
+      )
+        return;
+      try {
         const event: RunEvent = {
           ticket: id,
           kind: 'error',
@@ -725,26 +753,16 @@ export class TwinService implements CoreRpc {
           at: new Date().toISOString(),
         };
         this.hooks.onRunEvent(event);
-        // 空き容量不足などでログにも書けないときも、実行の枠は返す。
-        try {
-          this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
-            ticket: id,
-            event: 'error',
-            text: event.text,
-            at: event.at,
-          });
-        } catch (cause) {
-          console.error(
-            '[twin] 実行の失敗をログに残せませんでした',
-            redact(String(cause)),
-          );
-        }
-        return canceled ? ('canceled' as const) : ('failed' as const);
-      })
-      .then((status) => {
-        this.finish(id, status);
-        this.release(id, entry);
-      });
+        this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+          ticket: id,
+          event: 'error',
+          text: event.text,
+          at: event.at,
+        });
+      } catch {
+        // 失敗を記録できなくても、元の終了結果を保つ
+      }
+    }
   }
 
   /**
@@ -762,21 +780,13 @@ export class TwinService implements CoreRpc {
     if (!text.trim()) throw new Error('返答を入力してください');
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
-    const key = ticketId(ref);
-    // 投稿の待ち中に同じチケットの実行が始まると、コメントだけ書かれて実行が断られ、再送で二重になる。先に枠を取る
-    return this.answer(
-      ref,
-      key,
-      this.reserve(key),
-      text,
-      auth,
-      consultationId,
-      permitOption,
+    return this.prepareRun(ref, auth, (entry, key) =>
+      this.answer(ref, key, entry, text, consultationId, permitOption),
     );
   }
 
   /**
-   * 枠を取ったあとの、返答の投稿と実行。返答は順番待ちでも、すぐ投稿して記録する
+   * 枠を取ったあとの返答の投稿。返答は順番待ちでも、すぐ投稿して記録する
    * （待っている間も、確認は消え、返答は失われない。止められても、返答は GitHub に残り、続きを進めるで拾われる）
    */
   private async answer(
@@ -784,12 +794,12 @@ export class TwinService implements CoreRpc {
     id: string,
     entry: RunEntry,
     input: string | TypedReply,
-    auth: AuthCredentials,
     consultationId?: number,
     permitOption?: number,
-  ): Promise<RunState> {
+  ): Promise<void> {
     const answer = (typeof input === 'string' ? input : input.text).trim();
     let grantId: string | undefined;
+    let posted = false;
     try {
       // 本人がアプリで答えたことの記録。マージの許可は、この記録にある返答だけが持つ（GitHub に直接書いた返答は、エージェントにも書ける）
       const { comments, owner } =
@@ -811,6 +821,19 @@ export class TwinService implements CoreRpc {
         throw new Error(
           '答えようとした確認より新しい確認が出ています。画面を開き直して、新しい確認に答えてください',
         );
+      const previous = this.postedWithoutStart.get(id);
+      if (latest && previous?.consultation === latest.id) {
+        if (previous.digest !== sha256Hex(answer))
+          throw new Error(
+            '前の答えは投稿済みです。変えるなら「続きを進める」のあとで答えてください。',
+          );
+        entry.abort.abort();
+        this.reportRecovery(
+          id,
+          '返答は投稿済みです。再送は不要です。「続きを進める」を押してください。',
+        );
+        return;
+      }
       // 許可: 止めた時点の入力を残したコアの記録がある確認にだけ、その番号の選択肢で許可できる。返答の文もコアが決める
       let denial: DenialRecord | undefined;
       if (permitOption !== undefined) {
@@ -846,6 +869,8 @@ export class TwinService implements CoreRpc {
             '許可には補足を付けられません（許可するのは、見せた操作だけです）。補足を消して、もう一度送ってください',
           );
       }
+      // コメントと本人の照合中に設定が読めなくなったら、許可や返答の記録を変える前に止める。
+      this.assertRepo(ref.repo);
       // 新しい答えは、前の確認への許可を置き換える
       expireGrants(this.home, id, 'superseded', (t) => this.logInfo(id, t));
       if (denial) {
@@ -861,7 +886,7 @@ export class TwinService implements CoreRpc {
           expireGrants(this.home, id, 'answer_failed', (t) =>
             this.logInfo(id, t),
           );
-        return this.cancelPreparing(id, entry);
+        return;
       }
       const escalation = lastTrustedEscalation(comments, owner, {
         ticket: id,
@@ -890,32 +915,76 @@ export class TwinService implements CoreRpc {
       this.home.appendJsonl('state/answers.jsonl', {
         ticket: id,
         pendingId,
+        requireCommentId: true,
         text: redact(answer),
         at: new Date().toISOString(),
         ...consultation,
       } satisfies AnswerRecord);
-      const posted = await this.tracker.comment(ref, answer);
-      // 返答が書けてから、許可に答えの印を付ける（付くまで、許可は実行に渡らない）
-      if (grantId) armGrant(this.home, grantId, posted.id);
+      const comment = await this.tracker.comment(ref, answer);
+      posted = true;
       this.home.appendJsonl('state/answers.jsonl', {
         ticket: id,
-        commentId: posted.id,
+        commentId: comment.id,
         pendingId,
         ...consultation,
       } satisfies AnswerRecord);
-      // 投稿まで済んでから書く。送れなかった答えが、前の止めた記録を取り消さないように
-      recordStarted(this.home, id, escalation?.id);
+      if (grantId) {
+        if (entry.abort.signal.aborted)
+          this.expireAfterFailure(id, 'answer_failed');
+        else armGrant(this.home, grantId, comment.id);
+      }
     } catch (error) {
-      if (grantId)
-        expireGrants(this.home, id, 'answer_failed', (t) =>
-          this.logInfo(id, t),
-        );
-      this.release(id, entry);
-      throw error;
+      if (grantId) this.expireAfterFailure(id, 'answer_failed');
+      if (!posted) throw error;
+      entry.abort.abort();
+      this.blockedRestarts.add(id);
+      if (entry.consultation !== undefined) {
+        this.postedWithoutStart.set(id, {
+          consultation: entry.consultation,
+          digest: sha256Hex(answer),
+        });
+        try {
+          recordPosted(this.home, id, entry.consultation);
+        } catch {
+          // 記録先がどちらも書けない間も、投稿済みの相談を再表示しない。
+        }
+      }
+      this.reportRecovery(
+        id,
+        `返答は投稿済みです。再送は不要です。返答や許可の記録を保存できませんでした。「続きを進める」を押してください（${error instanceof Error ? error.message : String(error)}）`,
+      );
+      return;
     }
-    // 投稿の間に止められたら、実行は始めない
-    if (entry.abort.signal.aborted) return this.cancelPreparing(id, entry);
-    return this.launch(ref, id, entry, auth);
+    if (entry.abort.signal.aborted) return;
+    try {
+      recordStarted(this.home, id, entry.consultation);
+      this.blockedRestarts.delete(id);
+    } catch (error) {
+      this.blockedRestarts.add(id);
+      this.reportRecovery(
+        id,
+        `返答は投稿済みです。再送は不要です。続きを進めますが、自動再開の印を保存できませんでした（${error instanceof Error ? error.message : String(error)}）`,
+      );
+    }
+  }
+
+  private reportRecovery(id: string, text: string): void {
+    try {
+      this.logInfo(id, text);
+    } catch {
+      // 一覧の取得や投稿済みの返答を、ログの失敗でやり直させない
+    }
+  }
+
+  private expireAfterFailure(
+    id: string,
+    reason: 'answer_failed' | 'run_ended',
+  ): void {
+    try {
+      expireGrants(this.home, id, reason, (t) => this.logInfo(id, t));
+    } catch {
+      // 許可の記録を読めなくても、元の失敗を伝える
+    }
   }
 
   private assertNotActive(key: string): void {
@@ -1025,13 +1094,8 @@ export class TwinService implements CoreRpc {
     this.assertNotActive(key);
     const reply = this.typedReplies.take(req.interpretationId, key);
     if (!reply.text.trim()) throw new Error('返答を入力してください');
-    return this.answer(
-      ref,
-      key,
-      this.reserve(key),
-      reply,
-      auth,
-      reply.consultationId,
+    return this.prepareRun(ref, auth, (entry) =>
+      this.answer(ref, key, entry, reply, reply.consultationId),
     );
   }
 
@@ -1042,7 +1106,6 @@ export class TwinService implements CoreRpc {
   ): Promise<void> {
     const req = parseTypedReplyRequest(id, interpretationId);
     const ref = this.ref(req.ticket);
-    this.assertRepo(ref.repo);
     this.typedReplies.discard(req.interpretationId, ticketId(ref));
   }
 
@@ -1080,19 +1143,30 @@ export class TwinService implements CoreRpc {
    */
   async stopRun(id: string): Promise<RunState> {
     const ref = this.ref(id);
-    this.assertRepo(ref.repo);
+    // 起動済みの処理を止めるだけなので、設定が読めないときも名簿から止められる。
     const key = ticketId(ref);
     const entry = this.runs.get(key);
-    if (!entry) return this.state();
-    // 本人が止めたことを残す。アプリを開き直したときの自動の始め直しが、止めたものを動かさないように
-    recordStopped(this.home, key, entry.consultation);
-    entry.abort.abort();
-    // 準備の途中（返答の投稿、PR の作成）は、その処理が止められたことに気づいて枠を返す。
-    // ここで外すと、処理が続いているうちに同じチケットの枠が取り直され、二重に動く
-    if (entry.phase === 'queued') {
-      this.runs.delete(key);
-      this.finish(key, 'canceled');
-      this.hooks.onRunState(this.state());
+    entry?.abort.abort();
+    this.blockedRestarts.add(key);
+    const waiting =
+      this.last[key] === 'waiting_ci' || this.last[key] === 'waiting_mergeable';
+    if (waiting || entry?.phase === 'queued') this.finish(key, 'canceled');
+    const consultation = entry?.consultation ?? lastAnswerStart(this.home, key);
+    try {
+      if (entry || consultation !== undefined)
+        recordStopped(this.home, key, consultation);
+    } catch (error) {
+      const warning =
+        consultation === undefined
+          ? ''
+          : 'アプリの再起動後に自動で再開することがあります。';
+      throw new Error(
+        `中止を受け付けましたが、停止の記録を保存できませんでした。${warning}（${redact(error instanceof Error ? error.message : String(error))}）`,
+        { cause: error },
+      );
+    } finally {
+      if (entry?.phase === 'queued') this.release(key, entry);
+      else if (waiting) this.notifyRuns();
     }
     return this.state();
   }
