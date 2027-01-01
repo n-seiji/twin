@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_ROUTES } from '../src/core/domain';
-import { EMPTY_BRIEFING, briefingOf } from '../src/renderer/briefing';
+import { DEFAULT_CONFIG } from '../src/core/home';
+import {
+  EMPTY_BRIEFING,
+  briefingOf,
+  budgetMessage,
+} from '../src/renderer/briefing';
 import type { Briefing } from '../src/renderer/briefing';
 import type { Consultation } from '../src/renderer/consultation-queue';
 import { countsOf, type ListContext } from '../src/renderer/ticket-list';
 import type { Stage, Ticket, TicketAsk } from '../src/shared/types';
 
 // 2026-12-19 12:00（この環境の時刻）。「今日」は、この日の 0 時から 24 時
+const overview = {
+  config: DEFAULT_CONFIG,
+  home: '/tmp/example',
+  spentThisMonthUsd: DEFAULT_CONFIG.claude.monthly_budget_usd,
+};
+const reached = budgetMessage(overview);
+
 const NOW = new Date(2026, 11, 19, 12, 0).getTime();
 const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
 
@@ -301,9 +313,30 @@ describe('briefingOf: 全体', () => {
     );
   });
 
+  it('集計不能なら上限が 0 でも予算を上げるよう案内しない', () => {
+    const message = budgetMessage({
+      ...overview,
+      spentThisMonthUsd: null,
+      config: {
+        ...DEFAULT_CONFIG,
+        claude: { ...DEFAULT_CONFIG.claude, monthly_budget_usd: 0 },
+      },
+    });
+    const text = plain(briefingOf([], ctx(), undefined, message));
+    expect(text).toContain('集計できません');
+    expect(text).not.toContain('上限');
+  });
+  it('書き込み失敗ならホームでも直し方を伝える', () => {
+    const note = budgetMessage({
+      ...overview,
+      costError: '空き容量を増やしてください。',
+    });
+    expect(plain(briefingOf([], ctx(), undefined, note))).toContain('空き容量');
+    expect(note).not.toContain('上限は');
+  });
   it('月の上限に達しているときは、次の段階へ進めないことと直し方を、最初に言う', () => {
     const text = plain(
-      briefingOf([t(4, 'implementation')], ctx(), undefined, true),
+      briefingOf([t(4, 'implementation')], ctx(), undefined, reached),
     );
     expect(text).toBe(
       'おかえりなさい。今月の費用が上限に達しているので、分身は次の段階へ進めません。上限は「手順と任せ方」で変えられます。止まったままのものが 1 件あります（#4 は実装の段階）。',
@@ -317,7 +350,7 @@ describe('briefingOf: 全体', () => {
           [t(31, 'implementation')],
           ctx({ running: ['me/app#31'] }),
           undefined,
-          true,
+          reached,
         ),
       ),
     ).toBe(
@@ -326,7 +359,7 @@ describe('briefingOf: 全体', () => {
   });
 
   it('月の上限に達していて、ほかに言うことが無いときは、新しい課題を勧めない', () => {
-    expect(plain(briefingOf([], ctx(), undefined, true))).toBe(
+    expect(plain(briefingOf([], ctx(), undefined, reached))).toBe(
       'おかえりなさい。今月の費用が上限に達しているので、分身は次の段階へ進めません。上限は「手順と任せ方」で変えられます。',
     );
   });

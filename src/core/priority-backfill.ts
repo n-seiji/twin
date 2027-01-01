@@ -7,7 +7,6 @@ import type { TwinHome } from './home';
 import { priorityCriteria } from './prompts';
 import {
   ModelBusyError,
-  ModelCostWriteError,
   ModelLock,
   remainingBudget,
   runReadOnlyModel,
@@ -171,7 +170,6 @@ export class PriorityBackfill {
       // 前の補完がまだ動いている。次の一覧の読み込みでやり直す
       if (error instanceof ModelBusyError) return;
       this.fail(describe(error));
-      if (error instanceof ModelCostWriteError) this.pausedUntil = Infinity;
     }
   }
 

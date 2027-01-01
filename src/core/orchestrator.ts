@@ -1,3 +1,4 @@
+import { monthlyAllowance, recordCost } from './costs';
 import { parseEscalation } from '../shared/escalation';
 import { execFile } from 'node:child_process';
 import {
@@ -210,37 +211,10 @@ export interface OrchestratorDeps {
   locks?: KeyedLock;
 }
 
-/** runs.jsonl の 1 行。費用を数える monthSpend が読むのは at と costUsd だけ */
-export type RunRecord = {
-  ticket: string;
-  ok: boolean;
-  costUsd: number;
-  turns: number;
-  at: string;
-} & (
-  | { stage: Stage; role: 'lead' | 'reviewer' | 'triage' }
-  /** 「分身に聞く」の質問、優先度の補完（4.8）、相談の前の検討（11.4）。チケットの実行ではないので、段階が無い */
-  | { stage?: undefined; role: 'chat' | 'priority' | 'panel' | 'profile' }
-);
-
 const MAX_STEPS = 14;
 /** 振り分けは種類を決めるだけなので、短く切り上げる */
 const TRIAGE_MAX_TURNS = 8;
 const TRIAGE_MAX_BUDGET_USD = 1;
-
-/** 今月使った費用 */
-export function monthSpend(home: TwinHome, now = new Date()): number {
-  const month = now.toISOString().slice(0, 7);
-  return home
-    .readJsonl<{ at?: unknown; costUsd?: unknown }>('runs.jsonl')
-    .reduce((sum, r) => {
-      if (typeof r?.at !== 'string' || !r.at.startsWith(month)) return sum;
-      const raw = r.costUsd;
-      if (typeof raw !== 'number' && typeof raw !== 'string') return sum;
-      const cost = Number(raw);
-      return Number.isFinite(cost) && cost >= 0 ? sum + cost : sum;
-    }, 0);
-}
 
 function runHook(
   script: string,
@@ -450,24 +424,46 @@ async function runTicketOnce(
     // エージェントは .env や gh の出力を読むので、画面にもログにも出す前に秘密を伏せる（ここが記録の出入口）
     const text = redact(rawText, secrets);
     emit(kind, text);
-    home.appendJsonl(`logs/${new Date().toISOString().slice(0, 10)}.jsonl`, {
-      ticket: id,
-      stage: ticket?.stage,
-      event: kind,
-      text,
-      at: new Date().toISOString(),
-      ...extra,
-    });
+    try {
+      home.appendJsonl(`logs/${new Date().toISOString().slice(0, 10)}.jsonl`, {
+        ticket: id,
+        stage: ticket?.stage,
+        event: kind,
+        text,
+        at: new Date().toISOString(),
+        ...extra,
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOSPC') throw error;
+      // 費用の保存と同時にログも書けなくなっても、画面には停止理由を残す。
+    }
   };
-  /** この実行が自分で使った費用。実行ごとの予算は、月の使用額の増え方ではなくこれで数える（同時に動く別の実行や質問の費用が混ざらないように） */
   let runSpentUsd = 0;
+  const availableBudget = (role: 'triage' | 'stage' = 'stage') => {
+    const budget = monthlyAllowance(home, new Date(), '止めます');
+    if (budget.error !== undefined) {
+      log('error', budget.error);
+      return budget.status;
+    }
+    if (role === 'triage')
+      return Math.min(TRIAGE_MAX_BUDGET_USD, budget.remaining);
+    const remaining = config.claude.run_budget_usd - runSpentUsd;
+    if (remaining <= 0) {
+      log(
+        'error',
+        `1 回の実行の予算（$${config.claude.run_budget_usd}）に達しました。もう一度実行すると続きから進めます`,
+      );
+      return 'budget' as const;
+    }
+    return Math.min(budget.remaining, remaining);
+  };
   const record = (
     stage: Stage,
     role: 'lead' | 'reviewer' | 'triage',
     r: AgentRunResult,
   ) => {
     runSpentUsd += r.costUsd || 0;
-    home.appendJsonl('runs.jsonl', {
+    recordCost(home, {
       ticket: id,
       stage,
       role,
@@ -475,7 +471,7 @@ async function runTicketOnce(
       costUsd: r.costUsd,
       turns: r.turns,
       at: new Date().toISOString(),
-    } satisfies RunRecord);
+    });
   };
 
   if (!config.repos.includes(ref.repo)) {
@@ -865,15 +861,8 @@ async function runTicketOnce(
         `振り分けは済んでいるので、種類を「${markedKind.name}」に付け直します`,
       );
     } else {
-      const remaining =
-        home.loadConfig().claude.monthly_budget_usd - monthSpend(home);
-      if (remaining <= 0) {
-        log(
-          'error',
-          '今月の予算に達しています。設定で上限を変えるまで止めます',
-        );
-        return 'budget';
-      }
+      const remaining = availableBudget('triage');
+      if (typeof remaining !== 'number') return remaining;
       log('stage', '種類を振り分けます');
       const triage = await runAgentAs({
         prompt: triagePrompt({ ticket, comments, kinds, routes, priority }),
@@ -885,7 +874,7 @@ async function runTicketOnce(
         schema: triageSchema(kinds) as unknown as Record<string, unknown>,
         maxTurns: TRIAGE_MAX_TURNS,
         model: config.claude.model,
-        maxBudgetUsd: Math.min(TRIAGE_MAX_BUDGET_USD, remaining),
+        maxBudgetUsd: remaining,
         signal,
         onEvent: onAgentEvent,
       });
@@ -1270,28 +1259,8 @@ async function runTicketOnce(
     }
 
     // 予算（9.4）
-    const spent = monthSpend(home);
-    // 動いているあいだに本人が下げることがあるので、段階ごとに読み直す
-    const budget = home.loadConfig().claude.monthly_budget_usd;
-    if (spent >= budget) {
-      log(
-        'error',
-        `今月の予算（$${budget}）に達しました（使用 $${spent.toFixed(2)}）。設定で上限を変えるまで止めます`,
-      );
-      return 'budget';
-    }
-    const runSpent = runSpentUsd;
-    if (runSpent >= config.claude.run_budget_usd) {
-      log(
-        'error',
-        `1 回の実行の予算（$${config.claude.run_budget_usd}）に達しました。もう一度実行すると続きから進めます`,
-      );
-      return 'budget';
-    }
-    const allowance = Math.max(
-      0.5,
-      Math.min(budget - spent, config.claude.run_budget_usd - runSpent),
-    );
+    const allowance = availableBudget();
+    if (typeof allowance !== 'number') return allowance;
 
     // PR が要る段階（実装、レビュー、結果共有）の最初に、PR があることを確かめる。古い状態から再開したチケット
     // （PR を作れないまま止まったものなど）も、ここで PR ができて先へ進める
@@ -1924,6 +1893,8 @@ async function runTicketOnce(
           disagreementEscalation(stage, pastRounds, findings),
         );
       }
+      const reviewBudget = availableBudget();
+      if (typeof reviewBudget !== 'number') return reviewBudget;
       log(
         'stage',
         stage === 'selection'
@@ -1954,7 +1925,7 @@ async function runTicketOnce(
           ) as unknown as Record<string, unknown>,
           maxTurns: 30,
           model: config.claude.model,
-          maxBudgetUsd: allowance,
+          maxBudgetUsd: reviewBudget,
           signal,
           onEvent: onAgentEvent,
         },

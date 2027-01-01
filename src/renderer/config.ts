@@ -207,8 +207,11 @@ export function mountConfig(
     showBar();
   };
 
+  const summary = el('span');
+  const notice = el('span', { role: 'status', 'aria-atomic': 'true' });
+  clear(overviewText, summary, notice);
   const showSpent = (o: Overview) => {
-    overviewText.textContent = [
+    summary.textContent = [
       o.viewer
         ? `@${o.viewer}`
         : o.viewerPending
@@ -216,8 +219,12 @@ export function mountConfig(
           : o.viewerError === 'login'
             ? 'gh 未ログイン'
             : 'gh 確認できず',
-      `今月 ${usd(o.spentThisMonthUsd)} / ${usd(o.config.claude.monthly_budget_usd)}`,
+      `今月 ${o.spentThisMonthUsd === null ? '集計不能' : usd(o.spentThisMonthUsd)} / ${usd(o.config.claude.monthly_budget_usd)}`,
     ].join('\n');
+    const message = [o.costError, o.costWarning, o.costFile]
+      .filter(Boolean)
+      .join('\n');
+    if (notice.textContent !== message) notice.textContent = message;
   };
 
   const render = (o: Overview, before: Values) => {

@@ -5,6 +5,7 @@ import {
   recordFrame,
   createPaneUpdates,
   runFailed,
+  RUN_STATUS_TEXT,
   liveLine,
   describeAction,
   parseCommentBody,
@@ -242,6 +243,11 @@ describe('parseCommentBody', () => {
   it('空なら段落は無い', () => {
     expect(parseCommentBody('  \n\n ')).toEqual([]);
   });
+});
+
+it('費用の記録で止まったときは上限の変更を案内しない', () => {
+  expect(RUN_STATUS_TEXT.cost_record).toContain('確認');
+  expect(RUN_STATUS_TEXT.cost_record).not.toContain('上限');
 });
 
 describe('失敗で止まった理由', () => {

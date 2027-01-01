@@ -84,7 +84,8 @@ import {
   type DenialRecord,
 } from './grants';
 import { mintAgentToken } from './agent-identity';
-import { monthSpend, runTicket, type OrchestratorDeps } from './orchestrator';
+import { costStatus } from './costs';
+import { runTicket, type OrchestratorDeps } from './orchestrator';
 import { KeyedLock, LockAbortedError } from './keyed-lock';
 import { SandboxAbortedError } from './sandboxed-command';
 import {
@@ -208,10 +209,11 @@ export class TwinService implements CoreRpc {
   }
 
   async overview(mode?: 'cached'): Promise<Overview> {
+    const config = this.home.loadConfig();
     const local = {
-      config: this.home.loadConfig(),
+      config,
       home: this.home.dir,
-      spentThisMonthUsd: monthSpend(this.home),
+      ...costStatus(this.home, new Date(), config.claude),
     };
     const viewer = this.tracker.cachedViewer;
     if (viewer) return { ...local, viewer };

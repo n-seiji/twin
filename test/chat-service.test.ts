@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions, AgentRunResult } from '../src/core/agent';
-import { monthSpend } from '../src/core/orchestrator';
+import { costStatus } from '../src/core/costs';
 import { TwinHome } from '../src/core/home';
 import { TwinService } from '../src/core/service';
 import { Tracker, type GhApi } from '../src/core/tracker';
@@ -428,10 +428,56 @@ describe('askTwin（分身に聞く）', () => {
     expect(reads.length).toBeGreaterThan(0);
   });
 
+  it('途中で切れた行を多めに数えても予算が残れば質問できる', async () => {
+    const { service, home, calls } = setup({ budget: 10.25 });
+    fs.writeFileSync(home.file('runs.jsonl'), '{"at":');
+    await service.askTwin('質問', [], auth);
+    expect(calls[0]?.maxBudgetUsd).toBeCloseTo(0.25);
+    expect((await service.overview('cached')).spentThisMonthUsd).toBeCloseTo(
+      10.03,
+    );
+  });
+  it.each(['書けない', '読めない'])(
+    '費用の記録が%sならモデルを呼ばない',
+    async (failure) => {
+      const { service, home, calls } = setup({ spent: 1 });
+      const file = home.file('runs.jsonl');
+      fs.chmodSync(file, failure === '書けない' ? 0o400 : 0o200);
+      await expect(service.askTwin('質問', [], auth)).rejects.toThrow(
+        /費用.*確認/,
+      );
+      expect(calls).toHaveLength(0);
+    },
+  );
+
+  it('費用の保存に失敗しても答えを返し、復旧後に一度だけ記録して上限を守る', async () => {
+    const { service, home, calls } = setup({ budget: 0.03 });
+    const append = home.appendJsonl.bind(home);
+    const spy = vi
+      .spyOn(home, 'appendJsonl')
+      .mockImplementation((name, ...args) => {
+        if (name === 'runs.jsonl') throw new Error('容量不足');
+        append(name, ...args);
+      });
+    await expect(service.askTwin('質問', [], auth)).resolves.toBeDefined();
+    expect(await service.overview('cached')).toMatchObject({
+      spentThisMonthUsd: 0.03,
+      costError: expect.stringContaining('未保存'),
+    });
+    await expect(service.askTwin('続き', [], auth)).rejects.toThrow(/費用/);
+    spy.mockRestore();
+    await expect(service.askTwin('続き', [], auth)).rejects.toThrow(
+      /今月の予算/,
+    );
+    expect(costStatus(home).spentThisMonthUsd).toBeCloseTo(0.03);
+    expect(home.readJsonl('runs.jsonl')).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+  });
+
   it('費用を runs.jsonl に残し、今月の使用額に数える', async () => {
     const { service, home } = setup();
     await service.askTwin('いま何してる？', [], auth);
-    expect(monthSpend(home)).toBeCloseTo(0.03);
+    expect(costStatus(home).spentThisMonthUsd).toBeCloseTo(0.03);
     expect(home.readJsonl<{ role: string }>('runs.jsonl').at(-1)?.role).toBe(
       'chat',
     );
@@ -618,7 +664,7 @@ describe('askTwin: モデルの呼び出しが返ってこないとき', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await failed;
       expect(signal?.aborted).toBe(true);
-      expect(monthSpend(home)).toBeCloseTo(0.04);
+      expect(costStatus(home).spentThisMonthUsd).toBeCloseTo(0.04);
       expect(await service.chatHistory()).toEqual([]);
       // busy が戻っている（「前の質問に答えている途中です」にならない）
       const next = setup({ spent: 0 });

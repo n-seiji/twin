@@ -283,6 +283,7 @@ export type RunStatus =
   | 'waiting_mergeable'
   | 'failed'
   | 'budget'
+  | 'cost_record'
   | 'canceled'
   | 'paused';
 
@@ -313,7 +314,10 @@ export interface RunState {
 export interface Overview {
   config: TwinConfig;
   home: string;
-  spentThisMonthUsd: number;
+  spentThisMonthUsd: number | null;
+  costError?: string;
+  costWarning?: string;
+  costFile?: string;
   viewer?: string;
   viewerError?: 'login' | 'unknown';
   viewerPending?: true;

@@ -163,6 +163,8 @@ export const RUN_STATUS_TEXT: Record<string, string> = {
   waiting_mergeable: MERGEABLE_WAIT_TEXT,
   failed: '失敗しました',
   budget: '予算の上限で止まりました',
+  cost_record:
+    '費用の記録に問題があり停止しました。サイドバーの案内を確認し、修正後に続きを進めてください。',
   canceled: '中止しました',
   paused: '一区切りで止まりました。もう一度実行すると続きから進めます',
 };
