@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { reviewEntryLabel } from '../src/renderer/review-entry';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  reviewEntryButton,
+  reviewEntryLabel,
+} from '../src/renderer/review-entry';
 import type { PullRequest, Stage, Ticket } from '../src/shared/types';
 
 const ticket = (over: Partial<Ticket> = {}): Ticket =>
@@ -63,4 +66,28 @@ describe('「PR を見る」を出すか', () => {
   it('閉じた PR だけのときは、ブランチの変更が残っているか分からないので、出さない', () => {
     expect(reviewEntryLabel(ticket(), [pr('closed')])).toBeUndefined();
   });
+});
+
+it('「PR を見る」は、作り直しても同じ PR なら同じキー、別の PR なら別のキーを持つ', () => {
+  const attrs: Record<string, string>[] = [];
+  vi.stubGlobal('document', {
+    createElement: () => {
+      const own: Record<string, string> = {};
+      attrs.push(own);
+      return {
+        append() {},
+        addEventListener() {},
+        setAttribute: (k: string, v: string) => (own[k] = v),
+      };
+    },
+    createTextNode: (text: string) => text,
+  });
+  for (const label of ['PR #51 を見る', 'PR #51 を見る', 'PR #52 を見る'])
+    reviewEntryButton('me/app#1', label, () => {});
+  reviewEntryButton('me/app#2', 'PR #51 を見る', () => {});
+  vi.unstubAllGlobals();
+  const keys = attrs.map((a) => a['data-key']);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  expect(new Set(keys).size).toBe(3);
 });
