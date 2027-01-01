@@ -90,7 +90,7 @@ function howToChange(): HTMLElement {
         'button',
         {
           type: 'button',
-          class: 'link',
+          class: 'secondary small',
           onclick: () =>
             window.dispatchEvent(
               new CustomEvent('twin:ask-home', {

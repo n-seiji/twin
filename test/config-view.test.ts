@@ -1,0 +1,166 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { DEFAULT_CONFIG } from '../src/core/home';
+import { mountConfig, type ConfigSlots } from '../src/renderer/config';
+import { readinessProblem } from '../src/renderer/readiness';
+import type { Overview } from '../src/shared/types';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+class Node extends EventTarget {
+  value = '';
+  disabled = false;
+  textContent = '';
+  hidden = false;
+  children: Node[] = [];
+  get valueAsNumber() {
+    return Number(this.value);
+  }
+  setAttribute() {}
+  append(child: Node) {
+    this.children.push(child);
+  }
+  replaceChildren() {
+    this.children = [];
+  }
+}
+
+const makeOverview = (extra: Partial<Overview> = {}): Overview => ({
+  config: { ...DEFAULT_CONFIG, repos: ['demo/app'] },
+  home: '/demo',
+  spentThisMonthUsd: 1,
+  ...extra,
+});
+
+function setup() {
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<Overview>();
+  const saveConfig = vi.fn(() => pending.promise);
+  const listeners: Record<string, (e: CustomEvent) => void> = {};
+  vi.stubGlobal('window', {
+    twin: { getAuthSettings: async () => ({}), saveConfig },
+    addEventListener: (name: string, fn: (e: CustomEvent) => void) => {
+      listeners[name] = fn;
+    },
+    dispatchEvent: (e: CustomEvent) => listeners[e.type]?.(e),
+  });
+  vi.stubGlobal('document', {
+    createElement: () => new Node(),
+    createTextNode: String,
+  });
+  const slots = {
+    delegation: new Node(),
+    budget: new Node(),
+    repos: new Node(),
+    agentApp: new Node(),
+    home: new Node(),
+    bar: new Node(),
+  };
+  const sidebar = new Node();
+  let guide: string | undefined;
+  mountConfig(slots as never as ConfigSlots, sidebar as never, (o) => {
+    guide = readinessProblem([], o);
+  });
+  const [status, save] = slots.bar.children;
+  const repos = slots.repos.children[1]!;
+  const type = (value: string) => {
+    repos.value = value;
+    repos.dispatchEvent(new Event('input'));
+  };
+  return {
+    pending,
+    saveConfig,
+    sidebar,
+    repos,
+    save,
+    status,
+    type,
+    guide: () => guide,
+    update: (detail: Overview | { error: string }) =>
+      window.dispatchEvent(new CustomEvent('twin:overview', { detail })),
+  };
+}
+
+it('初回だけ確認中を表示し、再確認中は案内と本人名の表示を維持して費用を更新する', () => {
+  const h = setup();
+  const checking = makeOverview({ viewerPending: true });
+  h.update(checking);
+  expect(h.sidebar.textContent).toContain('gh 確認中');
+  h.update(makeOverview({ viewerError: 'login' }));
+  h.update({ ...checking, spentThisMonthUsd: 8 });
+  expect(h.sidebar.textContent).toContain('gh 未ログイン');
+  expect(h.sidebar.textContent).toContain('$8.00');
+  expect(h.guide()).toContain('gh auth login');
+  h.update(makeOverview({ viewerError: 'unknown' }));
+  h.update(checking);
+  expect(h.sidebar.textContent).toContain('gh 確認できず');
+  expect(h.guide()).toContain('確認できませんでした');
+  h.update(makeOverview({ viewer: 'demo' }));
+  h.update(checking);
+  expect(h.sidebar.textContent).toContain('@demo');
+  expect(h.guide()).toBeUndefined();
+});
+
+it('保存中に書き足した値は未保存のまま残し、次の保存で渡す', async () => {
+  const h = setup();
+  h.update(makeOverview({ viewerError: 'login' }));
+  h.type('demo/first');
+  h.save.dispatchEvent(new Event('click'));
+  h.type('demo/next');
+  h.pending.resolve(
+    makeOverview({
+      config: { ...DEFAULT_CONFIG, repos: ['demo/first'] },
+      viewerPending: true,
+    }),
+  );
+  await h.pending.promise;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.repos.value).toBe('demo/next');
+  expect(h.sidebar.textContent).toContain('gh 未ログイン');
+  expect(h.status.textContent).toContain('保存していない');
+  h.save.dispatchEvent(new Event('click'));
+  expect(h.saveConfig).toHaveBeenLastCalledWith(
+    expect.objectContaining({ repos: ['demo/next'] }),
+  );
+});
+
+it('起動時にも編集中にも設定エラーを伝えて保存を止め、読み直せたら元の入力で再開する', () => {
+  const h = setup();
+  const error = 'config.yaml を直し、「GitHub から読み直す」を押してください。';
+  h.update({ error });
+  expect(h.guide()).toBe(error);
+  expect(h.status.textContent).toBe(error);
+  expect(h.repos.disabled).toBe(true);
+  h.update(makeOverview({ viewer: 'demo' }));
+  expect(h.status.textContent).toBe('');
+  expect(h.repos.disabled).toBe(false);
+  h.type('demo/next');
+  h.update({ error });
+  expect(h.save.disabled).toBe(true);
+  h.update(makeOverview({ viewer: 'demo' }));
+  expect(h.repos.value).toBe('demo/next');
+  expect(h.save.disabled).toBe(false);
+  expect(h.status.textContent).toContain('保存していない');
+  expect(h.guide()).toBeUndefined();
+});
+
+it('保存できないときも入力を残し、同じ内容でもう一度保存できる', async () => {
+  const h = setup();
+  h.update(makeOverview());
+  h.type('demo/draft');
+  h.save.dispatchEvent(new Event('click'));
+  const message =
+    '設定（config.yaml）を保存できませんでした。ディスクの空き容量を増やしてください。';
+  h.pending.reject(new Error(message));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.status.textContent).toBe(message);
+  expect(h.repos.value).toBe('demo/draft');
+  expect(h.save.disabled).toBe(false);
+  h.save.dispatchEvent(new Event('click'));
+  expect(h.saveConfig).toHaveBeenCalledTimes(2);
+  expect(h.saveConfig).toHaveBeenLastCalledWith(
+    expect.objectContaining({ repos: ['demo/draft'] }),
+  );
+});
