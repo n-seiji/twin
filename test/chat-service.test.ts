@@ -540,6 +540,10 @@ describe('askTwin（分身に聞く）', () => {
     await expect(other.service.askTwin('q', [], auth)).rejects.toThrow(
       'モデルの呼び出しに失敗しました: overloaded',
     );
+    const named = setup({ reply: { ok: false, error: 'error_max_turns' } });
+    await expect(named.service.askTwin('q', [], auth)).rejects.toThrow(
+      'モデルの呼び出しに失敗しました: やり取りの回数の上限に達した',
+    );
     expect(await other.service.chatHistory()).toEqual([]);
     // 失敗しても費用は記録する
     expect(other.home.readJsonl('runs.jsonl')).toHaveLength(1);

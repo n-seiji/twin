@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { AuthCredentials, CheckResult } from '../../shared/types';
+import { agentErrorText } from '../agent-error';
 import { claudeBinaryPath } from '../claude-auth';
 import { buildAgentEnv } from '../env';
 
@@ -66,7 +67,7 @@ export async function checkAgent(
           id: 'agent',
           title: TITLE,
           status: 'fail',
-          summary: `エラー: ${errorText}`,
+          summary: `エラー: ${agentErrorText(errorText)}`,
           details,
         };
       }

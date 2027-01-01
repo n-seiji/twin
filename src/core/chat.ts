@@ -23,6 +23,7 @@ import type {
   TicketComment,
 } from '../shared/types';
 import { runAgent } from './agent';
+import { agentErrorText } from './agent-error';
 import {
   buildChatContext,
   CHAT_MAX_MENTIONED,
@@ -119,7 +120,7 @@ export function chatErrorMessage(error: string | undefined): string {
     return 'Claude にログインしていません。設定の「Claude の認証」でログインするか、API キーを保存してください';
   if (/budget|予算/i.test(e))
     return '1 回の質問の予算に達しました。質問を短くしてもう一度試してください';
-  return `モデルの呼び出しに失敗しました: ${redact(e || '原因不明')}`;
+  return `モデルの呼び出しに失敗しました: ${redact(agentErrorText(e || '原因不明'))}`;
 }
 
 async function readChatTickets(

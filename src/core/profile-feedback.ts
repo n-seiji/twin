@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AuthCredentials } from '../shared/types';
 import type { runAgent } from './agent';
+import { agentErrorText } from './agent-error';
 import type { FeedbackRow } from './feedback';
 import type { TwinHome } from './home';
 import { redact } from './redact';
@@ -112,7 +113,11 @@ function appendToSection(profile: string, items: string[]): string {
 }
 
 const describe = (error: unknown): string =>
-  redact(error instanceof Error ? error.message : String(error ?? '原因不明'));
+  redact(
+    error instanceof Error
+      ? error.message
+      : agentErrorText(String(error ?? '原因不明')),
+  );
 
 export interface ReflectInput {
   home: TwinHome;

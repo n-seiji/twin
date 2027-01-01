@@ -324,6 +324,26 @@ describe('着地の前の、承認の固定', () => {
     );
   });
 
+  it('⑤ のレビュアーが費用の上限で止まったら、読める文で出す', async () => {
+    setAutonomy('dark');
+    const g = env.gitHub();
+    g.issue.labels = [
+      { name: 'twin' },
+      { name: 'twin:kind/docs' },
+      { name: 'twin:implementation' },
+    ];
+    const { agent } = scriptedAgent([
+      advance('直した'),
+      advance('確かめた'),
+      () => ({ ok: false, error: 'error_max_budget_usd' }),
+    ]);
+    const events: RunEvent[] = [];
+    expect(await run(g.gh, agent, undefined, events)).toBe('failed');
+    expect(events.map((e) => e.text).join('\n')).toContain(
+      'レビュアーが失敗しました: 費用の上限に達したので、途中で止めました',
+    );
+  });
+
   it('needed なのに look_at が空なら、失敗にする', async () => {
     setAutonomy('dark');
     const g = env.gitHub();

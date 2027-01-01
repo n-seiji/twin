@@ -1390,6 +1390,28 @@ describe('種類ごとの手順（route）', () => {
     expect(g.comments).toHaveLength(0);
   });
 
+  it.each([
+    [
+      'error_max_budget_usd',
+      /費用の上限に達したので、途中で止めました。上限は設定で変えられます/,
+    ],
+    [
+      'error_max_structured_output_retries',
+      /答えを決まった形で書けませんでした/,
+    ],
+    ['error_during_execution', /失敗しました: エラーが起きて止まりました/],
+    ['overloaded', /エージェントが失敗しました: overloaded/],
+  ])('実行役の失敗 %s は、読める文で出す', async (error, text) => {
+    const g = fakeGitHub();
+    g.issue.labels = [{ name: 'twin' }, { name: 'twin:kind/docs' }];
+    const events: RunEvent[] = [];
+    const { agent } = scriptedAgent([() => ({ ok: false, error })]);
+    expect(await run(g.gh, agent, events)).toBe('failed');
+    const shown = events.filter((e) => e.kind === 'error').map((e) => e.text);
+    expect(shown.join('\n')).toMatch(text);
+    expect(shown.join('\n')).not.toContain('error_');
+  });
+
   it('振り分けの種類が未知なら、出力を使わず止まる', async () => {
     const g = fakeGitHub();
     g.issue.labels = [{ name: 'twin' }];
