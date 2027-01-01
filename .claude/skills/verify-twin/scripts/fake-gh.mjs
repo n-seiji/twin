@@ -2,6 +2,7 @@
  * アプリが呼ぶ `gh` の代わり。TWIN_VERIFY_DIR の github.json だけを読み書きし、通信はしない。
  * 呼ばれた内容は gh-calls.jsonl に残す。知らない呼び出しは、本物の gh には渡さず 404 で断る。
  */
+import { pullQuery } from '../../../../src/core/pull-query.mjs';
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
@@ -33,8 +34,10 @@ if (args[0] !== 'api') {
   fail(`verify: gh ${args[0]} は使えません`);
 }
 
-const method = args[args.indexOf('-X') + 1];
-const url = new URL(args[3], 'https://verify.invalid/');
+const graphql = args[1] === 'graphql';
+const method = graphql ? 'GRAPHQL' : args[args.indexOf('-X') + 1];
+const endpoint = graphql ? 'graphql' : args[3];
+const url = new URL(endpoint, 'https://verify.invalid/');
 const route = url.pathname.slice(1);
 const body = args.includes('--input')
   ? JSON.parse(fs.readFileSync(0, 'utf8'))
@@ -69,6 +72,78 @@ const named = (labels) =>
 
 /** 応答と、変わったあとの状態（変わらなければ省く） */
 function handle(s) {
+  if (graphql) {
+    const [owner, name] = s.repo.split('/');
+    const prefix = [
+      'api',
+      'graphql',
+      '-f',
+      'query=' + pullQuery,
+      '-f',
+      'owner=' + owner,
+      '-f',
+      'name=' + name,
+      '-f',
+    ];
+    if (
+      args.length !== prefix.length + 1 ||
+      prefix.some((v, i) => args[i] !== v) ||
+      !args.at(-1).startsWith('branch=')
+    )
+      return { out: NOT_FOUND };
+    const branch = args.at(-1).slice(7);
+    const own = s.pulls.filter((p) => p.head.ref === branch);
+    const nodes = own.slice(0, 20).map((p) => ({
+      number: p.number,
+      title: p.title,
+      url: p.html_url,
+      state: p.merged ? 'MERGED' : p.state.toUpperCase(),
+      isDraft: p.draft,
+      merged: p.merged,
+      body: p.body ?? '',
+      additions: p.additions,
+      deletions: p.deletions,
+      changedFiles: p.changed_files,
+      updatedAt: p.updated_at,
+      headRefName: p.head.ref,
+      headRefOid: p.head.sha,
+      headRepository: p.head.repo
+        ? { nameWithOwner: p.head.repo.full_name }
+        : null,
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid: p.head.sha,
+              statusCheckRollup: {
+                state: 'SUCCESS',
+                contexts: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [
+                    {
+                      __typename: 'CheckRun',
+                      name: 'check',
+                      status: 'COMPLETED',
+                      conclusion: 'SUCCESS',
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    }));
+    return {
+      out: {
+        data: {
+          repository: {
+            pullRequests: { pageInfo: { hasNextPage: own.length > 20 }, nodes },
+          },
+        },
+      },
+    };
+  }
   if (route === 'user') return { out: { login: s.viewer } };
   const prefix = `repos/${s.repo}/`;
   if (!route.startsWith(prefix)) return { out: NOT_FOUND };
@@ -213,7 +288,7 @@ const out = locked(() => {
     fs.writeFileSync(STATE, JSON.stringify(result.next, null, 2));
   fs.appendFileSync(
     path.join(dir, 'gh-calls.jsonl'),
-    `${JSON.stringify({ at: new Date().toISOString(), method, path: args[3], body, status: result.out === NOT_FOUND ? 404 : 200 })}\n`,
+    `${JSON.stringify({ at: new Date().toISOString(), method, path: endpoint, body, status: result.out === NOT_FOUND ? 404 : 200 })}\n`,
   );
   return result.out;
 });

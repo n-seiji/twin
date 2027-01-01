@@ -369,6 +369,7 @@ const commands = {
         (c) =>
           c.status === 200 &&
           c.method !== 'GET' &&
+          c.method !== 'GRAPHQL' &&
           c.path !== 'repos/demo/app/labels',
       )
       .map((c) => JSON.stringify(c));

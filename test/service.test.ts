@@ -604,6 +604,11 @@ describe('TwinService.getTicket', () => {
       });
       expect(getComments).toHaveBeenCalledTimes(1);
       expect(listPullRequests).toHaveBeenCalledTimes(1);
+      expect(listPullRequests).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.any(String),
+        'display',
+      );
       expect(onMergeAsk).toHaveBeenCalledTimes(1);
     },
   );
