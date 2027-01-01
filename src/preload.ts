@@ -33,7 +33,7 @@ const api: TwinApi = {
     return () => ipcRenderer.off('twin:loginEvent', handler);
   },
   openLoginUrl: (url) => ipcRenderer.invoke('twin:openLoginUrl', url),
-  overview: () => ipcRenderer.invoke('twin:overview'),
+  overview: (mode) => ipcRenderer.invoke('twin:overview', mode),
   repoRoutes: () => ipcRenderer.invoke('twin:repoRoutes'),
   definitions: () => ipcRenderer.invoke('twin:definitions'),
   saveDefinitions: (definitions, version) =>
