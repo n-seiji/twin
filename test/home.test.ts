@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   chatScrollTarget,
-  createPaneScroll,
+  createConsultPositions,
   followChat,
   agoLabel,
   answeredFor,
@@ -17,7 +17,7 @@ import { DEFAULT_ROUTES } from '../src/core/domain';
 import type { Stage, Ticket } from '../src/shared/types';
 
 it('同じ相談の面を作り直しても、読んでいる位置を保つ。別の相談と一覧から外れたものは先頭から', () => {
-  const memory = createPaneScroll();
+  const memory = createConsultPositions();
   const first = memory.forConsult('a', 'a@1');
   expect(first).toEqual({ top: 0, following: false });
   first.top = 6191;

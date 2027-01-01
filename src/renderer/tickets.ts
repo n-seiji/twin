@@ -3,7 +3,12 @@ import type { RunEvent, RunState, Ticket, TicketDetail } from '../shared/types';
 import { briefingOf } from './briefing';
 import { closedPrOf } from './closed-pr';
 import { mountHome } from './home-view';
-import { answeredFor, createPaneScroll, isWaiting, needsOwner } from './home';
+import {
+  answeredFor,
+  createConsultPositions,
+  isWaiting,
+  needsOwner,
+} from './home';
 import {
   createReplyFlow,
   type FlowChange,
@@ -58,7 +63,6 @@ import {
   createTicketDetails,
   sameDetail,
   withLatestPriority,
-  paneScroll,
 } from './ticket-details';
 import { ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
@@ -75,7 +79,14 @@ import {
   stoppedBetween,
   startedBetween,
 } from './run-state';
-import { RUN_STATUS_TEXT, liveLine } from './run-view';
+import {
+  liveLine,
+  runResultText,
+  runFailed,
+  createPaneUpdates,
+  createRunRecords,
+  type RecordEvent,
+} from './run-view';
 import {
   loadView,
   reviewFromHash,
@@ -88,11 +99,14 @@ import {
 /** チケットの一覧と、ホーム・チケットの画面（仕様書 15 章）。データは GitHub Issue からだけ得る */
 
 const AUTO_REFRESH_MS = 60_000;
-const events = new Map<string, RunEvent[]>();
+const events = createRunRecords();
 let runState: RunState = NO_RUNS;
 /** 実行中のチケットを画面が見始めた時刻（ISO）。アプリを開く前から動いていたものは、見始めた時刻になる */
 const runningSince = new Map<string, string>();
-const noteRunning = (s: RunState): void => {
+const updateRunState = (s: RunState): void => {
+  for (const { ticket } of s.active)
+    if (!isActive(runState, ticket)) events.begin(ticket);
+  runState = s;
   for (const id of runningSince.keys())
     if (!isRunning(s, id)) runningSince.delete(id);
   for (const { ticket, phase } of s.active)
@@ -118,12 +132,17 @@ export function mountTickets(
   let view: ViewId = selected ? 'tickets' : loadView();
   let renderedId: string | undefined;
   let pane: Pane | undefined;
+  const paneUpdates = createPaneUpdates((id) =>
+    view === 'tickets' && selected === id && renderedId === id
+      ? pane
+      : undefined,
+  );
   let tickets: Ticket[] = [];
   // 最初の読み込みが成功するまで、一覧は空。空の一覧から事実を言わないための印（読み込めなかったときは、最後に読めた一覧のまま）
   let ticketsLoaded = false;
   /** 今月の費用が上限に達しているか。一覧と同じときに読み直す */
   let budgetReached = false;
-  const consultScroll = createPaneScroll();
+  const consultScroll = createConsultPositions();
   const detailReq = latestWins();
   const listReq = latestWins();
   // 開いた段階や全文など、開閉の記憶（描き直しても保つ）
@@ -595,7 +614,10 @@ export function mountTickets(
   // 始める・止めるの失敗。記録の「その他」は畳まれていて見えないので、ボタンの横に出す
   const runErrors = new Map<string, string>();
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
-  const runNoteText = (id: string) => {
+  const runNoteText = (
+    id: string,
+    kind = tickets.find((t) => t.id === id)?.kind,
+  ) => {
     if (actions.pendingKind(id)) return '種類を変えています…';
     const failed = runErrors.get(id);
     if (failed) return failed;
@@ -605,10 +627,12 @@ export function mountTickets(
     if (ciGaveUp.has(id))
       return AUTO_WAIT_TEXT[autoWaitOf(runState.last[id]) ?? 'ci'].giveUp;
     const status = runState.last[id];
-    return status ? (RUN_STATUS_TEXT[status] ?? '') : '';
+    return status
+      ? runResultText(status, events.current(id), kind, currentKinds())
+      : '';
   };
   const refreshRunRow = () => {
-    if (!selected || !pane) return;
+    if (!selected || !pane || selected !== renderedId) return;
     pane.runNote.textContent = runNoteText(selected);
   };
 
@@ -717,14 +741,13 @@ export function mountTickets(
       flow.recheck();
     },
     // 相談の面（本文の先頭に置いている相談の頭）へ戻る
-    toConsult: () =>
-      requestAnimationFrame(() => {
-        if (!pane?.consult) return;
-        const position = chatScroll(pane.body);
-        position.following = false;
-        position.top = 0;
-        pane.body.scrollTop = 0;
-      }),
+    toConsult: () => {
+      if (!pane?.consult || !renderedId) return;
+      const position = chatScroll(pane.body);
+      position.following = false;
+      position.top = 0;
+      paneUpdates.restore(renderedId, pane, pane, false, position);
+    },
   });
 
   const applyPriority = (id: string, priority: TicketPriority) => {
@@ -772,14 +795,11 @@ export function mountTickets(
 
   /** チケットの詳細を読む。アプリを起動し直すと画面の記録は空になるので、無いときだけ、保存したログから読み戻す */
   const loadDetail = async (id: string): Promise<TicketDetail> => {
-    const restored = events.has(id)
+    const restored = events.get(id)
       ? undefined
       : window.twin.runLog(id).catch(() => [] as RunEvent[]);
     const detail = await getTicket(id);
-    if (restored) {
-      const log = await restored;
-      if (!events.has(id)) events.set(id, log);
-    }
+    if (restored) events.restore(id, await restored);
     return detail;
   };
 
@@ -807,9 +827,10 @@ export function mountTickets(
       detail,
       state,
       events: () => events.get(id) ?? [],
+      failed: () => runFailed(runState, id, runErrors.has(id)),
       started,
       phase: phaseOf(runState, id),
-      runNote: () => runNoteText(id),
+      runNote: () => runNoteText(id, t.kind),
       autoWait: autoWaitingIds().get(id),
       openState,
       answered: (key) => answeredKeys.has(key),
@@ -836,7 +857,7 @@ export function mountTickets(
     const ticket = tickets.find((t) => t.id === id);
     const cached =
       renderedId !== id && ticket ? details.get(ticket) : undefined;
-    const restoring = !events.has(id);
+    const restoring = !events.get(id);
     if (cached) showPane(id, cached);
     else if (renderedId !== id) {
       pane = undefined;
@@ -870,7 +891,10 @@ export function mountTickets(
     const priority = tickets.find((t) => t.id === id)?.priority;
     detail = { ...detail, ticket: withLatestPriority(detail.ticket, priority) };
     if (cached && sameDetail(cached, detail)) {
-      if (restoring && events.get(id)?.length && pane) redrawRecord(pane);
+      if (restoring && events.get(id)?.length) {
+        paneUpdates.redraw(id);
+        refreshRunRow();
+      }
       return;
     }
     showPane(id, detail);
@@ -879,35 +903,20 @@ export function mountTickets(
   const showPane = (id: string, detail: TicketDetail) => {
     // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
     const reopened = renderedId !== id;
-    const keep = pane?.body.scrollTop ?? 0;
-    const atBottom = pane !== undefined && atRecordEnd(pane.body);
     const active = paneBox.contains(document.activeElement)
       ? (document.activeElement as HTMLElement)
       : undefined;
-    const hadConsult = Boolean(pane?.consult);
     const next = buildPane(id, detail);
     const { body, consult } = next;
     const position =
       consult &&
       chatScroll(body, consultScroll.forConsult(id, consult.targetKey));
+    paneUpdates.restore(id, pane, next, reopened, position);
     pane = next;
     clear(paneBox, next.root);
     renderedId = id;
     restoreFocus(paneBox, active);
     flow.recheck();
-    const scroll = paneScroll({
-      reopened,
-      hadConsult,
-      consult: Boolean(consult),
-      atBottom,
-    });
-    // 本文の高さを測り直してから、同じ相談は読んでいた位置、新しい相談は先頭に合わせる。相談が無ければ、開いたときと最後にいたときは記録の最後まで送る
-    requestAnimationFrame(() => {
-      if (pane !== next) return;
-      if (position?.following) followBottom(body);
-      else if (position) body.scrollTop = position.top;
-      else body.scrollTop = scroll === 'bottom' ? body.scrollHeight : keep;
-    });
   };
 
   /** 実行を始める。前の記録は画面から外し、これからの記録だけを出す */
@@ -916,20 +925,22 @@ export function mountTickets(
     ciGaveUp.delete(id);
     runErrors.delete(id);
     // 動いている・順番待ちなら core が断る。断られる前に、いま見ている記録を消さない
-    if (!isActive(runState, id)) events.set(id, []);
+    if (!isActive(runState, id)) events.clear(id);
     return window.twin.runTicket(id);
   };
 
-  /** 始める、止めるの失敗を、実行の記録と「始める」の横の 1 行に出す（記録の「その他」は畳まれて見えない。握りつぶさない） */
+  /** 始める、止めるの失敗を、実行の記録と「始める」の横に出す（記録の「その他」は畳まれて見えない。握りつぶさない） */
   const showRunError = (id: string, e: unknown) => {
-    runErrors.set(id, errorText(e));
-    refreshRunRow();
+    const text = errorText(e);
+    runErrors.set(id, text);
     addEvent({
       ticket: id,
       kind: 'error',
-      text: errorText(e),
+      local: true,
+      text,
       at: new Date().toISOString(),
     });
+    refreshRunRow();
     // ホームには、そのチケットの記録が見えない。答えの結果と同じ欄に出す
     if (view === 'home')
       reportFailure(id, `${id}: ${errorText(e)}`, consultDeps.redraw);
@@ -939,21 +950,10 @@ export function mountTickets(
   const resumeRun = (id: string) =>
     void startRun(id).catch((e: unknown) => showRunError(id, e));
 
-  const atRecordEnd = (body: HTMLElement) =>
-    body.scrollHeight - body.scrollTop - body.clientHeight < 24;
-
-  const redrawRecord = (current: Pane) => {
-    const { body } = current;
-    const atBottom = !current.consult && atRecordEnd(body);
-    current.redrawRecord();
-    if (atBottom) body.scrollTop = body.scrollHeight;
-  };
-
-  const addEvent = (e: RunEvent) => {
-    const list = events.get(e.ticket) ?? [];
-    list.push(e);
-    events.set(e.ticket, list.slice(-500));
-    if (view === 'tickets' && selected === e.ticket && pane) redrawRecord(pane);
+  const addEvent = (e: RecordEvent) => {
+    const list = events.append(e);
+    if (view === 'tickets' && selected === e.ticket)
+      paneUpdates.redraw(e.ticket);
     // 行の「いま何をしているか」は、描き直さず文だけ差し替える（畳んだ記録の開閉を保つ）
     if (isRunning(runState, e.ticket))
       for (const n of detailRoot.querySelectorAll<HTMLElement>('.live-line'))
@@ -972,8 +972,7 @@ export function mountTickets(
   // 実行の開始・終了で、Issue のラベル（要判断）と一覧の並びが変わるので、どちらも読み直す
   window.twin.onRunState((s) => {
     const prev = runState;
-    runState = s;
-    noteRunning(s);
+    updateRunState(s);
     // 始める経路は startRun だけではない。新たに動き始めた課題の前の失敗は、描き直す前に消す
     for (const id of startedBetween(prev, s)) runErrors.delete(id);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
@@ -982,9 +981,9 @@ export function mountTickets(
     if (Object.values(s.last).some(autoWaitOf)) continueCiWait();
     void renderList(true);
     // 選んでいる課題の動き始め・止まりだけが面を変える。他の課題の実行で書きかけの返答を消さない
+    refreshRunRow();
     if (view === 'tickets' && shouldRedrawDetail(selected, prev, s))
       void renderPane();
-    else refreshRunRow();
   });
   window.addEventListener('twin:config', () => void renderList());
   // 設定の画面を開いたとき、ウィンドウが見えなくなったときも、数えている返答は、見えない所で渡さない
@@ -992,8 +991,7 @@ export function mountTickets(
   document.addEventListener('visibilitychange', () => flow.recheck());
 
   void window.twin.runState().then((s) => {
-    runState = s;
-    noteRunning(s);
+    updateRunState(s);
     drawList();
   });
   showView();

@@ -84,7 +84,8 @@ import {
 } from './grants';
 import { mintAgentToken } from './agent-identity';
 import { monthSpend, runTicket, type OrchestratorDeps } from './orchestrator';
-import { KeyedLock } from './keyed-lock';
+import { KeyedLock, LockAbortedError } from './keyed-lock';
+import { SandboxAbortedError } from './sandboxed-command';
 import {
   ensurePullRequestWithRetry,
   plainGitHubError,
@@ -735,8 +736,15 @@ export class TwinService implements CoreRpc {
           : status,
       );
     } catch (error) {
-      this.finish(id, 'failed');
+      const canceled = entry.abort.signal.aborted;
+      this.finish(id, canceled ? 'canceled' : 'failed');
       this.expireAfterFailure(id, 'run_ended');
+      if (
+        canceled &&
+        (error instanceof LockAbortedError ||
+          error instanceof SandboxAbortedError)
+      )
+        return;
       try {
         const event: RunEvent = {
           ticket: id,

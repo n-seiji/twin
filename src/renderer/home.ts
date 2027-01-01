@@ -21,7 +21,7 @@ export interface ChatPosition {
   following: boolean;
 }
 
-export function createPaneScroll() {
+export function createConsultPositions() {
   const saved = new Map<string, { key: string; position: ChatPosition }>();
   return {
     forConsult(id: string, key: string): ChatPosition {

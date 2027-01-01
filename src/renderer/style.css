@@ -1394,6 +1394,19 @@ button.conv-status-owner:hover:not(:disabled) {
   margin-top: 12px;
 }
 
+.run-row > .muted {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.run-row > button {
+  flex: none;
+}
+
 /* ---- 何の件か・いまの状況（頭に固定。分身の文は自分の段落、状況の文は必ず最後の別の段落） ---- */
 .pane-summary {
   margin: 4px 0 8px;
