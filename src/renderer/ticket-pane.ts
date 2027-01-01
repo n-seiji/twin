@@ -240,6 +240,8 @@ export interface PaneConsult {
 }
 
 export interface Pane {
+  phase: Phase | undefined;
+  detail: TicketDetail;
   root: HTMLElement;
   body: HTMLElement;
   consult: PaneConsult | undefined;
@@ -329,7 +331,10 @@ function consultSection(
     why: '',
     deferred: false,
   };
-  const box = replyBox(args.consult.flow, '返事を書く', 'pane');
+  const box =
+    previousConsult?.targetKey === ticketKey(t, escalation)
+      ? previousConsult.box
+      : replyBox(args.consult.flow, '返事を書く', 'pane');
   const deps: ConsultDeps = {
     ...args.consult,
     detailOf: (x) => (x.id === t.id ? read : args.consult.detailOf(x)),
@@ -567,6 +572,8 @@ export function ticketPane(args: PaneArgs): Pane {
   );
 
   return {
+    phase: args.phase,
+    detail,
     root: el(
       'div',
       { class: 'pane-ticket' },

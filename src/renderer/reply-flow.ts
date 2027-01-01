@@ -133,6 +133,7 @@ const NOTHING_FORCED: Forced = { all: false, options: new Set() };
 
 export interface ReplyFlow {
   state(): FlowState;
+  canRefreshPane(): boolean;
   subscribe(listener: (change: FlowChange) => void): () => void;
   /** 渡せなかった文は、下書き（draft）に戻る */
   submit(
@@ -589,6 +590,8 @@ export function createReplyFlow(
       phase: ctx.phase,
       preview: ctx.preview,
     }),
+    canRefreshPane: () =>
+      ctx.phase.kind === 'idle' && !ctx.held && !ctx.dictating.size,
     subscribe: log.subscribe,
     submit: (text, target, origin) => submit(ctx, text, target, origin),
     cancel: () => cancelHeld(ctx, 'cancel'),

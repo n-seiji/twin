@@ -775,6 +775,7 @@ describe('声の入力中は送らない', () => {
     flow.anchor(target.key);
     flow.setDraft(target.key, '1 で');
     flow.setDictating(mic, true);
+    expect(flow.canRefreshPane()).toBe(false);
     for (const place of ['home', 'pane'] as const)
       await flow.submit('1 で', target, { place });
     expect(api.interpretReply).not.toHaveBeenCalled();
@@ -783,6 +784,7 @@ describe('声の入力中は送らない', () => {
       message: { text: '声の入力が終わるまで、送れません' },
     });
     flow.setDictating(mic, false);
+    expect(flow.canRefreshPane()).toBe(true);
     await flow.submit('1 で', target, HOME);
     expect(api.interpretReply).toHaveBeenCalledTimes(1);
   });

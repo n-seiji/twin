@@ -57,9 +57,11 @@ import { createTicketListView } from './ticket-list-view';
 import { paneResizeHandle } from './pane-resize';
 import { afterClose, createTicketActions } from './ticket-tidy';
 import {
+  createPaneRefresh,
   createTicketDetails,
   type DetailPreview,
   sameDetail,
+  shouldRefreshPane,
   withLatestPriority,
 } from './ticket-details';
 import { replacePane, ticketPane, type Pane } from './ticket-pane';
@@ -129,6 +131,7 @@ export function mountTickets(
   let view: ViewId = selected ? 'tickets' : loadView();
   let renderedId: string | undefined;
   let pane: Pane | undefined;
+  let failedPane: Ticket | undefined;
   const paneUpdates = createPaneUpdates((id) =>
     view === 'tickets' && selected === id && renderedId === id
       ? pane
@@ -161,7 +164,8 @@ export function mountTickets(
         escalation.marker?.attrs.reason,
       ),
   });
-  const { askOf, detailOf, loadDetails } = loader;
+  const { askOf, detailOf } = loader;
+  const refreshPane = createPaneRefresh(loader.loadDetails);
 
   // 画面を開いているあいだだけ覚える、あとでとまとめから外したもの
   let queueMemory = EMPTY_MEMORY;
@@ -402,20 +406,21 @@ export function mountTickets(
     {
       type: 'button',
       class: 'link tool-link',
-      onclick: () => void renderList(),
+      onclick: () => void renderList(false, true),
     },
     'GitHub から読み直す',
   );
-  const renderList = async (background = false) => {
+  const renderList = async (background = false, manual = false) => {
     listLoading++;
     try {
-      await loadList(background);
+      await loadList(background, manual);
     } finally {
       listLoading--;
     }
   };
-  const loadList = async (background: boolean) => {
+  const loadList = async (background: boolean, manual: boolean) => {
     const seq = listReq.begin();
+    const priorPane = pane;
     const overview = window.twin
       .overview('cached')
       .catch((error: unknown) => ({ error }));
@@ -488,7 +493,19 @@ export function mountTickets(
         if (view === 'tickets') void renderPane();
       }
       drawList();
-      loadDetails();
+      // 一覧と面の両方に必要な詳細も、開いている面で一度だけ読む。
+      const open =
+        view === 'tickets' ? tickets.find((t) => t.id === selected) : undefined;
+      if (
+        open &&
+        pane &&
+        pane === priorPane &&
+        !refreshPane.reading() &&
+        canRefresh(open.id) &&
+        shouldRefreshPane(open, pane.detail.ticket, failedPane, manual)
+      )
+        void renderPane(open);
+      refreshPane.loadList();
       if (reviewAtStart && selected) {
         reviewAtStart = false;
         void review.open(selected);
@@ -833,14 +850,33 @@ export function mountTickets(
   };
 
   const refreshError = el('p', { class: 'muted pane-loading', role: 'alert' });
-  const renderPane = async () => {
+  const canRefresh = (id: string) =>
+    document.visibilityState === 'visible' &&
+    !detailRoot.hidden &&
+    !review.isOpen() &&
+    flow.canRefreshPane() &&
+    !isApplying() &&
+    !actions.pendingKind(id) &&
+    !actions.pendingTidy(id) &&
+    !pane?.root.querySelector('.prio-toggle:disabled');
+  const renderPane = async (refresh?: Ticket) => {
     const id = selected;
     if (!id) {
       detailReq.cancel();
       return renderIdle();
     }
+    if (
+      pane &&
+      renderedId === id &&
+      refreshPane.deferHidden(id, document.visibilityState === 'visible')
+    )
+      return;
+    await refreshPane.read(id, () => readPane(id, refresh));
+  };
+
+  const readPane = async (id: string, refresh?: Ticket) => {
     const seq = detailReq.begin();
-    const ticket = tickets.find((t) => t.id === id);
+    const ticket = refresh ?? tickets.find((t) => t.id === id);
     const first = renderedId !== id ? ticket : undefined;
     let cached = first ? details.get(first) : undefined;
     const restoring = !events.get(id);
@@ -878,8 +914,9 @@ export function mountTickets(
           : undefined,
       );
     } catch (error) {
-      if (!detailReq.isLatest(seq)) return;
+      if (!detailReq.isLatest(seq) || (refresh && !canRefresh(id))) return;
       if (pane) {
+        failedPane = ticket;
         refreshError.textContent = `最新の情報を読めませんでした: ${errorText(error)}`;
         paneBox.prepend(refreshError);
       } else
@@ -889,11 +926,27 @@ export function mountTickets(
         );
       return;
     }
-    if (!detailReq.isLatest(seq) || view !== 'tickets') return;
+    if (
+      !detailReq.isLatest(seq) ||
+      view !== 'tickets' ||
+      (refresh && !canRefresh(id))
+    )
+      return;
     refreshError.remove();
+    failedPane = undefined;
+    if (detail.ticket.needsHuman || ticket?.needsHuman) {
+      loader.accept(detail);
+      drawList();
+    }
+    if (refresh && pane) cached = pane.detail;
     const priority = tickets.find((t) => t.id === id)?.priority;
     detail = { ...detail, ticket: withLatestPriority(detail.ticket, priority) };
-    if (cached && sameDetail(cached, detail)) {
+    // 実行停止時の取得に失敗した面では、同じ Issue でも中止ボタンを相談に戻す。
+    if (
+      cached &&
+      pane?.phase === phaseOf(runState, id) &&
+      sameDetail(cached, detail)
+    ) {
       if (restoring && events.get(id)?.length) {
         paneUpdates.redraw(id);
         refreshRunRow();
@@ -903,7 +956,18 @@ export function mountTickets(
     showPane(id, detail);
   };
 
+  paneBox.addEventListener('compositionstart', (event) =>
+    refreshPane.compositionStart(event.target as Node),
+  );
+  paneBox.addEventListener('compositionend', refreshPane.compositionEnd);
   const showPane = (id: string, detail: TicketDetail) => {
+    const current = pane;
+    refreshPane.show(() => {
+      if (current !== pane || selected !== id || view !== 'tickets') return;
+      drawPane(id, detail);
+    });
+  };
+  const drawPane = (id: string, detail: TicketDetail) => {
     // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
     const reopened = renderedId !== id;
     const active = paneBox.contains(document.activeElement)
@@ -918,6 +982,7 @@ export function mountTickets(
     pane = replacePane(pane, next);
     clear(paneBox, next.root);
     renderedId = id;
+    failedPane = undefined;
     restoreFocus(paneBox, active);
     flow.recheck();
   };
@@ -992,7 +1057,11 @@ export function mountTickets(
   window.addEventListener('twin:config', () => void renderList());
   // 設定の画面を開いたとき、ウィンドウが見えなくなったときも、数えている返答は、見えない所で渡さない
   window.addEventListener('twin:settings', () => flow.recheck());
-  document.addEventListener('visibilitychange', () => flow.recheck());
+  document.addEventListener('visibilitychange', () => {
+    flow.recheck();
+    if (document.visibilityState !== 'visible') return;
+    if (refreshPane.resume(selected) && view === 'tickets') void renderPane();
+  });
 
   void window.twin.runState().then((s) => {
     updateRunState(s);
