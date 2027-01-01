@@ -1,4 +1,4 @@
-import { clear, el } from './dom';
+import { clear, el, focusByKey, trackKeyboardFocus } from './dom';
 import type { Stage, Ticket } from '../shared/types';
 import { UNQUEUE_LABEL, STOP_LABEL } from './run-state';
 import { stationName } from './home';
@@ -59,13 +59,7 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
   /** 段階の線を開いている行（読み直しで描き直しても開いたままにする。メモリだけで、複数開ける） */
   const opened = new Set<string>();
 
-  // 別の窓に移ると :focus-visible が外れる。同じボタンでマウスからキーへ移ると focusin は来ない。
-  let keyboardFocus = false;
-  const rememberFocus = (event: Event) => {
-    keyboardFocus = (event.target as HTMLElement).matches(':focus-visible');
-  };
-  root.addEventListener('focusin', rememberFocus);
-  root.addEventListener('keydown', rememberFocus);
+  const keyboardFocus = trackKeyboardFocus(root);
 
   const inView = (button: HTMLElement) => {
     const bounds = (
@@ -319,13 +313,8 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
   function render(args: ListViewArgs): void {
     stopWarm();
     last = args;
-    const active = document.activeElement as HTMLElement | null;
-    const focused =
-      active &&
-      root.contains(active) &&
-      (document.hasFocus() ? active.matches(':focus-visible') : keyboardFocus)
-        ? active.dataset.focus
-        : undefined;
+    const active = keyboardFocus();
+    const focused = active?.dataset.focus;
     const visible = focused && active && inView(active);
     const groups = ownerOnly
       ? args.groups.filter((g) => g.id === 'owner')
@@ -357,20 +346,12 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
     );
     openMenuUp();
     if (!focused) return;
-    for (const key of listFocusKeys(focused)) {
-      const target = root.querySelector<HTMLElement>(
-        `[data-focus="${CSS.escape(key)}"]:not(:disabled)`,
-      );
-      if (target) {
-        target.focus({ preventScroll: true });
-        // 項目だけを端に寄せるとメニューの残りと、どの行の操作かが隠れる。
-        if (visible && !inView(target))
-          (target.closest('.tl-head') ?? target).scrollIntoView({
-            block: 'nearest',
-          });
-        break;
-      }
-    }
+    const target = focusByKey(root, listFocusKeys(focused));
+    // 項目だけを端に寄せるとメニューの残りと、どの行の操作かが隠れる。
+    if (target && visible && !inView(target))
+      (target.closest('.tl-head') ?? target).scrollIntoView({
+        block: 'nearest',
+      });
   }
 
   /** 開いたメニューが、一覧のスクロール枠の下端（無ければ窓の下端）からはみ出すなら、上向きに開く */

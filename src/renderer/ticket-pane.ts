@@ -252,6 +252,16 @@ export interface Pane {
   redrawRecord: () => void;
 }
 
+/** 面を描き直しても、相談の欄を引き継ぐときは購読も録音も保つ。 */
+export function replacePane(
+  previous: Pane | undefined,
+  next?: Pane,
+): Pane | undefined {
+  if (previous?.consult && previous.consult.box !== next?.consult?.box)
+    previous.consult.box.dispose();
+  return next;
+}
+
 /** どの相談の答える欄か。同じなら、描き直しても同じ欄を使う */
 const consultKeyOf = (detail: TicketDetail): string =>
   JSON.stringify([
