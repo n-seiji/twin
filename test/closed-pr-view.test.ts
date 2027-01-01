@@ -1,3 +1,9 @@
+import {
+  ticketPane,
+  type PaneArgs,
+  type PaneConsult,
+} from '../src/renderer/ticket-pane';
+import { restoreFocus } from '../src/renderer/dom';
 import { createTicketActions } from '../src/renderer/ticket-tidy';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { closedPrOf } from '../src/renderer/closed-pr';
@@ -8,9 +14,16 @@ import { CLOSED_PR_LINE, createReplyFlow } from '../src/renderer/reply-flow';
 // DOM の無い環境で、閉じた PR の相談の画面の動き（ボタン、送る直前の読み直し、読み直しの記憶）だけを確かめる最小の偽の DOM
 class N {
   children: N[] = [];
+  dataset: Record<string, string> = {};
   className = '';
   attrs: Record<string, string> = {};
   ls: Record<string, (e: unknown) => void> = {};
+  closest() {
+    return null;
+  }
+  contains(node: N): boolean {
+    return this === node || this.children.some((c) => c.contains(node));
+  }
   open = false;
   _t = '';
   constructor(public tag: string) {}
@@ -68,6 +81,10 @@ const body = [
   '#### 選択肢',
   '1. マージする',
   '   - 選ぶと: x',
+  '2. マージしないで終える',
+  '   - 選ぶと: そのまま',
+  '3. 直してほしい点を書く',
+  '   - 入力が必要: 指摘',
   '#### 見てほしいもの',
   '- [t](https://github.com/me/app/pull/14/files)',
 ].join('\n');
@@ -112,6 +129,7 @@ beforeEach(() => {
     releaseTicket: vi.fn(async () => ({})),
     getTicket: vi.fn(),
   };
+  vi.stubGlobal('HTMLElement', N);
   vi.stubGlobal('document', {
     createElement: (t: string) => new N(t),
     createTextNode: (s: string) => {
@@ -192,9 +210,15 @@ const setup = async (prState: (id: string) => string, ids = [13]) => {
       why: '',
       deferred: false,
     }) as never;
+  const focus = vi.fn();
+  const prefill = vi.fn();
   const view = (tidy = true, subset = tickets) =>
-    cv.consultationView(c(subset), deps, { tidy }) as never as N;
-  return { tickets, deps, accept, view, flow, loader, t };
+    cv.consultationView(c(subset), deps, {
+      tidy,
+      place: 'home',
+      box: { prefill, focus },
+    }) as never as N;
+  return { focus, prefill, tickets, deps, accept, view, flow, loader, t };
 };
 const btn = (v: N, s: string) =>
   v.all((n) => n.tag === 'button' && n.textContent.includes(s))[0]!;
@@ -448,15 +472,24 @@ it.each([{ ids: [13] }, { ids: [13, 15] }])(
   },
 );
 
-it('片付けの結果と進み具合は、答えたとは言わず、片付けたと言う', async () => {
+it('片付け中は「片付けています」と表示し、別の相談の行からも送れない', async () => {
   let st = 'closed';
   const h = await setup(() => st);
-  api.closeTicket.mockImplementation(() => new Promise(() => {}));
+  const close = Promise.withResolvers<void>();
+  api.closeTicket.mockImplementation(() => close.promise);
   btn(h.view(), '完了にして').click();
   await tick();
+  const other = await setup(() => 'open');
+  const submit = vi.spyOn(other.flow, 'submit');
+  const row = btn(other.view(), 'マージしないで終える');
+  row.click();
+  expect(submit).not.toHaveBeenCalled();
   expect(cv.applyingView()?.textContent).toContain('片付けています');
   expect(cv.applyingView()?.textContent).not.toContain('答え');
   st = 'open';
+  close.resolve();
+  await tick();
+  expect(row.attrs['aria-disabled']).toBe('true');
 });
 
 it('返答を数えているあいだは、控えめな片付けも押せない', async () => {
@@ -477,4 +510,153 @@ it('返答を数えているあいだは、控えめな片付けも押せない'
   expect(h.flow.state().phase.kind).toBe('countdown');
   const v = h.view();
   expect('disabled' in btn(v, 'やらないで').attrs).toBe(true);
+  const pick = btn(v, 'マージしないで終える');
+  expect(pick.attrs['aria-disabled']).toBe('true');
+  expect(pick.attrs).not.toHaveProperty('disabled');
+});
+
+it('単独なら説明も押せ、書く行は入力へ、確定の行は押せない', async () => {
+  const { view, flow, prefill, focus } = await setup(() => 'open');
+  const submit = vi.spyOn(flow, 'submit');
+  const rows = () =>
+    view()
+      .all((n) => n.className === 'cv-option')
+      .flatMap((row) => row.all((n) => n.tag === 'button'));
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0]!.textContent).toContain('選ぶと: そのまま');
+  expect(rows()[0]!.attrs['data-focus']).toBeTruthy();
+  rows()[1]!.click();
+  expect(prefill).toHaveBeenCalledWith('3. ');
+  expect(submit).not.toHaveBeenCalled();
+  rows()[0]!.click();
+  expect(focus).not.toHaveBeenCalled();
+  expect(submit).toHaveBeenCalledWith(
+    '2',
+    expect.objectContaining({ ticketId: 'me/app#13' }),
+    expect.objectContaining({ place: 'home' }),
+  );
+});
+
+it('まとめと閉じた PR は行から答えられない', async () => {
+  for (const [state, ids] of [
+    ['open', [13, 15]],
+    ['closed', [13]],
+  ] as const) {
+    const h = await setup(() => state, [...ids]);
+    expect(h.view().all((n) => n.className === 'cv-pick')).toHaveLength(0);
+  }
+});
+
+it('声の入力中は行を押せず、確定が必要になった行は文に戻る', async () => {
+  const { flow, view } = await setup(() => 'open');
+  const source = { check() {} };
+  const picks = () => view().all((n) => n.className === 'cv-pick');
+  const submit = vi.spyOn(flow, 'submit');
+  const old = picks()[0]!;
+  flow.setDictating(source, true);
+  old.click();
+  expect(flow.state().entries.at(-1)).toMatchObject({
+    message: { text: '声の入力が終わるまで、送れません' },
+  });
+  expect(submit).not.toHaveBeenCalled();
+  flow.setDictating(source, false);
+  vi.spyOn(flow, 'forced').mockReturnValue({
+    all: false,
+    options: new Set([2]),
+  });
+  expect(picks()).toHaveLength(1);
+  expect(btn(view(), 'マージしないで終える').className).toBe('cv-confirm');
+});
+
+it('200 文字を超える行も全文を渡して選べる', async () => {
+  const h = await setup(() => 'open');
+  const text = '長い選択肢'.repeat(50);
+  h.deps.detailOf(h.t)!.parsed.options[1]!.text = text;
+  h.deps.reasonOf = () => 'agent';
+  const submit = vi.spyOn(h.flow, 'submit');
+  btn(h.view(), text).click();
+  expect(submit).toHaveBeenCalledWith(
+    '2',
+    expect.anything(),
+    expect.objectContaining({ option: expect.objectContaining({ text }) }),
+  );
+});
+
+it('文字をドラッグして選択したクリックでは送らない', async () => {
+  const { flow, view } = await setup(() => 'open');
+  const submit = vi.spyOn(flow, 'submit');
+  const row = btn(view(), 'マージしないで終える');
+  Object.assign(window, {
+    getSelection: () => ({
+      isCollapsed: false,
+      containsNode: (n: N) => n === row,
+    }),
+  });
+  row.ls.click!({ detail: 1, currentTarget: row });
+  expect(submit).not.toHaveBeenCalled();
+});
+it('桁数が番号だけの形式に収まらない行は押せない', async () => {
+  const h = await setup(() => 'open');
+  h.deps.detailOf(h.t)!.parsed.options[1]!.number = 1000;
+  expect(btn(h.view(), 'マージしないで終える')).toBeUndefined();
+});
+it('同じコメントの本文変更を面に反映し、同じ選択肢にだけフォーカスを戻す', async () => {
+  const h = await setup(() => 'open');
+  vi.stubGlobal('requestAnimationFrame', vi.fn());
+  const pane = (text: string, previousConsult?: PaneConsult) =>
+    ticketPane({
+      detail: {
+        ticket: h.t,
+        comments: [{ ...(esc as object), body: text }],
+        pullRequests: [],
+        pullRequestErrors: [],
+      },
+      state: 'waiting',
+      events: () => [],
+      runNote: () => '',
+      failed: () => false,
+      openState: new Map(),
+      answered: () => false,
+      consult: h.deps,
+      conversation: { flow: h.flow },
+      previousConsult,
+    } as unknown as PaneArgs).consult!;
+  const first = pane(body);
+  const second = pane(body.replace('そのまま', '変更後'), first);
+  expect(second.node.textContent).toContain('変更後');
+  const rows = (c: PaneConsult) =>
+    (c.node as unknown as N).all((n) => n.className === 'cv-pick');
+  const [changed, same] = rows(second);
+  const focus = vi.fn();
+  Object.assign(same!, { focus });
+  Object.assign(changed!, { focus });
+  vi.stubGlobal('CSS', { escape: (s: string) => s });
+  const root = {
+    querySelector: (s: string) =>
+      rows(second).find(
+        (n) => s === '[data-key="' + n.attrs['data-key'] + '"]',
+      ),
+  };
+  const restore = (row: N) =>
+    restoreFocus(
+      root as unknown as HTMLElement,
+      { dataset: { key: row.attrs['data-key'] } } as HTMLElement,
+    );
+  restore(rows(first)[0]!);
+  expect(focus).not.toHaveBeenCalled();
+  restore(rows(first)[1]!);
+  expect(focus).toHaveBeenCalledTimes(1);
+  second.box.dispose();
+});
+
+it('行で Enter を押し続けても、繰り返しの分では選び直さない', async () => {
+  const { view } = await setup(() => 'open');
+  const row = btn(view(), 'マージしないで終える');
+  const press = (key: string, repeat: boolean) => {
+    const preventDefault = vi.fn();
+    row.ls.keydown!({ key, repeat, preventDefault });
+    return preventDefault.mock.calls.length;
+  };
+  expect(press('Enter', false)).toBe(0);
+  expect(press('Enter', true)).toBe(1);
 });

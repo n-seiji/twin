@@ -262,6 +262,7 @@ export interface AnswerDecision {
   consultationId: number;
   option: number;
   optionLabel: string;
+  consequence: string;
   text: string;
   understood: string;
 }
@@ -349,7 +350,8 @@ export function chooseOption(
     kind: 'answer',
     consultationId: c.consultationId,
     option: option.number,
-    optionLabel: clipLine(option.text, PROMPT_OPTION_MAX),
+    optionLabel: option.text,
+    consequence: option.consequence,
     text: composeAnswer(option, c.typed),
     understood: received,
   };
@@ -466,10 +468,15 @@ export async function interpretReply(
         ticket: ticketId(ref),
         consultationId: decision.consultationId,
         option: decision.option,
+        shown: {
+          text: decision.optionLabel,
+          consequence: decision.consequence,
+        },
         text: decision.text,
       }),
       option: decision.option,
       optionLabel: decision.optionLabel,
+      consequence: decision.consequence,
       understood: decision.understood,
     };
   if (decision.kind === 'direction')
@@ -560,5 +567,11 @@ export async function recheckTypedReply(
     option.number === c.permitOption
   )
     throw new TypedReplyError('button_only');
+  if (
+    reply.shown &&
+    (reply.shown.text !== option.text ||
+      reply.shown.consequence !== option.consequence)
+  )
+    throw new TypedReplyError('stale');
   return read;
 }

@@ -5,7 +5,12 @@ import {
   isPermitOption,
   permitSignature,
 } from '../shared/permit';
-import { needsButton } from '../shared/reply-policy';
+import { numberOnly } from '../shared/reply';
+import {
+  needsButton,
+  isWriteOption,
+  textChoosable,
+} from '../shared/reply-policy';
 import {
   type PullRequest,
   type Ticket,
@@ -57,6 +62,8 @@ import { kindMark } from './kind-mark';
 import { kindName } from '../shared/definitions';
 import { openPrButton } from './open-pr-button';
 import { reviewEntryLabel, type ReviewPreview } from './review-entry';
+import { SEND_WAIT_NOTE } from './dictation';
+import type { ReplyBox } from './reply-box';
 import type { Mark, ReplyFlow, ReplyTarget } from './reply-flow';
 import { stripMarkers } from './run-view';
 import {
@@ -71,7 +78,7 @@ import { track } from './track-view';
 /**
  * 相談 1 つの表示。ホームの会話とチケットの右の面で同じものを使う。
  * 上から: 印と種類とチケット、題、決めるのに要ること（選択肢を言える形で。マージと許可は操作の全文か PR と、確定のボタン）、背景。
- * 選択肢は文で選ぶので、ラジオもボタンも無い。ボタンが付くのは、言葉では実行しない選択肢（マージ、許可など）だけ。
+ * 単独の相談は行を押しても文で答えられる。マージや許可などは別のボタンで確定する。
  * まとめた相談の答えは、チケットごとに、そのチケット自身の確認へ 1 件ずつ送る。値は必ず textContent で入れる
  */
 
@@ -357,11 +364,20 @@ function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
   );
 }
 
+interface OptionInput {
+  place: 'home' | 'pane';
+  box: Pick<ReplyBox, 'focus' | 'prefill'>;
+}
+
 /** 選択肢を、そのまま言える形で: 「1 文」と、選ぶとどうなるか。おすすめは言葉で添える */
-function optionLine(o: Escalation['options'][number]): HTMLElement {
-  return el(
-    'li',
-    { class: 'cv-option' },
+function optionLine(
+  o: Escalation['options'][number],
+  deps: ConsultDeps,
+  input: OptionInput,
+  target: ReplyTarget | undefined,
+  reason: string | undefined,
+): HTMLElement {
+  const parts = [
     el(
       'span',
       { class: 'cv-option-head' },
@@ -381,6 +397,69 @@ function optionLine(o: Escalation['options'][number]): HTMLElement {
     o.needsInput
       ? el('span', { class: 'cv-option-effect' }, `入力が必要: ${o.inputHint}`)
       : null,
+  ];
+  const { flow } = deps;
+  const forced = flow.forced(target?.key ?? '');
+  const number = String(o.number);
+  if (
+    !target ||
+    target.bundle ||
+    target.closedPr ||
+    forced.all ||
+    forced.options.has(o.number) ||
+    needsButton(o, reason, forced) ||
+    numberOnly(number) !== o.number
+  )
+    return el('li', { class: 'cv-option' }, ...parts);
+  const write = isWriteOption(o);
+  const focusKey = JSON.stringify([
+    'option',
+    target.key,
+    number,
+    o.text,
+    o.consequence,
+  ]);
+  const busy = () => flow.state().phase.kind !== 'idle' || isApplying();
+  return el(
+    'li',
+    { class: 'cv-option' },
+    el(
+      'button',
+      {
+        type: 'button',
+        class: 'cv-pick',
+        'data-focus': focusKey,
+        'data-key': input.place === 'pane' ? focusKey : undefined,
+        'aria-disabled': busy() ? 'true' : undefined,
+        onkeydown: (event) => {
+          const key = event as KeyboardEvent;
+          if (key.key === 'Enter' && key.repeat) key.preventDefault();
+        },
+        onclick: (e) => {
+          if (busy() || !flow.shown(target.key, input.place)) return;
+          const selection = window.getSelection?.();
+          if (
+            selection &&
+            (e as MouseEvent).detail &&
+            !selection.isCollapsed &&
+            selection.containsNode(e.currentTarget as Node, true)
+          )
+            return;
+          if (!flow.canRefreshPane()) {
+            flow.say(SEND_WAIT_NOTE);
+            return;
+          }
+          if (write && o.needsInput && textChoosable(reason, o.text)) {
+            input.box.prefill(number + '. ');
+            return;
+          }
+          if (write) input.box.focus();
+          else
+            void flow.submit(number, target, { place: input.place, option: o });
+        },
+      },
+      ...parts,
+    ),
   );
 }
 
@@ -854,18 +933,26 @@ function footButtons(
 /** 決めるのに要ること: 選択肢。マージと許可でなければ、決める材料と確定のボタンもここ（マージと許可は、背景のあとの枠に置く） */
 function needSection(
   c: Consultation,
+  deps: ConsultDeps,
+  input: OptionInput,
   first: ConsultDetail,
   options: Escalation['options'],
   permitHidden: boolean,
   gate: { body: HTMLElement[]; foot: HTMLElement[] },
 ): HTMLElement {
   const { parsed } = first;
+  const target = replyTarget(c, deps);
+  const reason = deps.reasonOf(c.tickets[0]!);
   const bundle = c.tickets.length > 1;
   const framed = markOf(c.group) === 'gate';
   return section(
     '決めるのに要ること',
     options.length
-      ? el('ol', { class: 'cv-options' }, ...options.map(optionLine))
+      ? el(
+          'ol',
+          { class: 'cv-options' },
+          ...options.map((o) => optionLine(o, deps, input, target, reason)),
+        )
       : null,
     // 構造の無い確認（古い形式や手書き）は、本文をそのまま見せる。選ぶ番号は無いので、打った文は方針として渡る
     !parsed.structured && !parsed.question && !bundle
@@ -932,7 +1019,7 @@ export function consultationView(
   c: Consultation | undefined,
   deps: ConsultDeps,
   /** ホームのカードでは、単独の相談に片付けを控えめに出す（チケットの面には、面の下に片付けがある） */
-  opts: { tidy?: boolean } = {},
+  opts: OptionInput & { tidy?: boolean },
 ): HTMLElement | null {
   if (!c) return null;
   const details = c.tickets.map((t) => deps.detailOf(t));
@@ -972,7 +1059,9 @@ export function consultationView(
     el('h3', { class: 'cv-title', title }, title),
     c.why ? el('p', { class: 'cv-why' }, c.why) : null,
     c.tickets.length > 1 ? bundleList(c, deps, view, details) : null,
-    first ? needSection(c, first, options, hidden, gate) : unreadNote(c, deps),
+    first
+      ? needSection(c, deps, opts, first, options, hidden, gate)
+      : unreadNote(c, deps),
     backgroundSection(c, details, options),
     framed ? gateFrame(gate) : null,
     c.tickets.length > 1 ? splitButton(c, deps) : null,

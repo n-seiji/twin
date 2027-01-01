@@ -29,7 +29,8 @@ function setup() {
           : key === 'ticket' || key.startsWith('tidy-check:')
             ? button
             : null,
-      matches: () => keyboard,
+      matches: (selector: string) =>
+        selector === '.cv-pick' ? key === 'option' : keyboard,
       focus: () => {
         doc.activeElement = button;
       },
@@ -175,5 +176,15 @@ it('別の課題だけ確認が変わっても同じチェック欄には戻る'
   const same = check('me/app#2@14 me/app#1@12');
   expect(doc.activeElement).toBe(same.node);
   check('me/app#2@14 me/app#1@15');
+  expect(doc.activeElement).toBe(doc.body);
+});
+
+it('マウスで押した選択肢は描き直しても同じ行に残し、移動した後は奪わない', () => {
+  const { doc, mouse, render } = setup();
+  mouse();
+  render('option', 12).node.focus();
+  expect(render('option', 12).node).toBe(doc.activeElement);
+  doc.activeElement = doc.body;
+  render('option', 12);
   expect(doc.activeElement).toBe(doc.body);
 });

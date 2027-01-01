@@ -851,3 +851,100 @@ describe('閉じた PR の相談に打った文', () => {
     expect(lines().join('\n')).not.toContain(CLOSED_PR_LINE);
   });
 });
+
+describe('選択肢の行から答える', () => {
+  const origin = {
+    place: 'pane',
+    option: { number: 1, text: '案 A', consequence: '' },
+  } as const;
+  it.each(['closedPr', 'held', 'dictating', 'hidden'] as const)(
+    '%s なら行の選択を受けない',
+    async (mode) => {
+      const { flow, api, lines } = setup(answer, {
+        shown: () => mode !== 'hidden',
+      });
+      if (mode === 'held') await flow.submit('1', target, origin);
+      const previous = lines();
+      if (mode === 'dictating') flow.setDictating({ check() {} }, true);
+      const to =
+        mode === 'closedPr'
+          ? { ...target, closedPr: { optionTexts: ['案 A'] } }
+          : target;
+      api.interpretReply.mockClear();
+      await flow.submit('1', to, origin);
+      expect(api.interpretReply).not.toHaveBeenCalled();
+      expect(api.askTwin).not.toHaveBeenCalled();
+      expect(lines()).toEqual(
+        mode === 'dictating'
+          ? ['assistant:声の入力が終わるまで、送れません']
+          : previous,
+      );
+    },
+  );
+  it('声の入力の開始と終了で相談の描き直しを呼び出さない', () => {
+    const { flow } = setup();
+    const redraw = vi.fn();
+    flow.subscribe(redraw);
+    const source = { check() {} };
+    flow.setDictating(source, true);
+    flow.setDictating(source, false);
+    expect(redraw).not.toHaveBeenCalled();
+  });
+  it('番号を一度だけ読み、会話には文を出し、下書きに触れない', async () => {
+    const { flow, api, host, lines } = setup();
+    flow.setDraft(target.key, '途中');
+    await Promise.all([
+      flow.submit('1', target, origin),
+      flow.submit('1', target, origin),
+    ]);
+    expect(api.interpretReply).toHaveBeenCalledTimes(1);
+    expect(api.interpretReply).toHaveBeenCalledWith(target.ticketId, 10, '1');
+    expect(lines()[0]).toBe('user:案 A');
+    expect(flow.draft(target.key)).toBe('途中');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(host.isShown).toHaveBeenCalledWith(target.key, 'pane');
+    expect(api.sendTypedReply).toHaveBeenCalledTimes(1);
+    expect(flow.draft(target.key)).toBe('途中');
+  });
+  it('押した面の入力欄が隠れたら、同じ相談がホームにあっても渡さない', async () => {
+    let visible = true;
+    const { flow, api, lines } = setup(answer, {
+      shown: (_, place) => place === 'home' || visible,
+    });
+    await flow.submit('1', target, origin);
+    visible = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(api.cancelTypedReply).toHaveBeenCalledWith(target.ticketId, 'id-1');
+    expect(api.sendTypedReply).not.toHaveBeenCalled();
+    expect(lines().join()).not.toContain('入力に戻');
+  });
+  it.each(['cancel', 'leave', 'interpret', 'send'])(
+    '%s でも下書きを保つ',
+    async (mode) => {
+      const { flow, api, lines } = setup(
+        mode === 'interpret' ? new Error('失敗') : answer,
+      );
+      flow.setDraft(target.key, '途中');
+      if (mode === 'send')
+        api.sendTypedReply.mockRejectedValueOnce(new Error('失敗'));
+      await flow.submit('1', target, origin);
+      if (mode === 'cancel') await flow.cancel();
+      if (mode === 'leave') flow.leave();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(flow.draft(target.key)).toBe('途中');
+      expect(lines().join()).not.toContain('入力に戻');
+      if (mode !== 'send') expect(api.sendTypedReply).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    { optionLabel: '別案' },
+    { option: 2 },
+    { consequence: '別の結果' },
+  ])('表示と違えば捨てる %j', async (change) => {
+    const { flow, api, host } = setup({ ...answer, ...change });
+    await flow.submit('1', target, origin);
+    expect(api.cancelTypedReply).toHaveBeenCalledWith(target.ticketId, 'id-1');
+    expect(host.reload).toHaveBeenCalledWith(target);
+    expect(flow.state().phase.kind).toBe('idle');
+  });
+});

@@ -48,6 +48,7 @@ export interface TypedReply {
   consultationId: number;
   /** 選んだ選択肢の番号。選択肢を選ばずに方針として渡す返答では無い */
   option?: number;
+  shown?: { text: string; consequence: string };
   /** answerTicket に渡す、プログラムが組んだ返答 */
   text: string;
 }
@@ -82,6 +83,7 @@ export class TypedReplyStore {
       ticket: e.ticket,
       consultationId: e.consultationId,
       ...(e.option !== undefined ? { option: e.option } : {}),
+      ...(e.shown ? { shown: e.shown } : {}),
       text: e.text,
     };
   }

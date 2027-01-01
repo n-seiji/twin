@@ -545,6 +545,7 @@ button:hover:not(
     .working-row,
     .rec-head,
     .chat-example,
+    .cv-pick,
     .kind-tag
   ) {
   opacity: 0.88;
@@ -1051,7 +1052,7 @@ button.conv-status-owner:hover:not(:disabled) {
   overflow-wrap: anywhere;
 }
 
-/* 選択肢は、そのまま言える形で並べる。ラジオもボタンも付けない */
+/* 選択肢は、そのまま言える形で並べる。押せる行も同じ並びにする */
 .cv-options {
   display: flex;
   flex-direction: column;
@@ -1061,10 +1062,34 @@ button.conv-status-owner:hover:not(:disabled) {
   list-style: none;
 }
 
-.cv-option {
+.cv-option,
+button.cv-pick {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+button.cv-pick {
+  height: auto;
+  margin: -3px -8px;
+  padding: 3px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  user-select: text;
+}
+
+button.cv-pick[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.6;
+}
+
+button.cv-pick:not([aria-disabled='true']):is(:hover, :focus-visible) {
+  background: var(--hover);
 }
 
 .cv-option-head {
@@ -1080,7 +1105,23 @@ button.conv-status-owner:hover:not(:disabled) {
   color: var(--muted);
 }
 
+.cv-pick .cv-option-no {
+  position: relative;
+  color: var(--sub);
+}
+
+.cv-pick .cv-option-no::before {
+  content: '';
+  position: absolute;
+  inset: 2px -4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--hair);
+}
+
 .cv-option-tag {
+  flex: none;
+  max-width: 50%;
   font-size: 12px;
   font-weight: 400;
   color: var(--text-2);
