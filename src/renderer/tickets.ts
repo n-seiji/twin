@@ -77,7 +77,7 @@ import {
   isRunning,
   phaseOf,
   stoppedBetween,
-  touchedBetween,
+  startedBetween,
 } from './run-state';
 import {
   runResultText,
@@ -410,6 +410,9 @@ export function mountTickets(
   // ---- 上の帯の道具 ----
   const listStatus = el('span', { class: 'muted' });
   const newTask = newTaskForm({
+    place: () =>
+      JSON.stringify([view, selected, detailRoot.hidden, review.isOpen()]),
+    replying: () => flow.state().phase.kind !== 'idle',
     refresh: () => renderList(),
     start: (id) => resumeRun(id),
     open: (id) => openTicket(id),
@@ -436,25 +439,52 @@ export function mountTickets(
   };
   const loadList = async (background: boolean) => {
     const seq = listReq.begin();
-    const overview = window.twin.overview().catch(() => undefined);
+    const overview = window.twin
+      .overview('cached')
+      .catch((error: unknown) => ({ error }));
     const list = window.twin.listTickets().then(
       (items) => ({ items }),
       (error: unknown) => ({ error }),
     );
     const o = await overview;
     if (!listReq.isLatest(seq)) return;
-    const repos = o?.config.repos ?? [];
-    newTask.setRepos(repos);
-    if (o) {
-      newTask.setAutonomy(o.config.autonomy);
-      budgetReached = o.spentThisMonthUsd >= o.config.claude.monthly_budget_usd;
-      window.dispatchEvent(new CustomEvent('twin:overview', { detail: o }));
+    if ('error' in o) {
+      listStatus.textContent = '';
+      window.dispatchEvent(
+        new CustomEvent('twin:overview', {
+          detail: { error: errorText(o.error) },
+        }),
+      );
+      return;
     }
+    window.dispatchEvent(new CustomEvent('twin:overview', { detail: o }));
+    if (o.viewerPending) {
+      // 本人の確認が遅くても一覧を先に出す。あとから届くのは準備の案内とサイドバーだけ。
+      void window.twin.overview().then(
+        (detail) => {
+          if (listReq.isLatest(seq))
+            window.dispatchEvent(new CustomEvent('twin:overview', { detail }));
+        },
+        (error: unknown) => {
+          if (!listReq.isLatest(seq)) return;
+          console.error('本人の確認に失敗しました', error);
+          window.dispatchEvent(
+            new CustomEvent('twin:overview', {
+              detail: { error: errorText(error) },
+            }),
+          );
+        },
+      );
+    }
+    const { repos, autonomy, claude } = o.config;
+    newTask.setRepos(repos);
+    newTask.setAutonomy(autonomy);
+    budgetReached = o.spentThisMonthUsd >= claude.monthly_budget_usd;
     if (!repos.length) {
       tickets = [];
       details.retain(tickets);
       consultScroll.retain(tickets);
-      ticketsLoaded = Boolean(o);
+      ticketsLoaded = true;
       drawList();
       listStatus.textContent =
         '「手順と任せ方」で扱うリポジトリを追加してください';
@@ -472,7 +502,7 @@ export function mountTickets(
       consultScroll.retain(tickets);
       ticketsLoaded = true;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
-      if (selected && !tickets.some((t) => t.id === selected)) {
+      if (!newTask.keepSelection(selected, tickets) && selected) {
         selected = undefined;
         review.close();
         reviewAtStart = false;
@@ -544,7 +574,9 @@ export function mountTickets(
         refreshRunRow();
       } else if (step.action === 'run') {
         // 記録は消さず、続きを足す
-        void window.twin.runTicket(ticket).catch(() => undefined);
+        void window.twin
+          .runTicket(ticket)
+          .catch((error: unknown) => showRunError(ticket, error));
       }
     }
   };
@@ -582,11 +614,11 @@ export function mountTickets(
   // 面を描き直さずに、他の課題の実行で変わる所（ボタンの無効と一言）だけ直す
   const runNoteText = (id: string, kind: Ticket['kind']) => {
     if (actions.pendingKind(id)) return '種類を変えています…';
+    const failed = runErrors.get(id);
+    if (failed) return failed;
     const phase = phaseOf(runState, id);
     if (phase === 'running') return '実行中…';
     if (phase === 'queued') return QUEUED_TEXT;
-    const failed = runErrors.get(id);
-    if (failed) return failed;
     if (ciGaveUp.has(id))
       return AUTO_WAIT_TEXT[autoWaitOf(runState.last[id]) ?? 'ci'].giveUp;
     const status = runState.last[id];
@@ -937,8 +969,8 @@ export function mountTickets(
   window.twin.onRunState((s) => {
     const prev = runState;
     updateRunState(s);
-    // 始める経路は startRun だけではない。実行が動いた課題の前の失敗は、描き直す前に消す
-    for (const id of touchedBetween(prev, s)) runErrors.delete(id);
+    // 始める経路は startRun だけではない。新たに動き始めた課題の前の失敗は、描き直す前に消す
+    for (const id of startedBetween(prev, s)) runErrors.delete(id);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
     for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
