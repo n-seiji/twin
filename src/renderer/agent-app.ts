@@ -15,11 +15,16 @@ export function agentAppSection(): {
     remove.hidden = !hasKey;
   };
   const run = async (
-    action: () => Promise<{ hasAgentAppKey: boolean } | undefined>,
+    action: () => Promise<
+      { hasAgentAppKey: boolean; warning?: string } | undefined
+    >,
   ) => {
     try {
       const view = await action();
-      if (view) render(view.hasAgentAppKey);
+      if (view) {
+        render(view.hasAgentAppKey);
+        if (view.warning) state.textContent += '。' + view.warning;
+      }
     } catch (error) {
       state.textContent = errorText(error);
     }

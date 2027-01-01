@@ -350,6 +350,18 @@ describe('DefinitionsStore', () => {
     expect(store.save(next, undefined).definitions).toEqual(next);
   });
 
+  it('未定義のエイリアスも YAML の構文エラーと同じ案内で保存を断る', () => {
+    const { home, store } = setup();
+    const file = home.file('definitions.yaml');
+    fs.writeFileSync(file, 'kinds: *missing');
+    expect(() =>
+      store.save(DEFAULT_DEFINITIONS, store.state().version),
+    ).toThrow(
+      /definitions\.yaml を読めないため、書き換えを取りやめました.*missing/,
+    );
+    expect(fs.readFileSync(file, 'utf8')).toBe('kinds: *missing');
+  });
+
   it('ファイルを読めない（無い以外の失敗）ときは、既定で上書きせず、理由で断る', () => {
     const { home, store } = setup();
     fs.rmSync(home.file('definitions.yaml'));
