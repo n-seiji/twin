@@ -660,21 +660,33 @@ function checkBox(
   });
 }
 
+/** まとめた相談の、チケットごとの行。閉じた PR では閉じられた事実だけを添える */
 function bundleList(
   c: Consultation,
   deps: ConsultDeps,
   view: ConsultState,
   details: (ConsultDetail | undefined)[],
 ): HTMLElement {
-  const facts = lineFacts(c.group, details);
+  const facts = c.closed ? [] : lineFacts(c.group, details);
   return el(
     'ul',
     { class: 'consult-tickets' },
     ...c.tickets.map((t, i) => {
-      const box = checkBox(t, details[i], view, deps, 'answer');
+      const box = checkBox(
+        t,
+        details[i],
+        view,
+        deps,
+        c.closed ? 'tidy' : 'answer',
+      );
+      const lead = el('label', { class: 'consult-check' }, box);
+      if (c.closed) {
+        const pr = closedPrOf(deps.reasonOf(t), details[i]);
+        return ticketLine(t, lead, pr ? [closedPrHeadline(pr)] : []);
+      }
       return ticketLine(
         t,
-        el('label', { class: 'consult-check' }, box),
+        lead,
         lineNotes(facts[i], {
           bundle: true,
           group: c.group,
@@ -860,10 +872,6 @@ function closedView(
 ): HTMLElement {
   const title = titleOf(c, deps);
   const bundle = c.tickets.length > 1;
-  const facts = details.map((d, i) => {
-    const pr = closedPrOf(deps.reasonOf(c.tickets[i]!), d);
-    return pr ? { agree: closedPrHeadline(pr) } : undefined;
-  });
   return el(
     'section',
     { class: 'cv judgement' },
@@ -871,24 +879,7 @@ function closedView(
     el('h3', { class: 'cv-title', title }, title),
     c.why ? el('p', { class: 'cv-why' }, c.why) : null,
     bundle
-      ? el(
-          'ul',
-          { class: 'consult-tickets' },
-          ...c.tickets.map((t, i) =>
-            ticketLine(
-              t,
-              el(
-                'label',
-                { class: 'consult-check' },
-                checkBox(t, details[i], view, deps, 'tidy'),
-              ),
-              lineNotes(facts[i], {
-                bundle: true,
-                group: c.group,
-              }),
-            ),
-          ),
-        )
+      ? bundleList(c, deps, view, details)
       : prFacts(details[0], c.tickets[0]!, deps),
     section('どうしますか？', tidyAnswers(c, deps, view)),
     bundle ? splitButton(c, deps) : null,
