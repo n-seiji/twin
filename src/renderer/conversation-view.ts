@@ -278,11 +278,7 @@ export function statusSlot(flow: ReplyFlow, place: Place): StatusSlot {
     el('div', { class: 'status-line' }, text, ' ', cancel),
   );
   let key = '';
-  let connectedOnce = false;
   const show = () => {
-    // 画面から外れた（面を作り直した）スロットは、聞くのをやめる
-    if (root.isConnected) connectedOnce = true;
-    else if (connectedOnce) return stop();
     const phase = flow.state().phase;
     const mine =
       phase.kind !== 'idle' && phase.place === place && phase.key === key;

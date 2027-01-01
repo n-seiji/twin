@@ -173,8 +173,17 @@ export function createRunRecords() {
   const logs = new Map<string, RecordEvent[]>();
   // 時刻が同じ行や 500 件を超えて先頭が落ちる場合も、今回届いた末尾の件数で切り分けられる。
   const counts = new Map<string, number>();
+  const current = (id: string) => {
+    const list = logs.get(id) ?? [];
+    const count = counts.get(id);
+    return count === undefined
+      ? list
+      : list.slice(Math.max(0, list.length - count));
+  };
   return {
     get: (id: string) => logs.get(id),
+    current,
+    liveLine: (id: string) => liveLine(current(id)),
     begin(id: string) {
       counts.set(id, 0);
     },
@@ -188,14 +197,6 @@ export function createRunRecords() {
       const list = (logs.get(e.ticket) ?? []).concat(e).slice(-500);
       logs.set(e.ticket, list);
       counts.set(e.ticket, (counts.get(e.ticket) ?? 0) + 1);
-      return list;
-    },
-    current(id: string) {
-      const list = logs.get(id) ?? [];
-      const count = counts.get(id);
-      return count === undefined
-        ? list
-        : list.slice(Math.max(0, list.length - count));
     },
   };
 }

@@ -12,12 +12,15 @@ export function latestWins() {
   };
 }
 
-/** 実行の状態が変わったとき、選んでいる課題の詳細を描き直すか。その課題が順番に入った・動き始めた・止まったときだけ */
+/** 実行の状態が変わったとき、選んでいる課題の詳細を描き直すか。その課題の実行段階か最後の結果が変わったときだけ */
 export function shouldRedrawDetail(
   selected: string | undefined,
   prev: RunState,
   next: RunState,
 ): boolean {
   if (!selected) return false;
-  return phaseOf(prev, selected) !== phaseOf(next, selected);
+  return (
+    phaseOf(prev, selected) !== phaseOf(next, selected) ||
+    prev.last[selected] !== next.last[selected]
+  );
 }

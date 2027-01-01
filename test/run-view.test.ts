@@ -43,6 +43,17 @@ describe('実行ごとの記録', () => {
     );
   });
 
+  it('再開直後の一行に前回の考えを出さず、今回の操作と発言に更新する', () => {
+    const records = createRunRecords();
+    records.append(ev('agent', '前のファイルを読みます'));
+    records.begin(id);
+    expect(records.liveLine(id)).toBe('作業しています');
+    records.append(ev('tool', 'Bash pnpm test'));
+    expect(records.liveLine(id)).toBe('コマンドを実行しています');
+    records.append(ev('agent', 'テスト結果を確認します'));
+    expect(records.liveLine(id)).toBe('テスト結果を確認します');
+  });
+
   it('許可して答えた直後に実行が始まっても許可の記録を残す', () => {
     const records = createRunRecords();
     const permit = ev('info', '許可を作りました');

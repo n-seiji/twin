@@ -145,6 +145,12 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
     return c.optionNumber === undefined ? NO_OPTION_NOTE : undefined;
   };
 
+  /** この画面の指摘を渡している途中か。ホームや面の返事・質問の途中では、指摘を書き溜められる */
+  const sendingComments = () => {
+    const { phase } = flow.state();
+    return phase.kind !== 'idle' && phase.place === 'review';
+  };
+
   function syncBand() {
     band.sync({
       selected,
@@ -152,6 +158,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
       head: diff?.head ?? '',
       cannotSend: cannotSend(),
       busy: flow.state().phase.kind !== 'idle',
+      locked: sendingComments(),
       note: deps.notice ?? note,
       key: deps.consult()?.target.key ?? '',
     });
@@ -270,6 +277,8 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
       } else go(step(pos, total()), false);
       return true;
     }
+    // Enter からの追加も止める。渡す文と同じ指摘を足すと、未送信の分まで一覧から外れる
+    if (sendingComments()) return false;
     if (text.trim()) {
       const at = selected;
       selected = undefined;

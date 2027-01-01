@@ -25,6 +25,13 @@ const state = (active: Record<string, 'queued' | 'running'>): RunState => ({
 });
 
 describe('shouldRedrawDetail', () => {
+  it('自動再開の開始前に失敗したら、実行中が空のままでもその課題だけ描き直す', () => {
+    const prev: RunState = { active: [], last: { a: 'waiting_ci' } };
+    const next: RunState = { active: [], last: { a: 'failed' } };
+    expect(shouldRedrawDetail('a', prev, next)).toBe(true);
+    expect(shouldRedrawDetail('b', prev, next)).toBe(false);
+    expect(shouldRedrawDetail('a', next, next)).toBe(false);
+  });
   it('選んだ課題の実行の状態が変わらなければ描き直さない', () => {
     expect(
       shouldRedrawDetail('a', state({ b: 'running' }), state({ c: 'running' })),

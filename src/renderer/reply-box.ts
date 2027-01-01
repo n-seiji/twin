@@ -23,6 +23,7 @@ export type ReplyScope =
   | { kind: 'ready'; target: ReplyTarget };
 
 export interface ReplyBox {
+  dispose(): void;
   root: HTMLElement;
   /** いまの相談の状態と、「あとで」を出すか、例の文を、描き直しのたびに渡す */
   update(next: {
@@ -143,12 +144,8 @@ export function replyBox(
   const stop = flow.subscribe((change) => {
     if (change === 'phase') syncBusy();
     if (change === 'draft') syncInput();
-    // 画面から外れた欄は、録音を捨てて（マイクを手放して）、聞くのをやめる
     dictation.check();
-    if (!root.isConnected && connectedOnce) stop();
-    else connectedOnce ||= root.isConnected;
   });
-  let connectedOnce = false;
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -172,7 +169,7 @@ export function replyBox(
   };
   const showDictation = ({ phase, note }: DictationState) => {
     voicePhase = phase;
-    flow.setDictating(mic, phase !== 'idle');
+    flow.setDictating(dictation, phase !== 'idle');
     syncBusy();
     mic.textContent = MIC_LABEL[phase];
     mic.setAttribute('aria-pressed', String(phase === 'recording'));
@@ -183,6 +180,7 @@ export function replyBox(
   const dictation = createDictation({
     start: startMicrophone,
     target: () => ({ connected: root.isConnected, key: draftId }),
+    visible: () => !root.closest('[hidden]'),
     transcribe: (samples) => window.twin.transcribe(samples),
     // カーソルの位置に入れる（選んでいる文字は置き換える）。欄を触っていなければ末尾
     insert(text) {
@@ -199,6 +197,11 @@ export function replyBox(
 
   return {
     root,
+    dispose() {
+      stop();
+      slot.dispose();
+      dictation.dispose();
+    },
     update(next) {
       // 相談を読み込んでいるあいだに入れた文（ホームからの例など）を、読み込めた相談に連れていく
       const loaded = scope.kind === 'loading' && next.scope.kind === 'ready';
