@@ -1,4 +1,4 @@
-import type { RunEvent, RunState, Ticket } from '../shared/types';
+import type { RunState, Ticket } from '../shared/types';
 import type { Briefing } from './briefing';
 import {
   chatScroll,
@@ -29,13 +29,12 @@ import {
   UNQUEUE_LABEL,
   activeTickets,
 } from './run-state';
-import { liveLine } from './run-view';
 import { loadVoiceOn, saveVoiceOn } from './view-state';
 import { briefingText, createVoice, webAudioPlayer } from './voice';
 import { barParts, type Counts } from './ticket-list';
 
 /**
- * ホームは 1 本の会話。一番上に、あなたの番・動いている・今日終わった件数の帯、その下に分身がいまの状況を言う 1 段落、会話の履歴、いまの相談、相談が無いときは分身がいま進めているもの、一番下に 1 つの入力欄。
+ * ホームは 1 本の会話。一番上に、あなたの番・動いている・今日終わった件数の帯、その下に分身がいまの状況を言う 1 段落、会話の履歴、いまの相談、分身がいま進めているもの、一番下に 1 つの入力欄。
  * 入力欄と会話の外枠は 1 度だけ作り、一覧の読み直しや実行の知らせで描き直すのは会話の中身だけ
  * （入力の文字、フォーカス、スクロールの位置を、描き直しで失わない）
  */
@@ -49,8 +48,7 @@ const examplesOf = (stopped: Ticket | undefined): string[] => [
 export interface HomeArgs {
   tickets: Ticket[];
   runState: RunState;
-  /** 実行の記録（いま何をしているかの元） */
-  eventsOf: (id: string) => RunEvent[];
+  liveLine: (id: string) => string;
   open: (id: string) => void;
   /** そのチケットの実行を止める、または順番から外す */
   stop: (id: string) => void;
@@ -102,8 +100,9 @@ function workingItem(
  * 分身がいま進めているもの。動いているものと順番待ちを、1 チケット 1 行で。
  * そのあとに、答えは投稿済みなのに止まっているもの（「返事済み・止まっています」と、続きを進めるボタン）
  */
-function workingRows(args: HomeArgs): HTMLElement {
+function workingRows(args: HomeArgs, consulting: boolean): HTMLElement | null {
   const active = activeTickets(args.tickets, args.runState);
+  if (consulting && !active.length && !args.answeredStopped.length) return null;
   const rows = [
     ...active.map(({ ticket: t, phase }) =>
       workingItem(
@@ -112,7 +111,7 @@ function workingRows(args: HomeArgs): HTMLElement {
         el(
           'span',
           { class: 'live-line', 'data-ticket': t.id },
-          phase === 'running' ? liveLine(args.eventsOf(t.id)) : QUEUED_TEXT,
+          phase === 'running' ? args.liveLine(t.id) : QUEUED_TEXT,
         ),
         el(
           'button',
@@ -332,7 +331,7 @@ export function mountHome(
       shown,
       ...entryViews(entries.slice(at), conversation),
       chatPreview(flow),
-      !shown ? workingRows(args) : null,
+      workingRows(args, !!shown),
     );
     box.update({
       scope: scopeOf(current, target),

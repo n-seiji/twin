@@ -243,7 +243,7 @@ export interface Pane {
   body: HTMLElement;
   consult: PaneConsult | undefined;
   runButton: HTMLButtonElement | undefined;
-  runNote: HTMLElement;
+  redrawRunNote: () => void;
   redrawActions: () => void;
   /** 実行の記録が増えたので、段階の記録を作り直す */
   redrawRecord: () => void;
@@ -484,6 +484,9 @@ export function ticketPane(args: PaneArgs): Pane {
     { class: 'muted', role: 'status' },
     args.runNote(),
   );
+  const redrawRunNote = () => {
+    runNote.textContent = args.runNote();
+  };
   const runButton =
     running || t.stage === 'done' || t.state === 'closed' || answering
       ? undefined
@@ -569,11 +572,11 @@ export function ticketPane(args: PaneArgs): Pane {
     body,
     consult,
     runButton,
-    runNote,
+    redrawRunNote,
     redrawActions: () => {
       kind?.redraw();
       tidy?.redraw();
-      runNote.textContent = args.runNote();
+      redrawRunNote();
     },
     redrawRecord: record.redraw,
   };
