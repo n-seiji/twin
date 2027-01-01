@@ -301,6 +301,19 @@ export function reportFailure(
   redraw();
 }
 
+export function updateFailure(
+  ticketId: string,
+  previous: string,
+  text: string,
+  redraw: () => void,
+): void {
+  if (
+    report?.lines.length === 1 &&
+    report.lines[0] === `${ticketId}: ${previous}`
+  )
+    reportFailure(ticketId, `${ticketId}: ${text}`, redraw);
+}
+
 /** 印、種類を言葉で、チケット（押すとそのチケットを開く）、チケットの種類と段階 */
 function headLine(c: Consultation, deps: ConsultDeps): HTMLElement {
   const first = c.tickets[0]!;

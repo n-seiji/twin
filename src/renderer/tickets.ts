@@ -24,6 +24,7 @@ import {
 import {
   isApplying,
   reportFailure,
+  updateFailure,
   replyTarget,
   ticketKey,
   type ConsultDeps,
@@ -41,6 +42,7 @@ import {
   AUTO_WAIT_TEXT,
   autoWaitOf,
   ciWaitStep,
+  attemptCiStart,
   type AutoWait,
   type CiWatch,
 } from './ci-wait';
@@ -112,9 +114,8 @@ const updateRunState = (s: RunState): void => {
     if (phase === 'running' && !runningSince.has(ticket))
       runningSince.set(ticket, new Date().toISOString());
 };
-/** CI 待ちを自動で続けている課題（待ち始めと、直近に動かした時刻）。あきらめた課題は ciGaveUp に入れ、手で動かすまで続けない */
+/** CI 待ちを自動で続けている課題（待ち始めと、直近に動かした時刻）。あきらめた課題は手で動かすまで続けない */
 const ciWatches = new Map<string, CiWatch>();
-const ciGaveUp = new Set<string>();
 
 /**
  * ホームとチケットの 2 つの画面（detailRoot に出す）と、上の帯に置く道具（tools）。
@@ -548,29 +549,36 @@ export function mountTickets(
   const continueCiWait = () => {
     const { last } = runState;
     // 直近の実行が CI 待ちでなくなった課題の記録は捨てる（あとで CI 待ちになったとき、古い待ち始めから数えない）
-    for (const id of [...ciWatches.keys(), ...ciGaveUp])
+    for (const id of ciWatches.keys())
       if (!autoWaitOf(last[id])) {
         ciWatches.delete(id);
-        ciGaveUp.delete(id);
       }
     for (const [ticket, status] of Object.entries(last)) {
+      const watch = ciWatches.get(ticket);
+      if (watch?.stopped) continue;
       const step = ciWaitStep({
         last: status,
         running: isActive(runState, ticket),
-        watch: ciWatches.get(ticket),
-        now: Date.now(),
+        watch,
       });
       if (step.watch) ciWatches.set(ticket, step.watch);
       else ciWatches.delete(ticket);
-      if (step.action === 'give_up' && !ciGaveUp.has(ticket)) {
-        ciGaveUp.add(ticket);
+      if (step.action === 'give_up') {
+        const failure = step.watch?.failure;
+        if (failure) {
+          const text = `自動再開を止めました（${failure.reason}）。直したらチケットから再開してください`;
+          runErrors.set(ticket, text);
+          updateFailure(ticket, failure.reason, text, consultDeps.redraw);
+        }
         drawList();
         refreshRunRow();
       } else if (step.action === 'run') {
-        // 記録は消さず、続きを足す
-        void window.twin
-          .runTicket(ticket)
-          .catch((error: unknown) => showRunError(ticket, error));
+        void attemptCiStart(
+          ciWatches,
+          ticket,
+          () => window.twin.runTicket(ticket),
+          (reason) => showRunError(ticket, reason),
+        );
       }
     }
   };
@@ -582,7 +590,7 @@ export function mountTickets(
     new Map(
       Object.entries(runState.last).flatMap(([id, s]) => {
         const wait = autoWaitOf(s);
-        return wait && !ciGaveUp.has(id) ? [[id, wait] as const] : [];
+        return wait && !ciWatches.get(id)?.stopped ? [[id, wait] as const] : [];
       }),
     );
 
@@ -613,7 +621,7 @@ export function mountTickets(
     const phase = phaseOf(runState, id);
     if (phase === 'running') return '実行中…';
     if (phase === 'queued') return QUEUED_TEXT;
-    if (ciGaveUp.has(id))
+    if (ciWatches.get(id)?.stopped)
       return AUTO_WAIT_TEXT[autoWaitOf(runState.last[id]) ?? 'ci'].giveUp;
     const status = runState.last[id];
     return status
@@ -990,7 +998,6 @@ export function mountTickets(
   /** 実行を始める。前の記録は画面から外し、これからの記録だけを出す */
   const startRun = (id: string) => {
     ciWatches.delete(id);
-    ciGaveUp.delete(id);
     runErrors.delete(id);
     // 動いている・順番待ちなら core が断る。断られる前に、いま見ている記録を消さない
     if (!isActive(runState, id)) events.clear(id);
@@ -1047,7 +1054,7 @@ export function mountTickets(
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
     for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
-    if (Object.values(s.last).some(autoWaitOf)) continueCiWait();
+    continueCiWait();
     void renderList(true);
     // 選んでいる課題は、実行中にならずに再開に失敗した場合も描き直す。他の課題の実行で書きかけの返答を消さない
     refreshRunRow();

@@ -16,6 +16,7 @@ import {
   ticketsNeedingPriority,
 } from '../src/core/priority-backfill';
 import {
+  TICKET_PRIORITY_FILE,
   recordOwnerPriority,
   recordTwinPriority,
   storedPriorities,
@@ -176,6 +177,107 @@ describe('PriorityBackfill', () => {
         home.readJsonl<{ event: string; text: string }>(`logs/${f}`),
       );
 
+  it.each(['読めない', '書込権限なし', '保存失敗', '費用の保存失敗'])(
+    '%s のまま24時間更新しても同じ判定に二度課金しない',
+    async (failure) => {
+      const agent = vi.fn(async () => reply([e(1)], { costUsd: 0.3 }));
+      const { backfill, advance } = make(agent);
+      const file = home.file(TICKET_PRIORITY_FILE);
+      if (failure === '読めない') fs.mkdirSync(file);
+      if (failure === '書込権限なし')
+        fs.writeFileSync(file, '', { mode: 0o400 });
+      const append = home.appendJsonl.bind(home);
+      vi.spyOn(home, 'appendJsonl').mockImplementation((name, ...args) => {
+        if (
+          (failure === '保存失敗' && name === TICKET_PRIORITY_FILE) ||
+          (failure === '費用の保存失敗' && name === 'runs.jsonl')
+        )
+          throw new Error('容量不足');
+        append(name, ...args);
+      });
+      for (let i = 0; i < 1440; i++) {
+        await backfill.run([ticket(1)], criteria, auth);
+        advance(60000);
+      }
+      const paid = failure.endsWith('保存失敗');
+      expect(agent).toHaveBeenCalledTimes(paid ? 1 : 0);
+      expect(
+        home.readJsonl<{ costUsd: number }>('runs.jsonl').map((r) => r.costUsd),
+      ).toEqual(failure === '保存失敗' ? [0.3] : []);
+    },
+  );
+
+  it('保存を待つ間に課題が変わったら古い判断を使わず、この起動で二重に課金しない', async () => {
+    const agent = vi.fn(async () => reply([e(1)]));
+    const { backfill, advance } = make(agent);
+    const append = home.appendJsonl.bind(home);
+    const spy = vi
+      .spyOn(home, 'appendJsonl')
+      .mockImplementation((name, ...args) => {
+        if (name === TICKET_PRIORITY_FILE) throw new Error('容量不足');
+        append(name, ...args);
+      });
+    await backfill.run([ticket(1)], criteria, auth);
+    spy.mockRestore();
+    advance(BACKFILL_RETRY_PAUSE_MS);
+    await backfill.run([ticket(1, { body: '変更後' })], criteria, auth);
+    expect(storedPriorities(home)).toEqual({});
+    expect(agent).toHaveBeenCalledTimes(1);
+  });
+
+  it('同じ課題の有効な答えが複数なら最後を保存する', async () => {
+    const { backfill } = make(async () => reply([e(1), e(1, false)]));
+    await backfill.run([ticket(1)], criteria, auth);
+    expect(storedPriorities(home)['me/app#1']?.urgent).toBe(false);
+  });
+
+  it('途中で保存できなくても保存済みの分を知らせ、休みの後に残りだけを補う', async () => {
+    const agent = vi.fn(async (_options: AgentRunOptions) =>
+      reply([e(1), e(2), e(3), e(4)]),
+    );
+    const { backfill, onRecorded, advance } = make(agent);
+    const list = [1, 2, 3, 4, 5].map((n) => ticket(n));
+    const append = home.appendJsonl.bind(home);
+    onRecorded.mockImplementationOnce(() => {
+      throw new Error('通知失敗');
+    });
+    let writes = 0;
+    const spy = vi
+      .spyOn(home, 'appendJsonl')
+      .mockImplementation((name, ...args) => {
+        if (name === TICKET_PRIORITY_FILE && ++writes === 2)
+          throw new Error('保存に失敗');
+        append(name, ...args);
+      });
+    await backfill.run(list, criteria, auth);
+    spy.mockRestore();
+    expect(Object.keys(storedPriorities(home))).toEqual(['me/app#1']);
+    expect.soft(onRecorded).toHaveBeenCalledTimes(1);
+    expect(
+      logged().some(
+        (l) => l.event === 'error' && l.text.includes('保存に失敗'),
+      ),
+    ).toBe(true);
+    advance(BACKFILL_RETRY_PAUSE_MS - 1);
+    await backfill.run(list, criteria, auth);
+    expect(agent).toHaveBeenCalledTimes(1);
+    list[2] = ticket(3, {
+      priority: recordOwnerPriority(home, 'me/app#3', {
+        urgent: false,
+        important: false,
+      }),
+    });
+    advance(1);
+    await backfill.run(list, criteria, auth);
+    expect(agent).toHaveBeenCalledTimes(1);
+    expect.soft(onRecorded).toHaveBeenCalledTimes(2);
+    expect(storedPriorities(home)['me/app#3']?.by).toBe('owner');
+    expect(
+      home
+        .readJsonl<{ ticket: string }>(TICKET_PRIORITY_FILE)
+        .map((r) => r.ticket),
+    ).toEqual(['me/app#1', 'me/app#3', 'me/app#2', 'me/app#4']);
+  });
   it('未設定のチケットをモデル 1 回でまとめて付け、費用を今月に数え、画面に知らせる', async () => {
     const agent = vi.fn(async () => reply([e(1), e(2, false), e(3)]));
     const { backfill, onRecorded } = make(agent);

@@ -69,6 +69,8 @@ export function remainingBudget(
   return remaining;
 }
 
+export class ModelCostWriteError extends Error {}
+
 export interface ReadOnlyModelCall {
   home: TwinHome;
   auth: AuthCredentials;
@@ -157,13 +159,21 @@ export async function runReadOnlyModel(
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 
-  c.home.appendJsonl('runs.jsonl', {
-    ticket: c.role ?? 'chat',
-    role: c.role ?? 'chat',
-    ok: result.ok,
-    costUsd: result.costUsd,
-    turns: result.turns,
-    at: c.now().toISOString(),
-  } satisfies RunRecord);
+  try {
+    c.home.appendJsonl('runs.jsonl', {
+      ticket: c.role ?? 'chat',
+      role: c.role ?? 'chat',
+      ok: result.ok,
+      costUsd: result.costUsd,
+      turns: result.turns,
+      at: c.now().toISOString(),
+    } satisfies RunRecord);
+  } catch (error) {
+    if (c.role !== 'priority') throw error;
+    throw new ModelCostWriteError(
+      `費用を記録できないため、再起動まで優先度の補完を止めます（${error instanceof Error ? error.message : String(error)}）`,
+      { cause: error },
+    );
+  }
   return { result, timedOut };
 }
