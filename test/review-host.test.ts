@@ -478,15 +478,8 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
     vi.stubGlobal(
       'IntersectionObserver',
       class {
+        observe() {}
         disconnect() {}
-        constructor(
-          private notify: (
-            entries: { target: Node; isIntersecting: boolean }[],
-          ) => void,
-        ) {}
-        observe(target: Node) {
-          this.notify([{ target, isIntersecting: true }]);
-        }
       },
     );
   }
@@ -713,6 +706,21 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
 
   it('最後の「見た」を付け外ししても、差分の横位置とボタンを保つ', async () => {
     stubDom();
+    // 見えた扱いにして、差分をすぐ描く
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        disconnect() {}
+        constructor(
+          private notify: (
+            entries: { target: Node; isIntersecting: boolean }[],
+          ) => void,
+        ) {}
+        observe(target: Node) {
+          this.notify([{ target, isIntersecting: true }]);
+        }
+      },
+    );
     const result = revision('h1');
     if (!result.ok) throw new Error();
     result.diff.groups[0]!.files = ['a'];
