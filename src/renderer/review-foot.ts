@@ -31,13 +31,50 @@ export interface FootHandlers {
 }
 
 export function foot(s: FootState, on: FootHandlers) {
-  const { groups, pos } = s;
-  const seenNow = pos.seen.has(pos.current);
-  const all = pos.seen.size === groups.length;
+  const { groups } = s;
+  let pos = s.pos;
+  const mark = el(
+    'button',
+    {
+      type: 'button',
+      class: 'rv-seenb',
+      onclick: on.mark,
+    },
+    el('i', { 'aria-hidden': 'true' }),
+    '見た',
+  );
+  const next =
+    pos.current < groups.length - 1
+      ? el(
+          'button',
+          {
+            type: 'button',
+            class: 'secondary small',
+            onclick: () => on.go(step(pos, groups.length)),
+          },
+          `次: ${escapeHiddenChars(groupTitle(groups, pos.current + 1))} →`,
+        )
+      : null;
   const note = el('span', { class: 'rv-note' });
   let shown: Pick<FootState, 'isMerge' | 'prUrl'> | undefined;
-  const refreshFoot = (isMerge: boolean, prUrl: string | undefined) => {
-    if (!all || (shown?.isMerge === isMerge && shown.prUrl === prUrl)) return;
+  const refreshFoot = (
+    current: ReviewPosition,
+    isMerge: boolean,
+    prUrl: string | undefined,
+  ) => {
+    pos = current;
+    const seen = pos.seen.has(pos.current);
+    mark.className = seen ? 'rv-seenb on' : 'rv-seenb';
+    mark.setAttribute('aria-pressed', String(seen));
+    const all = pos.seen.size === groups.length;
+    if (next) next.hidden = all;
+    note.hidden = !all;
+    if (!all) {
+      if (shown) clear(note);
+      shown = undefined;
+      return;
+    }
+    if (shown?.isMerge === isMerge && shown.prUrl === prUrl) return;
     shown = { isMerge, prUrl };
     const text = allSeenText(
       omitted(s.diff),
@@ -70,34 +107,7 @@ export function foot(s: FootState, on: FootHandlers) {
         : null,
     );
   };
-  refreshFoot(s.isMerge, s.prUrl);
-  const root = el(
-    'div',
-    { class: 'rv-foot' },
-    el(
-      'button',
-      {
-        type: 'button',
-        class: `rv-seenb${seenNow ? ' on' : ''}`,
-        'aria-pressed': String(seenNow),
-        onclick: on.mark,
-      },
-      el('i', { 'aria-hidden': 'true' }),
-      '見た',
-    ),
-    all
-      ? note
-      : pos.current < groups.length - 1
-        ? el(
-            'button',
-            {
-              type: 'button',
-              class: 'secondary small',
-              onclick: () => on.go(step(pos, groups.length)),
-            },
-            `次: ${escapeHiddenChars(groupTitle(groups, pos.current + 1))} →`,
-          )
-        : null,
-  );
+  refreshFoot(s.pos, s.isMerge, s.prUrl);
+  const root = el('div', { class: 'rv-foot' }, mark, next, note);
   return { root, refreshFoot };
 }

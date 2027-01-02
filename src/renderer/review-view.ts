@@ -265,6 +265,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   // ---- 操作 ----
   function go(next: ReviewPosition, focusSeen = true) {
     const moved = next.current !== pos.current;
+    if (!moved && next.seen === pos.seen) return;
     pos = next;
     savePosition();
     if (moved) {
@@ -272,8 +273,12 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
       else band.target(destination());
     }
     drawNavNow();
+    if (!moved) {
+      boxes?.refreshFoot(pos, deps.isMerge(), deps.pr?.url);
+      return;
+    }
     drawMainNow();
-    if (moved) scroller.scrollTop = 0;
+    scroller.scrollTop = 0;
     if (focusSeen)
       main
         .querySelector<HTMLElement>('.rv-seenb')
@@ -431,7 +436,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
 
   function refresh(updated = false) {
     if (updated) drawHeadNow();
-    boxes?.refreshFoot(deps.isMerge(), deps.pr?.url);
+    boxes?.refreshFoot(pos, deps.isMerge(), deps.pr?.url);
     syncBand();
   }
 
