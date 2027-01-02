@@ -1169,7 +1169,7 @@ export class TwinService implements CoreRpc {
         {
           tracker: this.tracker,
           home: this.home,
-          kinds: this.definitionsStore.state().definitions.kinds,
+          loadKinds: () => this.definitionsStore.state().definitions.kinds,
         },
         id,
       ),
