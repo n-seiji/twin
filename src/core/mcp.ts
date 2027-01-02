@@ -1,6 +1,5 @@
 import os from 'node:os';
 import type { McpAddRequest, McpServer, McpStatus } from '../shared/types';
-import { redact } from './redact';
 import {
   lastLine,
   run,
@@ -104,27 +103,13 @@ export function mcpAddArgs(r: McpAddRequest): string[] {
 }
 
 export async function addMcp(env: Env, r: McpAddRequest): Promise<void> {
-  const { code, stdout, stderr } = await run(
-    mcpAddArgs(r),
-    env,
-    30_000,
-    os.homedir(),
+  const result = await run(mcpAddArgs(r), env, 30_000, os.homedir()).catch(
+    () => undefined,
   );
-  if (code === 0) return;
-  // 理由（すでにある、など）は出す。渡した値が混じっていたら、秘密かもしれないので理由ごと出さない
-  const reason = lastLine(stderr || stdout);
-  const values = [
-    ...[...(r.headers ?? []), ...(r.env ?? [])].flatMap((e) =>
-      e.replace(/^[^:=]*[:=]/, '').split(/\s+/),
-    ),
-    r.url ?? '',
-    r.command ?? '',
-  ].filter(Boolean);
-  throw new Error(
-    reason && !values.some((v) => reason.includes(v))
-      ? redact(reason)
-      : 'MCP を追加できませんでした',
-  );
+  if (result?.code === 0) return;
+  if (result && /already exists/i.test(result.stderr + '\n' + result.stdout))
+    throw new Error('同じ名前の MCP サーバーがすでにあります');
+  throw new Error('MCP を追加できませんでした');
 }
 
 export async function removeMcp(env: Env, name: string): Promise<void> {

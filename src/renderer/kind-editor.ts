@@ -486,6 +486,9 @@ export function mountKindEditor(root: HTMLElement): void {
               const wasOpen = open.delete(id);
               change(setKindId(draft, id, value, reservedIds()));
               id = value;
+              input.dataset.key = id + ':id';
+              nameInput.dataset.key = id + ':name';
+              definition.dataset.key = id + ':definition';
               if (wasOpen) open.add(id);
               syncBar();
             },

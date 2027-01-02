@@ -9,7 +9,17 @@ afterEach(() => vi.unstubAllGlobals());
 class ElementStub extends EventTarget {
   children: ElementStub[] = [];
   classList = { toggle: vi.fn() };
-  dataset = {};
+  dataset: { key?: string } = {};
+  focus = vi.fn();
+  setSelectionRange = vi.fn();
+  contains(child: ElementStub): boolean {
+    return child === this || this.children.some((c) => c.contains(child));
+  }
+  querySelector(selector: string) {
+    return this.all('input').find(
+      (c) => selector === '[data-key="' + c.dataset.key + '"]',
+    );
+  }
   disabled = false;
   textContent = '';
   value = '';
@@ -17,7 +27,8 @@ class ElementStub extends EventTarget {
     super();
   }
   setAttribute(key: string, value: string) {
-    if (key === 'disabled') this.disabled = true;
+    if (key === 'data-key') this.dataset.key = value;
+    else if (key === 'disabled') this.disabled = true;
     else Object.assign(this, { [key]: value });
   }
   append(child: ElementStub) {
@@ -125,4 +136,25 @@ it('作り直した欄にフォーカスを戻すとき、カーソルの位置�
   );
   expect(target.focus).toHaveBeenCalled();
   expect(target.setSelectionRange).toHaveBeenCalledWith(2, 3);
+});
+
+it('種類の id 変更後に読み直しても入力位置を保つ', async () => {
+  vi.stubGlobal('CSS', { escape: String });
+  const root = mount(mountKindEditor, {
+    definitions: async () => ({ definitions: DEFAULT_DEFINITIONS }),
+  });
+  root.button('種類を足す').dispatchEvent(new Event('click'));
+  const id = root.all('input').find((field) => field['aria-label'] === 'id')!;
+  Object.assign(document, { activeElement: id });
+  Object.assign(id, { value: 'newkind', selectionStart: 3, selectionEnd: 3 });
+  id.dispatchEvent(new Event('input'));
+  window.dispatchEvent(
+    new CustomEvent('twin:settings', { detail: { on: true } }),
+  );
+  await vi.waitFor(() => {
+    const next = root.all('input').find((field) => field.value === 'newkind')!;
+    expect(next).not.toBe(id);
+    expect(next.focus).toHaveBeenCalled();
+    expect(next.setSelectionRange).toHaveBeenCalledWith(3, 3);
+  });
 });

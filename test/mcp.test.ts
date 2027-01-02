@@ -80,14 +80,17 @@ describe('mcpAddArgs', () => {
   });
 });
 
-const cli = vi.hoisted(() => ({ stderr: '' }));
+const cli = vi.hoisted(() => ({ stderr: '' as string | Error }));
 vi.mock('../src/core/claude-auth', async (original) => ({
   ...(await original<typeof import('../src/core/claude-auth')>()),
-  run: async () => ({ code: 1, stdout: '', stderr: cli.stderr }),
+  run: async () => {
+    if (cli.stderr instanceof Error) throw cli.stderr;
+    return { code: 1, stdout: '', stderr: cli.stderr };
+  },
 }));
 
-it('MCP を追加できない理由は出す', async () => {
-  cli.stderr = 'MCP server test already exists in user config';
+it('MCP の名前の重複は定型文だけで知らせる', async () => {
+  cli.stderr = 'MCP server test already exists private-value';
   await expect(
     addMcp(
       {},
@@ -98,10 +101,13 @@ it('MCP を追加できない理由は出す', async () => {
         headers: ['X: private-value'],
       },
     ),
-  ).rejects.toThrow('already exists');
+  ).rejects.toThrow(/^同じ名前の MCP サーバーがすでにあります$/);
 });
 
 it.each([
+  new Error('spawn failed private-value'),
+  'unknown error',
+  'cannot connect to https://example.invalid/?key=1',
   'bad header private-value',
   'bad header sk-ant-abcdefghij.private',
   'cannot connect to https://example.invalid?key=1',
@@ -126,4 +132,14 @@ it.each([
       env: ['private-value'],
     }),
   ).toThrow(/^環境変数は KEY=value の形にしてください$/);
+});
+
+it('MCP のコマンド引数だけが失敗理由に含まれても表示しない', async () => {
+  cli.stderr = 'invalid argument private-value';
+  await expect(
+    addMcp(
+      {},
+      { name: 'test', transport: 'stdio', command: 'tool --key private-value' },
+    ),
+  ).rejects.toThrow(/^MCP を追加できませんでした$/);
 });
