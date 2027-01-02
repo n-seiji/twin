@@ -255,7 +255,7 @@ export function mountConfig(
   };
 
   const save = async () => {
-    if (!current || problem || saving) return;
+    if (!current || problem || saving || unconfirmedSave) return;
     const submitted = values();
     saving = true;
     noteEdit();
