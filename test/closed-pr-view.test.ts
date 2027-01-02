@@ -720,7 +720,7 @@ async function homeConsult(state = 'open', ids = [13]) {
     redraw: vi.fn(),
   });
   const root = home.root as unknown as N;
-  const render = (change = {}) => {
+  const render = (change = {}, over = {}) => {
     home.render({
       tickets,
       runState: { active: [], last: {} },
@@ -735,6 +735,7 @@ async function homeConsult(state = 'open', ids = [13]) {
       queue: [{ ...structuredClone(c()), ...change }],
       consult: deps,
       defer: vi.fn(),
+      ...over,
     });
     return root.all((n) => n.className.startsWith('cv '))[0];
   };
@@ -749,6 +750,31 @@ async function homeConsult(state = 'open', ids = [13]) {
     target: () => cv.replyTarget(c(), deps),
   };
 }
+
+it('一覧に無い実行も ID で止められ、最初の一覧を読むまでは出さない', async () => {
+  const { render, root } = await homeConsult();
+  const stop = vi.fn();
+  const over = {
+    stop,
+    runState: {
+      active: [
+        { ticket: 'other/lib#7', phase: 'running' },
+        { ticket: 'other/lib#8', phase: 'queued' },
+      ],
+      last: {},
+    },
+    counts: { owner: 0, active: 2, doneToday: 0 },
+  };
+  render({}, over);
+  expect(root.textContent).not.toContain('other/lib');
+  expect(root.textContent).not.toContain('動いている');
+  render({}, { ...over, briefing: [] });
+  expect(root.textContent).toContain('動いている 2 件');
+  expect(root.textContent).toContain('other/lib#7');
+  btn(root, '止める').click();
+  btn(root, '順番から外す').click();
+  expect(stop.mock.calls).toEqual([['other/lib#7'], ['other/lib#8']]);
+});
 
 it('同じ相談でも、先に聞く理由が変わったら出し直す', async () => {
   const { render } = await homeConsult();

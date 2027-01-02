@@ -61,9 +61,9 @@ export interface HomeArgs {
   stopped: Ticket | undefined;
   /** そのチケットを、投稿済みの答えから続ける */
   resume: (id: string) => void;
-  /** 上の帯の件数（モデルを呼ばず、読み込み済みのチケットから数える） */
+  /** 上の帯の件数（モデルを呼ばず、一覧と実行状態から数える） */
   counts: Counts;
-  /** 件数の帯の下で、分身が言ういまの状況（モデルを呼ばず、読み込み済みのチケットから組み立てる）。最初の読み込みが済むまでは無い */
+  /** 件数の帯の下で、分身が言ういまの状況（モデルを呼ばず、一覧と実行状態から組み立てる）。最初の読み込みが済むまでは無い */
   briefing: Briefing | undefined;
   /** 帯の「あなたの番」から、あなたの番のチケットだけの一覧を開く */
   showOwnerTurn: () => void;
@@ -106,29 +106,43 @@ function workingItem(
  */
 function workingRows(args: HomeArgs, consulting: boolean): HTMLElement | null {
   const active = activeTickets(args.tickets, args.runState);
+  if (!args.briefing) return null;
   if (consulting && !active.length && !args.answeredStopped.length) return null;
   const rows = [
-    ...active.map(({ ticket: t, phase }) =>
-      workingItem(
+    ...active.map(({ id, ticket: t, phase }) => {
+      const stop = el(
+        'button',
+        {
+          type: 'button',
+          class: 'danger small',
+          'data-focus': `${phase}:${id}`,
+          onclick: () => args.stop(id),
+        },
+        phase === 'running' ? STOP_LABEL : UNQUEUE_LABEL,
+      );
+      if (!t)
+        return el(
+          'div',
+          { class: 'working-item unlisted' },
+          el('span', { class: 'working-id' }, id),
+          el(
+            'span',
+            { class: 'working-stage' },
+            phase === 'running' ? '一覧にない実行' : '一覧にない実行・順番待ち',
+          ),
+          stop,
+        );
+      return workingItem(
         args,
         t,
         el(
           'span',
-          { class: 'live-line', 'data-ticket': t.id },
-          phase === 'running' ? args.liveLine(t.id) : QUEUED_TEXT,
+          { class: 'live-line', 'data-ticket': id },
+          phase === 'running' ? args.liveLine(id) : QUEUED_TEXT,
         ),
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'danger small',
-            'data-focus': `${phase}:${t.id}`,
-            onclick: () => args.stop(t.id),
-          },
-          phase === 'running' ? STOP_LABEL : UNQUEUE_LABEL,
-        ),
-      ),
-    ),
+        stop,
+      );
+    }),
     ...args.answeredStopped.map((t) =>
       workingItem(
         args,
@@ -306,7 +320,7 @@ export function mountHome(
 
   /** 会話の上に固定する件数の帯。全部 0 件なら隠す。「あなたの番」だけ、押すと一覧が開く */
   function renderBar(args: HomeArgs): void {
-    const parts = barParts(args.counts);
+    const parts = args.briefing ? barParts(args.counts) : [];
     bar.hidden = parts.length === 0;
     // 60 秒ごとの読み直しで作り直すと、role="status" が毎回読み上げられる。文が変わったときだけ差し替える
     const key = parts.map((p) => p.text).join('|');

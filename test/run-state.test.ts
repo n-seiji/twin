@@ -16,7 +16,7 @@ describe('activeTickets（画面に並べる、動いているものと順番待
       last: {},
     };
     const rows = activeTickets([t(1), t(2), t(4), t(5), t(9)], s);
-    expect(rows.map((r) => [r.ticket.number, r.phase])).toEqual([
+    expect(rows.map((r) => [r.ticket?.number, r.phase])).toEqual([
       [2, 'running'],
       [1, 'running'],
       [4, 'queued'],
@@ -24,12 +24,15 @@ describe('activeTickets（画面に並べる、動いているものと順番待
     ]);
   });
 
-  it('一覧に無いチケットは出さない', () => {
+  it('一覧に無い実行も ID を残し、一覧に戻れば通常の行だけになる', () => {
     const s: RunState = {
       active: [{ ticket: 'me/app#7', phase: 'running' }],
       last: {},
     };
-    expect(activeTickets([t(1)], s)).toEqual([]);
+    expect(activeTickets([], s)).toEqual([
+      { id: 'me/app#7', phase: 'running', ticket: undefined },
+    ]);
+    expect(activeTickets([t(1), t(7)], s).map((r) => r.ticket)).toEqual([t(7)]);
   });
 });
 
