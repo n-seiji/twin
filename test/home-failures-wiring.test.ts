@@ -1,10 +1,10 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reportFailure, reportNotice } from '../src/renderer/consult-view';
 import type { HomeArgs } from '../src/renderer/home-view';
 import type { ListViewDeps } from '../src/renderer/ticket-list-view';
 import type { TidyAction } from '../src/renderer/ticket-tidy';
 import { mountTickets } from '../src/renderer/tickets';
-import type { RunState } from '../src/shared/types';
+import type { RunState, RunStatus } from '../src/shared/types';
 import { ticket } from './chat-fixtures';
 
 // 操作の失敗がホームの知らせに出て、消えるまでの配線を、本物の mountTickets で確かめる（描画部品は偽物）
@@ -89,7 +89,11 @@ async function setup() {
     ticket({ id: 'me/app#2', number: 2, needsHuman: false }),
   ];
   let notify: (s: RunState) => void = () => {};
-  const c = { reason: 'A' };
+  const c = {
+    reason: 'A',
+    overviewError: '',
+    list: async () => tickets,
+  };
   const refuse = async () => {
     throw new Error(c.reason);
   };
@@ -100,8 +104,11 @@ async function setup() {
       pullRequests: [],
       pullRequestErrors: [],
     }),
-    listTickets: async () => tickets,
-    overview: async () => ({ config: { repos: ['me/app'], claude: {} } }),
+    listTickets: () => c.list(),
+    overview: async () => {
+      if (c.overviewError) throw new Error(c.overviewError);
+      return { config: { repos: ['me/app'], claude: {} } };
+    },
     chatHistory: async () => [],
     runLog: async () => [],
     runState: async () => ({ active: [], last: {} }),
@@ -187,4 +194,88 @@ it('片付けに失敗したあと片付いたら前の理由は消え、印を�
   // 「任せるのをやめる」は閉じない（reason が無い）
   await tidy(async () => ({ ...closed, state: 'open' }));
   expect(drawn).not.toContain(id);
+});
+
+describe('実行の状態が変わったときのホーム', () => {
+  const running: RunState = {
+    active: [{ ticket: id, phase: 'running' }],
+    last: {},
+  };
+  const ended = (status: RunStatus): RunState => ({
+    active: [],
+    last: { [id]: status },
+  });
+  const active = () => home.runState.active.length;
+  const slow = () => new Promise<never>(() => {});
+
+  it('始まったことと、本人が止めたことは、一覧の読み直しを待たずに出す', async () => {
+    const c = await setup();
+    c.list = slow;
+    c.notify(running);
+    expect(active()).toBe(1);
+    c.notify(ended('canceled'));
+    expect(active()).toBe(0);
+  });
+
+  it('自分で終わった実行は、次の段階が読めるまで「止まっている」と出さない', async () => {
+    const c = await setup();
+    c.notify(running);
+    await flush();
+    const loaded = Promise.withResolvers<never[]>();
+    c.list = () => loaded.promise;
+    c.notify(ended('done'));
+    await flush();
+    expect(active()).toBe(1);
+    loaded.resolve([]);
+    await flush();
+    expect(active()).toBe(0);
+  });
+
+  it('一覧を待つ間に別の実行が始まっても、終わった実行を「止まっている」と出さない', async () => {
+    const c = await setup();
+    c.notify(running);
+    await flush();
+    c.list = slow;
+    c.notify(ended('done'));
+    c.notify({
+      active: [{ ticket: 'me/app#2', phase: 'running' }],
+      last: { [id]: 'done' },
+    });
+    await flush();
+    expect(home.runState.active).toEqual([
+      { ticket: 'me/app#2', phase: 'running' },
+      { ticket: id, phase: 'running' },
+    ]);
+    expect(home.counts.active).toBe(2);
+  });
+
+  it('前の実行が終わって順番が来たものは、一覧を待たずに動いていると出す', async () => {
+    const c = await setup();
+    const second = (phase: 'queued' | 'running') => ({
+      ticket: 'me/app#2',
+      phase,
+    });
+    c.notify({ active: [...running.active, second('queued')], last: {} });
+    await flush();
+    c.list = slow;
+    c.notify({ active: [second('running')], last: { [id]: 'done' } });
+    expect(home.runState.active).toEqual([
+      second('running'),
+      { ticket: id, phase: 'running' },
+    ]);
+  });
+
+  it.each(['一覧', '設定'])(
+    '%s を読み直せなくても、終わった実行を残さない',
+    async (what) => {
+      const c = await setup();
+      c.notify(running);
+      await flush();
+      if (what === '一覧') c.list = () => Promise.reject(new Error('圏外'));
+      else c.overviewError = '圏外';
+      c.notify(ended('failed'));
+      await flush();
+      expect(active()).toBe(0);
+    },
+  );
 });
