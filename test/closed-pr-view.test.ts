@@ -54,6 +54,12 @@ class N {
       this.children.push(child);
     }
   }
+  prepend(...c: N[]) {
+    const rest = this.children;
+    this.children = [];
+    this.append(...c);
+    this.children.push(...rest);
+  }
   removeChild(child: N) {
     this.children.splice(this.children.indexOf(child), 1);
     child.parentNode = undefined;

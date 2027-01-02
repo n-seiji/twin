@@ -64,6 +64,7 @@ vi.mock('../src/renderer/review-wiring', () => ({
 }));
 
 class Box extends EventTarget {
+  dataset = {};
   classList = { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() };
   parentElement?: Box;
   children: Box[] = [];

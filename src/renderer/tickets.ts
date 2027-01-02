@@ -73,7 +73,7 @@ import {
   shouldRefreshPane,
   withLatestPriority,
 } from './ticket-details';
-import { replacePane, ticketPane, type Pane } from './ticket-pane';
+import { paneHead, replacePane, ticketPane, type Pane } from './ticket-pane';
 import { currentKinds, loadDefinitions } from './kinds';
 import { onScreen } from './on-screen';
 import { isShownAt } from './place-shown';
@@ -916,24 +916,32 @@ export function mountTickets(
     await refreshPane.read(id, () => readPane(id, refresh));
   };
 
+  const focusedInPane = () =>
+    paneBox.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement)
+      : undefined;
   const readPane = async (id: string, refresh?: Ticket) => {
     const seq = detailReq.begin();
     const ticket = refresh ?? tickets.find((t) => t.id === id);
     const first = renderedId !== id ? ticket : undefined;
     let cached = first ? details.get(first) : undefined;
     const restoring = !events.get(id);
+    let loading: HTMLElement | undefined;
     if (cached) showPane(id, cached);
     else if (renderedId !== id) {
       pane = replacePane(pane);
       renderedId = undefined;
+      loading = el('p', { class: 'muted pane-loading' }, '読み込み中…');
+      const active = focusedInPane();
       clear(
         paneBox,
-        el(
-          'p',
-          { class: 'muted pane-loading' },
-          ticket ? `${ticket.title} を読み込み中…` : '読み込み中…',
-        ),
+        ticket &&
+          paneHead(ticket, rowStateOf(ticket, listContext()), () =>
+            select(undefined),
+          ),
+        loading,
       );
+      restoreFocus(paneBox, active);
     }
     let detail: TicketDetail;
     try {
@@ -961,11 +969,7 @@ export function mountTickets(
         failedPane = ticket;
         refreshError.textContent = `最新の情報を読めませんでした: ${errorText(error)}`;
         paneBox.prepend(refreshError);
-      } else
-        clear(
-          paneBox,
-          el('p', { class: 'muted pane-loading' }, errorText(error)),
-        );
+      } else if (loading) loading.textContent = errorText(error);
       return;
     }
     if (
@@ -1012,9 +1016,7 @@ export function mountTickets(
   const drawPane = (id: string, detail: TicketDetail) => {
     // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
     const reopened = renderedId !== id;
-    const active = paneBox.contains(document.activeElement)
-      ? (document.activeElement as HTMLElement)
-      : undefined;
+    const active = focusedInPane();
     const next = buildPane(id, detail);
     const { body, consult } = next;
     const position =
@@ -1097,6 +1099,8 @@ export function mountTickets(
     listStatus.textContent = message;
     if (pane && selected && renderedId === selected && pane.phase)
       showPane(selected, pane.detail);
+    // 詳細が届く前の頭にも、段階の線に実行の印が出ている
+    else if (view === 'tickets' && selected && !pane) void renderPane();
   });
   window.twin.onRunEvent(addEvent);
   // 実行の開始・終了で、Issue のラベル（要判断）と一覧の並びが変わるので、どちらも読み直す

@@ -6,7 +6,7 @@ import type { ListViewDeps } from '../src/renderer/ticket-list-view';
 import type { PaneArgs } from '../src/renderer/ticket-pane';
 import { ticketHash } from '../src/renderer/view-state';
 import { ticket, comment, ESCALATION_BODY } from './chat-fixtures';
-import type { RunState } from '../src/shared/types';
+import type { RunState, TicketDetail } from '../src/shared/types';
 
 // 描画部品を代え、選択・読み取り・イベントの配線は mountTickets を通す。
 const render = vi.fn<(view: { groups: ListGroup[] }) => void>();
@@ -18,16 +18,27 @@ vi.mock('../src/renderer/ticket-list-view', () => ({
     return { render };
   },
 }));
-vi.mock('../src/renderer/ticket-pane', async (original) => ({
-  ...(await original<object>()),
-  ticketPane: (args: PaneArgs) => ({
-    root: Object.assign(new Box(), { args }),
-    phase: args.phase,
-    detail: args.detail,
-    body: {},
-    redrawRunNote: vi.fn(),
-  }),
-}));
+vi.mock('../src/renderer/ticket-pane', async (original) => {
+  const real = await original<typeof import('../src/renderer/ticket-pane')>();
+  function renderReal(args: PaneArgs) {
+    const pane = real.ticketPane(args);
+    Object.assign(pane.root, { args });
+    return pane;
+  }
+  return {
+    ...real,
+    ticketPane: (args: PaneArgs) =>
+      args.detail.ticket.needsHuman
+        ? {
+            root: Object.assign(new Box(), { args }),
+            phase: args.phase,
+            detail: args.detail,
+            body: {},
+            redrawRunNote: vi.fn(),
+          }
+        : renderReal(args),
+  };
+});
 vi.mock('../src/renderer/home-view', () => ({ mountHome: () => ({}) }));
 vi.mock('../src/renderer/pane-resize', () => ({ paneResizeHandle: vi.fn() }));
 vi.mock('../src/renderer/new-task-form', () => ({
@@ -53,24 +64,51 @@ class Box extends EventTarget {
   classList = { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() };
   children: Box[] = [];
   args?: PaneArgs;
+  constructor(
+    readonly tag = '',
+    private value = '',
+  ) {
+    super();
+  }
+  className = '';
+  set textContent(text: string) {
+    this.replaceChildren();
+    this.value = text;
+  }
+  get textContent(): string {
+    return this.value + this.children.map((c) => c.textContent).join('');
+  }
+  all(): Box[] {
+    return [this, ...this.children.flatMap((c) => c.all())];
+  }
+  focus() {
+    Object.assign(document, { activeElement: this });
+  }
   isConnected = true;
   append(child: Box) {
     this.children.push(child);
   }
   replaceChildren() {
-    for (const child of this.children) child.isConnected = false;
+    for (const child of this.all().slice(1)) child.isConnected = false;
     this.children = [];
   }
-  prepend() {}
+  prepend(...nodes: Box[]) {
+    this.children.unshift(...nodes);
+  }
   remove() {}
-  contains() {
-    return false;
+  contains(node: Box) {
+    return this.all().includes(node);
   }
-  querySelector() {
-    return null;
+  querySelector(selector: string) {
+    return (
+      this.all().find(
+        (n) => n.dataset.key && selector === `[data-key="${n.dataset.key}"]`,
+      ) ?? null
+    );
   }
-  dataset = {};
+  dataset: Record<string, string> = {};
   setAttribute(key: string, value: string) {
+    if (key === 'data-key') this.dataset.key = value;
     if (key === 'data-focus' && value === 'answer:1')
       clickAnswer = () => this.dispatchEvent(new Event('click'));
   }
@@ -106,6 +144,7 @@ async function setup(bundle = false) {
     active.push({ ticket: id, phase: 'running' });
     notify({ active: [...active], last: {} });
   };
+  let stop: (message: string) => void;
   const twin = {
     runTicket: start,
     answerTicket: vi.fn(start),
@@ -122,16 +161,19 @@ async function setup(bundle = false) {
     runLog: async () => [],
     runState: async () => ({ active: [], last: {} }),
     onRunEvent: vi.fn(),
-    onCoreStopped: vi.fn(),
+    onCoreStopped: (fn: typeof stop) => {
+      stop = fn;
+    },
     onRunState: (fn: typeof notify) => {
       notify = fn;
     },
   };
   const doc = Object.assign(new EventTarget(), {
     visibilityState: 'visible',
-    createElement: () => new Box(),
-    createTextNode: () => new Box(),
+    createElement: (tag: string) => new Box(tag),
+    createTextNode: (text: string) => new Box('', text),
   });
+  vi.stubGlobal('CSS', { escape: (s: string) => s });
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', Object.assign(new EventTarget(), { twin }));
   vi.stubGlobal('location', { hash: ticketHash(first.id) });
@@ -149,9 +191,11 @@ async function setup(bundle = false) {
     answerTicket: twin.answerTicket,
     sendTypedReply: twin.sendTypedReply,
     notify: (s: RunState) => notify(s),
+    stop: (message: string) => stop(message),
     list,
     getTicket,
-    shown: () => current().args,
+    pane,
+    shown: () => pane.children.find((child) => child.args)?.args,
     compose(type: string) {
       pane.dispatchEvent(
         Object.defineProperty(new Event(type), 'target', { value: current() }),
@@ -351,4 +395,163 @@ it('打った返答を送れたら、一覧や詳細の取得を待たずに相�
   vi.useRealTimers();
   await flush();
   expect(waiting()).not.toEqual(before);
+});
+
+async function openUnread() {
+  const ui = await setup();
+  const second = ui.list[1]!;
+  const pending =
+    Promise.withResolvers<Awaited<ReturnType<typeof ui.getTicket>>>();
+  ui.getTicket.mockReturnValueOnce(pending.promise);
+  select(second.id);
+  const control = (label: string) =>
+    ui.pane
+      .all()
+      .find((n) => ['button', 'a'].includes(n.tag) && n.textContent === label);
+  return {
+    ...ui,
+    second,
+    control,
+    fail: () => pending.reject(Error('通信失敗')),
+    finish: (change: Partial<TicketDetail> = {}) =>
+      pending.resolve({
+        ticket: second,
+        comments: [],
+        pullRequests: [],
+        pullRequestErrors: [],
+        ...change,
+      }),
+  };
+}
+
+it('初めて開くと一覧の情報と読み込み中だけを出す', async () => {
+  const { pane, second } = await openUnread();
+  expect(pane.textContent).toContain('app#2');
+  expect(pane.textContent).toContain(second.title);
+  expect(pane.textContent).toContain('読み込み中…');
+  expect(pane.textContent).not.toContain(second.body);
+  expect(pane.all().map((n) => n.className)).toEqual(
+    expect.arrayContaining(['ki', 'pane-line']),
+  );
+  expect(
+    pane
+      .all()
+      .filter((n) => ['button', 'select', 'a'].includes(n.tag))
+      .map((n) => n.textContent),
+  ).toEqual(['Issue', '閉じる']);
+});
+
+it.each(['Issue', '閉じる'])(
+  '詳細が届いたら操作を出し、%s のフォーカスを保つ',
+  async (label) => {
+    const { control, finish, pane, second } = await openUnread();
+    const before = control(label);
+    expect(before).toBeDefined();
+    before!.focus();
+    finish();
+    await flush();
+    expect(pane.textContent).toContain(second.body);
+    expect(control('続きを進める')).toBeDefined();
+    expect(pane.textContent).not.toContain('読み込み中');
+    expect(document.activeElement).toBe(control(label));
+  },
+);
+
+it('読めなければ頭を残し、理由を出して次の選択で読み直す', async () => {
+  const { pane, fail, second, getTicket } = await openUnread();
+  fail();
+  await flush();
+  expect(pane.textContent).toContain('app#2');
+  expect(pane.textContent).toContain('通信失敗');
+  expect(pane.textContent).not.toContain('読み込み中');
+  getTicket.mockClear();
+  select(second.id);
+  expect(getTicket.mock.calls[0]?.[0]).toBe(second.id);
+});
+
+it('別の課題に移ったら遅れて届いた詳細を出さない', async () => {
+  const { pane, finish, shown } = await openUnread();
+  expect(pane.textContent).toContain('app#2');
+  select('me/app#1');
+  finish();
+  await flush();
+  expect(shown()?.detail.ticket.number).toBe(1);
+  expect(pane.textContent).not.toContain('app#2');
+});
+
+it('一覧にない課題では読み込み中だけを出す', async () => {
+  const { getTicket, pane } = await setup();
+  getTicket.mockReturnValueOnce(new Promise(() => {}));
+  select('me/app#3');
+  expect(pane.textContent).toBe('読み込み中…');
+});
+
+it('読み込み中に閉じると、詳細が届いても開き直さない', async () => {
+  const { control, finish, pane } = await openUnread();
+  control('閉じる')!.dispatchEvent(new Event('click'));
+  finish();
+  await flush();
+  expect(pane.textContent).toBe('チケットを選ぶと、ここに詳細が出ます');
+});
+
+it('詳細が届いても番号と題の並びは変えず、種類と PR は題の下に出す', async () => {
+  const { pane, finish, second } = await openUnread();
+  const byClass = (name: string) =>
+    pane.all().find((n) => n.className === name)!;
+  const top = () =>
+    byClass('pane-head')
+      .children.slice(0, 2)
+      .map((n) => [n.className, n.textContent]);
+  const before = top();
+  expect(before.map(([name]) => name)).toEqual(['pane-meta', 'ticket-title']);
+  const pull = (repo: string) => ({
+    repo,
+    head: 'twin/2',
+    number: 7,
+    title: 'PR',
+    url: `https://github.com/${repo}/pull/7`,
+    state: 'open' as const,
+    body: '',
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    checks: 'passing' as const,
+    updatedAt: second.updatedAt,
+  });
+  finish({
+    ticket: { ...second, kind: 'bug', state: 'closed' },
+    pullRequests: [pull('me/app'), pull('me/web')],
+  });
+  await flush();
+  expect(top()).toEqual(before);
+  const line = byClass('prio-line').all();
+  expect(line.some((n) => n.tag === 'select')).toBe(true);
+  expect(line.some((n) => n.textContent === '閉じています')).toBe(true);
+  const links = line.filter((n) => n.textContent === 'PR #7' && n.tag === 'a');
+  // 別のリポジトリの同じ番号の PR とは、別のものとしてフォーカスを戻す
+  expect(new Set(links.map((n) => n.dataset.key)).size).toBe(2);
+});
+
+it('読み込み中に実行の状態が変わっても「閉じる」のフォーカスを保つ', async () => {
+  const { control, notify, second } = await openUnread();
+  const before = control('閉じる')!;
+  before.focus();
+  notify({ active: [{ ticket: second.id, phase: 'running' }], last: {} });
+  await flush();
+  expect(control('閉じる')).not.toBe(before);
+  expect(document.activeElement).toBe(control('閉じる'));
+});
+
+it('読み込み中に core が止まったら、段階の線も止まった状態に描き直す', async () => {
+  const { pane, notify, getTicket, second, stop } = await openUnread();
+  const marks = () => pane.all().filter((n) => /\bworking\b/.test(n.className));
+  getTicket.mockReturnValueOnce(new Promise(() => {}));
+  notify({ active: [{ ticket: second.id, phase: 'running' }], last: {} });
+  await flush();
+  expect(marks()).not.toEqual([]);
+  getTicket.mockRejectedValueOnce(Error('core が止まりました'));
+  stop('core が止まりました');
+  await flush();
+  expect(marks()).toEqual([]);
+  expect(pane.textContent).toContain('core が止まりました');
 });

@@ -179,6 +179,7 @@ const openLink = (label: string, url: string) =>
     'a',
     {
       href: '#',
+      'data-key': url,
       onclick: (e: Event) => {
         e.preventDefault();
         void window.twin.openGitHub(url);
@@ -396,7 +397,39 @@ function consultSection(
   };
 }
 
-function paneHead(
+export function paneHead(
+  t: Ticket,
+  state: RowState,
+  close: () => void,
+  ...belowTitle: HTMLElement[]
+): HTMLElement {
+  return el(
+    'header',
+    { class: 'pane-head' },
+    el(
+      'div',
+      { class: 'pane-meta' },
+      kindMark(t.kind),
+      el('span', { class: 'pane-id' }, ticketLabel(t)),
+      openLink('Issue', t.url),
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'secondary small pane-close',
+          'data-key': 'pane-close',
+          onclick: close,
+        },
+        '閉じる',
+      ),
+    ),
+    el('h2', { class: 'ticket-title' }, t.title),
+    ...belowTitle,
+    stageLine(t, state),
+  );
+}
+
+function detailHead(
   args: PaneArgs,
   kind: HTMLSelectElement | undefined,
   runControl: HTMLElement | undefined,
@@ -408,46 +441,28 @@ function paneHead(
 ): HTMLElement {
   const { detail } = args;
   const t = detail.ticket;
-  return el(
-    'header',
-    { class: 'pane-head' },
-    el(
-      'div',
-      { class: 'pane-meta' },
-      kindMark(t.kind),
-      el('span', { class: 'pane-id' }, ticketLabel(t)),
-      kind,
-      openLink('Issue', t.url),
-      ...detail.pullRequests.map((p) => openLink(`PR #${p.number}`, p.url)),
-      t.state === 'closed' ? el('span', {}, '閉じています') : null,
-      el(
-        'button',
-        {
-          type: 'button',
-          class: 'secondary small pane-close',
-          onclick: args.close,
-        },
-        '閉じる',
-      ),
-    ),
-    el('h2', { class: 'ticket-title' }, t.title),
-    priorityLine(t, (p) => args.prioritySaved(t.id, p)),
-    summaryBlock(
-      detail.summary,
-      ticketStatus({
-        ticket: t,
-        phase: args.phase,
-        autoWait: args.autoWait,
-        pullRequests: detail.pullRequests,
-        askReason: currentEscalation(detail.comments)?.marker?.attrs.reason,
-        answered,
-        closedPr,
-        kinds: currentKinds(),
-      }),
-    ),
-    stageLine(t, args.state),
-    el('div', { class: 'row run-row' }, runControl, runNote),
+  const priority = priorityLine(t, (p) => args.prioritySaved(t.id, p));
+  priority.prepend(
+    ...(kind ? [kind] : []),
+    ...detail.pullRequests.map((p) => openLink(`PR #${p.number}`, p.url)),
+    ...(t.state === 'closed' ? [el('span', {}, '閉じています')] : []),
   );
+  const summary = summaryBlock(
+    detail.summary,
+    ticketStatus({
+      ticket: t,
+      phase: args.phase,
+      autoWait: args.autoWait,
+      pullRequests: detail.pullRequests,
+      askReason: currentEscalation(detail.comments)?.marker?.attrs.reason,
+      answered,
+      closedPr,
+      kinds: currentKinds(),
+    }),
+  );
+  const head = paneHead(t, args.state, args.close, priority, summary);
+  head.append(el('div', { class: 'row run-row' }, runControl, runNote));
+  return head;
 }
 
 function paneBody(
@@ -589,7 +604,7 @@ export function ticketPane(args: PaneArgs): Pane {
     root: el(
       'div',
       { class: 'pane-ticket' },
-      paneHead(
+      detailHead(
         args,
         kind?.select,
         running ? stopButton : runButton,
