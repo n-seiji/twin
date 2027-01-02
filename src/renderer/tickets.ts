@@ -439,6 +439,15 @@ export function mountTickets(
       listLoading--;
     }
   };
+  /** 一覧から無くなったチケットの選びを外す */
+  const dropSelection = () => {
+    selected = undefined;
+    review.close();
+    reviewAtStart = false;
+    syncHash();
+    listRoot.classList.remove('has-sel');
+    if (view === 'tickets') void renderPane();
+  };
   const loadList = async (background: boolean, manual: boolean) => {
     const seq = listReq.begin();
     const priorPane = pane;
@@ -501,6 +510,7 @@ export function mountTickets(
       details.retain(tickets);
       consultScroll.retain(tickets);
       ticketsLoaded = true;
+      if (selected) dropSelection();
       drawList();
       listStatus.textContent =
         '「手順と任せ方」で扱うリポジトリを追加してください';
@@ -518,14 +528,8 @@ export function mountTickets(
       consultScroll.retain(tickets);
       ticketsLoaded = true;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
-      if (!newTask.keepSelection(selected, tickets) && selected) {
-        selected = undefined;
-        review.close();
-        reviewAtStart = false;
-        syncHash();
-        listRoot.classList.remove('has-sel');
-        if (view === 'tickets') void renderPane();
-      }
+      if (!newTask.keepSelection(selected, tickets) && selected)
+        dropSelection();
       drawList();
       // 一覧と面の両方に必要な詳細も、開いている面で一度だけ読む。
       const open =
