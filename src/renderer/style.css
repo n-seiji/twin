@@ -2813,6 +2813,8 @@ button.chat-example {
   background: var(--step2);
 }
 
+.tickets-pane:focus-visible,
+.pane-body:focus-visible,
 .tl-row:focus-visible {
   outline-offset: -2px;
 }

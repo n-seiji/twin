@@ -147,6 +147,17 @@ function setup(over: Partial<ReviewHostDeps> = {}) {
 }
 
 describe('画面を開く', () => {
+  it('「戻る」のときだけ一覧を表示してから開いた操作に戻す', async () => {
+    const t = setup();
+    const onBack = vi.fn(() => expect(t.listRoot.hidden).toBe(false));
+    await t.host.open(ID, detail, onBack);
+    t.screens[0]!.toConsult();
+    expect(onBack).not.toHaveBeenCalled();
+    await t.host.open(ID, detail, onBack);
+    t.screens[1]!.back();
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
   it('開くと、ほかの場所で数えていた返答を取り消してから、画面を作り、一覧を隠す', async () => {
     const t = setup();
     await t.host.open(ID);

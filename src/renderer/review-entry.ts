@@ -4,7 +4,7 @@ import {
   type KindDef,
 } from '../shared/definitions';
 import type { PullRequest, Ticket } from '../shared/types';
-import { el } from './dom';
+import { el, preventEnterRepeat } from './dom';
 import { STAGES } from './home';
 
 export type ReviewPreview = { ticket: Ticket; pullRequests: PullRequest[] };
@@ -59,6 +59,7 @@ export const reviewEntryButton = (
       type: 'button',
       class: 'secondary small',
       'data-key': `review:${ticketId}:${label}`,
+      onkeydown: preventEnterRepeat,
       onclick: open,
     },
     label,
