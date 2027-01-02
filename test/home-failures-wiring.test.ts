@@ -9,6 +9,7 @@ import { ticket } from './chat-fixtures';
 
 // 操作の失敗がホームの知らせに出て、消えるまでの配線を、本物の mountTickets で確かめる（描画部品は偽物）
 class Box extends EventTarget {
+  dataset = {};
   classList = { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() };
   children: Box[] = [];
   isConnected = true;
