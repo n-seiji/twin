@@ -8,6 +8,7 @@ import {
   type SandboxSettings,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { AuthCredentials } from '../shared/types';
+import { redact } from './redact';
 import { claudeBinaryPath } from './claude-auth';
 import { agentTmpDir, buildAgentEnv } from './env';
 import { pnpmLockPaths } from './sandboxed-command';
@@ -77,6 +78,7 @@ export interface AgentRunResult {
   /** 成功したときの最後の文章（schema が無いときの答え） */
   text?: string;
   error?: string;
+  errorDetail?: string;
   costUsd: number;
   turns: number;
   /** ガードで止めたうち、本人の確認が要る操作 */
@@ -213,15 +215,29 @@ export function sandboxFor(
   };
 }
 
-/** サンドボックスを使えないときに、サンドボックスの外で動かさず、止めた理由を日本語で返す */
-function sandboxUnavailable(m: {
-  startup_failure_reason?: string;
-  errors?: string[];
-}): string | undefined {
-  if (m.startup_failure_reason !== 'sandbox_required_unavailable')
-    return undefined;
-  return `エージェントのシェルを閉じ込めるサンドボックスを使えないため、動かしていません（${(m.errors ?? []).join(' / ') || '依存が足りないか、この環境が対応していません'}）`;
-}
+export const sdkFailure = (
+  m: {
+    subtype: string;
+    startup_failure_reason?: string;
+    errors?: readonly unknown[];
+  },
+  secrets: string[] = [],
+): Pick<AgentRunResult, 'error' | 'errorDetail'> => {
+  const messages = Array.isArray(m.errors)
+    ? m.errors.filter((e): e is string => typeof e === 'string' && !!e.trim())
+    : [];
+  // 秘密が複数の要素に分かれて届いても伏せられるよう、つないでから伏せ、そのあとで切る
+  const detail = [
+    ...redact(messages.join('\n'), secrets).replace(/\s+/g, ' ').trim(),
+  ]
+    .slice(0, 200)
+    .join('');
+  if (m.startup_failure_reason === 'sandbox_required_unavailable')
+    return {
+      error: `エージェントのシェルを閉じ込めるサンドボックスを使えないため、動かしていません（${detail || '依存が足りないか、この環境が対応していません'}）`,
+    };
+  return { error: m.subtype, errorDetail: detail || undefined };
+};
 
 export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
   const { check, blocked, numberOf } = createDenialRecorder(
@@ -383,10 +399,9 @@ export async function runAgent(o: AgentRunOptions): Promise<AgentRunResult> {
         }
         return {
           ok: false,
-          error:
-            m.subtype === 'success'
-              ? m.result
-              : (sandboxUnavailable(m) ?? m.subtype),
+          ...(m.subtype === 'success'
+            ? { error: m.result }
+            : sdkFailure(m, [o.auth.apiKey ?? '', o.ghToken ?? ''])),
           costUsd,
           turns,
           blocked,

@@ -319,6 +319,24 @@ describe('本人が許可を答える', () => {
   };
   const PERMIT_REPLY = `1. ${PERMIT_OPTION_TEXT}`;
 
+  it('ログに書けなくても、許可の返答を投稿して続ける', async () => {
+    const { g, comment } = await raise();
+    const service = serviceFor(g, scriptedAgent([]).agent);
+    const append = home.appendJsonl.bind(home);
+    vi.spyOn(home, 'appendJsonl').mockImplementation((name, ...rest) => {
+      if (name.startsWith('logs/'))
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      append(name, ...rest);
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await service.answerTicket(ID, PERMIT_REPLY, auth, comment.id, 1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(g.comments.map((c) => c.body)).toContain(PERMIT_REPLY);
+  });
+
   it('許可の投稿中に止めたら、投稿が成功しても許可を失効させる', async () => {
     const { g, comment } = await raise();
     const send = g.gh;

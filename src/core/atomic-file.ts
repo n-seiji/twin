@@ -139,3 +139,10 @@ export function saveFile(
     throw new Error(what + 'を保存できませんでした。' + writeAdvice(code));
   }
 }
+
+/** ファイルの入出力の失敗か（プログラムの間違いの例外と区別する） */
+export const isFileError = (error: unknown): boolean =>
+  error instanceof Error &&
+  'code' in error &&
+  typeof error.code === 'string' &&
+  Object.hasOwn(constants.errno, error.code);

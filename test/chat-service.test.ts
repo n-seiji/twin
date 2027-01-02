@@ -770,6 +770,24 @@ describe('askTwin: 手順の変更の提案', () => {
     expect(logged).toContain('HTTP 500');
   });
 
+  it('手順を読めなかった原因をログに書けなくても、質問に答える', async () => {
+    const { service, calls, home } = setup({ workflowFails: true });
+    const append = home.appendJsonl.bind(home);
+    vi.spyOn(home, 'appendJsonl').mockImplementation((name, ...rest) => {
+      if (name.startsWith('logs/'))
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      append(name, ...rest);
+    });
+    const warned = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await service.askTwin('バグの手順は？', [], auth);
+      expect(calls).toHaveLength(1);
+      expect(warned).toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each(['read', 'write'])(
     '会話の %s 失敗でも答えと対処を返し、未保存のカードは出さない',
     async (kind) => {
