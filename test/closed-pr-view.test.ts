@@ -1,3 +1,5 @@
+import * as kinds from '../src/renderer/kinds';
+import { mountHome } from '../src/renderer/home-view';
 import {
   ticketPane,
   type PaneArgs,
@@ -18,6 +20,24 @@ class N {
   className = '';
   attrs: Record<string, string> = {};
   ls: Record<string, (e: unknown) => void> = {};
+  parentNode?: N;
+  removed = 0;
+  get childNodes() {
+    return this.children;
+  }
+  get firstChild() {
+    return this.children[0];
+  }
+  get dateTime() {
+    return this.attrs.datetime;
+  }
+  querySelector(tag: string) {
+    return this.all((n) => n.tag === tag)[0];
+  }
+  querySelectorAll(selector: string) {
+    if (selector === '.pr-meta time') return this.all((n) => n.tag === 'time');
+    return this.all((n) => n.tag === 'button' || n.tag === 'summary');
+  }
   closest() {
     return null;
   }
@@ -28,10 +48,25 @@ class N {
   _t = '';
   constructor(public tag: string) {}
   append(...c: N[]) {
-    this.children.push(...c);
+    for (const child of c) {
+      child.parentNode?.removeChild(child);
+      child.parentNode = this;
+      this.children.push(child);
+    }
   }
-  replaceChildren() {
-    this.children = [];
+  removeChild(child: N) {
+    this.children.splice(this.children.indexOf(child), 1);
+    child.parentNode = undefined;
+    child.removed++;
+  }
+  insertBefore(child: N, before: N) {
+    child.parentNode?.removeChild(child);
+    child.parentNode = this;
+    this.children.splice(this.children.indexOf(before), 0, child);
+  }
+  replaceChildren(...next: N[]) {
+    while (this.firstChild) this.removeChild(this.firstChild);
+    this.append(...next);
   }
   setAttribute(k: string, v: string) {
     this.attrs[k] = v;
@@ -131,6 +166,7 @@ beforeEach(() => {
   };
   vi.stubGlobal('HTMLElement', N);
   vi.stubGlobal('document', {
+    addEventListener: vi.fn(),
     createElement: (t: string) => new N(t),
     createTextNode: (s: string) => {
       const n = new N('#');
@@ -138,11 +174,14 @@ beforeEach(() => {
       return n;
     },
   });
-  vi.stubGlobal('window', {
-    twin: api,
-    confirm: () => true,
-    alert: vi.fn(),
-  });
+  vi.stubGlobal(
+    'window',
+    Object.assign(new EventTarget(), {
+      twin: api,
+      confirm: () => true,
+      alert: vi.fn(),
+    }),
+  );
 });
 
 const setup = async (prState: (id: string) => string, ids = [13]) => {
@@ -219,7 +258,7 @@ const setup = async (prState: (id: string) => string, ids = [13]) => {
       place: 'home',
       box: { prefill, focus },
     }) as never as N;
-  return { focus, prefill, tickets, deps, accept, view, flow, loader, t };
+  return { c, focus, prefill, tickets, deps, accept, view, flow, loader, t };
 };
 const btn = (v: N, s: string) =>
   v.all((n) => n.tag === 'button' && n.textContent.includes(s))[0]!;
@@ -660,4 +699,237 @@ it('行で Enter を押し続けても、繰り返しの分では選び直さな
   };
   expect(press('Enter', false)).toBe(0);
   expect(press('Enter', true)).toBe(1);
+});
+
+async function homeConsult(state = 'open', ids = [13]) {
+  const { c, deps, flow, tickets, loader, view } = await setup(
+    () => state,
+    ids,
+  );
+  vi.stubGlobal('localStorage', { getItem: () => null });
+  const home = mountHome(flow, {
+    flow,
+    tickets: () => tickets,
+    open: deps.open,
+    redraw: vi.fn(),
+  });
+  const root = home.root as unknown as N;
+  const render = (change = {}) => {
+    home.render({
+      tickets,
+      runState: { active: [], last: {} },
+      liveLine: () => '',
+      open: deps.open,
+      stop: vi.fn(),
+      resume: vi.fn(),
+      answeredStopped: [],
+      counts: { owner: 1, active: 0, doneToday: 0 },
+      briefing: undefined,
+      showOwnerTurn: vi.fn(),
+      queue: [{ ...structuredClone(c()), ...change }],
+      consult: deps,
+      defer: vi.fn(),
+    });
+    return root.all((n) => n.className.startsWith('cv '))[0];
+  };
+  deps.redraw = () => render();
+  return {
+    render,
+    root,
+    loader,
+    deps,
+    view,
+    tickets,
+    target: () => cv.replyTarget(c(), deps),
+  };
+}
+
+it('同じ相談でも、先に聞く理由が変わったら出し直す', async () => {
+  const { render } = await homeConsult();
+  render({ why: '古い理由' });
+  expect(render({ why: '新しい理由' })!.textContent).toContain('新しい理由');
+});
+
+it('ホームで同じ相談を読み直しても相談の要素を残す', async () => {
+  const { render } = await homeConsult();
+  const first = render()!;
+  const button = btn(first, 'マージする');
+  const focus = button.dataset.focus;
+  expect(focus).toBeTruthy();
+  expect(render()).toBe(first);
+  expect(first.removed).toBe(0);
+  expect(button.dataset.focus).toBe(focus);
+});
+
+it('同じ文の別の確認に替わったら、新しい確認にだけ返答する', async () => {
+  const { render, loader, deps } = await homeConsult();
+  const first = render()!;
+  const next = await api.getTicket('me/app#13');
+  next.comments = [{ ...next.comments[0], id: 6 }];
+  loader.accept(next);
+  const submit = vi.spyOn(deps.flow, 'submit');
+  const changed = render()!;
+  expect(changed.textContent).toBe(first.textContent);
+  btn(changed, 'マージしないで終える').click();
+  expect(submit).toHaveBeenCalledExactlyOnceWith(
+    '2',
+    expect.objectContaining({ consultationId: 6 }),
+    expect.objectContaining({ place: 'home' }),
+  );
+});
+
+it('文が同じでも PR の先頭が変われば新しい PR を開く', async () => {
+  const { render, loader, deps } = await homeConsult();
+  deps.openReview = vi.fn();
+  const first = render()!;
+  const next = await api.getTicket('me/app#13');
+  next.pullRequests[0].head = 'new';
+  loader.accept(next);
+  const changed = render()!;
+  expect(changed.textContent).toBe(first.textContent);
+  expect(changed).not.toBe(first);
+  btn(changed, 'PR #14').click();
+  expect(deps.openReview).toHaveBeenCalledWith(
+    expect.objectContaining({ pullRequests: next.pullRequests }),
+  );
+});
+
+it('送信中は相談を外し、失敗時は結果と再試行できる相談を出す', async () => {
+  const { render, root, deps } = await homeConsult();
+  const first = render()!;
+  api.answerTicket.mockRejectedValueOnce(new Error('送信失敗'));
+  btn(first, 'マージする').click();
+  expect(render()).toBeUndefined();
+  await tick();
+  const retry = render()!;
+  expect(root.textContent).toContain('送信失敗');
+  expect(retry).not.toBe(first);
+  btn(retry, 'マージする').click();
+  await tick();
+  expect(deps.answered).toHaveBeenCalledTimes(1);
+  expect(root.textContent).not.toContain('送信失敗');
+});
+
+it.each(['open', 'closed'])(
+  '%s の相談では PR の時刻だけが進む',
+  async (state) => {
+    const { render, loader } = await homeConsult(state);
+    const next = await api.getTicket('me/app#13');
+    next.pullRequests[0].updatedAt = new Date().toISOString();
+    loader.accept(next);
+    const first = render()!;
+    const time = first.all(
+      (n) => n.tag === '#' && n.textContent.includes('たった今'),
+    )[0]!;
+    const write = vi.spyOn(time, 'textContent', 'set');
+    render();
+    expect(write).not.toHaveBeenCalled();
+    vi.setSystemTime(Date.now() + 5 * 60 * 60_000);
+    expect(render()).toBe(first);
+    expect(first.textContent).toContain('5 時間前');
+    expect(write).toHaveBeenCalledExactlyOnceWith('5 時間前');
+    expect(first.removed).toBe(0);
+  },
+);
+
+it('読み取りから送信が終わるまで確定ボタンを無効にする', async () => {
+  const { render, deps, target } = await homeConsult();
+  const disabled = () => 'disabled' in btn(render()!, 'マージする').attrs;
+  expect(disabled()).toBe(false);
+  const sending = deps.flow.submit('進める', target(), { place: 'home' });
+  expect(disabled()).toBe(true);
+  await sending;
+  vi.advanceTimersByTime(5000);
+  expect(deps.flow.state().phase).toMatchObject({ what: 'sending' });
+  expect(disabled()).toBe(true);
+  await tick();
+  expect(disabled()).toBe(false);
+});
+
+it('まとめのチェックを外すと答える件数が減る', async () => {
+  const { render } = await homeConsult('open', [13, 15]);
+  const first = render()!;
+  expect(btn(first, 'マージする').textContent).toContain('2 件');
+  boxes(first)[1]!.ls.change!({ target: { checked: false } });
+  expect(btn(render()!, 'マージする').textContent).toContain('1 件');
+});
+
+it('片付け中は押せず、失敗すると理由を出して操作を戻す', async () => {
+  const { render, root } = await homeConsult();
+  api.closeTicket.mockRejectedValueOnce(new Error('片付け失敗'));
+  btn(render()!, '完了にして閉じる').click();
+  expect(btn(render()!, 'やらないで閉じる').attrs).toHaveProperty('disabled');
+  await tick();
+  expect(btn(render()!, '完了にして閉じる').attrs).not.toHaveProperty(
+    'disabled',
+  );
+  expect(root.textContent).toContain('片付け失敗');
+});
+
+it('チケットの面から戻ったあと、PR 作成の失敗はホームに出る', async () => {
+  const { render, loader, view } = await homeConsult();
+  const next = await api.getTicket('me/app#13');
+  loader.accept({ ...next, pullRequests: [], canOpenPullRequest: 'answer' });
+  api.openPullRequestAndContinue = vi
+    .fn()
+    .mockRejectedValue(new Error('PR 作成失敗'));
+  render();
+  window.dispatchEvent(
+    new CustomEvent('twin:view', { detail: { view: 'tickets' } }),
+  );
+  const pane = view(false);
+  window.dispatchEvent(
+    new CustomEvent('twin:view', { detail: { view: 'home' } }),
+  );
+  const home = render()!;
+  btn(home, 'PR を作って続ける').click();
+  await tick();
+  expect(home.textContent).toContain('PR 作成失敗');
+  expect(pane.textContent).not.toContain('PR 作成失敗');
+});
+
+it.each(['見出し', '読込失敗'])(
+  '未読の相談の%sが変わると表示に反映する',
+  async (change) => {
+    const { render, deps } = await homeConsult();
+    deps.detailOf = () => undefined;
+    const first = render()!;
+    if (change === '見出し') deps.headlineOf = () => '次の相談';
+    else deps.errorOf = () => '失敗';
+    const text =
+      change === '見出し' ? '次の相談' : '相談の中身を読めませんでした';
+    expect(first.textContent).not.toContain(text);
+    expect(render()!.textContent).toContain(text);
+  },
+);
+
+it.each(['理由', '個別の確定', '全件の確定'])(
+  '%sが変わって文で答えられなくなると確定ボタンに変わる',
+  async (change) => {
+    const { render, deps } = await homeConsult();
+    const option = () => btn(render()!, 'マージしないで終える').className;
+    expect(option()).toBe('cv-pick');
+    if (change === '理由') deps.reasonOf = () => undefined;
+    else
+      vi.spyOn(deps.flow, 'forced').mockReturnValue({
+        all: change === '全件の確定',
+        options: new Set(change === '個別の確定' ? [2] : []),
+      });
+    expect(option()).toBe('cv-confirm');
+  },
+);
+
+it('種類の名前を変えると相談の表示も変わる', async () => {
+  const { render, tickets } = await homeConsult();
+  Object.assign(tickets[0]!, { kind: 'feature' });
+  expect(render()!.textContent).toContain('機能');
+  const renamed = kinds
+    .currentKinds()
+    .map((k) => ({ ...k, name: '新しい種類' }));
+  const spy = vi.spyOn(kinds, 'currentKinds').mockReturnValue(renamed);
+  try {
+    expect(render()!.textContent).toContain('新しい種類');
+  } finally {
+    spy.mockRestore();
+  }
 });

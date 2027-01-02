@@ -33,7 +33,7 @@ export function trackHomeFocus(col: HTMLElement) {
     const focus = active?.dataset.focus
       ? { key: active.dataset.focus, open: active.closest('details')?.open }
       : undefined;
-    if (shown && id) {
+    if (shown && id && !col.contains(shown)) {
       const keys = consult?.split(' ').sort();
       const group = keys?.join(' ') ?? id;
       for (const item of shown.querySelectorAll<HTMLElement>(
