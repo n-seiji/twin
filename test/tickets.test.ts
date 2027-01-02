@@ -145,6 +145,7 @@ async function setup(bundle = false) {
     notify({ active: [...active], last: {} });
   };
   let stop: (message: string) => void;
+  const config = { repos: ['me/app'], claude: {} };
   const twin = {
     runTicket: start,
     answerTicket: vi.fn(start),
@@ -156,7 +157,7 @@ async function setup(bundle = false) {
     }),
     getTicket,
     listTickets: vi.fn(async () => list),
-    overview: async () => ({ config: { repos: ['me/app'], claude: {} } }),
+    overview: async () => ({ config }),
     chatHistory: async () => [],
     runLog: async () => [],
     runState: async () => ({ active: [], last: {} }),
@@ -195,6 +196,7 @@ async function setup(bundle = false) {
     list,
     getTicket,
     pane,
+    config,
     shown: () => pane.children.find((child) => child.args)?.args,
     compose(type: string) {
       pane.dispatchEvent(
@@ -554,4 +556,16 @@ it('読み込み中に core が止まったら、段階の線も止まった状�
   await flush();
   expect(marks()).toEqual([]);
   expect(pane.textContent).toContain('core が止まりました');
+});
+
+it('扱うリポジトリが 0 件になったら、開いていたチケットの面も外す', async () => {
+  const { pane, config, refresh, shown } = await setup();
+  expect(shown()).toBeDefined();
+  const replaceState = vi.fn();
+  vi.stubGlobal('history', { replaceState });
+  config.repos = [];
+  await refresh();
+  expect(pane.textContent).toBe('チケットを選ぶと、ここに詳細が出ます');
+  expect(replaceState).toHaveBeenCalledTimes(1);
+  expect(replaceState.mock.calls[0]![2]).not.toContain('me/app');
 });
