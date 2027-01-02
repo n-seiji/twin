@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountKindEditor } from '../src/renderer/kind-editor';
-import { DEFINITIONS_CHANGED } from '../src/shared/definitions';
+import { setDefinitions } from '../src/renderer/kinds';
+import {
+  DEFAULT_DEFINITIONS,
+  DEFINITIONS_CHANGED,
+} from '../src/shared/definitions';
 import { DEFAULT_CONFIG } from '../src/core/home';
 import { mountConfig, type ConfigSlots } from '../src/renderer/config';
 import { readinessProblem } from '../src/renderer/readiness';
@@ -257,7 +261,12 @@ function kindEditor(twin: object) {
   };
   const shows = (text: string) =>
     root.all().some((n) => n.textContent?.includes(text));
-  return { root, name, save, type, shows };
+  const press = (label: string) =>
+    root
+      .all()
+      .find((n) => n.tag === 'button' && n.children[0]?.textContent === label)!
+      .dispatchEvent(new Event('click'));
+  return { root, name, save, type, shows, press };
 }
 
 it('種類の保存中に停止したら再送せず、続けて編集しても案内を残す', async () => {
@@ -287,7 +296,7 @@ it('種類の保存中に停止したら再送せず、続けて編集しても�
 
 it('種類を読み直せなければ、下書きも待つ間の入力も捨てない', async () => {
   const reading = Promise.withResolvers<never>();
-  const { root, name, save, type, shows } = kindEditor({
+  const { press, name, save, type, shows } = kindEditor({
     saveDefinitions: async () => {
       throw new Error(DEFINITIONS_CHANGED);
     },
@@ -296,14 +305,45 @@ it('種類を読み直せなければ、下書きも待つ間の入力も捨て�
   type('下書き');
   save().dispatchEvent(new Event('click'));
   await vi.waitFor(() => expect(shows('読み直す')).toBe(true));
-  root
-    .all()
-    .find(
-      (n) => n.tag === 'button' && n.children[0]?.textContent === '読み直す',
-    )!
-    .dispatchEvent(new Event('click'));
+  press('読み直す');
   type('待つ間の入力');
   reading.reject(new Error(CORE_STOPPED));
   await vi.waitFor(() => expect(shows(CORE_STOPPED)).toBe(true));
   expect(name().value).toBe('待つ間の入力');
+});
+
+it('ファイルに誤りがあって前の定義が返ったら、下書きを捨てない', async () => {
+  const warning = 'definitions.yaml を使えません';
+  const { press, name, save, type, shows } = kindEditor({
+    saveDefinitions: async () => {
+      throw new Error(DEFINITIONS_CHANGED);
+    },
+    definitions: async () => ({ definitions: DEFAULT_DEFINITIONS, warning }),
+  });
+  type('下書き');
+  save().dispatchEvent(new Event('click'));
+  await vi.waitFor(() => expect(shows('読み直す')).toBe(true));
+  press('読み直す');
+  await vi.waitFor(() => expect(shows(warning)).toBe(true));
+  expect(name().value).toBe('下書き');
+  expect(shows('読み直す')).toBe(true);
+});
+
+it('種類の保存では、優先度の基準も下書きのもとの版のまま返す', async () => {
+  const defs = (urgent: string) => ({
+    ...DEFAULT_DEFINITIONS,
+    priority: { ...DEFAULT_DEFINITIONS.priority, urgent },
+  });
+  vi.stubGlobal('window', new EventTarget());
+  setDefinitions({ definitions: defs('元の基準'), version: 'A' });
+  const saveDefinitions = vi.fn(async (..._args: unknown[]) => {
+    throw new Error('失敗');
+  });
+  const { save, type } = kindEditor({ saveDefinitions });
+  type('下書き');
+  setDefinitions({ definitions: defs('別の基準'), version: 'B' });
+  save().dispatchEvent(new Event('click'));
+  const [sent, base] = saveDefinitions.mock.calls[0]!;
+  expect(base).toBe('A');
+  expect(sent).toMatchObject({ priority: { urgent: '元の基準' } });
 });
