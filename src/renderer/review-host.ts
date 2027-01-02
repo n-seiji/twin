@@ -46,7 +46,7 @@ export interface ReviewHostDeps {
 }
 
 export interface ReviewHost {
-  open(id: string, visible?: ReviewPreview): Promise<void>;
+  open(id: string, visible?: ReviewPreview, onBack?: () => void): Promise<void>;
   close(): void;
   isOpen(): boolean;
   /** この画面で、その相談の指摘の入力と、数える行が、いま見えているか */
@@ -106,7 +106,11 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
 
   const ticketOf = (id: string) => deps.tickets().find((t) => t.id === id);
 
-  async function open(id: string, visible?: ReviewPreview): Promise<void> {
+  async function open(
+    id: string,
+    visible?: ReviewPreview,
+    onBack?: () => void,
+  ): Promise<void> {
     if (current?.id === id || deps.selected() !== id) return;
     const ticket = visible?.ticket ?? ticketOf(id);
     if (ticket?.id !== id) return;
@@ -199,7 +203,10 @@ export function createReviewHost(deps: ReviewHostDeps): ReviewHost {
       flow,
       conversation: deps.conversation,
       store,
-      back: close,
+      back: () => {
+        close();
+        onBack?.();
+      },
       toConsult: () => {
         close();
         deps.toConsult(id);

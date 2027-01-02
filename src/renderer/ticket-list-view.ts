@@ -1,4 +1,11 @@
-import { clear, el, focusByKey, trackKeyboardFocus } from './dom';
+import {
+  clear,
+  el,
+  focusByKey,
+  keyboardClick,
+  preventEnterRepeat,
+  trackKeyboardFocus,
+} from './dom';
 import type { Stage, Ticket } from '../shared/types';
 import { UNQUEUE_LABEL, STOP_LABEL } from './run-state';
 import { stationName } from './home';
@@ -28,7 +35,7 @@ const listFocusKeys = (focused: string) => {
 export interface ListViewDeps {
   warm: (ticket: Ticket, row: HTMLElement) => () => void;
   /** 行を押す、またはメニューの「開く」。チケットの面を右に出す */
-  select: (id: string) => void;
+  select: (id: string, keyboard?: boolean) => void;
   /** 実行を始める、続ける */
   start: (id: string) => void;
   /** 実行を止める、順番から外す */
@@ -233,7 +240,8 @@ export function createTicketListView(deps: ListViewDeps): TicketListView {
             onpointerleave: stopWarm,
             onfocus: enter,
             onblur: stopWarm,
-            onclick: () => deps.select(t.id),
+            onkeydown: preventEnterRepeat,
+            onclick: (event) => deps.select(t.id, keyboardClick(event)),
           },
           el('span', { class: 'tl-id', title: t.id }, row.label),
           el(

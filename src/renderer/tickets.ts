@@ -44,7 +44,14 @@ import {
 } from './consultation-queue';
 import { createConsultLoader } from './consult-loader';
 import { currentEscalation, parseEscalation } from './escalation-view';
-import { clear, el, errorText, restoreFocus, type OpenState } from './dom';
+import {
+  clear,
+  el,
+  errorText,
+  focusByKey,
+  restoreFocus,
+  type OpenState,
+} from './dom';
 import {
   AUTO_WAIT_TEXT,
   autoWaitOf,
@@ -376,12 +383,16 @@ export function mountTickets(
   };
   /** 「PR を見る」画面を開く。ホームの相談からでも、そのチケットの面に移ってから開く */
   const openReview = async (id: string, visible: ReviewPreview) => {
+    const opener = view === 'tickets' ? focusedInPane() : undefined;
     if (view !== 'tickets' || selected !== id) {
       review.close();
       selected = id;
       go('tickets');
     }
-    await review.open(id, visible);
+    await review.open(id, visible, () => {
+      restoreFocus(paneBox, opener);
+      if (!focusedInPane()) focusPane();
+    });
   };
   window.addEventListener('twin:go-home', () => go('home'));
   // 手順の画面の「ホームで頼む」。ホームを開き、頼みごとの例を入力欄に置く（送るのは本人）
@@ -432,6 +443,15 @@ export function mountTickets(
     } finally {
       listLoading--;
     }
+  };
+  /** 一覧から無くなったチケットの選びを外す */
+  const dropSelection = () => {
+    selected = undefined;
+    review.close();
+    reviewAtStart = false;
+    syncHash();
+    listRoot.classList.remove('has-sel');
+    if (view === 'tickets') void renderPane();
   };
   const loadList = async (background: boolean, manual: boolean) => {
     const seq = listReq.begin();
@@ -498,6 +518,7 @@ export function mountTickets(
       details.retain(tickets);
       consultScroll.retain(tickets);
       ticketsLoaded = true;
+      if (selected) dropSelection();
       drawList();
       listStatus.textContent =
         '「手順と任せ方」で扱うリポジトリを追加してください';
@@ -516,14 +537,8 @@ export function mountTickets(
       consultScroll.retain(tickets);
       ticketsLoaded = true;
       // ハッシュに残っていたチケットが、もう一覧に無いなら、選びを外す
-      if (!newTask.keepSelection(selected, tickets) && selected) {
-        selected = undefined;
-        review.close();
-        reviewAtStart = false;
-        syncHash();
-        listRoot.classList.remove('has-sel');
-        if (view === 'tickets') void renderPane();
-      }
+      if (!newTask.keepSelection(selected, tickets) && selected)
+        dropSelection();
       drawList();
       // 一覧と面の両方に必要な詳細も、開いている面で一度だけ読む。
       const open =
@@ -752,7 +767,10 @@ export function mountTickets(
           row.isConnected &&
           selected !== t.id,
       ),
-    select: (id) => select(id),
+    select: (id, keyboard) => {
+      select(id);
+      if (keyboard) focusPane();
+    },
     start: (id) => resumeRun(id),
     stop: (id) => stopRun(id),
     actions,
@@ -763,6 +781,35 @@ export function mountTickets(
     class: 'tickets-pane',
     'aria-label': '選んだチケット',
   });
+  const focusPane = (target: HTMLElement = paneBox) => {
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  };
+  paneBox.addEventListener('pointerdown', () => {
+    paneBox.removeAttribute('tabindex');
+    pane?.body.removeAttribute('tabindex');
+  });
+  const scrollKeys = [
+    'PageDown',
+    'PageUp',
+    ' ',
+    'ArrowDown',
+    'ArrowUp',
+    'Home',
+    'End',
+  ];
+  paneBox.addEventListener('keydown', (event) => {
+    if (event.target === paneBox && pane && scrollKeys.includes(event.key))
+      focusPane(pane.body);
+  });
+  const closePane = (keyboard: boolean) => {
+    const id = selected;
+    select(undefined);
+    if (!keyboard) return;
+    focusByKey(listBox, [`row:${id}`, 'filter:all'])?.scrollIntoView({
+      block: 'nearest',
+    });
+  };
   const listRoot = el(
     'div',
     { class: 'tickets' },
@@ -896,7 +943,7 @@ export function mountTickets(
         renderedId === id && pane?.consult ? pane.consult : undefined,
       consult: consultDeps,
       conversation,
-      close: () => select(undefined),
+      close: closePane,
       start: () => resumeRun(id),
       stop: () => stopRun(id),
       openReview: () => void openReview(id, detail),
@@ -952,7 +999,7 @@ export function mountTickets(
           paneHead(
             ticket,
             rowStateOf(ticket, { ...listContext(), runState }),
-            () => select(undefined),
+            closePane,
           ),
         loading,
       );
@@ -1032,6 +1079,7 @@ export function mountTickets(
     // 開いたばかりか、描き直しか。描き直しでは、見ていた位置と、触っていたものを保つ
     const reopened = renderedId !== id;
     const active = focusedInPane();
+    const reading = active !== undefined && active === pane?.body;
     const next = buildPane(id, detail);
     const { body, consult } = next;
     const position =
@@ -1042,7 +1090,8 @@ export function mountTickets(
     clear(paneBox, next.root);
     renderedId = id;
     failedPane = undefined;
-    restoreFocus(paneBox, active);
+    if (reading) focusPane(body);
+    else restoreFocus(paneBox, active);
     flow.recheck();
   };
 

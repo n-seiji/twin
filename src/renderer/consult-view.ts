@@ -50,7 +50,13 @@ import {
   pullRequestOf,
   type ConsultDetail,
 } from './consultation-send';
-import { el, errorText, rememberedDetails, type OpenState } from './dom';
+import {
+  el,
+  errorText,
+  preventEnterRepeat,
+  rememberedDetails,
+  type OpenState,
+} from './dom';
 import {
   consultTitle,
   withoutRestated,
@@ -442,10 +448,7 @@ function optionLine(
         'data-focus': focusKey,
         'data-key': input.place === 'pane' ? focusKey : undefined,
         'aria-disabled': busy() ? 'true' : undefined,
-        onkeydown: (event) => {
-          const key = event as KeyboardEvent;
-          if (key.key === 'Enter' && key.repeat) key.preventDefault();
-        },
+        onkeydown: preventEnterRepeat,
         onclick: (e) => {
           if (busy() || !flow.shown(target.key, input.place)) return;
           const selection = window.getSelection?.();
@@ -743,6 +746,8 @@ function prFacts(
           {
             type: 'button',
             class: 'secondary small',
+            'data-key': `consult-review:${t.id}:${review}`,
+            onkeydown: preventEnterRepeat,
             onclick: () => deps.openReview({ ticket: t, pullRequests: prs }),
           },
           review,

@@ -476,9 +476,10 @@ describe('一覧を描き直したあとのキーボード操作', () => {
     vi.spyOn(actions, 'pendingTidy').mockImplementation((ticket) =>
       state.disabled === 'menu:' + ticket ? TIDY_ACTIONS[0] : undefined,
     );
+    const select = vi.fn();
     const view = createTicketListView({
       warm,
-      select: vi.fn(),
+      select,
       start: vi.fn(),
       stop: vi.fn(),
       actions,
@@ -503,6 +504,7 @@ describe('一覧を描き直したあとのキーボード操作', () => {
     });
     return {
       render,
+      select,
       root,
       warm,
       cancel,
@@ -516,6 +518,26 @@ describe('一覧を描き直したあとのキーボード操作', () => {
       focused: () => doc.activeElement?.dataset.focus,
     };
   }
+
+  it('行をキーで開いたときだけ面にフォーカスを移すよう伝える', () => {
+    const { button, select } = setup();
+    const target = button('row:' + id);
+    class Click {
+      target = target;
+      constructor(readonly detail: number) {}
+    }
+    vi.stubGlobal('MouseEvent', Click);
+    target.listeners.click(new Click(0));
+    expect(select).toHaveBeenLastCalledWith(id, true);
+    target.listeners.click(new Click(1));
+    expect(select).toHaveBeenLastCalledWith(id, false);
+    // 「閉じる」の Enter を押し続けても、戻った行で開き直さない
+    const preventDefault = vi.fn();
+    target.listeners.keydown({ key: 'Enter', repeat: false, preventDefault });
+    expect(preventDefault).not.toHaveBeenCalled();
+    target.listeners.keydown({ key: 'Enter', repeat: true, preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+  });
 
   it('メニューを閉じても開いても、操作した行と隣の行を作り直さない', () => {
     const { button, render } = setup();
