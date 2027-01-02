@@ -82,6 +82,8 @@ export function createTicketActions(view: {
   redrawList: () => void;
   paneOf: (id: string) => { redrawActions: () => void } | undefined;
   closed: (ticket: Ticket, reason: CloseReason) => void;
+  /** 1 件の片付けができた（閉じない「任せるのをやめる」も）。前の失敗の知らせを消す */
+  tidied: (id: string) => void;
   refresh: (id: string) => Promise<void>;
   setKind: (id: string, kind: TicketKind) => Promise<unknown>;
 }) {
@@ -120,8 +122,9 @@ export function createTicketActions(view: {
         return view.refresh(id);
       }
       try {
-        if (result.labelError) failed(result.labelError);
+        view.tidied(id);
         applyClose(action, result);
+        if (result.labelError) failed(result.labelError);
         await view.refresh(id);
       } finally {
         finish();

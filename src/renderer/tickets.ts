@@ -23,6 +23,7 @@ import {
 } from './conversation-view';
 import {
   isApplying,
+  clearFailure,
   reportFailure,
   updateFailure,
   replyTarget,
@@ -243,6 +244,7 @@ export function mountTickets(
     },
   });
   const actions = createTicketActions({
+    tidied: clearFailure,
     redrawList: () => (view === 'home' ? renderHome() : drawRows()),
     paneOf: (id) => (renderedId === id ? pane : undefined),
     closed: (ticket, reason) => {
@@ -994,10 +996,15 @@ export function mountTickets(
     flow.recheck();
   };
 
+  const forgetRunError = (id: string) => {
+    runErrors.delete(id);
+    clearFailure(id);
+  };
+
   /** 実行を始める。前の記録は画面から外し、これからの記録だけを出す */
   const startRun = (id: string) => {
     ciWatches.delete(id);
-    runErrors.delete(id);
+    forgetRunError(id);
     // 動いている・順番待ちなら core が断る。断られる前に、いま見ている記録を消さない
     if (!isActive(runState, id)) events.clear(id);
     return window.twin.runTicket(id);
@@ -1015,9 +1022,10 @@ export function mountTickets(
       at: new Date().toISOString(),
     });
     refreshRunRow();
-    // ホームには、そのチケットの記録が見えない。答えの結果と同じ欄に出す
-    if (view === 'home')
-      reportFailure(id, `${id}: ${errorText(e)}`, consultDeps.redraw);
+    // ホームには、そのチケットの記録が見えない。答えの結果と同じ欄に出す。ほかの画面で起きても、戻ったときに見えるように持つ
+    reportFailure(id, `${id}: ${text}`, () => {
+      if (view === 'home') consultDeps.redraw();
+    });
   };
   const stopRun = (id: string) =>
     void window.twin.stopRun(id).catch((e: unknown) => showRunError(id, e));
@@ -1049,7 +1057,7 @@ export function mountTickets(
     const prev = runState;
     updateRunState(s);
     // 始める経路は startRun だけではない。新たに動き始めた課題の前の失敗は、描き直す前に消す
-    for (const id of startedBetween(prev, s)) runErrors.delete(id);
+    for (const id of startedBetween(prev, s)) forgetRunError(id);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
     for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）

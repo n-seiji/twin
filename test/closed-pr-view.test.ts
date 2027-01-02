@@ -190,6 +190,7 @@ const setup = async (prState: (id: string) => string, ids = [13]) => {
     reread: (x: { id: string }) => api.getTicket(x.id),
     errorOf: () => undefined,
     actions: createTicketActions({
+      tidied: () => {},
       closed: vi.fn(),
       redrawList() {},
       paneOf: () => undefined,

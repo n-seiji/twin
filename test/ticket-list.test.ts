@@ -466,6 +466,7 @@ describe('一覧を描き直したあとのキーボード操作', () => {
     const cancel = vi.fn();
     const warm = vi.fn(() => cancel);
     const actions = createTicketActions({
+      tidied: () => {},
       closed: vi.fn(),
       setKind: vi.fn(),
       paneOf: () => undefined,
@@ -740,6 +741,7 @@ describe('片付け中の表示', () => {
       let tickets = [first, second];
       const counts: number[] = [];
       const actions = createTicketActions({
+        tidied: () => {},
         closed: (ticket, why) => {
           tickets = afterClose(tickets, ticket, why);
           counts.push(countsOf(tickets, ctx()).owner);
@@ -788,6 +790,7 @@ describe('片付け中の表示', () => {
     };
     let pane = { redrawActions: () => events.push('古い面') };
     const actions = createTicketActions({
+      tidied: () => {},
       closed: vi.fn(),
       setKind: async () => {},
       paneOf: () => pane,
@@ -823,6 +826,7 @@ describe('片付け中の表示', () => {
       const events: string[] = [];
       let opened = false;
       const actions = createTicketActions({
+        tidied: () => {},
         closed: vi.fn(),
         setKind: async () => {},
         redrawList: () =>
@@ -873,6 +877,7 @@ describe('片付け中の表示', () => {
     const sends: string[] = [];
     let pane = { redrawActions: () => events.push('古い面') };
     const actions = createTicketActions({
+      tidied: () => {},
       closed: vi.fn(),
       setKind: async (_, kind) => {
         sends.push(kind);
