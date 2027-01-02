@@ -351,7 +351,13 @@ export function mountHome(
           'p',
           {},
           ...args.briefing.map((s) =>
-            'ref' in s ? refLink(s, args.open) : s.text,
+            'ref' in s
+              ? refLink(s, args.open)
+              : 'to' in s
+                ? refLink({ ref: s.text, id: '' }, () =>
+                    window.dispatchEvent(new CustomEvent('twin:open-budget')),
+                  )
+                : s.text,
           ),
         ),
         voiceBox,

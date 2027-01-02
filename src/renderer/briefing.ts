@@ -17,13 +17,21 @@ import {
 // 音声で読み上げる文にもなるので、段階の id やラベルの名前は出さず、1 文ずつ、ふつうの話し言葉で書く。
 // DOM にも保存先にも触らない純粋な関数だけを置く。
 
-export type Briefing = ChatSegment[];
+/** 押すと、設定の上限の欄へ移る文字 */
+type BudgetLink = { text: string; to: 'budget' };
+export type Briefing = (ChatSegment | BudgetLink)[];
 
 const GREETING = 'おかえりなさい。';
 export const EMPTY_BRIEFING =
   'いま進めているものはありません。新しい課題を渡すか、ほかに聞きたいことを書いてください。';
-const BUDGET_REACHED =
-  '今月の費用が上限に達しているので、分身は次の段階へ進めません。上限は「手順と任せ方」で変えられます。';
+const BUDGET_PIECES = [
+  '今月の費用が上限に達しているので、分身は次の段階へ進めません。上限は「',
+  { text: '手順と任せ方', to: 'budget' },
+  '」で変えられます。',
+] as const;
+const BUDGET_REACHED = BUDGET_PIECES.map((p) =>
+  typeof p === 'string' ? p : p.text,
+).join('');
 
 export function budgetMessage({
   spentThisMonthUsd,
@@ -47,7 +55,7 @@ export function budgetMessage({
 /** 番号を名前で言うのは、1 文につきこの件数まで。残りは「ほか N 件」 */
 const NAMED_MAX = 3;
 
-type Piece = string | { ref: string; id: string };
+type Piece = string | { ref: string; id: string } | BudgetLink;
 
 /** 並べた文字のかたまりを、隣り合う文字どうしつないだ 1 本の列にする */
 function segmentsOf(pieces: Piece[]): Briefing {
@@ -55,7 +63,7 @@ function segmentsOf(pieces: Piece[]): Briefing {
   for (const p of pieces) {
     const last = out.at(-1);
     if (typeof p !== 'string') out.push(p);
-    else if (last && 'text' in last) last.text += p;
+    else if (last && 'text' in last && !('to' in last)) last.text += p;
     else out.push({ text: p });
   }
   return out;
@@ -204,7 +212,11 @@ export function briefingOf(
   const waiting = rowsOfGroup(groups, 'owner');
   const done = doneTodayRows(groups, ctx.now);
   const sentences = [
-    budgetNote ? [budgetNote] : [],
+    budgetNote === BUDGET_REACHED
+      ? BUDGET_PIECES
+      : budgetNote
+        ? [budgetNote]
+        : [],
     active.length ? activeSentence(active, ref, ctx) : [],
     ownerSentences(waiting, ref, ctx, head),
     stoppedSentence(stoppedRows(groups, ctx), ref, ctx),
