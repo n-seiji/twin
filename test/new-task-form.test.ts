@@ -18,11 +18,20 @@ function setup() {
       focus: vi.fn(),
       open: false,
       textContent: '',
-      setAttribute: vi.fn(),
+      setAttribute: vi.fn((key: string, value: string) => {
+        if (key === 'value') item.value = value;
+        if (key === 'disabled') item.disabled = true;
+      }),
       append: vi.fn((child: unknown) => {
+        if (tag === 'select' && !item.value) {
+          const option = child as { disabled: boolean; value: string };
+          if (!option.disabled) item.value = option.value;
+        }
         if (typeof child === 'string') item.textContent += child;
       }),
-      replaceChildren: vi.fn(),
+      replaceChildren() {
+        if (tag === 'select') item.value = '';
+      },
       contains: () => false,
       addEventListener: (type: string, fn: (event: unknown) => void) => {
         listeners[type] = fn;
@@ -49,7 +58,7 @@ function setup() {
     place: vi.fn(() => 'home'),
     replying: vi.fn(() => false),
   };
-  const { root, keepSelection } = newTaskForm(deps);
+  const { root, keepSelection, setRepos } = newTaskForm(deps);
   root.open = true;
   const [title, issue] = nodes.input;
   const [body] = nodes.textarea;
@@ -64,6 +73,8 @@ function setup() {
     status: nodes.span[0],
     buttons: nodes.button,
     keepSelection,
+    setRepos,
+    warning: nodes.p[0],
     repo: nodes.select[0],
     title,
     issue,
@@ -206,3 +217,98 @@ it('新しいチケットだけは一度一覧に載るまで選択を外さな�
   expect(keepSelection(id, [{ id }])).toBe(true);
   expect(keepSelection(id, [])).toBe(false);
 });
+
+it('書きかけの宛先が対象から外れたら、別のリポジトリに変えず、選び直すまで作らない', () => {
+  const { setRepos, repo, create, twin, warning, body } = setup();
+  repo.value = 'demo/b';
+  setRepos(['demo/app']);
+  expect(repo.value).toBe('');
+  expect(warning.textContent).toContain('demo/b');
+  create.click();
+  // 読み直しが続いても、選び直しを求めたまま
+  setRepos(['demo/app']);
+  create.click();
+  expect(twin.createTicket).not.toHaveBeenCalled();
+  expect(repo.focus).toHaveBeenCalled();
+  expect(body.value).toBe('初稿');
+  repo.value = 'demo/app';
+  repo.dispatch('change');
+  expect(warning.textContent).toBe('');
+  setRepos(['demo/app']);
+  create.click();
+  expect(twin.createTicket).toHaveBeenCalledWith('demo/app', '課題', '初稿');
+});
+
+it('選ばずに戻したり、文を消したりしても、選び直すまで別のリポジトリにしない', () => {
+  const { setRepos, repo, create, adopt, title, body, twin, warning } = setup();
+  title.value = '';
+  repo.value = 'demo/b';
+  setRepos(['demo/app']);
+  expect(warning.hidden).toBe(false);
+  // 「選んでください」を選んだだけ
+  repo.value = '';
+  repo.dispatch('change');
+  body.value = '';
+  setRepos(['demo/app', 'demo/c']);
+  expect(repo.value).toBe('');
+  body.value = '書き直し';
+  create.click();
+  expect(twin.createTicket).not.toHaveBeenCalled();
+  // 既存の Issue は、宛先の選択と関係なく任せられる
+  adopt.click();
+  expect(twin.adoptTicket).toHaveBeenCalledWith('demo/app#3');
+});
+
+it('一覧が空になっても下書きの宛先を知らせ、作成を止める', () => {
+  const { setRepos, repo, create, twin, warning } = setup();
+  setRepos(['demo/b']);
+  setRepos([]);
+  expect(repo.value).toBe('');
+  expect(warning.textContent).toContain('demo/b');
+  create.click();
+  expect(twin.createTicket).not.toHaveBeenCalled();
+});
+
+it('外れた宛先が対象に戻ったら、元の宛先に戻す', () => {
+  const { setRepos, repo, create, twin, warning } = setup();
+  setRepos(['demo/b']);
+  setRepos([]);
+  setRepos(['demo/app', 'demo/b']);
+  expect(repo.value).toBe('demo/b');
+  expect(warning.textContent).toBe('');
+  create.click();
+  expect(twin.createTicket).toHaveBeenCalledWith('demo/b', '課題', '初稿');
+});
+
+it('書きかけが無ければ、宛先が外れても選び直しを求めない', () => {
+  const { setRepos, repo, title, body, warning } = setup();
+  title.value = '';
+  body.value = ' ';
+  repo.value = 'demo/b';
+  setRepos(['demo/app']);
+  expect(repo.value).toBe('demo/app');
+  expect(warning.textContent).toBe('');
+});
+
+it.each([true, false])(
+  '作成中の最後の一覧を応答後に反映する（成功 %s）',
+  async (ok) => {
+    const { setRepos, repo, create, twin, warning, pending, body } = setup();
+    setRepos(['demo/b']);
+    create.click();
+    setRepos(['demo/b', 'demo/c']);
+    setRepos(['demo/app']);
+    expect(repo.value).toBe('demo/b');
+    if (ok) pending.resolve({ id: 'demo/b#1' });
+    else pending.reject(new Error('失敗'));
+    await pending.promise.catch(() => {});
+    expect(repo.value).toBe(ok ? 'demo/app' : '');
+    expect(body.value).toBe(ok ? '' : '初稿');
+    if (ok) expect(warning.textContent).toBe('');
+    else {
+      expect(warning.textContent).toContain('demo/b');
+      create.click();
+      expect(twin.createTicket).toHaveBeenCalledTimes(1);
+    }
+  },
+);
