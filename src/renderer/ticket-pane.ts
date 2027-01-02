@@ -32,6 +32,7 @@ import {
 } from './conversation-view';
 import {
   focusByKey,
+  keyboardClick,
   clear,
   el,
   errorText,
@@ -225,7 +226,7 @@ export interface PaneArgs {
   /** 相談の表示と、会話の描画の道具（ホームと同じもの） */
   consult: ConsultDeps;
   conversation: ConversationDeps;
-  close: () => void;
+  close: (keyboard: boolean) => void;
   start: () => void;
   stop: () => void;
   /** 優先度を記録したあと。一覧の持っている値に当てる（読み直さない） */
@@ -400,7 +401,7 @@ function consultSection(
 export function paneHead(
   t: Ticket,
   state: RowState,
-  close: () => void,
+  close: (keyboard: boolean) => void,
   ...belowTitle: HTMLElement[]
 ): HTMLElement {
   return el(
@@ -418,7 +419,7 @@ export function paneHead(
           type: 'button',
           class: 'secondary small pane-close',
           'data-key': 'pane-close',
-          onclick: close,
+          onclick: (event) => close(keyboardClick(event)),
         },
         '閉じる',
       ),

@@ -49,8 +49,11 @@ vi.mock('../src/renderer/new-task-form', () => ({
       !id || list.some((t) => t.id === id),
   }),
 }));
+const openReview =
+  vi.fn<(id: string, detail: TicketDetail, back: () => void) => void>();
 vi.mock('../src/renderer/review-wiring', () => ({
   createReviewWiring: () => ({
+    open: openReview,
     isOpen: () => false,
     close: vi.fn(),
     ran: vi.fn(),
@@ -84,6 +87,14 @@ class Box extends EventTarget {
   focus() {
     Object.assign(document, { activeElement: this });
   }
+  tabIndex?: number;
+  removeAttribute(key: string) {
+    if (key === 'tabindex') this.tabIndex = undefined;
+  }
+  scrollIntoView = vi.fn();
+  closest() {
+    return null;
+  }
   isConnected = true;
   append(child: Box) {
     this.children.push(child);
@@ -100,6 +111,12 @@ class Box extends EventTarget {
     return this.all().includes(node);
   }
   querySelector(selector: string) {
+    if (selector.startsWith('[data-focus='))
+      return (
+        this.all().find((n) =>
+          selector.startsWith(`[data-focus="${n.dataset.focus}"]`),
+        ) ?? null
+      );
     return (
       this.all().find(
         (n) => n.dataset.key && selector === `[data-key="${n.dataset.key}"]`,
@@ -108,6 +125,7 @@ class Box extends EventTarget {
   }
   dataset: Record<string, string> = {};
   setAttribute(key: string, value: string) {
+    if (key === 'tabindex') this.tabIndex = Number(value);
     if (key === 'data-key') this.dataset.key = value;
     if (key === 'data-focus' && value === 'answer:1')
       clickAnswer = () => this.dispatchEvent(new Event('click'));
@@ -174,6 +192,7 @@ async function setup(bundle = false) {
     createTextNode: (text: string) => new Box('', text),
   });
   vi.stubGlobal('CSS', { escape: (s: string) => s });
+  vi.stubGlobal('MouseEvent', CustomEvent);
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', Object.assign(new EventTarget(), { twin }));
   vi.stubGlobal('location', { hash: ticketHash(first.id) });
@@ -195,6 +214,7 @@ async function setup(bundle = false) {
     list,
     getTicket,
     pane,
+    listBox: root.children[0]!.children[0]!,
     shown: () => pane.children.find((child) => child.args)?.args,
     compose(type: string) {
       pane.dispatchEvent(
@@ -397,13 +417,13 @@ it('打った返答を送れたら、一覧や詳細の取得を待たずに相�
   expect(waiting()).not.toEqual(before);
 });
 
-async function openUnread() {
+async function openUnread(keyboard = false) {
   const ui = await setup();
   const second = ui.list[1]!;
   const pending =
     Promise.withResolvers<Awaited<ReturnType<typeof ui.getTicket>>>();
   ui.getTicket.mockReturnValueOnce(pending.promise);
-  select(second.id);
+  select(second.id, keyboard);
   const control = (label: string) =>
     ui.pane
       .all()
@@ -423,6 +443,92 @@ async function openUnread() {
       }),
   };
 }
+
+it('マウスで開いても面へ移さず、キーで開いた面も押せば本文を操作できる', async () => {
+  const { pane, second } = await openUnread();
+  expect(document.activeElement).not.toBe(pane);
+  expect(pane.tabIndex).toBeUndefined();
+  select(second.id, true);
+  expect(pane.tabIndex).toBe(-1);
+  pane.dispatchEvent(new Event('pointerdown'));
+  expect(pane.tabIndex).toBeUndefined();
+});
+
+it('本文をキーで読んでいる間に描き直しても、本文のフォーカスを保つ', async () => {
+  const { pane, second, finish, notify } = await openUnread();
+  finish();
+  await flush();
+  select(second.id, true);
+  const body = () => pane.all().find((n) => n.className === 'pane-body')!;
+  pane.dispatchEvent(Object.assign(new Event('keydown'), { key: ' ' }));
+  const before = body();
+  expect(document.activeElement).toBe(before);
+  notify({ active: [{ ticket: second.id, phase: 'running' }], last: {} });
+  await flush();
+  expect(body()).not.toBe(before);
+  expect(document.activeElement).toBe(body());
+});
+
+it.each([true, false])(
+  'キーで閉じたら元の行、無ければ絞り込みへ戻す（行あり %s）',
+  async (present) => {
+    const { listBox, control, second } = await openUnread(true);
+    const filter = new Box('button');
+    filter.dataset.focus = 'filter:all';
+    listBox.append(filter);
+    const row = new Box('button');
+    row.dataset.focus = 'row:' + second.id;
+    if (present) listBox.append(row);
+    const target = present ? row : filter;
+    control('閉じる')!.dispatchEvent(new CustomEvent('click', { detail: 0 }));
+    expect(document.activeElement).toBe(target);
+    expect(target.scrollIntoView).toHaveBeenCalled();
+  },
+);
+
+it('マウスで閉じても一覧を動かさない', async () => {
+  const { listBox, control, second } = await openUnread(true);
+  const row = new Box('button');
+  row.dataset.focus = 'row:' + second.id;
+  listBox.append(row);
+  control('閉じる')!.dispatchEvent(new CustomEvent('click', { detail: 1 }));
+  expect(document.activeElement).not.toBe(row);
+  expect(row.scrollIntoView).not.toHaveBeenCalled();
+});
+
+it('PR から戻ると開いたボタンに戻り、消えていれば面に戻る', async () => {
+  const { pane, shown } = await setup();
+  const opener = new Box('button');
+  pane.append(opener);
+  opener.focus();
+  shown()!.openReview();
+  const back = openReview.mock.lastCall![2];
+  new Box().focus();
+  back();
+  expect(document.activeElement).toBe(opener);
+  shown()!.openReview();
+  pane.replaceChildren();
+  new Box().focus();
+  openReview.mock.lastCall![2]();
+  expect(document.activeElement).toBe(pane);
+});
+
+it('キーで開いた面は詳細が届いてもフォーカスを保つ', async () => {
+  const { pane, finish } = await openUnread(true);
+  expect(document.activeElement).toBe(pane);
+  finish();
+  await flush();
+  expect(document.activeElement).toBe(pane);
+});
+
+it('詳細が届いても、面の外に移したフォーカスを奪わない', async () => {
+  const { finish } = await openUnread(true);
+  const other = new Box('button');
+  other.focus();
+  finish();
+  await flush();
+  expect(document.activeElement).toBe(other);
+});
 
 it('初めて開くと一覧の情報と読み込み中だけを出す', async () => {
   const { pane, second } = await openUnread();

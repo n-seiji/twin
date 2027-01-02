@@ -1,5 +1,13 @@
 // 小さな DOM の組み立て。動的な値は必ず textContent で入れる（innerHTML に入れない）。
 
+export const keyboardClick = (event: Event) =>
+  event instanceof MouseEvent && event.detail === 0;
+
+export function preventEnterRepeat(event: Event) {
+  const key = event as KeyboardEvent;
+  if (key.key === 'Enter' && key.repeat) key.preventDefault();
+}
+
 type Child = Node | string | false | null | undefined;
 
 export function el<K extends keyof HTMLElementTagNameMap>(

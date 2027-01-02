@@ -794,6 +794,8 @@ it('文が同じでも PR の先頭が変われば新しい PR を開く', async
   const changed = render()!;
   expect(changed.textContent).toBe(first.textContent);
   expect(changed).not.toBe(first);
+  // 面が描き直されても「戻る」で見つけられるキー
+  expect(btn(changed, 'PR #14').attrs['data-key']).toContain('me/app#13');
   btn(changed, 'PR #14').click();
   expect(deps.openReview).toHaveBeenCalledWith(
     expect.objectContaining({ pullRequests: next.pullRequests }),
