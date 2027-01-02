@@ -572,7 +572,9 @@ function applyAll(
         : { lines: summarizeApply(p, verb), ticketIds };
       applying = undefined;
       deps.redraw();
-      deps.refresh(verb === 'tidy' ? ticketIds : undefined);
+      // 返答を投稿すると 1 件ごとに onRunState が一覧を読む。見送りや失敗では通知がないことがある。
+      if (verb === 'tidy') deps.refresh(ticketIds);
+      else if (p.some((item) => item.state !== 'done')) deps.refresh();
     })
     .catch((e: unknown) => {
       report = {
