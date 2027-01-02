@@ -90,8 +90,10 @@ import {
   type RecordEvent,
 } from './run-view';
 import {
+  loadConsultIds,
   loadView,
   reviewFromHash,
+  saveConsultIds,
   saveView,
   ticketFromHash,
   ticketHash,
@@ -461,6 +463,20 @@ export function mountTickets(
       );
     }
     const { repos, autonomy } = o.config;
+    if (seq === 1 && view === 'home') {
+      const ids = loadConsultIds(repos);
+      // 一覧の gh を先に起動し、応答待ちの間に詳細を読む。
+      if (ids.length)
+        setTimeout(() => {
+          if (
+            listReq.isLatest(seq) &&
+            !ticketsLoaded &&
+            view === 'home' &&
+            !detailRoot.hidden
+          )
+            loader.preload(ids, details.warmFirst);
+        }, 100);
+    }
     newTask.setRepos(repos);
     newTask.setAutonomy(autonomy);
     budgetNote = budgetMessage(o);
@@ -645,6 +661,10 @@ export function mountTickets(
     detailRoot.classList.add('home-mode');
     if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
     const queue = homeQueue();
+    if (ticketsLoaded && queue) {
+      const first = queue[0]?.tickets[0];
+      if (!first || detailOf(first)) saveConsultIds(queue);
+    }
     home.render(
       {
         tickets,

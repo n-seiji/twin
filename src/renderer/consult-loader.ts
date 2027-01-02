@@ -1,3 +1,4 @@
+import { CONSULT_LIMIT } from './view-state';
 import type {
   RunState,
   Ticket,
@@ -29,13 +30,12 @@ import {
  */
 
 const DETAIL_RETRY_MS = 5 * 60_000;
-const DETAIL_CONCURRENCY = 3;
 // 通常の PR 確認を待てる長さにし、時間を過ぎたら通常の順に戻す。
 const FIRST_WAIT_MS = 1500;
 
 export interface ConsultLoaderDeps {
   getTicket: (
-    id: string,
+    ticket: Ticket,
     onMerge: (reason: string) => void,
   ) => Promise<TicketDetail>;
   tickets: () => Ticket[];
@@ -47,6 +47,7 @@ export interface ConsultLoaderDeps {
 }
 
 export interface ConsultLoader {
+  preload(ids: string[], warm: (id: string) => Promise<unknown>): void;
   homeQueue(
     memory: QueueMemory,
     answeredAlready: (t: Ticket) => boolean,
@@ -208,7 +209,7 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
 
   const read = (t: Ticket): Promise<void> =>
     deps
-      .getTicket(t.id, (reason) => {
+      .getTicket(t, (reason) => {
         if (!initial || detailsLoading.get(t.id) !== t) return;
         mergeHints.set(t.id, { updatedAt: t.updatedAt, reason });
         deps.changed();
@@ -234,10 +235,17 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
         if (detailsLoading.get(t.id) === t) detailsLoading.delete(t.id);
       });
 
+  const warming = new Set<string>();
   const pump = (): void => {
-    while (running < DETAIL_CONCURRENCY) {
-      const t = queue.shift();
-      if (!t) return;
+    for (;;) {
+      // 今回も要る先読みは 1 枠に数える。外れた先読みに、今回の相談を待たせない。
+      const warm = new Set(
+        queue.map((t) => t.id).filter((id) => warming.has(id)),
+      );
+      if (running + warm.size >= CONSULT_LIMIT) return;
+      const index = queue.findIndex((t) => !warming.has(t.id));
+      if (index < 0) return;
+      const t = queue.splice(index, 1)[0]!;
       if (detailsLoading.get(t.id) !== t) continue;
       if (!deps.tickets().some((x) => x.id === t.id)) {
         detailsLoading.delete(t.id);
@@ -252,6 +260,15 @@ export function createConsultLoader(deps: ConsultLoaderDeps): ConsultLoader {
   };
 
   return {
+    preload(ids, warm) {
+      for (const id of ids) {
+        warming.add(id);
+        void warm(id).finally(() => {
+          warming.delete(id);
+          pump();
+        });
+      }
+    },
     homeQueue,
     askOf,
     detailOf,
