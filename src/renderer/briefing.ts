@@ -3,6 +3,7 @@ import type { Overview, Ticket } from '../shared/types';
 import type { Consultation } from './consultation-queue';
 import { closedPrHeadline } from './closed-pr';
 import { stageLabel, stationName, stationNoun } from './home';
+import { activeTickets } from './run-state';
 import {
   buildTicketList,
   doneTodayRows,
@@ -13,7 +14,7 @@ import {
   type ListRow,
 } from './ticket-list';
 
-// ホームの一番上で、分身が言う「いまの状況」。モデルは呼ばず、読み込み済みのチケットから組み立てる。
+// ホームの一番上で、分身が言う「いまの状況」。モデルは呼ばず、一覧と実行状態から組み立てる。
 // 音声で読み上げる文にもなるので、段階の id やラベルの名前は出さず、1 文ずつ、ふつうの話し言葉で書く。
 // DOM にも保存先にも触らない純粋な関数だけを置く。
 
@@ -71,9 +72,9 @@ function segmentsOf(pieces: Piece[]): Briefing {
 
 /** 「#31」のように番号で言う。ほかの repo に同じ番号があるときだけ、repo の名前を添える */
 const refOf =
-  (all: readonly Ticket[]) =>
+  (ids: readonly string[]) =>
   (t: Ticket): Piece => ({
-    ref: all.some((o) => o.number === t.number && o.repo !== t.repo)
+    ref: ids.some((id) => id !== t.id && id.endsWith(`#${t.number}`))
       ? ticketLabel(t)
       : `#${t.number}`,
     id: t.id,
@@ -90,33 +91,36 @@ function listed(items: Piece[][]): Piece[] {
 }
 
 function activeSentence(
-  rows: ListRow[],
+  tickets: readonly Ticket[],
   ref: (t: Ticket) => Piece,
   ctx: ListContext,
 ): Piece[] {
-  // 実行中を先に、順番待ちはそのあとに
-  const sorted = [
-    ...rows.filter((r) => r.state === 'running'),
-    ...rows.filter((r) => r.state === 'queued'),
-  ];
-  // 順番待ちしかないときは、まだ進めてはいない
-  if (!sorted.some((r) => r.state === 'running'))
-    return [
-      `いま ${sorted.length} 件が順番を待っています（`,
-      ...listed(sorted.map((r) => [ref(r.ticket)])),
-      '）。',
-    ];
+  const rows = activeTickets(tickets, ctx.runState);
+  const running = rows.some((r) => r.phase === 'running');
+  const known = rows.flatMap(({ ticket, phase }) =>
+    ticket ? [{ ticket, phase }] : [],
+  );
+  const missing = rows.length - known.length;
+  const details = listed(
+    known.map(({ ticket, phase }) => {
+      if (!running) return [ref(ticket)];
+      if (phase === 'queued') return [ref(ticket), ' は順番待ち'];
+      return [
+        ref(ticket),
+        ticket.state === 'closed'
+          ? ' は Issue が閉じています'
+          : ` は${stationNoun(ticket.stage, ticket.kind, ctx.kinds)}の段階`,
+      ];
+    }),
+  );
+  if (missing)
+    details.push(`${details.length ? '、' : ''}一覧にない実行が ${missing} 件`);
   return [
-    `いま ${sorted.length} 件を進めています（`,
-    ...listed(
-      sorted.map((r) => [
-        ref(r.ticket),
-        r.state === 'running'
-          ? ` は${stationNoun(r.ticket.stage, r.ticket.kind, ctx.kinds)}の段階`
-          : ' は順番待ち',
-      ]),
-    ),
-    '）。',
+    running
+      ? `いま ${rows.length} 件を進めています`
+      : `いま ${rows.length} 件が順番を待っています`,
+    ...(details.length ? ['（', ...details, '）'] : []),
+    '。',
   ];
 }
 
@@ -207,8 +211,8 @@ export function briefingOf(
   budgetNote = '',
 ): Briefing {
   const groups = buildTicketList(tickets, ctx);
-  const ref = refOf(tickets);
-  const active = rowsOfGroup(groups, 'active');
+  const running = ctx.runState.active.map((a) => a.ticket);
+  const ref = refOf([...tickets.map((t) => t.id), ...running]);
   const waiting = rowsOfGroup(groups, 'owner');
   const done = doneTodayRows(groups, ctx.now);
   const sentences = [
@@ -217,7 +221,7 @@ export function briefingOf(
       : budgetNote
         ? [budgetNote]
         : [],
-    active.length ? activeSentence(active, ref, ctx) : [],
+    running.length ? activeSentence(tickets, ref, ctx) : [],
     ownerSentences(waiting, ref, ctx, head),
     stoppedSentence(stoppedRows(groups, ctx), ref, ctx),
     doneSentence(done, ref),

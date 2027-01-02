@@ -421,3 +421,32 @@ describe('briefingOf: 閉じた PR の相談', () => {
     expect(text).not.toContain('マージしてよいか');
   });
 });
+
+describe('一覧にない実行もホームで数える', () => {
+  it('リポジトリがゼロで順番待ちだけ残った', () => {
+    const c = ctx({ queued: ['other/lib#7'] });
+    expect(plain(briefingOf([], c, undefined))).toContain(
+      'いま 1 件が順番を待っています（一覧にない実行が 1 件）。',
+    );
+    expect(countsOf([], c).active).toBe(1);
+  });
+  it('一方のリポジトリを外しても実行中と順番待ちの合計を言う', () => {
+    const tickets = [t(31, 'implementation')];
+    const c = ctx({ running: ['other/lib#31'], queued: ['me/app#31'] });
+    expect(plain(briefingOf(tickets, c, undefined))).toContain(
+      'いま 2 件を進めています（app#31 は順番待ち、一覧にない実行が 1 件）。',
+    );
+    expect(countsOf(tickets, c).active).toBe(2);
+  });
+  it('実行中に Issue が閉じられても、件数と内訳をそろえる', () => {
+    const tickets = [
+      t(31, 'implementation', { state: 'closed', closedAt: hoursAgo(0) }),
+      t(32, 'implementation'),
+    ];
+    const c = ctx({ running: ['me/app#31', 'me/app#32'] });
+    expect(plain(briefingOf(tickets, c, undefined))).toContain(
+      'いま 2 件を進めています（#31 は Issue が閉じています、#32 は実装の段階）。',
+    );
+    expect(countsOf(tickets, c).active).toBe(2);
+  });
+});

@@ -34,15 +34,13 @@ export const stoppedBetween = (prev: RunState, next: RunState): string[] =>
 export const startedBetween = (prev: RunState, next: RunState): string[] =>
   next.active.map((a) => a.ticket).filter((id) => !isActive(prev, id));
 
-/** 画面に並べる、動いているものと順番待ち。動いているものが先で、順番待ちは順番の並びのまま。一覧に無いチケットは出さない */
-export function activeTickets(
-  tickets: Ticket[],
-  s: RunState,
-): { ticket: Ticket; phase: Phase }[] {
-  const rows = s.active.flatMap((a) => {
-    const ticket = tickets.find((t) => t.id === a.ticket);
-    return ticket ? [{ ticket, phase: a.phase }] : [];
-  });
+/** 画面に並べる、動いているものと順番待ち。動いているものが先で、順番待ちは順番の並びのまま。一覧に無い実行も ID で止められるように残す */
+export function activeTickets(tickets: readonly Ticket[], s: RunState) {
+  const rows = s.active.map(({ ticket: id, phase }) => ({
+    id,
+    phase,
+    ticket: tickets.find((t) => t.id === id),
+  }));
   return [
     ...rows.filter((r) => r.phase === 'running'),
     ...rows.filter((r) => r.phase === 'queued'),

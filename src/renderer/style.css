@@ -1245,6 +1245,16 @@ button.cv-pick:not([aria-disabled='true']):is(:hover, :focus-visible) {
   color: var(--muted);
 }
 
+/* 一覧に無い実行。開くボタンが無いので、行の高さをここでそろえる */
+.working-item.unlisted {
+  padding: 2px 0;
+}
+
+.unlisted .working-id {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
 .working-stage {
   font-size: 12px;
   color: var(--muted);
