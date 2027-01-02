@@ -129,11 +129,14 @@ function prepare() {
     'gh',
     `exec "${process.execPath}" "${path.join(here, 'fake-gh.mjs')}" "$@"`,
   );
+  // 待たせると、モデルを呼ぶ手前で「動いている」が続く
+  const hold = Number(process.env.TWIN_VERIFY_RUN_HOLD_MS ?? 0) / 1000;
+  if (!(hold >= 0)) throw new Error('TWIN_VERIFY_RUN_HOLD_MS は 0 以上の数');
   // 本物だと、架空の repo を GitHub から clone しに行く
   for (const tool of ['ghq', 'hop'])
     shim(
       tool,
-      `[ "$1" = --version ] && echo "${tool} verify" && exit 0\necho "verify: ${tool} は使えません" >&2\nexit 1`,
+      `[ "$1" = --version ] && echo "${tool} verify" && exit 0\nsleep ${hold} >/dev/null 2>&1\necho "verify: ${tool} は使えません" >&2\nexit 1`,
     );
 }
 
