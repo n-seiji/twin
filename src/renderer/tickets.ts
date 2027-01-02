@@ -94,6 +94,8 @@ import {
   phaseOf,
   stoppedBetween,
   startedBetween,
+  withEnding,
+  type Phase,
 } from './run-state';
 import {
   runResultText,
@@ -165,11 +167,14 @@ export function mountTickets(
   const openState: OpenState = new Map();
   // 読めた詳細。相談と右の面のどちらで読んでも入れ、次に選んだときに先に見せる
   const details = createTicketDetails(window.twin.getTicket);
+  /** 自分で終わり、まだ一覧を読み直していない実行 */
+  const ending = new Map<string, Phase>();
+  const shownRuns = () => withEnding(runState, ending);
   // 判断待ちの相談の見出しとおすすめ、カードに出す中身。ホームと一覧に出す
   const loader = createConsultLoader({
     getTicket: details.load,
     tickets: () => tickets,
-    runState: () => runState,
+    runState: shownRuns,
     changed: () => drawList(),
     // 渡せなかった指摘があれば、この相談への返答の下書きに入れる
     loaded: (t, escalation) =>
@@ -466,6 +471,8 @@ export function mountTickets(
       window.dispatchEvent(
         new CustomEvent('twin:overview', { detail: { error } }),
       );
+      ending.clear();
+      if (ticketsLoaded) drawList();
       return;
     }
     window.dispatchEvent(new CustomEvent('twin:overview', { detail: o }));
@@ -507,6 +514,7 @@ export function mountTickets(
     budgetNote = budgetMessage(o);
     if (!repos.length) {
       tickets = [];
+      ending.clear();
       details.retain(tickets);
       consultScroll.retain(tickets);
       ticketsLoaded = true;
@@ -523,6 +531,7 @@ export function mountTickets(
       if (!listReq.isLatest(seq)) return;
       if ('error' in result) throw result.error;
       const known = new Map(tickets.map((t) => [t.id, t.priority]));
+      ending.clear();
       tickets = result.items.map((t) => withLatestPriority(t, known.get(t.id)));
       details.retain(tickets);
       consultScroll.retain(tickets);
@@ -555,6 +564,9 @@ export function mountTickets(
         (tickets.length ? '' : '分身に任せた Issue はまだありません');
     } catch (error) {
       if (!listReq.isLatest(seq)) return;
+      // 一覧は古いままでも、終わった実行を「動いている」と出し続けない
+      ending.clear();
+      if (ticketsLoaded) drawList();
       listStatus.textContent =
         stoppedMessage || `読み込めませんでした: ${errorText(error)}`;
     }
@@ -634,7 +646,7 @@ export function mountTickets(
     );
 
   const listContext = (): ListContext => ({
-    runState,
+    runState: shownRuns(),
     askOf,
     closedPrOf: (t) => {
       const d = detailOf(t);
@@ -692,13 +704,14 @@ export function mountTickets(
     home.render(
       {
         tickets,
-        runState,
+        runState: shownRuns(),
         liveLine: events.liveLine,
         open: openTicket,
         stop: (id) => stopRun(id),
         // 答えは投稿済みなのに、実行が動いていないもの（本人が止めた、または失われた）
         answeredStopped: tickets.filter(
-          (t) => needsOwner(t, runState) && answeredFor(t, escalationIdOf(t)),
+          (t) =>
+            needsOwner(t, shownRuns()) && answeredFor(t, escalationIdOf(t)),
         ),
         stopped: stoppedRows(
           buildTicketList(tickets, listContext()),
@@ -983,7 +996,11 @@ export function mountTickets(
       clear(
         paneBox,
         ticket &&
-          paneHead(ticket, rowStateOf(ticket, listContext()), closePane),
+          paneHead(
+            ticket,
+            rowStateOf(ticket, { ...listContext(), runState }),
+            closePane,
+          ),
         loading,
       );
       restoreFocus(paneBox, active);
@@ -1142,6 +1159,7 @@ export function mountTickets(
       runErrors.set(ticket, message);
     }
     updateRunState({ active: [], last: results });
+    ending.clear();
     drawList();
     listStatus.textContent = message;
     if (pane && selected && renderedId === selected && pane.phase)
@@ -1154,12 +1172,18 @@ export function mountTickets(
   window.twin.onRunState((s) => {
     const prev = runState;
     updateRunState(s);
+    for (const { ticket, phase } of prev.active)
+      if (s.last[ticket] !== 'canceled') ending.set(ticket, phase);
+    for (const id of ending.keys())
+      if (isActive(s, id) || s.last[id] === 'canceled') ending.delete(id);
     // 始める経路は startRun だけではない。新たに動き始めた課題の前の失敗は、描き直す前に消す
     for (const id of startedBetween(prev, s)) forgetRunError(id);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
     for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）
     continueCiWait();
+    // 始まったことと、本人が止めたことは、一覧の読み直しを待たずに出す
+    drawList();
     void renderList(true);
     // 選んでいる課題は、実行中にならずに再開に失敗した場合も描き直す。他の課題の実行で書きかけの返答を消さない
     refreshRunRow();

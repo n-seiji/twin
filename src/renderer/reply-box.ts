@@ -191,7 +191,10 @@ export function replyBox(
       syncInput();
       input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
       flow.setDraft(draftId, input.value);
-      input.focus();
+      // 文字にしている間に本人が別の欄へ移っていたら、そこから奪わない
+      const active = document.activeElement;
+      if (!active || active === document.body || root.contains(active))
+        input.focus();
     },
     change: showDictation,
   });

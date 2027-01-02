@@ -30,6 +30,21 @@ export const isRunning = (s: RunState, ticket: string): boolean =>
 export const stoppedBetween = (prev: RunState, next: RunState): string[] =>
   prev.active.map((a) => a.ticket).filter((t) => !isActive(next, t));
 
+/**
+ * 一覧とホームに見せる状態。自分で終わった実行（ending）は、一覧を読み直すまで動いているものに残す
+ * （古い一覧のままだと、次の段階に進んだものまで「止まっている」と見える）
+ */
+export const withEnding = (
+  s: RunState,
+  ending: ReadonlyMap<string, Phase>,
+): RunState => ({
+  ...s,
+  active: [
+    ...s.active,
+    ...[...ending].map(([ticket, phase]) => ({ ticket, phase })),
+  ],
+});
+
 /** 新しく動き始めた課題だけ前の警告を消す。停止や順番待ちからの移行では残す。 */
 export const startedBetween = (prev: RunState, next: RunState): string[] =>
   next.active.map((a) => a.ticket).filter((id) => !isActive(prev, id));
