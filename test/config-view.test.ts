@@ -117,11 +117,11 @@ it('保存の応答前に core が止まったら、保存できなかったと�
   expect(h.repos.value).toBe('demo/draft');
   expect(h.save.disabled).toBe(false);
   expect(h.saveConfig).toHaveBeenCalledTimes(1);
-  h.update({ error: CORE_STOPPED });
-  expect(h.status.textContent).toBe(message);
   // もう保存できないので、押し直しても送らず、案内を残す
   h.save.dispatchEvent(new Event('click'));
   expect(h.saveConfig).toHaveBeenCalledTimes(1);
+  expect(h.status.textContent).toBe(message);
+  h.update({ error: CORE_STOPPED });
   expect(h.status.textContent).toBe(message);
 });
 
