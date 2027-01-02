@@ -174,6 +174,25 @@ function showSettings(on: boolean): void {
   window.dispatchEvent(new CustomEvent('twin:settings', { detail: { on } }));
 }
 trustButton.addEventListener('click', () => showSettings(true));
+// ホームの「上限は「手順と任せ方」で変えられます」から、上限の欄へ
+window.addEventListener('twin:open-budget', () => {
+  showSettings(true);
+  const input = document.querySelector<HTMLInputElement>('#budget input');
+  if (!input) return;
+  input.focus({ preventScroll: true });
+  // そのまま打った数字で置き換える（選ばないと、いまの上限の後ろに付く）
+  input.select();
+  // 上の「種類」と「手順」は開いたあとに読み込まれて伸びる。本人が触るまでは、欄を見える位置に保つ
+  const keep = new ResizeObserver(() =>
+    input.scrollIntoView({ block: 'center' }),
+  );
+  keep.observe(settings);
+  for (const type of ['wheel', 'pointerdown', 'keydown', 'focusout'])
+    document.addEventListener(type, () => keep.disconnect(), {
+      once: true,
+      capture: true,
+    });
+});
 window.addEventListener('twin:view', (event) => {
   view = (event as CustomEvent<{ view: 'home' | 'tickets' }>).detail.view;
   showSettings(false);

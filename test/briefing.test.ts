@@ -334,6 +334,14 @@ describe('briefingOf: 全体', () => {
     expect(plain(briefingOf([], ctx(), undefined, note))).toContain('空き容量');
     expect(note).not.toContain('上限は');
   });
+  it('月の上限の案内の「手順と任せ方」だけを、上限の欄へのリンクにする', () => {
+    const b = briefingOf([], ctx(), undefined, reached);
+    expect(b.filter((s) => 'to' in s)).toEqual([
+      { text: '手順と任せ方', to: 'budget' },
+    ]);
+    const other = briefingOf([], ctx(), undefined, '費用を集計できません。');
+    expect(other.some((s) => 'to' in s)).toBe(false);
+  });
   it('月の上限に達しているときは、次の段階へ進めないことと直し方を、最初に言う', () => {
     const text = plain(
       briefingOf([t(4, 'implementation')], ctx(), undefined, reached),
