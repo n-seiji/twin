@@ -35,6 +35,18 @@ export function clear(node: Element, ...children: Child[]): void {
   }
 }
 
+/** 並びを rows に合わせる。同じ行は外さない（外して付け直すと、折り返しの計算が全部やり直しになる） */
+export function syncRows(parent: Element, rows: readonly Element[]): void {
+  rows.forEach((row, i) => {
+    const old = parent.children[i];
+    if (old === row) return;
+    if (old) old.replaceWith(row);
+    else parent.append(row);
+  });
+  while (parent.children.length > rows.length)
+    parent.lastElementChild!.remove();
+}
+
 export function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   // IPC 越しのエラーは "Error invoking remote method 'x': Error: ..." になるので本文だけ残す

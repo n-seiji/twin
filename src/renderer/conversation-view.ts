@@ -176,13 +176,32 @@ function doneView(e: Extract<Entry, { kind: 'done' }>): HTMLElement {
   );
 }
 
+export type EntryCache = WeakMap<Entry, { node: HTMLElement; refs: string }>;
+
 export function entryViews(
   entries: readonly Entry[],
   deps: ConversationDeps,
+  cache?: EntryCache,
 ): HTMLElement[] {
-  return entries.map((e) =>
-    e.kind === 'chat' ? messageView(e, deps) : doneView(e),
-  );
+  let mapping: string | undefined;
+  return entries.map((e) => {
+    if (!cache || (e.kind === 'chat' && (e.direction || e.message.proposal)))
+      return e.kind === 'chat' ? messageView(e, deps) : doneView(e);
+    const refs =
+      e.kind === 'chat' &&
+      e.message.role === 'assistant' &&
+      e.message.text.includes('#')
+        ? (mapping ??= JSON.stringify(
+            deps.tickets().map((t) => [t.repo, t.number, t.id]),
+          ))
+        : '';
+    const prior = cache.get(e);
+    if (prior?.refs === refs) return prior.node;
+    const node = e.kind === 'chat' ? messageView(e, deps) : doneView(e);
+    // 「全文」の開閉は別の画面でも変わる。
+    if (!node.querySelector('button')) cache.set(e, { node, refs });
+    return node;
+  });
 }
 
 export function chatPreview(flow: ReplyFlow, key?: string): HTMLElement | null {
