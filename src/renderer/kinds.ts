@@ -1,3 +1,4 @@
+import { errorText } from './dom';
 import {
   DEFAULT_DEFINITIONS,
   type DefinitionsState,
@@ -39,7 +40,7 @@ export async function loadDefinitions(): Promise<void> {
   } catch (error) {
     setDefinitions({
       definitions: state.definitions,
-      warning: `種類の定義を読めませんでした: ${error instanceof Error ? error.message : String(error)}`,
+      warning: `種類の定義を読めませんでした: ${errorText(error)}`,
     });
   }
 }

@@ -122,6 +122,7 @@ async function setup(bundle = false) {
     runLog: async () => [],
     runState: async () => ({ active: [], last: {} }),
     onRunEvent: vi.fn(),
+    onCoreStopped: vi.fn(),
     onRunState: (fn: typeof notify) => {
       notify = fn;
     },

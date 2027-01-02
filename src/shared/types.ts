@@ -465,8 +465,13 @@ export type CoreEvent =
   | { type: 'mergeAsk'; requestId: string; reason: string }
   | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
 
+/** 窓を閉じただけでは core は立ち上がり直さない（Mac ではアプリが残る）ので、終了してもらう */
+export const CORE_STOPPED =
+  '裏側の処理が止まりました。twin を終了して、もう一度開いてください';
+
 /** preload が renderer に公開する API */
 export interface TwinApi {
+  onCoreStopped(listener: (message: string) => void): () => void;
   getAuthSettings(): Promise<AuthSettingsView>;
   updateAuthSettings(update: AuthSettingsUpdate): Promise<AuthSettingsView>;
   /** ファイル選択で、分身用の GitHub App の秘密鍵（.pem）を読み込んで保存する。選ばなかったときは undefined。鍵は画面に戻らない */

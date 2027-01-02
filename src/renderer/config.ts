@@ -4,6 +4,7 @@ import type { OverviewResult } from './readiness';
 import { AUTONOMY_OPTIONS, autonomyMeaning } from './autonomy';
 import { agentAppSection } from './agent-app';
 import { clear, el, errorText } from './dom';
+import { CORE_STOPPED } from '../shared/types';
 
 const usd = (n: number): string =>
   `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -187,6 +188,7 @@ export function mountConfig(
   let saved = values();
   let current: Overview | undefined;
   let problem = '';
+  let unconfirmedSave = '';
   let saving = false;
   const dirty = () => keys.some((k) => fields[k].value !== saved[k]);
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -197,6 +199,7 @@ export function mountConfig(
   const noteEdit = () => {
     clearTimeout(hideTimer);
     status.textContent =
+      unconfirmedSave ||
       problem ||
       (saving ? '保存中…' : dirty() ? '保存していない変更があります' : '');
     showBar();
@@ -247,7 +250,7 @@ export function mountConfig(
   };
 
   const save = async () => {
-    if (!current || problem || saving) return;
+    if (!current || problem || saving || unconfirmedSave) return;
     const submitted = values();
     saving = true;
     noteEdit();
@@ -263,9 +266,14 @@ export function mountConfig(
       window.dispatchEvent(new CustomEvent('twin:config'));
     } catch (error) {
       const message = errorText(error);
-      status.textContent = message.includes('保存できませんでした')
-        ? message
-        : `保存できませんでした: ${message}`;
+      if (message.endsWith(CORE_STOPPED)) {
+        unconfirmedSave ||= message;
+        status.textContent = unconfirmedSave;
+      } else {
+        status.textContent = message.includes('保存できませんでした')
+          ? message
+          : `保存できませんでした: ${message}`;
+      }
     } finally {
       saving = false;
       showBar();
@@ -294,6 +302,7 @@ export function mountConfig(
     }
     const recovering = !!problem;
     problem = '';
+    unconfirmedSave = '';
     render(o, saved);
     if (recovering) noteEdit();
   });

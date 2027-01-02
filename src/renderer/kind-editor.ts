@@ -7,7 +7,7 @@ import {
   type KindDef,
   type KindIcon,
 } from '../shared/definitions';
-import { STAGE_LABEL, type Stage } from '../shared/types';
+import { CORE_STOPPED, STAGE_LABEL, type Stage } from '../shared/types';
 import { clear, el, errorText, restoreFocus } from './dom';
 import {
   STAGE_ORDER,
@@ -87,6 +87,8 @@ export function mountKindEditor(root: HTMLElement): void {
   let saved: readonly KindDef[] = currentKinds();
   /** 下書きのもとにしたファイルの版。保存で core に返し、読んだあとに手で直されていたら断ってもらう */
   let baseVersion = currentVersion();
+  /** 同じ版の優先度の基準。別の版のものを返すと、種類の保存で書き換えてしまう */
+  let basePriority = currentPriority();
   let draft: KindDef[] = [...saved];
   let removals: Removal[] = [];
   let errors: string[] = [];
@@ -94,6 +96,7 @@ export function mountKindEditor(root: HTMLElement): void {
   let notice = '';
   let stale = false;
   let saving = false;
+  let stoppedMessage = '';
   const open = new Set<string>();
   /** 報告だけからコードを変えるものにした、保存済みの種類の、開いているチケットの数 */
   const codeCounts = new Map<string, Count>();
@@ -113,9 +116,8 @@ export function mountKindEditor(root: HTMLElement): void {
     notice = '';
   };
 
-  function adopt(kinds: readonly KindDef[], version = baseVersion): void {
+  function adopt(kinds: readonly KindDef[]): void {
     saved = kinds;
-    baseVersion = version;
     draft = [...kinds];
     removals = [];
     errors = [];
@@ -123,17 +125,26 @@ export function mountKindEditor(root: HTMLElement): void {
     rejectedIds.clear();
   }
 
+  function adoptCurrent(): void {
+    baseVersion = currentVersion();
+    basePriority = currentPriority();
+    adopt(currentKinds());
+  }
+
   async function reload(): Promise<void> {
     await loadDefinitions();
     // 書きかけの変更は、読み直しで失わない（版も、下書きのもとにしたままにする）
-    if (!dirty() && !saving) adopt(currentKinds(), currentVersion());
+    if (!dirty() && !saving) adoptCurrent();
     render();
   }
 
   /** ファイルが変わっていたとき、下書きを捨てて、いまのファイルを読み直す */
   async function discardAndReload(): Promise<void> {
+    const discarded = draft;
     await loadDefinitions();
-    adopt(currentKinds(), currentVersion());
+    // 読めなかったとき（警告つきで前の定義が返る）と、待つ間に続きを書いたときは、下書きを捨てない
+    if (definitionsWarning() || draft !== discarded || saving) return render();
+    adoptCurrent();
     stale = false;
     status = '';
     render();
@@ -194,11 +205,11 @@ export function mountKindEditor(root: HTMLElement): void {
     render();
     try {
       const next = await window.twin.saveDefinitions(
-        { kinds: draft, priority: currentPriority() },
+        { kinds: draft, priority: basePriority },
         baseVersion,
       );
       setDefinitions(next);
-      adopt(next.definitions.kinds, next.version);
+      adoptCurrent();
       stale = false;
       status = '保存しました';
       const names = (next.becameCodeChanging ?? []).map(
@@ -210,6 +221,11 @@ export function mountKindEditor(root: HTMLElement): void {
       window.dispatchEvent(new CustomEvent('twin:config'));
     } catch (error) {
       const message = errorText(error);
+      if (message.endsWith(CORE_STOPPED)) {
+        stoppedMessage = message;
+        stale = false;
+        return;
+      }
       stale = message.includes(DEFINITIONS_CHANGED);
       errors = stale ? [] : explainSaveError(message, draft);
       status = '';
@@ -665,11 +681,12 @@ export function mountKindEditor(root: HTMLElement): void {
   const statusText = el('span', { class: 'muted', role: 'status' });
   const dirtyNote = el('span', { class: 'ke-dirty', role: 'status' });
 
-  const canSave = () => !saving && dirty() && rejectedIds.size === 0;
+  const canSave = () =>
+    !stoppedMessage && !saving && dirty() && rejectedIds.size === 0;
   function syncBar(): void {
     saveButton.setAttribute('aria-disabled', String(!canSave()));
     revertButton.disabled = saving || !dirty();
-    statusText.textContent = status;
+    statusText.textContent = stoppedMessage || status;
     dirtyNote.textContent = dirty() ? '保存していない変更があります' : '';
   }
 

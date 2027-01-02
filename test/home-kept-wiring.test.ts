@@ -123,6 +123,7 @@ it('一覧ではホームを残して触れなくし、ホームに戻ると使�
     runLog: async () => [],
     runState: async () => ({ active: [], last: {} }),
     onRunEvent: vi.fn(),
+    onCoreStopped: vi.fn(),
     onRunState: vi.fn(),
   };
   vi.stubGlobal('window', Object.assign(new EventTarget(), { twin }));

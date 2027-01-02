@@ -5,7 +5,7 @@ import {
   summarizeApply,
   type ApplyItem,
 } from '../src/renderer/bundle-apply';
-import type { Ticket } from '../src/shared/types';
+import { CORE_STOPPED, type Ticket } from '../src/shared/types';
 
 const t = (n: number) => ({ id: `me/app#${n}`, number: n }) as Ticket;
 
@@ -104,4 +104,11 @@ describe('summarizeApply', () => {
       '答えなかった（相談に残っています）: #2（相談が新しくなっています）',
     );
   });
+});
+
+it('応答がないときは答えられなかったと断定しない', () => {
+  const note = '返答は届いている可能性があります。' + CORE_STOPPED;
+  expect(summarizeApply([{ ticket: t(2), state: 'failed', note }])).toEqual([
+    '返答の結果を確認できません: #2（' + note + '）',
+  ]);
 });

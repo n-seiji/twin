@@ -1,4 +1,4 @@
-import type { Ticket } from '../shared/types';
+import { CORE_STOPPED, type Ticket } from '../shared/types';
 import { errorText } from './dom';
 
 // まとめた相談の答えを、チケットごとに 1 件ずつ送る。送る道は、チケットの画面と同じ answerTicket 1 つだけ（core には何も足さない）。
@@ -107,10 +107,13 @@ export function summarizeApply(
       (p) =>
         `${w.skipped}（相談に残っています）: #${p.ticket.number}（${p.note ?? '理由は不明です'}）`,
     ),
-    ...of('failed').map(
-      (p) =>
-        `${w.failed}: #${p.ticket.number}（${p.note ?? '理由は不明です'}）`,
-    ),
+    ...of('failed').map((p) => {
+      const label =
+        verb === 'answer' && p.note?.endsWith(CORE_STOPPED)
+          ? '返答の結果を確認できません'
+          : w.failed;
+      return `${label}: #${p.ticket.number}（${p.note ?? '理由は不明です'}）`;
+    }),
     untried.length
       ? `${w.untried}（相談に残っています）: ${nums(untried)}`
       : '',

@@ -124,6 +124,15 @@ export function mountMcp(section: HTMLElement): void {
       .catch((e: unknown) => (status.textContent = errorText(e)));
   };
 
+  const loginFailed = (error: unknown) => {
+    loggingIn = undefined;
+    loginBox.hidden = true;
+    status.textContent = errorText(error);
+  };
+  window.twin.onCoreStopped((message) => {
+    if (loggingIn) loginFailed(message);
+  });
+
   const startLogin = (n: string) => {
     loggingIn = n;
     loginUrl = undefined;
@@ -151,14 +160,14 @@ export function mountMcp(section: HTMLElement): void {
           {
             type: 'button',
             class: 'secondary',
-            onclick: () => void window.twin.cancelLogin(),
+            onclick: () => void window.twin.cancelLogin().catch(loginFailed),
           },
           '中止',
         ),
       ),
     );
     loginBox.hidden = false;
-    void window.twin.loginMcp(n);
+    void window.twin.loginMcp(n).catch(loginFailed);
   };
 
   window.twin.onLoginEvent((event: LoginEvent) => {

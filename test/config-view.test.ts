@@ -1,8 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { mountKindEditor } from '../src/renderer/kind-editor';
+import { setDefinitions } from '../src/renderer/kinds';
+import {
+  DEFAULT_DEFINITIONS,
+  DEFINITIONS_CHANGED,
+} from '../src/shared/definitions';
 import { DEFAULT_CONFIG } from '../src/core/home';
 import { mountConfig, type ConfigSlots } from '../src/renderer/config';
 import { readinessProblem } from '../src/renderer/readiness';
-import type { Overview } from '../src/shared/types';
+import { CORE_STOPPED, type Overview } from '../src/shared/types';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -18,7 +24,7 @@ class Node extends EventTarget {
   get valueAsNumber() {
     return this.value === '' ? NaN : Number(this.value);
   }
-  setAttribute() {}
+  setAttribute(_key: string, _value: string) {}
   append(child: Node) {
     this.children.push(child);
   }
@@ -104,6 +110,27 @@ it('初回だけ確認中を表示し、再確認中は案内と本人名の表�
   h.update(checking);
   expect(h.sidebar.textContent).toContain('@demo');
   expect(h.guide()).toBeUndefined();
+});
+
+it('保存の応答前に core が止まったら、保存できなかったと断定しない', async () => {
+  const h = setup();
+  h.update(makeOverview());
+  h.type('demo/draft');
+  h.save.dispatchEvent(new Event('click'));
+  const message =
+    '保存は済んでいる可能性があります。裏側の処理が止まりました。twin を終了して、もう一度開いてください';
+  h.pending.reject(new Error(message));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.status.textContent).toBe(message);
+  expect(h.repos.value).toBe('demo/draft');
+  expect(h.save.disabled).toBe(false);
+  expect(h.saveConfig).toHaveBeenCalledTimes(1);
+  // もう保存できないので、押し直しても送らず、案内を残す
+  h.save.dispatchEvent(new Event('click'));
+  expect(h.saveConfig).toHaveBeenCalledTimes(1);
+  expect(h.status.textContent).toBe(message);
+  h.update({ error: CORE_STOPPED });
+  expect(h.status.textContent).toBe(message);
 });
 
 it('保存中に書き足した値は未保存のまま残し、次の保存で渡す', async () => {
@@ -218,4 +245,126 @@ it.each([
   expect(h.status.textContent).toContain(reason);
   expect(h[key].value).toBe(value);
   expect(h.save.disabled).toBe(false);
+});
+
+function kindEditor(twin: object) {
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { twin }));
+  class Field extends Node {
+    dataset = {};
+    classList = { toggle: vi.fn() };
+    constructor(readonly tag: string) {
+      super();
+    }
+    setAttribute(key: string, value: string) {
+      if (key === 'value') this.value = value;
+    }
+    all(): Field[] {
+      return [this, ...(this.children as Field[]).flatMap((c) => c.all())];
+    }
+  }
+  vi.stubGlobal('document', {
+    createElement: (tag: string) => new Field(tag),
+    createTextNode: (textContent: string) =>
+      Object.assign(new Field('text'), { textContent }),
+  });
+  const root = new Field('section');
+  mountKindEditor(root as unknown as HTMLElement);
+  const name = () => root.all().find((n) => n.tag === 'input')!;
+  const save = () =>
+    root
+      .all()
+      .find(
+        (n) => n.tag === 'button' && n.children[0]?.textContent === '保存',
+      )!;
+  const type = (value: string) => {
+    name().value = value;
+    name().dispatchEvent(new Event('input'));
+  };
+  const shows = (text: string) =>
+    root.all().some((n) => n.textContent?.includes(text));
+  const press = (label: string) =>
+    root
+      .all()
+      .find((n) => n.tag === 'button' && n.children[0]?.textContent === label)!
+      .dispatchEvent(new Event('click'));
+  return { root, name, save, type, shows, press };
+}
+
+it('種類の保存中に停止したら再送せず、続けて編集しても案内を残す', async () => {
+  const pending = Promise.withResolvers<never>();
+  const saveDefinitions = vi
+    .fn(() => pending.promise)
+    .mockRejectedValueOnce(new Error(DEFINITIONS_CHANGED));
+  const { root, name, save, type, shows } = kindEditor({ saveDefinitions });
+  type('下書き');
+  save().dispatchEvent(new Event('click'));
+  await vi.waitFor(() => expect(shows('読み直す')).toBe(true));
+  save().dispatchEvent(new Event('click'));
+  const message = '保存は済んでいる可能性があります。' + CORE_STOPPED;
+  pending.reject(new Error(message));
+  await pending.promise.catch(() => {});
+  expect(name().value).toBe('下書き');
+  const shown = () => root.all().some((n) => n.textContent === message);
+  expect(shown()).toBe(true);
+  // 読み直しても失敗し、下書きだけを失うので、もう勧めない
+  expect(shows('読み直す')).toBe(false);
+  type('下書きの続き');
+  save().dispatchEvent(new Event('click'));
+  expect(saveDefinitions).toHaveBeenCalledTimes(2);
+  expect(shown()).toBe(true);
+  expect(name().value).toBe('下書きの続き');
+});
+
+it('種類を読み直せなければ、下書きも待つ間の入力も捨てない', async () => {
+  const reading = Promise.withResolvers<never>();
+  const { press, name, save, type, shows } = kindEditor({
+    saveDefinitions: async () => {
+      throw new Error(DEFINITIONS_CHANGED);
+    },
+    definitions: () => reading.promise,
+  });
+  type('下書き');
+  save().dispatchEvent(new Event('click'));
+  await vi.waitFor(() => expect(shows('読み直す')).toBe(true));
+  press('読み直す');
+  type('待つ間の入力');
+  reading.reject(new Error(CORE_STOPPED));
+  await vi.waitFor(() => expect(shows(CORE_STOPPED)).toBe(true));
+  expect(name().value).toBe('待つ間の入力');
+});
+
+it('ファイルに誤りがあって前の定義が返ったら、下書きを捨てない', async () => {
+  const warning = 'definitions.yaml を使えません';
+  const { press, name, save, type, shows } = kindEditor({
+    saveDefinitions: async () => {
+      throw new Error(DEFINITIONS_CHANGED);
+    },
+    definitions: async () => ({ definitions: DEFAULT_DEFINITIONS, warning }),
+  });
+  type('下書き');
+  save().dispatchEvent(new Event('click'));
+  await vi.waitFor(() => expect(shows('読み直す')).toBe(true));
+  press('読み直す');
+  await vi.waitFor(() => expect(shows(warning)).toBe(true));
+  expect(name().value).toBe('下書き');
+  expect(shows('読み直す')).toBe(true);
+});
+
+it('種類の保存では、優先度の基準も下書きのもとの版のまま返す', async () => {
+  const defs = (urgent: string) => ({
+    ...DEFAULT_DEFINITIONS,
+    priority: { ...DEFAULT_DEFINITIONS.priority, urgent },
+  });
+  vi.stubGlobal('window', new EventTarget());
+  setDefinitions({ definitions: defs('元の基準'), version: 'A' });
+  const saveDefinitions = vi.fn(async (..._args: unknown[]) => {
+    throw new Error('失敗');
+  });
+  const { save, type } = kindEditor({ saveDefinitions });
+  type('下書き');
+  setDefinitions({ definitions: defs('別の基準'), version: 'B' });
+  save().dispatchEvent(new Event('click'));
+  const [sent, base] = saveDefinitions.mock.calls[0]!;
+  expect(base).toBe('A');
+  expect(sent).toMatchObject({ priority: { urgent: '元の基準' } });
 });

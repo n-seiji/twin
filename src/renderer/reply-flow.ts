@@ -1,3 +1,4 @@
+import { CORE_STOPPED } from '../shared/types';
 import type { ChatMessage, ChatTurn } from '../shared/chat';
 import type { ReplyInterpretation } from '../shared/reply';
 import type { ChatProposal } from '../shared/route-change';
@@ -266,8 +267,11 @@ async function sendHeld(ctx: Ctx, h: Held) {
     });
     ctx.host.answered(target, h.text);
   } catch (e) {
-    ctx.log.say(errorText(e));
+    const message = errorText(e);
+    ctx.log.say(message);
     restoreDraft(ctx, target.key, h.text, h.origin);
+    // core が止まると再取得も再送もできない。下書きの宛先になる相談を残す。
+    if (message.endsWith(CORE_STOPPED)) return;
     // 取り出せなかった返答が残らないように、捨てる
     await discard(ctx, target, h.interpretationId);
     ctx.host.reload(target);

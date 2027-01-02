@@ -79,6 +79,7 @@ async function open(list: Promise<Ticket[]>, view = 'home') {
     runLog: async () => [],
     runState: async () => ({ active: [], last: {} }),
     onRunEvent: vi.fn(),
+    onCoreStopped: vi.fn(),
     onRunState: vi.fn(),
   };
   saved.set('twin.view', view);

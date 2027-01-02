@@ -1,4 +1,4 @@
-import type { Autonomy } from '../shared/types';
+import { CORE_STOPPED, type Autonomy } from '../shared/types';
 import { afterCreateNote } from './autonomy';
 import { clear, el, errorText } from './dom';
 
@@ -55,6 +55,7 @@ export function newTaskForm(deps: {
   );
   const note = el('p', { class: 'muted form-note' });
   const formStatus = el('span', { class: 'muted', role: 'status' });
+  let stopped = false;
   const awaitingList = new Set<string>();
   const createButton = el(
     'button',
@@ -69,6 +70,7 @@ export function newTaskForm(deps: {
       return;
     }
     const button = create ? createButton : adoptButton;
+    if (stopped) return;
     const place = deps.place();
     const canReturn = () =>
       place === deps.place() &&
@@ -92,7 +94,9 @@ export function newTaskForm(deps: {
         : await window.twin.adoptTicket(adoptInput.value);
       id = ticket.id;
     } catch (error) {
-      formStatus.textContent = errorText(error);
+      const message = errorText(error);
+      stopped = message.endsWith(CORE_STOPPED);
+      formStatus.textContent = message;
     } finally {
       for (const field of controls) field.disabled = false;
     }

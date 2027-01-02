@@ -94,7 +94,11 @@ it.each(['名前', '接続先', 'ヘッダー', '方式', '変更なし', '失�
   async (change) => {
     const pending = Promise.withResolvers<unknown[]>();
     const addMcp = vi.fn(() => pending.promise);
-    const root = mount(mountMcp, { addMcp, onLoginEvent: vi.fn() });
+    const root = mount(mountMcp, {
+      addMcp,
+      onLoginEvent: vi.fn(),
+      onCoreStopped: vi.fn(),
+    });
     const fields = [...root.all('input'), ...root.all('select')];
     const values = ['first', 'https://example.invalid', 'X: secret', 'http'];
     fields.forEach((f, i) => (f.value = values[i]));
