@@ -86,7 +86,7 @@ export function createBand(on: BandHandlers, flow: ReplyFlow): Band {
     ),
   );
   // 受け取った内容、数える行、「取り消す」は、入力の真上の 1 か所に出す（スクロールする thread や指摘の一覧の中に入れない）
-  const slot = statusSlot(flow, 'review');
+  const slot = statusSlot(flow, 'review', input);
   const root = el(
     'div',
     { class: 'rv-band' },
@@ -113,7 +113,7 @@ export function createBand(on: BandHandlers, flow: ReplyFlow): Band {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229)
       return;
     e.preventDefault();
-    form.requestSubmit();
+    if (!e.repeat) form.requestSubmit();
   });
 
   const item = (c: ReviewComment) =>

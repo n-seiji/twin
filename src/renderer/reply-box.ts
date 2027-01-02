@@ -82,7 +82,7 @@ export function replyBox(
     micNote,
   );
   // 受け取った内容と、数える行と「取り消す」は、この入力の真上に出す（スクロールする会話の中には入れない）
-  const slot = statusSlot(flow, place);
+  const slot = statusSlot(flow, place, input);
   const root = el('div', { class: 'reply-box' }, slot.root, form);
   let postpone: (() => void) | undefined;
   let shown = '';
