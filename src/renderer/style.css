@@ -3218,7 +3218,11 @@ button.chat-example {
 }
 
 .pane-head .ticket-title {
+  /* 固定の頭が本文を押し出さないよう、とても長い題は中で送る。半行見せて、続きがあると分かるようにする */
+  max-height: 6.75em;
   margin: 8px 0 4px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .pane-line {
