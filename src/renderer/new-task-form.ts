@@ -132,7 +132,12 @@ export function newTaskForm(deps: {
 
   const root = el(
     'details',
-    { class: 'new' },
+    {
+      class: 'new',
+      ontoggle: () => {
+        if (root.open) title.focus();
+      },
+    },
     el(
       'summary',
       {
