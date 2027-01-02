@@ -12,6 +12,7 @@ export function newTaskForm(deps: {
   start: (id: string) => void;
   open: (id: string) => void;
 }) {
+  let pendingRepos: string[] | undefined;
   /** 書きかけの宛先だったのに、対象から外れたリポジトリ。選び直すまで作らない（別の公開範囲に本文を出さないため） */
   let lost: string | undefined;
   const lostNote = el('p', {
@@ -95,14 +96,16 @@ export function newTaskForm(deps: {
     } finally {
       for (const field of controls) field.disabled = false;
     }
+    if (id && create) {
+      title.value = '';
+      body.value = '';
+    }
+    if (pendingRepos) form.setRepos(pendingRepos);
     if (!id) {
       if (canReturn()) button.focus();
       return;
     }
-    if (create) {
-      title.value = '';
-      body.value = '';
-    } else adoptInput.value = '';
+    if (!create) adoptInput.value = '';
     const open = () => {
       root.open = false;
       formStatus.textContent = '';
@@ -165,7 +168,7 @@ export function newTaskForm(deps: {
     if (hadFocus) root.querySelector('summary')?.focus();
   });
 
-  return {
+  const form = {
     root,
     /** 作成直後は GitHub の一覧にまだ載らないことがある。一度載った後は通常どおり扱う。 */
     keepSelection: (
@@ -180,7 +183,11 @@ export function newTaskForm(deps: {
     },
     /** 読み直しのたびに呼ばれる。選んでいるリポジトリは、まだ一覧にあれば保つ。書きかけの宛先が外れたら、選び直してもらう */
     setRepos: (repos: string[]) => {
-      if (repoSelect.disabled) return;
+      if (repoSelect.disabled) {
+        pendingRepos = repos;
+        return;
+      }
+      pendingRepos = undefined;
       const chosen = lost ?? repoSelect.value;
       const drafting = Boolean(title.value.trim() || body.value.trim());
       const missing = Boolean(chosen) && !repos.includes(chosen);
@@ -197,4 +204,5 @@ export function newTaskForm(deps: {
     },
     setAutonomy: (a: Autonomy) => (note.textContent = afterCreateNote(a)),
   };
+  return form;
 }
