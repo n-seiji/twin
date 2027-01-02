@@ -133,7 +133,10 @@ export function mountKindEditor(root: HTMLElement): void {
 
   /** ファイルが変わっていたとき、下書きを捨てて、いまのファイルを読み直す */
   async function discardAndReload(): Promise<void> {
-    await loadDefinitions();
+    const discarded = draft;
+    const loaded = await loadDefinitions();
+    // 読めなかったときと、待つ間に続きを書いたときは、下書きを捨てない
+    if (!loaded || draft !== discarded || saving) return render();
     adopt(currentKinds(), currentVersion());
     stale = false;
     status = '';

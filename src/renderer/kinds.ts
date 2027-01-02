@@ -33,14 +33,16 @@ export function setDefinitions(next: DefinitionsState): void {
   window.dispatchEvent(new CustomEvent(DEFINITIONS_EVENT));
 }
 
-/** core から読み直す。失敗したときは前の定義のまま、理由を警告にして返す */
-export async function loadDefinitions(): Promise<void> {
+/** core から読み直し、読めたかを返す。失敗したときは前の定義のまま、理由を警告にする */
+export async function loadDefinitions(): Promise<boolean> {
   try {
     setDefinitions(await window.twin.definitions());
+    return true;
   } catch (error) {
     setDefinitions({
       definitions: state.definitions,
       warning: `種類の定義を読めませんでした: ${errorText(error)}`,
     });
+    return false;
   }
 }

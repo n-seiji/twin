@@ -242,18 +242,29 @@ it.each([
   },
 );
 
-it('一覧取得後に種類の読み込み中に停止しても案内を残す', async () => {
-  const ui = await setup();
-  const pending = Promise.withResolvers<never>();
-  const definitions = vi.fn(() => pending.promise);
-  Object.assign(ui.twin, { definitions });
-  await ui.refresh();
-  expect(definitions).toHaveBeenCalledOnce();
-  ui.stopped(CORE_STOPPED);
-  pending.reject(new Error(CORE_STOPPED));
-  await flush();
-  expect(ui.listStatus()).toBe(CORE_STOPPED);
-});
+it.each([
+  ['成功', async () => []],
+  [
+    '失敗',
+    async () => {
+      throw new Error('オフライン');
+    },
+  ],
+])(
+  '一覧の取得が%sし、種類を待つ間に停止しても案内を残す',
+  async (_, listTickets) => {
+    const ui = await setup();
+    const pending = Promise.withResolvers<never>();
+    const definitions = vi.fn(() => pending.promise);
+    Object.assign(ui.twin, { definitions, listTickets });
+    await ui.refresh();
+    expect(definitions).toHaveBeenCalledOnce();
+    ui.stopped(CORE_STOPPED);
+    pending.reject(new Error(CORE_STOPPED));
+    await flush();
+    expect(ui.listStatus()).toBe(CORE_STOPPED);
+  },
+);
 
 it('設定を読んでいる途中に停止しても、失敗を設定の画面に届ける', async () => {
   const ui = await setup();

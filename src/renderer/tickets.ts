@@ -523,7 +523,8 @@ export function mountTickets(
         (tickets.length ? '' : '分身に任せた Issue はまだありません');
     } catch (error) {
       if (!listReq.isLatest(seq)) return;
-      listStatus.textContent = `読み込めませんでした: ${errorText(error)}`;
+      listStatus.textContent =
+        stoppedMessage || `読み込めませんでした: ${errorText(error)}`;
     }
   };
 

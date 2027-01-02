@@ -222,15 +222,8 @@ it('費用の案内が同じなら再読み込みや金額の変化だけで読�
   expect(update.mock.calls).toEqual([[costWarning]]);
 });
 
-it('種類の保存中に停止したら再送せず、続けて編集しても案内を残す', async () => {
-  const pending = Promise.withResolvers<never>();
-  const saveDefinitions = vi
-    .fn(() => pending.promise)
-    .mockRejectedValueOnce(new Error(DEFINITIONS_CHANGED));
-  vi.stubGlobal(
-    'window',
-    Object.assign(new EventTarget(), { twin: { saveDefinitions } }),
-  );
+function kindEditor(twin: object) {
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { twin }));
   class Field extends Node {
     dataset = {};
     classList = { toggle: vi.fn() };
@@ -264,6 +257,15 @@ it('種類の保存中に停止したら再送せず、続けて編集しても�
   };
   const shows = (text: string) =>
     root.all().some((n) => n.textContent?.includes(text));
+  return { root, name, save, type, shows };
+}
+
+it('種類の保存中に停止したら再送せず、続けて編集しても案内を残す', async () => {
+  const pending = Promise.withResolvers<never>();
+  const saveDefinitions = vi
+    .fn(() => pending.promise)
+    .mockRejectedValueOnce(new Error(DEFINITIONS_CHANGED));
+  const { root, name, save, type, shows } = kindEditor({ saveDefinitions });
   type('下書き');
   save().dispatchEvent(new Event('click'));
   await vi.waitFor(() => expect(shows('読み直す')).toBe(true));
@@ -281,4 +283,27 @@ it('種類の保存中に停止したら再送せず、続けて編集しても�
   expect(saveDefinitions).toHaveBeenCalledTimes(2);
   expect(shown()).toBe(true);
   expect(name().value).toBe('下書きの続き');
+});
+
+it('種類を読み直せなければ、下書きも待つ間の入力も捨てない', async () => {
+  const reading = Promise.withResolvers<never>();
+  const { root, name, save, type, shows } = kindEditor({
+    saveDefinitions: async () => {
+      throw new Error(DEFINITIONS_CHANGED);
+    },
+    definitions: () => reading.promise,
+  });
+  type('下書き');
+  save().dispatchEvent(new Event('click'));
+  await vi.waitFor(() => expect(shows('読み直す')).toBe(true));
+  root
+    .all()
+    .find(
+      (n) => n.tag === 'button' && n.children[0]?.textContent === '読み直す',
+    )!
+    .dispatchEvent(new Event('click'));
+  type('待つ間の入力');
+  reading.reject(new Error(CORE_STOPPED));
+  await vi.waitFor(() => expect(shows(CORE_STOPPED)).toBe(true));
+  expect(name().value).toBe('待つ間の入力');
 });
