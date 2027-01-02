@@ -119,7 +119,7 @@ describe('TWIN_HOME', () => {
     home.ensure();
     expect(fs.existsSync(path.join(dir, 'profile.md'))).toBe(true);
     const config = home.loadConfig();
-    config.repos = ['n-seiji/team', 'not a repo', 'n-seiji/team'];
+    config.repos = [' n-seiji/team ', '', 'n-seiji/team'];
     home.saveConfig(config);
     expect(home.loadConfig().repos).toEqual(['n-seiji/team']);
   });
@@ -221,4 +221,35 @@ merge:
       expect(wf.merge.max_files).toBe(10);
     },
   );
+});
+
+it('不正な保存を断って元のファイルを保ち、補正済みの設定や小数は保存できる', () => {
+  const home = new TwinHome(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'twin-save-')),
+  );
+  home.ensure();
+  const config = normalizeConfig({
+    repos: ['demo/app', 'demo/'],
+    claude: { monthly_budget_usd: -1, run_budget_usd: 0 },
+  });
+  home.saveConfig(config);
+  const before = fs.readFileSync(home.file('config.yaml'), 'utf8');
+  expect(() =>
+    home.saveConfig({ ...config, repos: ['demo/app', 'demo/'] }),
+  ).toThrow('「demo/」');
+  for (const invalid of [
+    { monthly_budget_usd: -1 },
+    { monthly_budget_usd: NaN },
+    { run_budget_usd: 0 },
+    { run_budget_usd: Infinity },
+  ]) {
+    expect(() =>
+      home.saveConfig({ ...config, claude: { ...config.claude, ...invalid } }),
+    ).toThrow();
+  }
+  expect(fs.readFileSync(home.file('config.yaml'), 'utf8')).toBe(before);
+  config.claude.monthly_budget_usd = 0;
+  config.claude.run_budget_usd = 0.125;
+  home.saveConfig(config);
+  expect(home.loadConfig()).toEqual(config);
 });

@@ -122,6 +122,8 @@ let applying: ApplyProgress[] | undefined;
 let applyingVerb: ApplyVerb = 'answer';
 /** さっきの答えの結果の文と、その答えに含まれていたチケット */
 let report: { lines: string[]; ticketIds: Set<string> } | undefined;
+/** 答え以外の操作の失敗。続けて起きても前のものが消えないよう、チケットごとに最後の 1 つを持つ */
+const failures = new Map<string, string>();
 
 export const isApplying = (): boolean => applying !== undefined;
 
@@ -272,24 +274,32 @@ export function applyingView(): HTMLElement | null {
 export const isApplyingTicket = (id: string): boolean =>
   applying?.some((p) => p.ticket.id === id) ?? false;
 
-/** さっきの答えの結果。失敗したものは相談に残っている。ticketId があれば、そのチケットの答えだったときだけ出す */
+/** さっきの答えの結果と、操作の失敗。答えに失敗したものは相談に残っている。ticketId があれば、そのチケットの分だけ出す */
 export function reportNotice(
   redraw: () => void,
   ticketId?: string,
 ): HTMLElement | null {
-  if (!report || (ticketId !== undefined && !report.ticketIds.has(ticketId)))
-    return null;
+  const answer =
+    ticketId === undefined || report?.ticketIds.has(ticketId)
+      ? report
+      : undefined;
+  const failed = [...failures].filter(
+    ([id]) => ticketId === undefined || id === ticketId,
+  );
+  const lines = [...(answer?.lines ?? []), ...failed.map(([, text]) => text)];
+  if (!lines.length) return null;
   return el(
     'div',
     { class: 'consult-report', role: 'status' },
-    ...report.lines.map((line) => el('p', {}, line)),
+    ...lines.map((line) => el('p', {}, line)),
     el(
       'button',
       {
         type: 'button',
         class: 'link',
         onclick: () => {
-          report = undefined;
+          if (answer) report = undefined;
+          for (const [id] of failed) failures.delete(id);
           redraw();
         },
       },
@@ -298,15 +308,19 @@ export function reportNotice(
   );
 }
 
-/** 答え以外の操作（続きを進める・止める・順番から外す）の失敗を、答えの結果と同じ欄に出す。ホームには、そのチケットの実行の記録が見えないため */
+/** 答え以外の操作（続きを進める・止める・順番から外す・片付ける）の失敗を、答えの結果と同じ欄に出す。ホームには、そのチケットの実行の記録が見えないため */
 export function reportFailure(
   ticketId: string,
   text: string,
   redraw: () => void,
 ): void {
-  report = { lines: [text], ticketIds: new Set([ticketId]) };
+  failures.set(ticketId, text);
   redraw();
 }
+
+/** そのチケットが動き始めた、または片付いたので、前の失敗を消す（描き直しは呼ぶ側） */
+export const clearFailure = (ticketId: string): void =>
+  void failures.delete(ticketId);
 
 export function updateFailure(
   ticketId: string,
@@ -314,10 +328,7 @@ export function updateFailure(
   text: string,
   redraw: () => void,
 ): void {
-  if (
-    report?.lines.length === 1 &&
-    report.lines[0] === `${ticketId}: ${previous}`
-  )
+  if (failures.get(ticketId) === `${ticketId}: ${previous}`)
     reportFailure(ticketId, `${ticketId}: ${text}`, redraw);
 }
 
@@ -545,6 +556,7 @@ function applyAll(
   if (!selected.length) return;
   if (left.length) deps.leaveOut(left);
   report = undefined;
+  for (const t of selected) failures.delete(t.id);
   const items = selected.map((t) => ({ ticket: t, send: send(t) }));
   const ticketIds = new Set(items.map((i) => i.ticket.id));
   applyingVerb = verb;
@@ -560,7 +572,9 @@ function applyAll(
         : { lines: summarizeApply(p, verb), ticketIds };
       applying = undefined;
       deps.redraw();
-      deps.refresh(verb === 'tidy' ? ticketIds : undefined);
+      // 返答を投稿すると 1 件ごとに onRunState が一覧を読む。見送りや失敗では通知がないことがある。
+      if (verb === 'tidy') deps.refresh(ticketIds);
+      else if (p.some((item) => item.state !== 'done')) deps.refresh();
     })
     .catch((e: unknown) => {
       report = {

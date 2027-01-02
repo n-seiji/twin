@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isFileError } from './atomic-file';
 import {
   findKind,
   type Definitions,
@@ -443,7 +444,12 @@ export class TwinService implements CoreRpc {
     const ref = this.ref(id);
     this.assertRepo(ref.repo);
     return this.prepareRun(ref, auth, async (entry, key) => {
-      const answer = await this.openPullRequest(id, ref, auth);
+      const answer = await this.openPullRequest(
+        id,
+        ref,
+        auth,
+        entry.abort.signal,
+      );
       if (entry.abort.signal.aborted) return;
       await this.answer(ref, key, entry, answer.text, answer.consultationId);
     });
@@ -454,6 +460,7 @@ export class TwinService implements CoreRpc {
     id: string,
     ref: TicketRef,
     auth: AuthCredentials,
+    signal: AbortSignal,
   ): Promise<{ text: string; consultationId: number }> {
     const config = this.home.loadConfig();
     const [ticket, comments, owner] = await Promise.all([
@@ -479,6 +486,7 @@ export class TwinService implements CoreRpc {
     // 秘密の登録は Tracker ごと。共有の Tracker に登録すると、同時に PR を作る別のチケットの登録を上書きする
     const tracker = this.tracker.withKinds(
       this.definitionsStore.state().definitions.kinds,
+      signal,
     );
     tracker.setSecrets(secrets);
     const result = await ensurePullRequestWithRetry(
@@ -495,6 +503,7 @@ export class TwinService implements CoreRpc {
         secrets,
         creators: pullCreators({
           owner: tracker,
+          signal,
           appId: config.agentApp?.appId,
           agentAppKey: auth.agentAppKey,
           repo: ref.repo,
@@ -690,6 +699,11 @@ export class TwinService implements CoreRpc {
         this.runs.set(key, entry);
         this.pump();
       }
+    } catch (error) {
+      const { signal } = entry.abort;
+      if (!signal.aborted) throw error;
+      this.finish(key, 'canceled');
+      if (error !== signal.reason) throw error;
     } finally {
       if (entry.phase === 'preparing') this.release(key, entry);
     }
@@ -820,7 +834,8 @@ export class TwinService implements CoreRpc {
 
   /**
    * 枠を取ったあとの返答の投稿。返答は順番待ちでも、すぐ投稿して記録する
-   * （待っている間も、確認は消え、返答は失われない。止められても、返答は GitHub に残り、続きを進めるで拾われる）
+   * （待っている間も、確認は消え、返答は失われない。投稿したあとに止められても、返答は GitHub に残り、続きを進めるで拾われる）。
+   * 投稿する前に止められたら例外にし、画面が本人の文を入力に戻せるようにする
    */
   private async answer(
     ref: TicketRef,
@@ -904,6 +919,8 @@ export class TwinService implements CoreRpc {
       }
       // コメントと本人の照合中に設定が読めなくなったら、許可や返答の記録を変える前に止める。
       this.assertRepo(ref.repo);
+      // 投稿の前に止められていたら、何も書かない（許可も、作ったり失効させたりしない）
+      entry.abort.signal.throwIfAborted();
       // 新しい答えは、前の確認への許可を置き換える
       expireGrants(this.home, id, 'superseded', (t) => this.logInfo(id, t));
       if (denial) {
@@ -912,14 +929,6 @@ export class TwinService implements CoreRpc {
           id,
           `許可を作りました（確認 ${denial.escalationId}、操作 ${denial.calls.length} 件: ${[...new Set(denial.calls.map((c) => c.tool))].join('、')}）`,
         );
-      }
-      // 投稿の前に止められていたら、何も書かない
-      if (entry.abort.signal.aborted) {
-        if (grantId)
-          expireGrants(this.home, id, 'answer_failed', (t) =>
-            this.logInfo(id, t),
-          );
-        return;
       }
       const escalation = lastTrustedEscalation(comments, owner, {
         ticket: id,
@@ -953,7 +962,11 @@ export class TwinService implements CoreRpc {
         at: new Date().toISOString(),
         ...consultation,
       } satisfies AnswerRecord);
-      const comment = await this.tracker.comment(ref, answer);
+      const comment = await this.tracker.comment(
+        ref,
+        answer,
+        entry.abort.signal,
+      );
       posted = true;
       this.home.appendJsonl('state/answers.jsonl', {
         ticket: id,
@@ -968,7 +981,12 @@ export class TwinService implements CoreRpc {
       }
     } catch (error) {
       if (grantId) this.expireAfterFailure(id, 'answer_failed');
-      if (!posted) throw error;
+      if (!posted) {
+        // 正常に返すと、画面は答え終えたものとして、本人の文を捨てて相談を隠す
+        if (error === entry.abort.signal.reason)
+          throw new Error('中止したので、返答は投稿していません');
+        throw error;
+      }
       entry.abort.abort();
       this.blockedRestarts.add(id);
       if (entry.consultation !== undefined) {
@@ -1034,12 +1052,18 @@ export class TwinService implements CoreRpc {
       at: new Date().toISOString(),
     };
     this.hooks.onRunEvent(event);
-    this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
-      ticket,
-      event: 'info',
-      text: event.text,
-      at: event.at,
-    });
+    try {
+      this.home.appendJsonl(`logs/${event.at.slice(0, 10)}.jsonl`, {
+        ticket,
+        event: 'info',
+        text: event.text,
+        at: event.at,
+      });
+    } catch (error) {
+      if (!isFileError(error)) throw error;
+      // 画面には知らせてある。記録に残せないだけで、返答の投稿や PR の作成を失敗にしない
+      console.error('[twin] お知らせを記録できませんでした', error);
+    }
   }
 
   /** 保存してある「分身に聞く」の会話（新しい 100 件） */
@@ -1152,7 +1176,7 @@ export class TwinService implements CoreRpc {
         {
           tracker: this.tracker,
           home: this.home,
-          kinds: this.definitionsStore.state().definitions.kinds,
+          loadKinds: () => this.definitionsStore.state().definitions.kinds,
         },
         id,
       ),
@@ -1225,7 +1249,9 @@ export class TwinService implements CoreRpc {
 
   async addMcp(request: McpAddRequest): Promise<McpServer[]> {
     await addMcp(buildAgentEnv({ mode: 'subscription' }), request);
-    return this.listMcp();
+    return this.listMcp().catch(() => {
+      throw new Error('MCP を追加しましたが、一覧を取得できませんでした');
+    });
   }
 
   async removeMcp(name: string): Promise<McpServer[]> {

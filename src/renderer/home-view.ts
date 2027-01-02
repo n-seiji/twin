@@ -1,4 +1,5 @@
 import type { RunState, Ticket } from '../shared/types';
+import { refreshPullRequestTimes } from './body-view';
 import type { Briefing } from './briefing';
 import {
   chatScroll,
@@ -7,6 +8,7 @@ import {
   entryViews,
   refLink,
   type ConversationDeps,
+  type EntryCache,
 } from './conversation-view';
 import {
   applyingView,
@@ -17,7 +19,7 @@ import {
   type ConsultDeps,
 } from './consult-view';
 import type { Consultation } from './consultation-queue';
-import { clear, el } from './dom';
+import { clear, el, syncRows } from './dom';
 import { trackHomeFocus } from './home-focus';
 import { chatScrollTarget, repoName, stageNow } from './home';
 import { currentKinds } from './kinds';
@@ -227,7 +229,21 @@ export function mountHome(
     if (fresh) voice.reply(reply.text);
   });
 
-  const col = el('div', { class: 'conv-col' });
+  const cache: EntryCache = new WeakMap();
+  const notice = el('div');
+  const before = el('div');
+  const consult = el('div');
+  const after = el('div');
+  const tail = el('div');
+  const col = el(
+    'div',
+    { class: 'conv-col' },
+    notice,
+    before,
+    consult,
+    after,
+    tail,
+  );
   const scroll = el('div', { class: 'conv-scroll' }, col);
   const position = chatScroll(scroll);
   const prepareFocus = trackHomeFocus(col);
@@ -249,6 +265,43 @@ export function mountHome(
       el('div', { class: 'conv-col' }, box.root),
     ),
   );
+  let card: { deps: ConsultDeps; key: string; node: HTMLElement } | undefined;
+  // 別の面で PR 作成ボタンが作られると、進捗の通知先がその面に移る。
+  window.addEventListener('twin:view', () => {
+    card = undefined;
+  });
+
+  function showConsult(
+    c: Consultation,
+    deps: ConsultDeps,
+    target?: ReplyTarget,
+  ) {
+    const forced = flow.forced(target?.key ?? '');
+    // ボタンが閉じ込めるチケットの版、確認、許可の対象、PR の head も比べる。鍵は DOM に出さない。
+    const key = JSON.stringify([
+      c,
+      c.tickets.map((t) => [
+        deps.detailOf(t),
+        deps.headlineOf(t),
+        deps.reasonOf(t),
+        deps.errorOf(t),
+        deps.unchecked.get(t.id),
+        deps.actions.pendingTidy(t.id),
+      ]),
+      currentKinds(),
+      flow.state().phase.kind !== 'idle',
+      forced.all,
+      [...forced.options],
+    ]);
+    if (card?.deps === deps && card.key === key) {
+      refreshPullRequestTimes(card.node);
+      return card.node;
+    }
+    const node = consultationView(c, deps, { tidy: true, place: 'home', box })!;
+    card = { deps, key, node };
+    return node;
+  }
+
   let last: ScrollMemory = { key: undefined, end: undefined };
 
   /** 会話の上に固定する件数の帯。全部 0 件なら隠す。「あなたの番」だけ、押すと一覧が開く */
@@ -318,15 +371,14 @@ export function mountHome(
     const at = target
       ? Math.min(flow.anchor(target.key), entries.length)
       : entries.length;
-    const shown = applying
-      ? applyingView()
-      : loading
-        ? el('p', { class: 'muted' }, '相談を読み込んでいます…')
-        : consultationView(current, args.consult, {
-            tidy: true,
-            place: 'home',
-            box,
-          });
+    if (!current) card = undefined;
+    const shown = current
+      ? showConsult(current, args.consult, target)
+      : applying
+        ? applyingView()
+        : loading
+          ? el('p', { class: 'muted' }, '相談を読み込んでいます…')
+          : null;
     const top = scroll.scrollTop;
     const end = entries.at(-1);
     const key = target?.key;
@@ -352,15 +404,12 @@ export function mountHome(
       busy: phase.kind === 'busy',
       following: position.following,
     });
-    clear(
-      col,
-      reportNotice(args.consult.redraw),
-      ...entryViews(entries.slice(0, at), conversation),
-      shown,
-      ...entryViews(entries.slice(at), conversation),
-      chatPreview(flow),
-      workingRows(args, !!shown),
-    );
+    const rows = entryViews(entries, conversation, cache);
+    clear(notice, reportNotice(args.consult.redraw));
+    syncRows(before, rows.slice(0, at));
+    clear(consult, shown);
+    syncRows(after, rows.slice(at));
+    clear(tail, chatPreview(flow), workingRows(args, !!shown));
     const restoredTop = restore();
     box.update({
       scope: loading ? { kind: 'loading' } : scopeOf(current, target),

@@ -29,6 +29,7 @@ import {
 } from './conversation-view';
 import {
   isApplying,
+  clearFailure,
   reportFailure,
   updateFailure,
   replyTarget,
@@ -95,8 +96,10 @@ import {
   type RecordEvent,
 } from './run-view';
 import {
+  loadConsultIds,
   loadView,
   reviewFromHash,
+  saveConsultIds,
   saveView,
   ticketFromHash,
   ticketHash,
@@ -223,10 +226,6 @@ export function mountTickets(
       key,
       place,
     );
-  const reloadAfter = () => {
-    void renderList(true);
-    if (view === 'tickets') void renderPane();
-  };
   const flow: ReplyFlow = createReplyFlow(window.twin, {
     isShown,
     later: (target) => {
@@ -238,17 +237,21 @@ export function mountTickets(
     reload: (target) => {
       // 一覧の更新日時が同じあいだは読み直さないので、読み直す相談の記憶を先に捨てる
       for (const t of ticketsOf(target.key)) loader.forget(t);
-      reloadAfter();
+      void renderList(true);
+      if (view === 'tickets') void renderPane();
     },
     answered: (target, text) => {
       // 答えた相談は、このあと一覧から外れる。指摘を渡せる選択肢が分かるうちに、渡した文に入っていた指摘を片付ける
       for (const t of ticketsOf(target.key))
         review.answered(t.id, target.key, text);
       for (const k of target.key.split(' ')) answeredKeys.add(k);
-      reloadAfter();
+      // 投稿後の一覧は onRunState が読む。答えた相談は取得を待たずに外す。
+      drawList();
+      if (view === 'tickets') void renderPane();
     },
   });
   const actions = createTicketActions({
+    tidied: clearFailure,
     redrawList: () => (view === 'home' ? renderHome() : drawRows()),
     paneOf: (id) => (renderedId === id ? pane : undefined),
     closed: (ticket, reason) => {
@@ -465,6 +468,20 @@ export function mountTickets(
       );
     }
     const { repos, autonomy } = o.config;
+    if (seq === 1 && view === 'home') {
+      const ids = loadConsultIds(repos);
+      // 一覧の gh を先に起動し、応答待ちの間に詳細を読む。
+      if (ids.length)
+        setTimeout(() => {
+          if (
+            listReq.isLatest(seq) &&
+            !ticketsLoaded &&
+            view === 'home' &&
+            !detailRoot.hidden
+          )
+            loader.preload(ids, details.warmFirst);
+        }, 100);
+    }
     newTask.setRepos(repos);
     newTask.setAutonomy(autonomy);
     budgetNote = budgetMessage(o);
@@ -649,8 +666,14 @@ export function mountTickets(
     pane = replacePane(pane);
     detailRoot.classList.remove('tickets-mode');
     detailRoot.classList.add('home-mode');
+    listRoot.remove();
+    home.root.inert = false;
     if (home.root.parentElement !== detailRoot) clear(detailRoot, home.root);
     const queue = homeQueue();
+    if (ticketsLoaded && queue) {
+      const first = queue[0]?.tickets[0];
+      if (!first || detailOf(first)) saveConsultIds(queue);
+    }
     home.render(
       {
         tickets,
@@ -686,7 +709,10 @@ export function mountTickets(
   flow.subscribe((change) => {
     if (change === 'tick') return;
     if (change === 'preview')
-      return updateChatPreview(detailRoot, flow.state().preview!);
+      return updateChatPreview(
+        view === 'home' ? home.root : listRoot,
+        flow.state().preview!,
+      );
     if (view === 'home') renderHome(change);
     else if (pane?.consult) {
       pane.consult.redraw();
@@ -788,7 +814,8 @@ export function mountTickets(
     if (!shown) {
       renderedId = undefined;
       pane = replacePane(pane);
-      clear(detailRoot, listRoot);
+      if (detailRoot.contains(home.root)) home.root.inert = true;
+      detailRoot.append(listRoot);
     }
     drawRows();
     if (selected !== renderedId || !selected) void renderPane();
@@ -1002,10 +1029,15 @@ export function mountTickets(
     flow.recheck();
   };
 
+  const forgetRunError = (id: string) => {
+    runErrors.delete(id);
+    clearFailure(id);
+  };
+
   /** 実行を始める。前の記録は画面から外し、これからの記録だけを出す */
   const startRun = (id: string) => {
     ciWatches.delete(id);
-    runErrors.delete(id);
+    forgetRunError(id);
     // 動いている・順番待ちなら core が断る。断られる前に、いま見ている記録を消さない
     if (!isActive(runState, id)) events.clear(id);
     return window.twin.runTicket(id);
@@ -1023,9 +1055,10 @@ export function mountTickets(
       at: new Date().toISOString(),
     });
     refreshRunRow();
-    // ホームには、そのチケットの記録が見えない。答えの結果と同じ欄に出す
-    if (view === 'home')
-      reportFailure(id, `${id}: ${errorText(e)}`, consultDeps.redraw);
+    // ホームには、そのチケットの記録が見えない。答えの結果と同じ欄に出す。ほかの画面で起きても、戻ったときに見えるように持つ
+    reportFailure(id, `${id}: ${text}`, () => {
+      if (view === 'home') consultDeps.redraw();
+    });
   };
   const stopRun = (id: string) =>
     void window.twin.stopRun(id).catch((e: unknown) => showRunError(id, e));
@@ -1071,7 +1104,7 @@ export function mountTickets(
     const prev = runState;
     updateRunState(s);
     // 始める経路は startRun だけではない。新たに動き始めた課題の前の失敗は、描き直す前に消す
-    for (const id of startedBetween(prev, s)) runErrors.delete(id);
+    for (const id of startedBetween(prev, s)) forgetRunError(id);
     // 動いていた課題が止まった。分身が直して push したなら、「PR を見る」の差分を新しい版に読み直す
     for (const id of stoppedBetween(prev, s)) review.ran(id);
     // 動き終わりが CI 待ちなら、ここから 2 分あけて続ける（待ち始めは、最初に見たときから数える）

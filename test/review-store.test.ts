@@ -116,6 +116,26 @@ describe('渡せなかった指摘', () => {
     expect(s.data.size).toBe(0);
   });
 
+  it('保存済みの形式で、5001字を除いた先頭50件をそのまま読む', () => {
+    const s = memory();
+    const saved = Array.from({ length: 50 }, (_, i) => c({ id: String(i) }));
+    saved[0] = c({
+      text: 'あ'.repeat(5000),
+      path: 'a.ts',
+      line: 1,
+      removed: true,
+    });
+    s.setItem(
+      `twin.review.pending.${T}`,
+      JSON.stringify([
+        c({ text: 'あ'.repeat(5001) }),
+        ...saved,
+        c({ id: 'extra' }),
+      ]),
+    );
+    expect(loadPending(s, T)).toEqual(saved);
+  });
+
   it('壊れた要素は落とす', () => {
     const s = memory();
     s.setItem(

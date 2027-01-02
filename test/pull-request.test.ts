@@ -489,6 +489,28 @@ describe('refreshPullText（再実行で、実装の提案を既定の文の PR 
     expect(g.patches).toHaveLength(1);
   });
 
+  it('止めたときは、更新の失敗にせず、中止として伝える', async () => {
+    const { g, c } = setup();
+    const made = await ensurePullRequest(c);
+    const stop = new AbortController();
+    const tracker = new Tracker(
+      async (method, path, body) => {
+        const result = await g.gh(method, path, body);
+        stop.abort();
+        return result;
+      },
+      undefined,
+      stop.signal,
+    );
+    const error = await refreshPullText(
+      { ...c, tracker, proposal },
+      (made as { number: number }).number,
+    ).catch((e: unknown) => e);
+    expect(stop.signal.aborted).toBe(true);
+    expect(error).toBe(stop.signal.reason);
+    expect(g.patches).toHaveLength(0);
+  });
+
   it('本人がタイトルか本文を編集した PR は、書き換えない', async () => {
     for (const edit of ['title', 'body'] as const) {
       const { g, c } = setup();

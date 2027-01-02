@@ -1,3 +1,4 @@
+import { validateConfigSave } from '../shared/config-save';
 import type { Overview } from '../shared/types';
 import type { OverviewResult } from './readiness';
 import { AUTONOMY_OPTIONS, autonomyMeaning } from './autonomy';
@@ -71,8 +72,8 @@ function budgetSection(): {
   runBudget: HTMLInputElement;
   model: HTMLInputElement;
 } {
-  const budget = el('input', { type: 'number', min: '0', step: '1' });
-  const runBudget = el('input', { type: 'number', min: '0.5', step: '0.5' });
+  const budget = el('input', { type: 'number', min: '0', step: 'any' });
+  const runBudget = el('input', { type: 'number', min: '0', step: 'any' });
   const model = el('input', {
     type: 'text',
     placeholder: '空欄なら Claude Code の既定',
@@ -91,7 +92,7 @@ function budgetSection(): {
       el(
         'p',
         { class: 'muted' },
-        '1 回の上限を超えると、その実行は止まります。1 か月の上限に達すると、新しい実行も「分身に聞く」も始めません。動いている実行は、いまの段階が終わると止まります。0 にもできます',
+        '1 回の上限を超えると、その実行は止まります。1 か月の上限に達すると、新しい実行も「分身に聞く」も始めません。動いている実行は、いまの段階が終わると止まります。1 か月の上限は 0 にもできます',
       ),
       field('モデル', model),
     ],
@@ -146,16 +147,10 @@ const configValues = (config: Config): Values => ({
 /** いまの欄の値を、読んだ設定に重ねた新しい設定にする（読んだ設定は書き換えない） */
 function edited(f: Fields, base: Config): Config {
   const config = structuredClone(base);
-  config.repos = f.repos.value
-    .split(/[\s,]+/)
-    .map((r) => r.trim())
-    .filter(Boolean);
-  config.claude.monthly_budget_usd =
-    f.budget.valueAsNumber >= 0
-      ? f.budget.valueAsNumber
-      : config.claude.monthly_budget_usd;
-  config.claude.run_budget_usd =
-    Number(f.runBudget.value) || config.claude.run_budget_usd;
+  config.repos = f.repos.value.split(/[\s,]+/).filter(Boolean);
+  config.claude.monthly_budget_usd = f.budget.valueAsNumber;
+  config.claude.run_budget_usd = f.runBudget.valueAsNumber;
+  validateConfigSave(config);
   config.autonomy = f.autonomy.value as Autonomy;
   config.claude.model = f.model.value.trim() || undefined;
   const appId = f.appId.value.trim();

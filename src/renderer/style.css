@@ -551,7 +551,8 @@ button:hover:not(
   opacity: 0.88;
 }
 
-button:disabled {
+button:disabled,
+.ke-foot button[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -786,6 +787,21 @@ ol {
 
 .split-handle:focus-visible {
   outline: none;
+}
+
+/* 一覧を開いても履歴の折り返しを計算し直さずに済むよう、同じ幅で残す。 */
+.detail.tickets-mode {
+  position: relative;
+}
+
+.conv[inert] {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+
+.conv-scroll > .conv-col > div {
+  display: contents;
 }
 
 .conv {
@@ -1995,6 +2011,13 @@ p.rt-repo-name {
   margin: 0 0 8px;
 }
 
+.ke-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
 .ke-list {
   border-top: 1px solid var(--line);
 }
@@ -2234,6 +2257,8 @@ button.ke-move {
 .save-bar {
   position: sticky;
   bottom: -24px;
+  /* 手順の図の点（1）より上。点が帯に重ならないようにする */
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;

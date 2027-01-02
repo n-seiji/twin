@@ -82,7 +82,7 @@ export function replyBox(
     micNote,
   );
   // 受け取った内容と、数える行と「取り消す」は、この入力の真上に出す（スクロールする会話の中には入れない）
-  const slot = statusSlot(flow, place);
+  const slot = statusSlot(flow, place, input);
   const root = el('div', { class: 'reply-box' }, slot.root, form);
   let postpone: (() => void) | undefined;
   let shown = '';
@@ -179,7 +179,10 @@ export function replyBox(
   };
   const dictation = createDictation({
     start: startMicrophone,
-    target: () => ({ connected: root.isConnected, key: draftId }),
+    target: () => ({
+      connected: root.isConnected && !root.closest('[inert]'),
+      key: draftId,
+    }),
     visible: () => !root.closest('[hidden]'),
     transcribe: (samples) => window.twin.transcribe(samples),
     // カーソルの位置に入れる（選んでいる文字は置き換える）。欄を触っていなければ末尾

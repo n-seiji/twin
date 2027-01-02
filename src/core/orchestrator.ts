@@ -1,3 +1,4 @@
+import { isFileError } from './atomic-file';
 import { monthlyAllowance, recordCost } from './costs';
 import { agentErrorText, stageErrorText } from './agent-error';
 import { parseEscalation } from '../shared/escalation';
@@ -416,6 +417,7 @@ async function runTicketOnce(
       text,
       at: new Date().toISOString(),
     });
+  let warnedAboutLog = false;
   /** text は本人が読む文。パスなど、後で調べるときだけ要る値は extra にしてログのファイルにだけ残す */
   const log = (
     kind: RunEvent['kind'],
@@ -435,8 +437,14 @@ async function runTicketOnce(
         ...extra,
       });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOSPC') throw error;
-      // 費用の保存と同時にログも書けなくなっても、画面には停止理由を残す。
+      if (!isFileError(error)) throw error;
+      if (!warnedAboutLog) {
+        warnedAboutLog = true;
+        emit(
+          'info',
+          '実行の記録をファイルに保存できません（この画面には出ます）',
+        );
+      }
     }
   };
   let runSpentUsd = 0;
@@ -891,7 +899,7 @@ async function runTicketOnce(
             : undefined;
         log(
           'error',
-          `振り分けに失敗しました: ${unknownKind ?? agentErrorText(triage.error ?? '出力の形が違います')}`,
+          `振り分けに失敗しました: ${unknownKind ?? agentErrorText(triage.error ?? '出力の形が違います', triage.errorDetail)}`,
         );
         return 'failed';
       }
@@ -1470,7 +1478,7 @@ async function runTicketOnce(
         }
         log(
           'error',
-          `エージェントが失敗しました: ${stageErrorText(lead.error)}`,
+          `エージェントが失敗しました: ${stageErrorText(lead.error, lead.errorDetail)}`,
         );
         return 'failed';
       }
@@ -1937,7 +1945,7 @@ async function runTicketOnce(
         if (signal.aborted) return 'canceled';
         log(
           'error',
-          `レビュアーが失敗しました: ${stageErrorText(reviewer.error)}`,
+          `レビュアーが失敗しました: ${stageErrorText(reviewer.error, reviewer.errorDetail)}`,
         );
         return 'failed';
       }

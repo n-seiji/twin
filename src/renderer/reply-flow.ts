@@ -120,7 +120,7 @@ export interface FlowHost {
   later(target: ReplyTarget): void;
   /** 相談を読み直す（変わっていた、送れなかった） */
   reload(target: ReplyTarget): void;
-  /** 返答を渡した（text は、渡した打った文）。一覧を読み直す */
+  /** 返答を渡した（text は、渡した打った文）。相談を一覧から外す */
   answered(target: ReplyTarget, text: string): void;
 }
 

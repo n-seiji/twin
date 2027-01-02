@@ -320,4 +320,43 @@ describe('TicketRoutes（一覧と詳細を待たせない・読み直しすぎ�
     const kept = (routes as unknown as { latest: Map<string, unknown> }).latest;
     expect(kept.size).toBe(1);
   });
+
+  it('ベースブランチを切り替えたら、前のブランチの手順や、その読みかけを使わない', async () => {
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const refs: string[] = [];
+    let otherFails = true;
+    const routes = new TicketRoutes(
+      {
+        getFileWithSha: async (_repo, _path, ref) => {
+          refs.push(ref);
+          if (ref === 'refs/heads/main') {
+            await gate;
+            return file(DOCS_WITH_PROBLEM, 'a'.repeat(40));
+          }
+          if (otherFails) throw new Error('HTTP 500');
+          return file('手順の指定なし', 'b'.repeat(40));
+        },
+      },
+      newHome(),
+    );
+    const on = async (branch: string) =>
+      (await routes.apply(Promise.resolve([docs]), ['me/app'], branch))[0]!
+        .route;
+    const main = on('main');
+    const other = on('other');
+    open();
+    expect(await main).toContain('problem');
+    // main の手順は読めているが、other のものではない
+    expect(await other).toEqual(docs.route);
+    expect(await on('other')).toEqual(docs.route);
+    otherFails = false;
+    expect(await on('other')).toEqual(DEFAULT_ROUTES.docs);
+    expect(refs).toEqual([
+      'refs/heads/main',
+      'refs/heads/other',
+      'refs/heads/other',
+      'refs/heads/other',
+    ]);
+  });
 });

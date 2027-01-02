@@ -26,13 +26,38 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 export function clear(node: Element, ...children: Child[]): void {
-  node.replaceChildren();
+  // 選択中の文字を消さないよう、渡された子のうち、すでにこの親にいる最初の 1 つだけを残す。
+  const kept = children.find(
+    (c): c is Node => !!c && typeof c !== 'string' && c.parentNode === node,
+  );
+  if (kept) {
+    for (const sibling of Array.from(node.childNodes))
+      if (sibling !== kept) node.removeChild(sibling);
+  } else node.replaceChildren();
+  let before = kept;
   for (const child of children) {
     if (child === false || child === null || child === undefined) continue;
-    node.append(
-      typeof child === 'string' ? document.createTextNode(child) : child,
-    );
+    if (child === kept) {
+      before = undefined;
+      continue;
+    }
+    const next =
+      typeof child === 'string' ? document.createTextNode(child) : child;
+    if (before) node.insertBefore(next, before);
+    else node.append(next);
   }
+}
+
+/** 並びを rows に合わせる。同じ行は外さない（外して付け直すと、折り返しの計算が全部やり直しになる） */
+export function syncRows(parent: Element, rows: readonly Element[]): void {
+  rows.forEach((row, i) => {
+    const old = parent.children[i];
+    if (old === row) return;
+    if (old) old.replaceWith(row);
+    else parent.append(row);
+  });
+  while (parent.children.length > rows.length)
+    parent.lastElementChild!.remove();
 }
 
 export function errorText(error: unknown): string {
@@ -121,4 +146,12 @@ export function restoreFocus(
       ? root.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
       : null;
   target?.focus({ preventScroll: true });
+  // 作り直した文字の欄は、カーソルが先頭になる。続きを打っても文が崩れないように戻す
+  const { selectionStart, selectionEnd } = active as HTMLInputElement;
+  // 文字の欄でなければ undefined か null（チェックの欄などで呼ぶと例外になる）
+  if (target && target !== active && typeof selectionStart === 'number')
+    (target as HTMLInputElement).setSelectionRange(
+      selectionStart,
+      selectionEnd,
+    );
 }

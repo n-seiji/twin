@@ -51,7 +51,7 @@ import { UNQUEUE_LABEL, type Phase } from './run-state';
 import { recordView } from './record-view';
 import { currentEscalation, parseEscalation } from './escalation-view';
 import { replyBox } from './reply-box';
-import { reviewEntryLabel } from './review-entry';
+import { reviewEntryButton, reviewEntryLabel } from './review-entry';
 import { stripMarkers } from './run-view';
 import { summaryBlock } from './summary-view';
 import { ticketStatus } from './ticket-status';
@@ -561,15 +561,7 @@ export function ticketPane(args: PaneArgs): Pane {
         ? el(
             'div',
             { class: 'rec-action' },
-            el(
-              'button',
-              {
-                type: 'button',
-                class: 'secondary small',
-                onclick: args.openReview,
-              },
-              label,
-            ),
+            reviewEntryButton(t.id, label, args.openReview),
           )
         : null;
     },

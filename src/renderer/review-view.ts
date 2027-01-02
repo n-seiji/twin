@@ -24,6 +24,7 @@ import {
   commandOf,
   firstUnseen,
   groupsKey,
+  placeFromText,
   step,
   toggleSeen,
   type ReviewPosition,
@@ -91,7 +92,11 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   let pos: ReviewPosition = { current: 0, seen: new Set() };
   let updated: 'head' | 'groups' | undefined;
   let selected: LineRef | undefined;
+  /** 本人が「PR 全体への指摘にする」を押した（この文を加えるか空にするまで） */
+  let whole = false;
   let note: string | undefined;
+  let rejection: string | undefined;
+  let unsaved = false;
   let checked: string | undefined;
   let boxes: ReturnType<typeof drawMain>;
   let seq = 0;
@@ -114,7 +119,9 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   const comments = createComments(
     store,
     ticket.id,
-    () => {
+    (saved) => {
+      unsaved = !saved;
+      rejection = undefined;
       note = undefined;
       boxes?.syncComments();
       syncBand();
@@ -124,9 +131,19 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   const band: Band = createBand(
     {
       submit: (text, andSend) => submit(text, andSend),
-      send: () => send(),
+      edit: () => {
+        clearRejection();
+        const empty = !band.draft().trim();
+        if (empty) whole = false;
+        if (!outsideGroup()) return;
+        if (empty) select(undefined);
+        else band.target(destination());
+      },
       remove: (id) => comments.remove(id),
-      clearSelection: () => select(undefined),
+      clearSelection: () => {
+        select(undefined);
+        whole = true;
+      },
     },
     flow,
   );
@@ -151,14 +168,38 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
     return phase.kind !== 'idle' && phase.place === 'review';
   };
 
+  function outsideGroup() {
+    return selected && !groups()[pos.current]?.files.includes(selected.path);
+  }
+
+  function destination(): LineRef | undefined {
+    if (!outsideGroup() || !diff) return selected;
+    const line = placeFromText(diff.files, band.draft());
+    return line ? { ...line, removed: false } : selected;
+  }
+
+  function clearRejection() {
+    if (!rejection) return;
+    rejection = undefined;
+    syncBand();
+  }
+
   function syncBand() {
+    band.target(destination());
     band.sync({
-      selected,
       comments: comments.list(),
       head: diff?.head ?? '',
       cannotSend: cannotSend(),
       busy: flow.state().phase.kind !== 'idle',
       locked: sendingComments(),
+      warning: [
+        rejection,
+        unsaved
+          ? '指摘の変更を保存できませんでした。開き直すと今回の変更は失われます。'
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
       note: deps.notice ?? note,
       key: deps.consult()?.target.key ?? '',
     });
@@ -224,12 +265,20 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   // ---- 操作 ----
   function go(next: ReviewPosition, focusSeen = true) {
     const moved = next.current !== pos.current;
+    if (!moved && next.seen === pos.seen) return;
     pos = next;
     savePosition();
-    if (moved) select(undefined);
+    if (moved) {
+      if (!band.draft().trim() || commandOf(band.draft())) select(undefined);
+      else band.target(destination());
+    }
     drawNavNow();
+    if (!moved) {
+      boxes?.refreshFoot(pos, deps.isMerge(), deps.pr?.url);
+      return;
+    }
     drawMainNow();
-    if (moved) scroller.scrollTop = 0;
+    scroller.scrollTop = 0;
     if (focusSeen)
       main
         .querySelector<HTMLElement>('.rv-seenb')
@@ -248,6 +297,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
       ref.line === selected.line &&
       ref.removed === selected.removed;
     selected = same ? undefined : ref;
+    whole = false;
     boxes?.select(selected);
     syncBand();
     if (selected) band.focus();
@@ -271,22 +321,27 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
   function submit(text: string, andSend: boolean): boolean {
     const said = commandOf(text);
     if (said) {
+      clearRejection();
       // 見た印を付けるだけ（付いているまとまりに言っても、外さない）
       if (said === 'seen') {
         if (!pos.seen.has(pos.current)) mark(false);
       } else go(step(pos, total()), false);
+      if (outsideGroup()) select(undefined);
       return true;
     }
     // Enter からの追加も止める。渡す文と同じ指摘を足すと、未送信の分まで一覧から外れる
     if (sendingComments()) return false;
     if (text.trim()) {
-      const at = selected;
-      selected = undefined;
-      boxes?.select(undefined);
-      comments.add(text, at, {
+      rejection = comments.add(text, whole ? null : destination(), {
         head: diff?.head ?? '',
         files: diff?.files ?? [],
       });
+      if (rejection) {
+        syncBand();
+        return false;
+      }
+      if (selected) select(undefined);
+      whole = false;
     } else if (!andSend || !comments.list().length) return false;
     if (andSend) send();
     return true;
@@ -301,6 +356,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
     // 渡している途中に、もう 1 つ渡さない
     if (flow.state().phase.kind !== 'idle') return;
     if (!c || c.optionNumber === undefined || !comments.list().length) return;
+    clearRejection();
     const head = diff?.head;
     const typed = composeFixReply(c.optionNumber, comments.list(), head);
     note = tooLong(typed) ? TOO_LONG_TEXT : undefined;
@@ -380,7 +436,7 @@ export function createReviewView(deps: ReviewDeps): ReviewView {
 
   function refresh(updated = false) {
     if (updated) drawHeadNow();
-    boxes?.refreshFoot(deps.isMerge(), deps.pr?.url);
+    boxes?.refreshFoot(pos, deps.isMerge(), deps.pr?.url);
     syncBand();
   }
 

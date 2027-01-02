@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isFileError } from './atomic-file';
 import {
   CHAT_TURN_MAX_CHARS,
   mentionedTickets,
@@ -267,12 +268,20 @@ export async function askTwin(
   for (const r of repoRoutes)
     if (r.error) {
       const at = now().toISOString();
-      home.appendJsonl(`logs/${at.slice(0, 10)}.jsonl`, {
-        ticket: 'chat',
-        event: 'error',
-        text: `${r.repo} の手順を読めませんでした: ${r.error}`,
-        at,
-      });
+      try {
+        home.appendJsonl(`logs/${at.slice(0, 10)}.jsonl`, {
+          ticket: 'chat',
+          event: 'error',
+          text: `${r.repo} の手順を読めませんでした: ${r.error}`,
+          at,
+        });
+      } catch (error) {
+        if (!isFileError(error)) throw error;
+        console.error(
+          '[twin] 手順の読み取りの失敗を記録できませんでした',
+          error,
+        );
+      }
     }
 
   const context = buildChatContext({

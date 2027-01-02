@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseUnifiedDiff } from '../src/core/diff-parse';
 import type { TicketDiffResult } from '../src/shared/ticket-diff';
 import type { PullRequest, TicketDetail } from '../src/shared/types';
 import type { ReplyInterpretation } from '../src/shared/reply';
@@ -80,6 +81,7 @@ function setup(over: Partial<ReviewHostDeps> = {}) {
     subscribe: () => () => {},
     state: () => ({ phase: { kind: 'idle' }, entries: [] }),
     anchor: () => 0,
+    submit: vi.fn(),
     leave: vi.fn(),
     draft: vi.fn(() => ''),
     setDraft: vi.fn(),
@@ -430,21 +432,30 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
     vi.useRealTimers();
   });
   class Node {
+    static active: Node | undefined;
     children: Node[] = [];
+    scrollLeft = 0;
+    dataset = {};
+    style = {};
     className = '';
     textContent = '';
     value = '';
     disabled = false;
-    click = () => {};
-    setAttribute(name: string) {
+    click = (_target?: unknown) => {};
+    role = '';
+    setAttribute(name: string, value: string) {
+      if (name === 'role') this.role = value;
       if (name === 'disabled') this.disabled = true;
     }
+    input = () => {};
     submit = () => {};
     addEventListener(
       type: string,
-      fn: (e: { preventDefault: () => void }) => void,
+      fn: (e: { target?: unknown; preventDefault: () => void }) => void,
     ) {
-      if (type === 'click') this.click = () => fn({ preventDefault: vi.fn() });
+      if (type === 'click')
+        this.click = (target) => fn({ target, preventDefault: vi.fn() });
+      if (type === 'input') this.input = () => fn({ preventDefault: vi.fn() });
       if (type === 'submit')
         this.submit = () => fn({ preventDefault: vi.fn() });
     }
@@ -452,9 +463,13 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
       this.children.push(...nodes);
     }
     replaceChildren() {
+      if (Node.active && this.all().includes(Node.active))
+        Node.active = undefined;
       this.children = [];
     }
-    focus() {}
+    focus() {
+      Node.active = this;
+    }
     all(): Node[] {
       return [this, ...this.children.flatMap((n) => n.all())];
     }
@@ -465,8 +480,11 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
     }
   }
   function stubDom() {
+    Node.active = undefined;
+    vi.stubGlobal('window', { getSelection: () => null });
     vi.stubGlobal('document', {
       createElement: () => new Node(),
+      createDocumentFragment: () => new Node(),
       querySelectorAll: () => [],
       createTextNode: (textContent: string) =>
         Object.assign(new Node(), { textContent }),
@@ -474,6 +492,7 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
     vi.stubGlobal(
       'IntersectionObserver',
       class {
+        observe() {}
         disconnect() {}
       },
     );
@@ -490,6 +509,286 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
     } as TicketDiffResult;
   }
 
+  async function editor(pending: ReviewComment[] = []) {
+    stubDom();
+    let view!: ReviewView;
+    let head = 'h1';
+    const files = parseUnifiedDiff(`diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -7,0 +8,2 @@
++first
++second
+diff --git a/b.ts b/b.ts
+--- a/b.ts
++++ b/b.ts
+@@ -0,0 +1 @@
++other
+`).files;
+    const t = setup({
+      load: async () => {
+        const result = revision(head);
+        if (result.ok) {
+          result.diff.files = files;
+          result.diff.groups = files.map((f) => ({
+            title: f.path,
+            summary: '説明',
+            files: [f.path],
+          }));
+        }
+        return result;
+      },
+      createView: (props) => (view = createReviewView(props)),
+    });
+    savePending(t.store, ID, pending);
+    await t.host.open(ID, detail);
+    const root = view.root as unknown as Node;
+    const form = root.querySelector('.rv-form')!;
+    const pick = (ln: string) =>
+      root.querySelector('.rv-main')!.click({
+        closest: () => ({
+          dataset: { ln },
+          closest: () => ({ dataset: { path: 'a.ts' } }),
+        }),
+      });
+    return {
+      view,
+      root,
+      form,
+      pick,
+      move: () =>
+        root
+          .all()
+          .find((n) => n.className === 'rv-gi')!
+          .click(),
+      target: () => root.querySelector('.rv-target')!,
+      update: async () => {
+        head = 'h2';
+        await view.reload(false);
+      },
+      send: t.flow.submit,
+      store: t.store,
+      input: form.querySelector('.chat-input')!,
+      add: form.querySelector('.secondary')!,
+      messages: () =>
+        root
+          .all()
+          .filter((n) => ['status', 'alert'].includes(n.role))
+          .map((n) => n.textContent)
+          .join(' '),
+    };
+  }
+
+  it('保存済みの49件に5000字を足せる。51件目は入力に残す', async () => {
+    const { view, store, input, add, messages } = await editor(
+      Array.from({ length: 49 }, (_, i) => comment(String(i))),
+    );
+    input.value = '  ' + '😀'.repeat(2500) + '　';
+    add.click();
+    expect(view.comments()).toHaveLength(50);
+    expect(view.comments()[49].text).toBe('😀'.repeat(2500));
+    expect(loadPending(store, ID)).toEqual(view.comments());
+    input.value = 'もう一件';
+    add.click();
+    expect(input.value).toBe('もう一件');
+    expect(messages()).toMatch(/50.*消/);
+    expect(view.comments()).toHaveLength(50);
+  });
+
+  it('5001字なら行と全文を残し、既存の指摘も送らない', async () => {
+    const { view, input, form, pick, add, messages, send } = await editor([
+      comment('a'),
+    ]);
+    pick('8');
+    const text = '😀'.repeat(2500) + 'あ';
+    input.value = text;
+    form.submit();
+    expect(send).not.toHaveBeenCalled();
+    expect(input.value.length).toBe(5001);
+    expect(input.value).toBe(text);
+    expect(messages()).toMatch(/5,?000.*短/);
+    expect(view.comments()).toEqual([comment('a')]);
+    input.value = '修正';
+    add.click();
+    expect(view.comments()[1]).toMatchObject({ line: 8, text: '修正' });
+  });
+
+  it('保存できなくても画面に残し、開き直すと失うことを知らせる', async () => {
+    const { view, input, store, add, messages } = await editor();
+    const failure = vi.spyOn(store, 'setItem').mockImplementation(() => {
+      throw Error();
+    });
+    input.value = '残す';
+    add.click();
+    view.refresh();
+    expect(view.comments()[0].text).toBe('残す');
+    expect(messages()).toMatch(/保存.*開き直/);
+    failure.mockRestore();
+    input.value = '追加';
+    add.click();
+    expect(messages()).not.toContain('開き直');
+  });
+
+  it.each([false, true])(
+    '移動しても書きかけの宛先を保つ（選び直し %s）',
+    async (change) => {
+      const { view, root, input, add, pick } = await editor();
+      pick('8');
+      input.value = '直す';
+      root
+        .all()
+        .find((n) => n.className === 'rv-gi')!
+        .click();
+      if (change) pick('9');
+      const line = change ? 9 : 8;
+      expect(
+        root
+          .querySelector('.rv-target')!
+          .all()
+          .map((n) => n.textContent),
+      ).toContain('a.ts:' + line);
+      add.click();
+      expect(view.comments()[0]).toMatchObject({
+        path: 'a.ts',
+        line,
+        head: 'h1',
+      });
+    },
+  );
+
+  it.each([
+    [true, 1, 'b.ts', 1],
+    [false, 1, 'a.ts', 8],
+    [true, 2, 'a.ts', 8],
+  ] as const)(
+    '移動 %s、文で b.ts の %i 行目を指定すると %s の %i 行目に付く',
+    async (moved, n, path, line) => {
+      const { pick, move, input, add, view, target } = await editor();
+      pick('8');
+      input.value = '書きかけ';
+      if (moved) move();
+      input.value = `b.ts の ${n} 行目、直す`;
+      input.input();
+      expect(
+        target()
+          .all()
+          .map((n) => n.textContent),
+      ).toContain(`${path}:${line}`);
+      add.click();
+      expect(view.comments()[0]).toMatchObject({ path, line });
+    },
+  );
+
+  it.each([true, false])(
+    '入力を空白にしたら別のまとまりの選択だけ外す（移動 %s）',
+    async (moved) => {
+      const { pick, move, input, add, view } = await editor();
+      pick('8');
+      input.value = '書きかけ';
+      if (moved) move();
+      input.value = ' 　';
+      input.input();
+      input.value = '別の話';
+      add.click();
+      expect(view.comments()[0].line).toBe(moved ? undefined : 8);
+    },
+  );
+
+  it.each(['編集', '見た', '次', '送信'])(
+    '%sで追加を断った理由だけ消す',
+    async (action) => {
+      const { input, add, store, messages, form, send } = await editor();
+      store.setItem = () => {
+        throw Error();
+      };
+      input.value = '未保存';
+      add.click();
+      input.value = 'あ'.repeat(5001);
+      add.click();
+      expect(messages()).toContain('短');
+      input.value = action === '送信' ? '' : action;
+      if (action === '編集') input.input();
+      else form.submit();
+      if (action === '送信') expect(send).toHaveBeenCalledOnce();
+      expect(messages()).not.toContain('短');
+      expect(messages()).toContain('開き直');
+    },
+  );
+
+  it('「PR 全体への指摘にする」を選んだら、文で指した行にも付けない', async () => {
+    const { pick, move, target, input, add, view } = await editor();
+    pick('8');
+    input.value = '書きかけ';
+    move();
+    input.value = 'b.ts の 1 行目、全体の話';
+    input.input();
+    target().querySelector('.secondary')!.click();
+    input.value += 'です';
+    input.input();
+    add.click();
+    expect(view.comments()[0].line).toBeUndefined();
+    // 次の文には引き継がない
+    input.value = 'b.ts の 1 行目、直す';
+    add.click();
+    expect(view.comments()[1]).toMatchObject({ path: 'b.ts', line: 1 });
+  });
+
+  it('先頭が変わったら、書きかけでも古い行に付けない', async () => {
+    const { pick, input, add, view, update } = await editor();
+    pick('8');
+    input.value = '直す';
+    await update();
+    add.click();
+    expect(view.comments()[0]).toMatchObject({ head: 'h2', text: '直す' });
+    expect(view.comments()[0].line).toBeUndefined();
+  });
+
+  it('通知後も「PR 全体への指摘にする」にフォーカスが残る', async () => {
+    const { pick, target, view } = await editor();
+    pick('8');
+    target().querySelector('.secondary')!.focus();
+    view.refresh();
+    expect(Node.active).toBe(target().querySelector('.secondary'));
+  });
+
+  it('先頭が変わると一覧の指摘に前の版の印が付く', async () => {
+    const { root, update } = await editor([comment('a')]);
+    const stale = () =>
+      root.querySelector('.rv-pending')!.querySelector('.rv-stale');
+    expect(stale()).toBeUndefined();
+    await update();
+    expect(
+      stale()
+        ?.all()
+        .map((n) => n.textContent),
+    ).toContain('前の版に付けた指摘');
+  });
+
+  it.each(['次', '追加'])(
+    '%sの後は次の指摘に選択を引き継がない',
+    async (action) => {
+      const { pick, input, add, view, target } = await editor();
+      pick('8');
+      input.value = action;
+      add.click();
+      expect(target().querySelector('.rv-hint')).toBeDefined();
+      input.value = '別の話';
+      add.click();
+      expect(view.comments().at(-1)?.line).toBeUndefined();
+    },
+  );
+
+  it('更新後も同じ指摘の消すに留まり、削除後は次の消すに移らない', async () => {
+    const { view, root } = await editor([comment('a'), comment('b')]);
+    const remove = () =>
+      root.querySelector('.rv-pending')!.querySelector('.link')!;
+    remove().focus();
+    view.refresh();
+    expect(Node.active === remove()).toBe(true);
+    remove().click();
+    expect(view.comments()).toEqual([comment('b')]);
+    expect(Node.active).not.toBe(remove());
+  });
   it.each(['数えている', '送っている'])(
     '%s間は指摘を消せず、同じ文を足しても入力に残る',
     async (stage) => {
@@ -698,6 +997,81 @@ describe('PR と差分を読み直す順番（本物のレビュー画面）', (
       }
     },
   );
+
+  it('最後の「見た」を付け外ししても、差分の横位置とボタンを保つ', async () => {
+    stubDom();
+    // 見えた扱いにして、差分をすぐ描く
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        disconnect() {}
+        constructor(
+          private notify: (
+            entries: { target: Node; isIntersecting: boolean }[],
+          ) => void,
+        ) {}
+        observe(target: Node) {
+          this.notify([{ target, isIntersecting: true }]);
+        }
+      },
+    );
+    const result = revision('h1');
+    if (!result.ok) throw new Error();
+    result.diff.groups[0]!.files = ['a'];
+    result.diff.files = [
+      {
+        path: 'a',
+        oldPath: 'a',
+        newPath: 'a',
+        status: 'modified',
+        binary: false,
+        truncated: false,
+        added: 1,
+        removed: 0,
+        hunks: [
+          {
+            header: '@@ -0,0 +1 @@',
+            oldStart: 0,
+            oldCount: 0,
+            newStart: 1,
+            newCount: 1,
+            lines: [
+              {
+                kind: 'added',
+                oldLine: null,
+                newLine: 1,
+                text: 'x'.repeat(300),
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    let view: ReviewView;
+    const t = setup({
+      load: async () => result,
+      createView: (props) => (view = createReviewView(props)),
+    });
+    await t.host.open(ID, detail);
+    const root = view!.root as unknown as Node;
+    const seen = root.querySelector('.rv-seenb')!;
+    root.querySelector('.rv-scroll')!.scrollLeft = 120;
+    for (const marked of [true, false, true]) {
+      seen.click();
+      expect(root.querySelector('.rv-scroll')!.scrollLeft).toBe(120);
+      expect(root.querySelector('.rv-seenb') === seen).toBe(true);
+      expect(root.querySelector('.rv-gi')!.className.includes('seen')).toBe(
+        marked,
+      );
+      expect(root.all().some((n) => n.textContent === 'マージの確認へ')).toBe(
+        marked,
+      );
+      const saved = JSON.parse(t.store.getItem('twin.review.seen.' + ID)!) as {
+        seen: number[];
+      };
+      expect(saved.seen).toEqual(marked ? [0] : []);
+    }
+  });
 
   it.each([true, false])(
     '先に GitHub が返る=%s。マージの確認に戻れ、見たボタンと差分は作り直さない',

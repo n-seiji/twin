@@ -182,29 +182,38 @@ export function mountMcp(section: HTMLElement): void {
     }
   });
 
-  const add = () => {
+  const addButton = el('button', { type: 'button' }, '追加');
+  addButton.addEventListener('click', async () => {
+    if (addButton.disabled) return;
+    addButton.disabled = true;
+    const fields = [name, transport, target, extra];
+    const sent = fields.map((field) => field.value);
+    const serverName = name.value.trim();
     formStatus.textContent = '追加しています…';
     const stdio = transport.value === 'stdio';
     const extras = extra.value.trim();
-    void window.twin
-      .addMcp({
-        name: name.value.trim(),
+    try {
+      const servers = await window.twin.addMcp({
+        name: serverName,
         transport: transport.value as 'http' | 'sse' | 'stdio',
         url: stdio ? undefined : target.value.trim(),
         command: stdio ? target.value.trim() : undefined,
         headers: !stdio && extras ? [extras] : undefined,
         env: stdio && extras ? extras.split(/\s+/) : undefined,
-      })
-      .then((servers) => {
+      });
+      if (fields.every((field, index) => field.value === sent[index])) {
         name.value = '';
         target.value = '';
         extra.value = '';
-        formStatus.textContent =
-          '追加しました。ログインが必要なら「ブラウザでログイン」を押してください';
-        render(servers);
-      })
-      .catch((e: unknown) => (formStatus.textContent = errorText(e)));
-  };
+      }
+      formStatus.textContent = `${serverName} を追加しました。ログインが必要なら「ブラウザでログイン」を押してください`;
+      render(servers);
+    } catch (error) {
+      formStatus.textContent = errorText(error);
+    } finally {
+      addButton.disabled = false;
+    }
+  });
 
   clear(
     section,
@@ -233,12 +242,7 @@ export function mountMcp(section: HTMLElement): void {
       el('div', { class: 'row' }, name, transport),
       target,
       extra,
-      el(
-        'div',
-        { class: 'row' },
-        el('button', { type: 'button', onclick: add }, '追加'),
-        formStatus,
-      ),
+      el('div', { class: 'row' }, addButton, formStatus),
     ),
   );
 }

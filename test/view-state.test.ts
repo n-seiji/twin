@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  consultIds,
+  loadConsultIds,
+  saveConsultIds,
   normalizeView,
   reviewFromHash,
   ticketFromHash,
@@ -49,5 +52,40 @@ describe('「PR を見る」画面の URL ハッシュ', () => {
     expect(reviewFromHash('#ticket=a%2Fb%231&other')).toBe(false);
     expect(ticketFromHash('#ticket=a%2Fb%231&other')).toBeUndefined();
     expect(reviewFromHash('#ticket=%E0%A4%A&review')).toBe(false);
+  });
+});
+
+describe('起動時に先に読む相談', () => {
+  it('まとめの中も数え、列の先頭から3件の ID だけを保存する', () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k),
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    });
+    try {
+      const row = (...numbers: number[]) => ({
+        tickets: numbers.map((n) => ({ id: 'a/b#' + n, title: '題' })),
+      });
+      saveConsultIds([row(3, 2), row(4, 1)]);
+      expect([...storage.values()]).toEqual(['["a/b#3","a/b#2","a/b#4"]']);
+      expect(loadConsultIds(['a/b'])).toEqual(['a/b#3', 'a/b#2', 'a/b#4']);
+      saveConsultIds([]);
+      expect(storage.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('不正な値、対象外、重複は読み飛ばし、4件以上の配列は使わない', () => {
+    for (const raw of [
+      'a/b#1',
+      '"a/b#1"',
+      '{}',
+      '[',
+      '["a/b#1","a/b#2","a/b#3","a/b#4"]',
+    ])
+      expect(consultIds(raw, ['a/b'])).toEqual([]);
+    expect(consultIds('["a/b#1","a/b#1","z/b#2"]', ['a/b'])).toEqual(['a/b#1']);
+    expect(consultIds('[null,1,"a/b#1"]', ['a/b'])).toEqual(['a/b#1']);
   });
 });

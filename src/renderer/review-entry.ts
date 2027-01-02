@@ -4,6 +4,7 @@ import {
   type KindDef,
 } from '../shared/definitions';
 import type { PullRequest, Ticket } from '../shared/types';
+import { el } from './dom';
 import { STAGES } from './home';
 
 export type ReviewPreview = { ticket: Ticket; pullRequests: PullRequest[] };
@@ -42,3 +43,23 @@ export function reviewEntryLabel(
     order(t.stage) >= order('review');
   return reached ? '変更を見る' : undefined;
 }
+
+/**
+ * 記録は追記のたびに作り直すので、フォーカスを戻すためのキーを付ける。
+ * 見る対象が変わったら別のキーにする（Enter で、思っていたものと違う PR を開かないため）
+ */
+export const reviewEntryButton = (
+  ticketId: string,
+  label: string,
+  open: () => void,
+): HTMLElement =>
+  el(
+    'button',
+    {
+      type: 'button',
+      class: 'secondary small',
+      'data-key': `review:${ticketId}:${label}`,
+      onclick: open,
+    },
+    label,
+  );
