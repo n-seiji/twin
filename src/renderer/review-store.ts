@@ -32,8 +32,9 @@ function write(store: KeyValueStore, key: string, value: unknown | undefined) {
   try {
     if (value === undefined) store.removeItem(key);
     else store.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // 覚えられなくても、画面は動く（開き直したときに戻らないだけ）
+    return false;
   }
 }
 
@@ -96,12 +97,20 @@ export function lastHead(
   return isRecord(v) && typeof v.head === 'string' ? v.head : undefined;
 }
 
-function validComment(v: unknown): ReviewComment | undefined {
+export function pendingError(text: string, count: number): string | undefined {
+  if (!text.trim()) return '指摘の内容を入力してください';
+  if (text.length > TEXT_MAX)
+    return `指摘は1件${TEXT_MAX}字までです。文を短くしてください`;
+  if (count >= PENDING_MAX)
+    return `未送信の指摘は${PENDING_MAX}件までです。不要な指摘を消してから加えてください`;
+  return undefined;
+}
+
+function validComment(v: unknown, count: number): ReviewComment | undefined {
   if (!isRecord(v)) return undefined;
   const { id, text, head, path, line, removed } = v;
   if (typeof id !== 'string' || typeof head !== 'string') return undefined;
-  if (typeof text !== 'string' || !text.trim() || text.length > TEXT_MAX)
-    return undefined;
+  if (typeof text !== 'string' || pendingError(text, count)) return undefined;
   const placed = path !== undefined || line !== undefined;
   if (placed && (typeof path !== 'string' || !Number.isInteger(line)))
     return undefined;
@@ -125,18 +134,20 @@ export function loadPending(
 ): ReviewComment[] {
   const v = read(store, PENDING + ticket);
   if (!Array.isArray(v)) return [];
-  return v
-    .map(validComment)
-    .filter((c): c is ReviewComment => c !== undefined)
-    .slice(0, PENDING_MAX);
+  const comments: ReviewComment[] = [];
+  for (const value of v) {
+    const comment = validComment(value, comments.length);
+    if (comment) comments.push(comment);
+  }
+  return comments;
 }
 
 export function savePending(
   store: KeyValueStore,
   ticket: string,
   comments: readonly ReviewComment[],
-): void {
-  write(store, PENDING + ticket, comments.length ? comments : undefined);
+): boolean {
+  return write(store, PENDING + ticket, comments.length ? comments : undefined);
 }
 
 /** 相談が来たとき、返答の下書きに入れる文。渡せなかった指摘があり、その相談に渡せる選択肢があるときだけ */
