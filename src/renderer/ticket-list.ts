@@ -219,12 +219,12 @@ export const stoppedRows = (
       !ctx.autoWaiting.has(t.id),
   );
 
-/** ホームの上の帯に出す件数。組と同じ数え方（一覧と食い違わない） */
+/** ホームの上の帯に出す件数。組と同じ数え方（一覧と食い違わない）。動いているものだけは、一覧に無い実行も数えるため実行状態から数える */
 export function countsOf(tickets: readonly Ticket[], ctx: ListContext): Counts {
   const groups = buildTicketList(tickets, ctx);
   return {
     owner: rowsOfGroup(groups, 'owner').length,
-    active: rowsOfGroup(groups, 'active').length,
+    active: ctx.runState.active.length,
     doneToday: doneTodayRows(groups, ctx.now).length,
   };
 }
