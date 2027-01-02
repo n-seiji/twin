@@ -2242,6 +2242,8 @@ button.ke-move {
 .save-bar {
   position: sticky;
   bottom: -24px;
+  /* 手順の図の点（1）より上。点が帯に重ならないようにする */
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
