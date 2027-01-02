@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { mountKindEditor } from '../src/renderer/kind-editor';
+import { DEFINITIONS_CHANGED } from '../src/shared/definitions';
 import { DEFAULT_CONFIG } from '../src/core/home';
 import { mountConfig, type ConfigSlots } from '../src/renderer/config';
 import { readinessProblem } from '../src/renderer/readiness';
@@ -18,7 +20,7 @@ class Node extends EventTarget {
   get valueAsNumber() {
     return Number(this.value);
   }
-  setAttribute() {}
+  setAttribute(_key: string, _value: string) {}
   append(child: Node) {
     this.children.push(child);
   }
@@ -218,4 +220,65 @@ it('費用の案内が同じなら再読み込みや金額の変化だけで読�
   h.update(makeOverview({ costWarning }));
   h.update(makeOverview({ costWarning, spentThisMonthUsd: 3 }));
   expect(update.mock.calls).toEqual([[costWarning]]);
+});
+
+it('種類の保存中に停止したら再送せず、続けて編集しても案内を残す', async () => {
+  const pending = Promise.withResolvers<never>();
+  const saveDefinitions = vi
+    .fn(() => pending.promise)
+    .mockRejectedValueOnce(new Error(DEFINITIONS_CHANGED));
+  vi.stubGlobal(
+    'window',
+    Object.assign(new EventTarget(), { twin: { saveDefinitions } }),
+  );
+  class Field extends Node {
+    dataset = {};
+    classList = { toggle: vi.fn() };
+    constructor(readonly tag: string) {
+      super();
+    }
+    setAttribute(key: string, value: string) {
+      if (key === 'value') this.value = value;
+    }
+    all(): Field[] {
+      return [this, ...(this.children as Field[]).flatMap((c) => c.all())];
+    }
+  }
+  vi.stubGlobal('document', {
+    createElement: (tag: string) => new Field(tag),
+    createTextNode: (textContent: string) =>
+      Object.assign(new Field('text'), { textContent }),
+  });
+  const root = new Field('section');
+  mountKindEditor(root as unknown as HTMLElement);
+  const name = () => root.all().find((n) => n.tag === 'input')!;
+  const save = () =>
+    root
+      .all()
+      .find(
+        (n) => n.tag === 'button' && n.children[0]?.textContent === '保存',
+      )!;
+  const type = (value: string) => {
+    name().value = value;
+    name().dispatchEvent(new Event('input'));
+  };
+  const shows = (text: string) =>
+    root.all().some((n) => n.textContent?.includes(text));
+  type('下書き');
+  save().dispatchEvent(new Event('click'));
+  await vi.waitFor(() => expect(shows('読み直す')).toBe(true));
+  save().dispatchEvent(new Event('click'));
+  const message = '保存は済んでいる可能性があります。' + CORE_STOPPED;
+  pending.reject(new Error(message));
+  await pending.promise.catch(() => {});
+  expect(name().value).toBe('下書き');
+  const shown = () => root.all().some((n) => n.textContent === message);
+  expect(shown()).toBe(true);
+  // 読み直しても失敗し、下書きだけを失うので、もう勧めない
+  expect(shows('読み直す')).toBe(false);
+  type('下書きの続き');
+  save().dispatchEvent(new Event('click'));
+  expect(saveDefinitions).toHaveBeenCalledTimes(2);
+  expect(shown()).toBe(true);
+  expect(name().value).toBe('下書きの続き');
 });

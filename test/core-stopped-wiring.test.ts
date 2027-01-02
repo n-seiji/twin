@@ -241,3 +241,31 @@ it.each([
     expect(ui.listStatus()).toBe(expected);
   },
 );
+
+it('一覧取得後に種類の読み込み中に停止しても案内を残す', async () => {
+  const ui = await setup();
+  const pending = Promise.withResolvers<never>();
+  const definitions = vi.fn(() => pending.promise);
+  Object.assign(ui.twin, { definitions });
+  await ui.refresh();
+  expect(definitions).toHaveBeenCalledOnce();
+  ui.stopped(CORE_STOPPED);
+  pending.reject(new Error(CORE_STOPPED));
+  await flush();
+  expect(ui.listStatus()).toBe(CORE_STOPPED);
+});
+
+it('設定を読んでいる途中に停止しても、失敗を設定の画面に届ける', async () => {
+  const ui = await setup();
+  const pending = Promise.withResolvers<never>();
+  ui.twin.overview.mockReturnValue(pending.promise);
+  const seen = vi.fn();
+  window.addEventListener('twin:overview', (e) =>
+    seen((e as CustomEvent).detail),
+  );
+  await ui.refresh();
+  ui.stopped(CORE_STOPPED);
+  pending.reject(new Error(CORE_STOPPED));
+  await flush();
+  expect(seen).toHaveBeenCalledExactlyOnceWith({ error: CORE_STOPPED });
+});

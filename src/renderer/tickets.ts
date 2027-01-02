@@ -416,6 +416,7 @@ export function mountTickets(
     },
     'GitHub から読み直す',
   );
+  let stoppedMessage = '';
   const renderList = async (background = false, manual = false) => {
     listLoading++;
     try {
@@ -516,9 +517,10 @@ export function mountTickets(
         void review.open(selected);
       }
       refreshButton.title = `最後に読み直した時刻: ${new Date().toLocaleTimeString()}`;
-      listStatus.textContent = tickets.length
-        ? ''
-        : '分身に任せた Issue はまだありません';
+      // 停止前に届いた一覧を、停止のあとに描き終えることがある。停止の案内は消さない
+      listStatus.textContent =
+        stoppedMessage ||
+        (tickets.length ? '' : '分身に任せた Issue はまだありません');
     } catch (error) {
       if (!listReq.isLatest(seq)) return;
       listStatus.textContent = `読み込めませんでした: ${errorText(error)}`;
@@ -1049,6 +1051,7 @@ export function mountTickets(
   };
 
   window.twin.onCoreStopped((message) => {
+    stoppedMessage = message;
     const { active, last } = runState;
     const results = { ...last };
     for (const { ticket } of active) {

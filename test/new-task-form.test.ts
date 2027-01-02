@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { CORE_STOPPED } from '../src/shared/types';
 import { newTaskForm } from '../src/renderer/new-task-form';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -75,6 +76,26 @@ function setup() {
     twin,
   };
 }
+
+it.each(['作成', '既存'])(
+  '%s の送信中に停止したらどちらのボタンでも再送せず案内を残す',
+  async (kind) => {
+    const { create, adopt, pending, status, twin, body } = setup();
+    const creating = kind === '作成';
+    const message =
+      (creating ? 'Issue は作られている可能性があります。' : '') + CORE_STOPPED;
+    (creating ? create : adopt).click();
+    pending.reject(new Error(message));
+    await pending.promise.catch(() => {});
+    expect(status.textContent).toBe(message);
+    create.click();
+    adopt.click();
+    expect(status.textContent).toBe(message);
+    expect(twin.createTicket).toHaveBeenCalledTimes(creating ? 1 : 0);
+    expect(twin.adoptTicket).toHaveBeenCalledTimes(creating ? 0 : 1);
+    expect(body.value).toBe('初稿');
+  },
+);
 
 it('作成中は対象欄を固定し、閉じずに一度だけ渡す。一覧が返る前に開いて着手する', async () => {
   const {

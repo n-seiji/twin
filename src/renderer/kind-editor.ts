@@ -7,7 +7,7 @@ import {
   type KindDef,
   type KindIcon,
 } from '../shared/definitions';
-import { STAGE_LABEL, type Stage } from '../shared/types';
+import { CORE_STOPPED, STAGE_LABEL, type Stage } from '../shared/types';
 import { clear, el, errorText, restoreFocus } from './dom';
 import {
   STAGE_ORDER,
@@ -94,6 +94,7 @@ export function mountKindEditor(root: HTMLElement): void {
   let notice = '';
   let stale = false;
   let saving = false;
+  let stoppedMessage = '';
   const open = new Set<string>();
   /** 報告だけからコードを変えるものにした、保存済みの種類の、開いているチケットの数 */
   const codeCounts = new Map<string, Count>();
@@ -183,6 +184,7 @@ export function mountKindEditor(root: HTMLElement): void {
   }
 
   async function save(): Promise<void> {
+    if (stoppedMessage) return;
     saving = true;
     errors = [];
     notice = '';
@@ -206,6 +208,11 @@ export function mountKindEditor(root: HTMLElement): void {
       window.dispatchEvent(new CustomEvent('twin:config'));
     } catch (error) {
       const message = errorText(error);
+      if (message.endsWith(CORE_STOPPED)) {
+        stoppedMessage = message;
+        stale = false;
+        return;
+      }
       stale = message.includes(DEFINITIONS_CHANGED);
       errors = stale ? [] : explainSaveError(message, draft);
       status = '';
@@ -654,9 +661,10 @@ export function mountKindEditor(root: HTMLElement): void {
   const dirtyNote = el('span', { class: 'ke-dirty', role: 'status' });
 
   function syncBar(): void {
-    saveButton.disabled = saving || !dirty() || rejectedIds.size > 0;
+    saveButton.disabled =
+      !!stoppedMessage || saving || !dirty() || rejectedIds.size > 0;
     revertButton.disabled = saving || !dirty();
-    statusText.textContent = status;
+    statusText.textContent = stoppedMessage || status;
     dirtyNote.textContent = dirty() ? '保存していない変更があります' : '';
   }
 
