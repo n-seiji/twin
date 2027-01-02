@@ -333,3 +333,12 @@ it.each([true, false])(
     }
   },
 );
+
+it('欄を開いたら題の欄に入り、閉じたときは動かさない', () => {
+  const { root, title } = setup();
+  (root as unknown as { dispatch(type: string): void }).dispatch('toggle');
+  expect(title.focus).toHaveBeenCalledTimes(1);
+  root.open = false;
+  (root as unknown as { dispatch(type: string): void }).dispatch('toggle');
+  expect(title.focus).toHaveBeenCalledTimes(1);
+});
