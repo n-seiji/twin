@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { mcpAddArgs, parseMcpList } from '../src/core/mcp';
+import { describe, expect, it, vi } from 'vitest';
+import { addMcp, mcpAddArgs, parseMcpList } from '../src/core/mcp';
 
 describe('parseMcpList', () => {
   it('`claude mcp list` の出力を読む', () => {
@@ -78,4 +78,68 @@ describe('mcpAddArgs', () => {
       mcpAddArgs({ name: 'x', transport: 'stdio', command: ' ' }),
     ).toThrow();
   });
+});
+
+const cli = vi.hoisted(() => ({ stderr: '' as string | Error }));
+vi.mock('../src/core/claude-auth', async (original) => ({
+  ...(await original<typeof import('../src/core/claude-auth')>()),
+  run: async () => {
+    if (cli.stderr instanceof Error) throw cli.stderr;
+    return { code: 1, stdout: '', stderr: cli.stderr };
+  },
+}));
+
+it('MCP の名前の重複は定型文だけで知らせる', async () => {
+  cli.stderr = 'MCP server test already exists private-value';
+  await expect(
+    addMcp(
+      {},
+      {
+        name: 'test',
+        transport: 'http',
+        url: 'https://example.invalid',
+        headers: ['X: private-value'],
+      },
+    ),
+  ).rejects.toThrow(/^同じ名前の MCP サーバーがすでにあります$/);
+});
+
+it.each([
+  new Error('spawn failed private-value'),
+  'unknown error',
+  'cannot connect to https://example.invalid/?key=1',
+  'bad header private-value',
+  'bad header sk-ant-abcdefghij.private',
+  'cannot connect to https://example.invalid?key=1',
+])('MCP 追加の失敗に、渡した値を含めない（%s）', async (stderr) => {
+  cli.stderr = stderr;
+  await expect(
+    addMcp(
+      {},
+      {
+        name: 'test',
+        transport: 'http',
+        url: 'https://example.invalid?key=1',
+        headers: ['X: private-value', 'Y: sk-ant-abcdefghij.private'],
+      },
+    ),
+  ).rejects.toThrow(/^MCP を追加できませんでした$/);
+  expect(() =>
+    mcpAddArgs({
+      name: 'test',
+      transport: 'stdio',
+      command: 'test',
+      env: ['private-value'],
+    }),
+  ).toThrow(/^環境変数は KEY=value の形にしてください$/);
+});
+
+it('MCP のコマンド引数だけが失敗理由に含まれても表示しない', async () => {
+  cli.stderr = 'invalid argument private-value';
+  await expect(
+    addMcp(
+      {},
+      { name: 'test', transport: 'stdio', command: 'tool --key private-value' },
+    ),
+  ).rejects.toThrow(/^MCP を追加できませんでした$/);
 });

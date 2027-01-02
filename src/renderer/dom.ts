@@ -133,4 +133,12 @@ export function restoreFocus(
       ? root.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
       : null;
   target?.focus({ preventScroll: true });
+  // 作り直した文字の欄は、カーソルが先頭になる。続きを打っても文が崩れないように戻す
+  const { selectionStart, selectionEnd } = active as HTMLInputElement;
+  // 文字の欄でなければ undefined か null（チェックの欄などで呼ぶと例外になる）
+  if (target && target !== active && typeof selectionStart === 'number')
+    (target as HTMLInputElement).setSelectionRange(
+      selectionStart,
+      selectionEnd,
+    );
 }

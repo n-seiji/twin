@@ -52,7 +52,12 @@ const make = (
   return new TwinService(
     home,
     { onRunEvent: () => {}, onRunState: (s) => states.push(s), onMergeAsk },
-    { tracker, workspaces: {} as Workspaces, run: { exec: async () => '' } },
+    {
+      tracker,
+      agent: vi.fn(),
+      workspaces: {} as Workspaces,
+      run: { exec: async () => '' },
+    },
   );
 };
 const auth = { mode: 'subscription' } as const;
@@ -1127,4 +1132,24 @@ describe('データの用意と保存', () => {
     expect(fs.readFileSync(dest)).toEqual(before);
     expect(fs.statSync(file).mode & 0o777).toBe(0o666 & ~process.umask());
   });
+});
+
+vi.mock('../src/core/mcp', () => ({
+  addMcp: async () => {},
+  listMcp: async () => {
+    throw new Error('bad header private-value');
+  },
+}));
+
+it('MCP 追加後の一覧取得失敗は追加済みと伝え、詳細を出さない', async () => {
+  const service = make(fakeTracker().tracker);
+  await expect(
+    service.addMcp({
+      name: 'test',
+      transport: 'http',
+      url: 'https://example.invalid',
+      headers: ['X: private-value'],
+    }),
+  ).rejects.toThrow(/^MCP を追加しましたが、一覧を取得できませんでした$/);
+  await expect(service.listMcp()).rejects.toThrow('bad header private-value');
 });

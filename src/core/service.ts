@@ -1249,7 +1249,9 @@ export class TwinService implements CoreRpc {
 
   async addMcp(request: McpAddRequest): Promise<McpServer[]> {
     await addMcp(buildAgentEnv({ mode: 'subscription' }), request);
-    return this.listMcp();
+    return this.listMcp().catch(() => {
+      throw new Error('MCP を追加しましたが、一覧を取得できませんでした');
+    });
   }
 
   async removeMcp(name: string): Promise<McpServer[]> {
